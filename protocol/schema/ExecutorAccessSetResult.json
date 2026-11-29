@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorAccessSetResult",
+  "type": "object",
+  "properties": {
+    "executor": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/ExecutorAccessMode"
+    },
+    "runtimeMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutorRuntimeMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "executor",
+    "mode"
+  ],
+  "$defs": {
+    "ExecutorAccessMode": {
+      "type": "string",
+      "enum": [
+        "confirm",
+        "full"
+      ]
+    },
+    "ExecutorRuntimeMode": {
+      "type": "string",
+      "enum": [
+        "confirm",
+        "auto-accept-edits",
+        "auto",
+        "full"
+      ]
+    }
+  },
+  "x-method": "hoh/executor/access/set"
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionChatTitleSetParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "chatTitle": {
+      "$ref": "#/$defs/SessionChatTitle"
+    },
+    "cancellationId": {
+      "type": "string"
+    },
+    "expectedSeq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "sessionId",
+    "chatTitle"
+  ],
+  "$defs": {
+    "SessionChatTitle": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionChatTitleKind"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ]
+    },
+    "SessionChatTitleKind": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "automatic",
+        "manual"
+      ]
+    }
+  }
+}

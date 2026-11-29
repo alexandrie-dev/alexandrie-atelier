@@ -1,0 +1,599 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use hoh_external_harness::{
+    AccessMode, AuthState, EndReason, ExternalHarness, HarnessAction, HarnessEvent, HarnessPolicy,
+    ItemOutcome, NetworkAccess, PromptImage, PromptParams, SandboxMode, StartParams, Started,
+    VersionStatus, code,
+};
+use hoh_harness_kimi::KimiHarness;
+use tempfile::TempDir;
+
+const ID: &str = "kimi-test-session";
+
+fn stub(dir: &Path, executable: &str) -> KimiHarness {
+    let path = dir.join(executable);
+    std::fs::write(&path, r#"#!/usr/bin/env python3
+import json
+from pathlib import Path
+import sys
+
+def send(**kwargs):
+    print(json.dumps(dict(jsonrpc="2.0", **kwargs)), flush=True)
+
+def update(event, **kwargs):
+    send(method="session/update", params={"sessionId": session, "update": dict(sessionUpdate=event, **kwargs)})
+
+root = Path(sys.argv[0]).parent
+executable = Path(sys.argv[0]).name
+if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
+    if not executable.startswith("with-api"):
+        sys.exit(1)
+    import time
+    if executable == "with-api-slow-bootstrap":
+        (root / "usage-started").touch()
+        time.sleep(30)
+        sys.exit(1)
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    class API(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.headers["Authorization"] == "Bearer fixture-token"
+            if self.path == "/api/v1/models" and (root / "fail-models").exists():
+                self.send_error(503)
+                return
+            if self.path == "/api/v1/oauth/usage" and executable == "with-api-slow-shutdown":
+                time.sleep(1.8)
+            data = {
+                "/api/v1/models": {"items": [
+                    {"model":"kimi-code/compact","display_name":"Kimi Compact","capabilities":["thinking"],"support_efforts":["low","high"]},
+                    {"model":"kimi-code/pro","display_name":"Kimi Pro","capabilities":["always_thinking"],"support_efforts":["high","max"],"default_effort":"max"},
+                ]},
+                "/api/v1/config": {"default_model":"kimi-code/pro"},
+                "/api/v1/providers": {"items":[{"id":"managed:kimi-code","status":"connected"}]},
+                "/api/v1/oauth/usage": {"kind":"ok","quota":{"usages":{
+                    "limit5h":{"usedRatio":1,"resetAt":"2030-01-01T05:00:00Z"},
+                    "limit7d":{"usedRatio":0.25},
+                    "monthTotal":{"usedRatio":0.06},
+                }}},
+            }
+            self.send_json(data[self.path])
+        def do_POST(self):
+            assert self.path == "/api/v1/shutdown"
+            assert self.headers["Authorization"] == "Bearer fixture-token"
+            if executable == "with-api-slow-shutdown":
+                time.sleep(5)
+            self.send_json({"ok": True})
+            self.server.closed = True
+        def send_json(self, data):
+            payload = json.dumps({"code":0,"data":data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    with HTTPServer(("127.0.0.1", 0), API) as server:
+        print(json.dumps({"origin":f"http://127.0.0.1:{server.server_port}","token":"fixture-token"}), flush=True)
+        server.closed = False
+        while not server.closed:
+            server.handle_request()
+    sys.exit(0)
+
+assert sys.argv[1:] == ["acp"]
+(root / "started").touch()
+session = "kimi-test-session"
+catalog = {"configOptions": [
+    {"id":"model","currentValue":"model-1","options":[{"value":"model-1","name":"Kimi Test"},{"value":"model-2","name":"Kimi Test 2"}]},
+    {"id":"thinking","currentValue":"off","options":[{"value":"off"},{"value":"high"}]},
+]}
+slow_account_api = executable in ["with-api-slow-bootstrap", "with-api-slow-shutdown"]
+if slow_account_api or executable in ["legacy-managed", "legacy-managed-default"]:
+    catalog["configOptions"][0]["options"][1]["value"] = "kimi-code/pro"
+if executable == "legacy-managed-default":
+    catalog["configOptions"][0]["currentValue"] = "kimi-code/pro"
+if executable == "with-api-custom":
+    catalog["configOptions"][0]["options"][0]["value"] = "kimi-code/pro"
+    catalog["configOptions"][0]["currentValue"] = "kimi-code/pro"
+mode = None
+pending = None
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    params = request.get("params", {})
+    result = {}
+    if method == "initialize":
+        assert params["protocolVersion"] == 1
+        assert params["clientCapabilities"] == {}
+        result = {"protocolVersion":1,"agentInfo":{"version":"2.7.2" if executable.startswith("with-api") or executable == "api-crash" else "2.5.3"}, "agentCapabilities":{
+            "sessionCapabilities":{"resume":{}}, "promptCapabilities":{"image":True}
+        }}
+    elif method == "authenticate":
+        assert params["methodId"] == "login"
+        if Path(sys.argv[0]).name == "signed-out":
+            send(id=request["id"], error={"code": -32000, "message": "Authentication required"})
+            continue
+    elif method == "session/new":
+        (root / "created").touch()
+        assert Path(params["cwd"]).is_absolute()
+        assert params["mcpServers"] == []
+        result = {"sessionId": session, **catalog}
+    elif method == "session/resume":
+        if params["sessionId"] != session or not (root / "history").exists():
+            send(id=request["id"], error={"code":-32602, "message":"Unknown sessionId: " + params["sessionId"]})
+            continue
+        update("agent_message_chunk", content={"type":"text", "text":"history replay"})
+        result = catalog
+    elif method == "session/set_config_option":
+        selected = next(item for item in catalog["configOptions"] if item["id"] == params["configId"])
+        selected["currentValue"] = params["value"]
+        result = catalog
+    elif method == "session/set_mode":
+        mode = params["modeId"]
+    elif method == "session/prompt":
+        assert mode == "auto"
+        assert params["prompt"][1:] == [{"type":"image","mimeType":"image/png","data":"aW1n"}]
+        assert catalog["configOptions"][0]["currentValue"] == catalog["configOptions"][0]["options"][1]["value"]
+        assert catalog["configOptions"][1]["currentValue"] == "high"
+        text = params["prompt"][0]["text"]
+        if text in ["quota", "quota-close", "balance", "balance-reset"]:
+            balance = text in ["balance", "balance-reset"]
+            send(id=request["id"], error={"code":-32603, "message":"request failed", "data":{
+                "name":"APIProviderQuotaExhaustedError",
+                "message":"Your credit balance is insufficient." if balance else "You've reached your 5-hour usage limit.",
+                **({"resetAt":"2030-01-01T05:00:00Z"} if text == "balance-reset" or not slow_account_api else {}),
+            }})
+            if text == "quota-close":
+                import time
+                deadline = time.monotonic() + 2
+                while not (root / "usage-started").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                sys.exit(0)
+            continue
+        if params["prompt"][0]["text"] == "rate":
+            send(id=request["id"], error={"code":429, "message":"Too many concurrent requests"})
+            continue
+        if params["prompt"][0]["text"] == "wait":
+            pending = request["id"]
+            update("agent_message_chunk", content={"type":"text","text":"waiting"})
+            continue
+        (root / "history").touch()
+        update("agent_thought_chunk", content={"type":"text","text":"thinking"})
+        update("agent_message_chunk", content={"type":"text","text":"hello"})
+        update("tool_call", toolCallId="tool-1", title="Shell", kind="execute",
+               status="pending", rawInput={"command":"pwd"})
+        update("tool_call_update", toolCallId="tool-1", status="completed",
+               content=[{"type":"content","content":{"type":"text","text":"project"}}])
+        result = {"stopReason":"end_turn"}
+    elif method == "session/cancel":
+        assert "id" not in request and params["sessionId"] == session
+        assert pending is not None
+        send(id=pending, result={"stopReason":"cancelled"})
+        pending = None
+        continue
+    else:
+        raise AssertionError(method)
+    send(id=request["id"], result=result)
+"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    KimiHarness::new(path)
+}
+
+fn params(cwd: &Path) -> StartParams {
+    StartParams {
+        session_id: "hoh-test".into(),
+        cwd: cwd.to_str().unwrap().into(),
+        cwd_identity: None,
+        model: Some("model-2".into()),
+        effort: Some("high".into()),
+        interaction_mode: Default::default(),
+        policy: HarnessPolicy {
+            sandbox: SandboxMode::FullAccess,
+            network: NetworkAccess::Allowed,
+            ..Default::default()
+        },
+        resume: None,
+    }
+}
+
+fn prompt(text: &str) -> PromptParams {
+    PromptParams {
+        turn_id: text.into(),
+        text: text.into(),
+        images: vec![PromptImage {
+            media_type: "image/png".into(),
+            data: "aW1n".into(),
+            name: None,
+        }],
+        ..Default::default()
+    }
+}
+
+async fn next(started: &mut Started) -> HarnessEvent {
+    tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+        .await
+        .expect("Kimi event timeout")
+        .expect("Kimi stream closed")
+}
+
+#[tokio::test]
+async fn discovers_installation_and_login_without_opening_a_native_session() {
+    let dir = TempDir::new().unwrap();
+    let missing = KimiHarness::new(dir.path().join("missing"));
+    let found = missing.discover().await.unwrap();
+    assert!(!found.installed);
+
+    let signed_out = stub(dir.path(), "signed-out");
+    let (found, version) = signed_out.discover_with_status().await.unwrap();
+    assert_eq!(version, VersionStatus::Supported);
+    assert!(found.installed);
+    assert_eq!(found.auth, AuthState::Unauthenticated);
+    assert!(found.detail.unwrap().contains("kimi login"));
+
+    let kimi = stub(dir.path(), "kimi");
+    let (found, version) = kimi.discover_with_status().await.unwrap();
+    assert_eq!(version, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.version.as_deref(), Some("2.5.3"));
+    assert!(found.models.is_empty());
+    assert!(!dir.path().join("created").exists());
+}
+
+#[tokio::test]
+async fn requires_full_and_rejects_restricted_policy_before_starting_kimi() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "kimi");
+    let mut params = params(dir.path());
+    assert_eq!(
+        kimi.start_or_resume(params.clone())
+            .await
+            .err()
+            .unwrap()
+            .code,
+        code::POLICY_UNAVAILABLE
+    );
+    params.policy.sandbox = SandboxMode::ReadOnly;
+    assert_eq!(
+        kimi.start_with_access(params, AccessMode::Full)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        code::POLICY_UNAVAILABLE
+    );
+    assert!(!dir.path().join("started").exists());
+}
+
+#[tokio::test]
+async fn streams_cancels_and_resumes_a_native_conversation() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "kimi");
+    let mut params = params(dir.path());
+    let mut started = kimi
+        .start_with_access(params.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    assert_eq!(started.result.native_session_id.as_str(), ID);
+    assert!(!started.result.resumed);
+    let found = kimi.discover().await.unwrap();
+    assert_eq!(found.models[0].id, "default");
+    assert!(found.models[0].is_default);
+    assert_eq!(found.models[0].default_effort.as_deref(), Some("off"));
+    assert_eq!(found.models[0].effort_levels[1].id, "high");
+    assert_eq!(found.models[1].id, "model-1");
+    assert!(!found.models[1].is_default);
+    assert_eq!(found.models[1].default_effort.as_deref(), Some("off"));
+    assert_eq!(found.models[1].effort_levels[1].id, "high");
+    assert!(found.models[2].effort_levels.is_empty());
+    started.session.prompt(prompt("first")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "first")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::ReasoningDelta { text, .. } if text == "thinking")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "hello")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::ItemStarted { action: HarnessAction::Command { command, .. }, .. } if command == "pwd")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::ItemCompleted { outcome: ItemOutcome::Completed, output: Some(text), .. } if text == "project")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnCompleted { turn_id } if turn_id == "first")
+    );
+
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "waiting")
+    );
+    started.session.interrupt().await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnAborted { turn_id } if turn_id == "wait")
+    );
+    started.session.terminate(Duration::from_millis(100)).await;
+
+    params.resume = Some(ID.to_owned().into());
+    let mut resumed = kimi
+        .start_with_access(params.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(resumed.result.resumed);
+    assert_eq!(resumed.result.native_session_id.as_str(), ID);
+    resumed.session.prompt(prompt("again")).await.unwrap();
+    assert!(
+        matches!(next(&mut resumed).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "again")
+    );
+    resumed.session.terminate(Duration::from_millis(100)).await;
+
+    params.resume = Some("missing-native-id".to_owned().into());
+    assert_eq!(
+        kimi.start_with_access(params, AccessMode::Full)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        code::SESSION_NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn offers_configured_models_and_account_windows_before_the_first_chat() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    let found = harness.discover().await.unwrap();
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["kimi-code/compact", "kimi-code/pro", "default"]
+    );
+    assert_eq!(
+        found.models[0].display_name.as_deref(),
+        Some("Kimi Compact")
+    );
+    assert!(!found.models[0].is_default);
+    assert!(found.models[1].is_default);
+    assert_eq!(found.models[1].default_effort.as_deref(), Some("max"));
+    assert!(!found.models[2].is_default);
+    assert_eq!(found.models[2].default_effort.as_deref(), Some("max"));
+    assert_eq!(
+        found.models[2]
+            .effort_levels
+            .iter()
+            .map(|level| level.id.as_str())
+            .collect::<Vec<_>>(),
+        ["high", "max"]
+    );
+    assert_eq!(
+        found.models[1]
+            .effort_levels
+            .iter()
+            .map(|level| level.id.as_str())
+            .collect::<Vec<_>>(),
+        ["high", "max"]
+    );
+    assert!(
+        !dir.path().join("created").exists(),
+        "discovery opened a native session"
+    );
+
+    let limits = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(limits.len(), 3);
+    assert_eq!(limits[0].window_minutes, Some(300));
+    assert_eq!(limits[0].remaining_percent, 0);
+    assert_eq!(limits[0].resets_at, Some(1_893_474_000));
+    assert_eq!(limits[1].remaining_percent, 75);
+    assert_eq!(limits[2].remaining_percent, 94);
+
+    std::fs::write(dir.path().join("fail-models"), "").unwrap();
+    let cached = harness.discover().await.unwrap().models;
+    assert_eq!(
+        cached
+            .iter()
+            .map(|model| (model.id.as_str(), model.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("default", true),
+            ("kimi-code/compact", false),
+            ("kimi-code/pro", false)
+        ]
+    );
+    assert!(cached[0].effort_levels.is_empty());
+    assert!(cached[0].default_effort.is_none());
+    assert_eq!(cached[2].default_effort.as_deref(), Some("max"));
+
+    std::fs::remove_file(dir.path().join("fail-models")).unwrap();
+    assert!(harness.discover().await.unwrap().models[1].is_default);
+}
+
+#[tokio::test]
+async fn distinguishes_an_older_cli_from_a_failed_account_service() {
+    let dir = TempDir::new().unwrap();
+    assert!(
+        stub(dir.path(), "kimi")
+            .rate_limits()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let failure = stub(dir.path(), "api-crash")
+        .rate_limits()
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, code::CLOSED);
+}
+
+#[tokio::test]
+async fn keeps_the_quota_reset_when_the_account_service_is_slow_to_close() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api-slow-shutdown");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/pro".into());
+    let mut started = harness
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("quota")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnFailed { error, .. }
+        if error.code == "kimi-usage-limit" && error.resets_at == Some(1_893_474_000))
+    );
+    started.session.terminate(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn stop_cancels_quota_enrichment_after_acp_has_answered() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api-slow-bootstrap");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/pro".into());
+    let mut started = harness
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("quota")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !dir.path().join("usage-started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_millis(750), async {
+        started.session.interrupt().await.unwrap();
+        assert!(matches!(next(&mut started).await, HarnessEvent::TurnAborted { turn_id } if turn_id == "quota"));
+    }).await.unwrap();
+    started.session.prompt(prompt("rate")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, .. } if turn_id == "rate")
+    );
+    started.session.terminate(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn reports_quota_failure_before_acp_closure_during_reset_lookup() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api-slow-bootstrap");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/pro".into());
+    let mut started = harness
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("quota-close")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, error }
+        if turn_id == "quota-close" && error.code == "kimi-usage-limit" && error.resets_at.is_none())
+    );
+    assert!(dir.path().join("usage-started").exists());
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded {
+            reason: EndReason::StreamClosed,
+            ..
+        }
+    ));
+    started.session.terminate(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn reports_balance_exhaustion_without_starting_a_reset_lookup() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api-slow-bootstrap");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/pro".into());
+    let mut started = harness
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .unwrap();
+    for (text, reset) in [("balance", None), ("balance-reset", Some(1_893_474_000))] {
+        started.session.prompt(prompt(text)).await.unwrap();
+        assert!(matches!(
+            next(&mut started).await,
+            HarnessEvent::TurnStarted { .. }
+        ));
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == text && error.code == "kimi-usage-limit"
+                && error.message == "The Kimi Code usage balance has run out." && error.resets_at == reset)
+        );
+        assert!(!dir.path().join("usage-started").exists());
+    }
+    started.session.terminate(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn scopes_subscription_quota_to_the_effective_model() {
+    for (executable, model, managed) in [
+        ("legacy-managed", "kimi-code/pro", true),
+        ("legacy-managed-default", "default", true),
+        ("with-api-custom", "model-2", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let harness = stub(dir.path(), executable);
+        let mut params = params(dir.path());
+        params.model = Some(model.into());
+        let mut started = harness
+            .start_with_access(params, AccessMode::Full)
+            .await
+            .unwrap();
+        let quota = if managed {
+            (
+                "kimi-usage-limit",
+                "Kimi Code’s 5-hour usage limit has been reached.",
+                Some(1_893_474_000),
+            )
+        } else {
+            (
+                code::HARNESS,
+                "The model provider’s usage quota has been reached.",
+                None,
+            )
+        };
+        for (prompt_text, (expected_code, message, resets_at)) in [
+            ("quota", quota),
+            (
+                "rate",
+                (
+                    code::HARNESS,
+                    "Kimi Code is receiving too many requests. Try again shortly.",
+                    None,
+                ),
+            ),
+        ] {
+            started.session.prompt(prompt(prompt_text)).await.unwrap();
+            assert!(matches!(
+                next(&mut started).await,
+                HarnessEvent::TurnStarted { .. }
+            ));
+            assert!(
+                matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, error }
+                if turn_id == prompt_text && error.code == expected_code && error.message == message && error.resets_at == resets_at)
+            );
+        }
+        started.session.terminate(Duration::from_secs(2)).await;
+    }
+}

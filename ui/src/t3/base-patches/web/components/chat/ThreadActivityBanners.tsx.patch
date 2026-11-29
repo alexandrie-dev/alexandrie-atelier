@@ -1,0 +1,30 @@
+--- a/web/components/chat/ThreadActivityBanners.tsx
++++ b/web/components/chat/ThreadActivityBanners.tsx
+@@ -127,6 +127,18 @@
+     // Clear stops goal work; Resume would stop unrelated work, so it waits.
+     actions: (
+       <>
++        {input.goal.status === "active" ? (
++          <>
++            <InlineButton
++              onClick={() =>
++                void onSendCommand("/goal pause", resolve(msg("Failed to pause goal.")))
++              }
++            >
++              <T context="verb, pauses the goal">Pause</T>
++            </InlineButton>
++            <span aria-hidden>·</span>
++          </>
++        ) : null}
+         {presentation.canResume && !isWorking ? (
+           <>
+             <InlineButton
+@@ -325,7 +337,7 @@
+       />
+       <TooltipPopup side="top">
+         <T>
+-          This thread last ran on <Var>{mismatch.threadBranch}</Var>. Sending will continue on{" "}
++          This chat last ran on <Var>{mismatch.threadBranch}</Var>. Sending will continue on{" "}
+           <Var>{mismatch.currentBranch}</Var>.
+         </T>
+       </TooltipPopup>

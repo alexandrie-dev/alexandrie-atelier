@@ -1,0 +1,93 @@
+--- a/web/components/ChatView.tsx
++++ b/web/components/ChatView.tsx
+@@ -204 +203,0 @@
+-import { ComposerContextPermissions } from "./ComposerContextPermissions";
+@@ -494 +493 @@
+-    label: "load earlier thread history",
++    label: "load earlier chat history",
+@@ -926 +925 @@
+-      const title = sideChatParent?.title ?? gt("Parent thread");
++      const title = sideChatParent?.title ?? gt("Parent chat");
+@@ -942 +941 @@
+-        title: parentSubagentThread?.title ?? gt("Parent thread"),
++        title: parentSubagentThread?.title ?? gt("Parent chat"),
+@@ -977 +976 @@
+-          title: parentSubagentThread?.title ?? gt("Parent thread"),
++          title: parentSubagentThread?.title ?? gt("Parent chat"),
+@@ -995,0 +995 @@
++    activeThread?.runtimeMode === "unknown" ? "unknown" :
+@@ -1518,0 +1519,8 @@
++  // Optimistic sends can render before the provider run summary. A fallback
++  // Thinking there would immediately regress to Starting once the summary arrives.
++  const hohActiveRun = activeActivityRun && ["preparing", "starting", "running", "waiting"].includes(activeActivityRun.status) ? activeActivityRun.runId : null;
++  const hohHasResponse = (serverProjection?.turnItems ?? []).some((item) =>
++    (item.type === "reasoning" || item.type === "assistant_message") &&
++    ((hohActiveRun !== null && item.runId === hohActiveRun) || (item.runId === null && item.status === "running")),
++  ) || (hohActiveRun !== null && (serverProjection?.messages ?? []).some((message) => message.role === "assistant" && message.runId === hohActiveRun));
++  const hohStartingLabel = isWorking && !hohHasResponse ? "Starting" : null;
+@@ -1641,0 +1650,9 @@
++  const [projectNewChatDraft, setProjectNewChatDraft] = useState<string | null>(() => {
++    try { return sessionStorage.getItem("hoh-project-new-chat"); } catch { return null; }
++  });
++  useEffect(() => {
++    const onProjectNewChat = (event: Event) => setProjectNewChatDraft((event as CustomEvent<string>).detail);
++    window.addEventListener("hoh-project-new-chat", onProjectNewChat);
++    return () => window.removeEventListener("hoh-project-new-chat", onProjectNewChat);
++  }, []);
++  const isProjectNewChat = draftId !== null && draftId === projectNewChatDraft;
+@@ -1649 +1666 @@
+-    draftHeroDockRequested,
++    draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
+@@ -1915 +1932 @@
+-      throw new Error(gt("Messages from apps need a started thread."));
++      throw new Error(gt("Messages from apps need a started chat."));
+@@ -2876 +2893 @@
+-        ? gt("Subagent threads cannot start side chats.")
++        ? gt("Subagent chats cannot start side chats.")
+@@ -2888 +2905 @@
+-                ? gt("Available once the thread's worktree is set up.")
++                ? gt("Available once the chat's worktree is set up.")
+@@ -3419,0 +3437 @@
++              draftId={isServerThread || isSendBusy || backgroundSubmissionPending ? null : draftId}
+@@ -3422,0 +3441 @@
++              workspaceRoot={activeWorkspaceRoot ?? null}
+@@ -3431,0 +3451,5 @@
++            {activeThread.runtimeMode === "unknown" ? (
++              <span role="status" className="shrink-0 text-xs text-muted-foreground" data-hoh-unknown-access>
++                {activeThread.modelSelection.instanceId === "unknown" ? <>Executor: <strong>Unknown</strong> · </> : null}Access: <strong>Unknown</strong>
++              </span>
++            ) : null}
+@@ -3514 +3538 @@
+-                    activeActivityRun?.providerStartingLabelMsg
++                    hohHasResponse ? null : activeActivityRun?.providerStartingLabelMsg
+@@ -3516 +3540 @@
+-                      : null
++                      : hohStartingLabel
+@@ -3719 +3743 @@
+-                                    ? gt("This connection cannot change threads.")
++                                    ? gt("This connection cannot change chats.")
+@@ -3760,0 +3785 @@
++                                currentRuntimeMode={activeRunningTurnId ? activeThread?.runtimeMode : undefined}
+@@ -3879,14 +3903,0 @@
+-                                  {...(isServerThread
+-                                    ? {}
+-                                    : {
+-                                        trailing: (
+-                                          <ComposerContextPermissions
+-                                            environmentId={environmentId}
+-                                            runtimeMode={runtimeMode}
+-                                            supportedRuntimeModes={
+-                                              activeProviderStatus?.supportedRuntimeModes
+-                                            }
+-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
+-                                          />
+-                                        ),
+-                                      })}
+@@ -3937 +3948 @@
+-                <ThreadDetailsPanel
++                {isServerThread || isProjectNewChat ? <ThreadDetailsPanel
+@@ -4000,0 +4012 @@
++                  projection={serverProjection}
+@@ -4007 +4019 @@
+-                />
++                /> : null}

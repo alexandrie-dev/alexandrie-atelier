@@ -1,0 +1,497 @@
+{
+  "deferredEnabled": false,
+  "files": {
+    "shared": [
+      "markdownFrontmatter.ts",
+      "textDirection.ts",
+      "mediaPreview.ts",
+      "markdownLinks.ts",
+      "fileLinks.ts",
+      "path.ts",
+      "image.ts",
+      "video.ts",
+      "markdownPipeline.ts",
+      {
+        "file": "markdownMath.ts",
+        "deferred": true
+      },
+      "markdownTaskList.ts",
+      "markdownWindowsPaths.ts",
+      "markdownGithubAlerts.ts",
+      "markdownLeadingWhitespace.ts",
+      "markdownListIndentation.ts",
+      "markdownOrderedListNumbers.ts",
+      "codexMarkdownDirectives.ts",
+      "codexArtifactTemplates.ts",
+      "codexFileCitations.ts"
+    ],
+    "client-runtime": [
+      "markdownImages.ts",
+      "mediaReference.ts",
+      "work-log/commandLabel.ts",
+      {
+        "file": "assemblyHighlighting.ts",
+        "deferred": true
+      }
+    ],
+    "web": [
+      "components/RenderErrorBoundary.tsx",
+      "components/chat/MathTypeset.logic.ts",
+      "components/chat/hostImageUrl.ts",
+      "components/chat/markdownActionFailure.ts",
+      "components/chat/markdownChipPunctuation.ts",
+      "components/chat/markdownFindContext.ts",
+      "components/chat/markdownFragments.ts",
+      "components/chat/markdownHast.logic.ts",
+      "components/chat/markdownStreamBlocks.ts",
+      "components/chat/markdownTextDirection.ts",
+      "components/ui/button.tsx",
+      "components/ui/collapsible.tsx",
+      "components/ui/scroll-area.tsx",
+      "components/ui/tooltip.tsx",
+      "lib/lruCache.ts",
+      "lib/observeResize.ts",
+      "textDirection.ts",
+      "lib/windowControlsOverlay.ts",
+      "components/media/mediaContent.ts",
+      "components/chat/externalLinkContextMenu.ts",
+      "components/chat/markdownImageGallery.ts",
+      "components/chat/ChatMarkdownMedia.tsx",
+      "components/ui/closing-positioner.tsx",
+      "components/ui/input.tsx",
+      "components/ui/spinner.tsx",
+      "lib/visibleAnimation.ts",
+      "filePathDisplay.ts",
+      "terminal-links.ts",
+      "markdown-links.ts",
+      "markdownFileHostPath.ts",
+      {
+        "file": "components/ChatMarkdown.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownCodeBlock.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownCodeBlock.logic.ts",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownDetails.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownMath.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownMermaidCodeBlock.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MarkdownTable.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MathTypeset.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/MermaidDiagram.tsx",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/markdownRenderer.ts",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/markdownSyntaxGates.ts",
+        "deferred": true
+      },
+      {
+        "file": "components/chat/HighlightedCodeLines.tsx",
+        "deferred": true
+      },
+      {
+        "file": "markdown-clipboard.ts",
+        "deferred": true
+      },
+      {
+        "file": "markdown-incremental.ts",
+        "deferred": true
+      },
+      {
+        "file": "lib/syntaxHighlighting.ts",
+        "deferred": true
+      },
+      {
+        "file": "lib/incrementalHighlighting.ts",
+        "deferred": true
+      },
+      {
+        "file": "lib/diffRendering.ts",
+        "deferred": true
+      },
+      {
+        "file": "lib/readableSyntaxTheme.ts",
+        "deferred": true
+      },
+      {
+        "file": "lib/contextChipAccents.ts",
+        "deferred": true
+      },
+      {
+        "file": "components/ui/menu.tsx",
+        "deferred": true
+      },
+      "components/chat/runtimeModeConfig.ts"
+    ]
+  },
+  "aliases": {
+    "gt-react": "src/t3/shims/gt-react.tsx",
+    "@t3tools/contracts": "src/t3/shims/contracts.ts",
+    "effect/Function": "src/t3/shims/effect/Function.ts",
+    "@t3tools/shared/threadLinks": "src/t3/shared/threadLinks.ts",
+    "@t3tools/shared/assistantCitations": "src/t3/shared/assistantCitations.ts",
+    "@t3tools/shared/composerContextReferences": "src/t3/shared/composerContextReferences.ts",
+    "@t3tools/shared/composerContextClipboard": "src/t3/shared/composerContextClipboard.ts",
+    "@t3tools/shared/codexArtifactTemplatesCopy": "src/t3/shared/codexArtifactTemplatesCopy.ts",
+    "@t3tools/client-runtime/errors": "src/t3/client-runtime/errors.ts",
+    "@t3tools/client-runtime/environment": "src/t3/client-runtime/environment.ts",
+    "@t3tools/client-runtime/change-request-links": "src/t3/client-runtime/changeRequestLinks.ts",
+    "@t3tools/client-runtime/issue-links": "src/t3/client-runtime/issueLinks.ts",
+    "@t3tools/client-runtime/source-control-clients": "src/t3/client-runtime/sourceControlClients.ts",
+    "@t3tools/client-runtime/state/runtime": "src/t3/client-runtime/state/runtime.ts",
+    "@t3tools/client-runtime/workspace-basename-lookup": "src/t3/client-runtime/workspaceBasenameLookup.ts",
+    "effect/Cause": "src/t3/shims/effect/Cause.ts",
+    "effect/Option": "src/t3/shims/effect/Option.ts",
+    "effect/Schema": "src/t3/shims/effect/Schema.ts",
+    "effect/reactivity": "src/t3/shims/effect/reactivity.ts",
+    "@effect/atom-react": "src/t3/shims/atom-react.ts",
+    "@t3tools/client-runtime/contract-labels": "src/t3/shims/contract-labels.ts"
+  },
+  "base": {
+    "out": "src/t3/base",
+    "patches": "src/t3/base-patches",
+    "deferredEnabled": false,
+    "extra": {
+      "gt.config.json": "apps/web/gt.config.json"
+    },
+    "replaced": {
+      "web/components/T3Wordmark.tsx": "знак T3 не берём: на его месте эмблема HoH (прозрачные растры src/assets/emblem-brand-*.png из emblem-a.webp, srcset 1×/1.5×/2×/3×)",
+      "web/components/T3AppIcon.tsx": "значок приложения T3 не берём: на его месте эмблема HoH; файл T3 ссылается на картинку вне apps/web/src"
+    },
+    "patched": {
+      "contracts/orchestrationV2.ts": "режим доступа закрепляется за отправляемым сообщением",
+      "client-runtime/operations/commands.ts": "режим композера сопровождает каждое отправленное и поставленное в очередь сообщение",
+      "web/components/ChatView.tsx": "текущий режим хода и выбор для следующего хода показаны раздельно; чип режима всегда виден в строке ввода и показывает фактический и следующий режим хода",
+      "web/components/chat/ChatHeader.tsx": "состояние доверия к настройкам папки и действие подтверждения окна",
+      "contracts/assets.ts": "превью изображений: локальные Blob URL разрешены контрактом assets.createUrl без сетевого источника в CSP; отказ нативной политики несёт ограниченную безопасную причину",
+      "client-runtime/markdownImages.ts": "безопасность превью: data URI из ответа ассистента не передаётся напрямую в img",
+      "client-runtime/state/assets.ts": "превью изображений: ограниченная причина отказа assets.createUrl сохраняется в состоянии ресурса для видимой заглушки; история URL ограничена LRU",
+      "web/components/ChatMarkdown.tsx": "превью изображений: обычная markdown-ссылка на локальный растровый файл использует штатные T3 ChatMarkdownAssetImage и крупный просмотр",
+      "web/components/chat/ChatMarkdownMedia.tsx": "превью изображений: заглушка Image unavailable показывает ограниченную безопасную причину отказа нативной политики",
+      "web/components/chat/ChatComposer.tsx": "скрепка в поле ввода доступна для поддерживаемых Claude изображений без объявления generic file attachments; чип режима всегда виден в строке ввода и показывает фактический и следующий режим хода",
+      "web/components/chat/ComposerAttachmentStrip.tsx": "диалог скрепки принимает только GIF, JPEG, PNG и WebP, показывает лимит 10 МиБ и использует общий путь addComposerAttachments",
+      "web/components/chat/SkillInlineText.tsx": "скрывает View instructions у навыка Claude: движок даёт имя, но не безопасный путь к файлу",
+      "web/components/ComposerPromptEditorTiptap.tsx": "скрывает открытие файла для навыка Claude с внутренним hoh-skill идентификатором",
+      "web/routeTree.gen.ts": "выключатель: маршруты скрытых частей (вход и пары, usage, pull requests, issues, скрытые разделы настроек) не регистрируются; типы маршрутов остаются",
+      "web/components/settings/settingsSearch.ts": "выключатель: разделы настроек скрытых частей не показываются в боковой колонке и не ищутся (HOH_SETTINGS_PATHS)",
+      "web/components/sidebar/SidebarChrome.tsx": "имя продукта в шапке боковой колонки — HoH вместо «Code» при знаке T3",
+      "web/terminalUiStateStore.ts": "выключатель: терминал — ящик терминала не открывается (normalizeThreadTerminalUiState держит terminalOpen: false), клавиши и действия ничего не открывают",
+      "web/components/chat/PanelLayoutControls.tsx": "выключатель: терминал — кнопки ящика терминала нет (showTerminalControl по умолчанию false)",
+      "web/components/settings/ThemeSettings.tsx": "выключатель: импорт тем VS Code / Open VSX — кнопки «Add theme» нет, диалог импорта не открывается",
+      "gt.config.json": "языки интерфейса: английский и русский (остальные переводы не переносятся); gt.config.json T3 читает web/i18n/locales.ts",
+      "web/branding.ts": "имя продукта: HoH вместо «T3 Code» (заголовок окна, о программе); у T3 его меняет только desktopBridge, которого у окна нет",
+      "web/components/chat/turnDetailAnnouncement.ts": "имя продукта: подпись автора ответа для экранного чтеца — APP_BASE_NAME (HoH) вместо «T3 Code»",
+      "web/components/ChatView.logic.ts": "термин нового разговора: видимый заголовок черновика — New chat вместо New thread",
+      "web/components/chat/DraftHeroHeadline.tsx": "стабильная пустая главная: проект HoH с постоянным id всегда показывает продуктовый вопрос без подписи scratch-проекта",
+      "web/components/CommandPalette.tsx": "термин нового разговора: видимые действия палитры — New chat вместо New thread",
+      "web/components/chat/runtimeModeConfig.ts": "режим доступа: только Supervised и Full access выбираются; Auto-accept edits и Auto видны как Coming Soon",
+      "web/components/chat/MessagesTimeline.logic.ts": "длительности остановленных и коротких ходов сохраняются после следующих ходов и перезапуска",
+      "client-runtime/state/projects.ts": "идентичность проекта HoH: No project определяется по id, даже если настоящий проект совпал с папкой запуска",
+      "web/components/threadActionMenu.logic.ts": "меню без неподдерживаемых действий: Mark unread, удаление, смена статуса, перегенерация названия; закрепление сохраняется",
+      "web/components/chat/ThreadDetailsItemsMenu.tsx": "в настройках сведений о разговоре остаётся Context window",
+      "web/components/settings/ThreadDetailsItemsRow.tsx": "счётчик Thread details учитывает только Context window",
+      "web/components/chat/TimelineAssistantRows.tsx": "скрыты неподдерживаемые fork и reply",
+      "web/components/chat/TimelineUserMessageRow.tsx": "скрыты неподдерживаемые edit from here и ссылка на запрос",
+      "web/components/chat/threadDetailsItems.ts": "неподдерживаемые сведения скрыты; Context window по умолчанию виден в панели",
+      "web/components/Sidebar.tsx": "массовое меню без неподдерживаемых действий; закрепление сохраняется",
+      "web/components/files/FilePreviewPanel.tsx": "локальный просмотр текста и растров использует ограниченные ответы хоста HoH",
+      "web/components/chat/useThreadLifecycle.tsx": "не регистрирует неподдерживаемые сочетания закрепления, смены статуса и перегенерации",
+      "web/components/onboarding/WelcomePage.tsx": "установка и вход агента без терминального API обозначены Coming Soon",
+      "web/hooks/useThreadActionMenu.ts": "настройки проекта предлагаются только при наличии проекта",
+      "web/components/chat/MarkdownFileLink.tsx": "ссылки на поддерживаемые изображения открывают просмотр изображений, минуя неподключённый просмотр файлов",
+      "web/components/chat/WorkspaceEntryIcon.tsx": "значок и подпись файла не вызывают неподдерживаемый filesystem.getMetadata",
+      "web/hooks/useT3ProjectFileScripts.ts": "не запрашивает неподдерживаемый файл настроек проекта через projects.readFile",
+      "web/lib/t3ProjectFileDefaults.ts": "не запрашивает неподдерживаемый файл настроек проекта через projects.readFile",
+      "web/components/settings/SettingsScopeContext.tsx": "не запрашивает неподдерживаемый файл настроек проекта через projects.readFile",
+      "web/state/projectClones.ts": "скрытая функция возвращает пустое состояние без неподдерживаемой подписки",
+      "web/state/device.ts": "скрытая функция возвращает пустое состояние без неподдерживаемой подписки",
+      "web/appInit.tsx": "не запускает скрытый просмотр устройств и неподдерживаемую подписку на них",
+      "web/components/settings/ArchivedThreadsPanel.tsx": "в архиве удаление обозначено Coming Soon до поддержки движком",
+      "web/components/chat/ComposerControlsBar.tsx": "режим доступа всегда виден в строке ввода; при активном ходе чип показывает фактический режим и выбор следующего хода",
+      "web/hooks/useHandleNewThread.ts": "новый разговор открывается без Plan предыдущего разговора",
+      "web/components/chat/ComposerFooterControls.tsx": "режим доступа всегда виден в строке ввода; при активном ходе чип показывает фактический режим и выбор следующего хода",
+      "web/components/ComposerContextPermissions.tsx": "при неизвестном режиме доступа явный пустой список провайдера скрывает контекстный переключатель прав",
+      "web/components/chat/ThreadDetailsPanel.tsx": "HOH-43: содержимое панели разговора — цель и план, токены и контекст, все субагенты, навыки, фоновые работы, модель и MCP; каркас ThreadDetailsCard и кнопка T3 без изменений",
+      "web/components/chat/V2ItemInspector.tsx": "вывод Agent и Task использует штатный Markdown/code renderer T3 вместо сырого текста и растёт в прокручиваемой ленте",
+      "web/components/chat/useComposerSend.ts": "Plan mode: composer передаёт выбранный interactionMode при создании разговора и следующих ходах вместо жёсткого default",
+      "contracts/providerPolicy.ts": "неизвестный режим разговора отображается до ответа движка",
+      "contracts/managedPolicy.ts": "неизвестный режим разговора отображается до ответа движка",
+      "client-runtime/contractLabels.ts": "неизвестный лимит прав не повышает доступ",
+      "web/components/auth/ConnectAgentSurface.logic.ts": "неизвестный лимит прав не повышает доступ",
+      "web/components/chat/MessagesTimeline.tsx": "длительность короткого хода без раскрываемых деталей показана как текст",
+      "web/hooks/useSidebarProjectGroups.ts": "скрывает Chats без чатов",
+      "web/sidebarProjectGrouping.ts": "имя группы чатов без проекта — Chats",
+      "web/components/AppSidebarLayout.tsx": "видимый термин chat вместо thread",
+      "web/components/BranchToolbarBranchSelector.tsx": "видимый термин chat вместо thread",
+      "web/components/CommandPalette.logic.ts": "видимый термин chat вместо thread",
+      "web/components/CommandPaletteResults.tsx": "видимый термин chat вместо thread",
+      "web/components/CustomSnoozeDialog.tsx": "видимый термин chat вместо thread",
+      "web/components/DiffPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/LegacyThreadMigrationToast.ts": "видимый термин chat вместо thread",
+      "web/components/NoActiveThreadState.tsx": "видимый термин chat вместо thread",
+      "web/components/NoProjectsHero.tsx": "видимый термин chat вместо thread",
+      "web/components/PullRequestThreadDialog.tsx": "видимый термин chat вместо thread",
+      "web/components/RightPanelTabs.tsx": "видимый термин chat вместо thread",
+      "web/components/Sidebar.snooze.ts": "видимый термин chat вместо thread",
+      "web/components/ThreadCommandSubtitle.tsx": "видимый термин chat вместо thread",
+      "web/components/ThreadContextChip.tsx": "видимый термин chat вместо thread",
+      "web/components/ThreadLinkPicker.tsx": "видимый термин chat вместо thread",
+      "web/components/ThreadNotificationCoordinator.tsx": "видимый термин chat вместо thread",
+      "web/components/ThreadTerminalDrawer.tsx": "видимый термин chat вместо thread",
+      "web/components/auth/ConnectAgentSurface.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ChildThreadApprovals.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ComposerFeedback.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ComposerFreshSession.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ComposerPrimaryActions.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/GlobalVoiceInputIndicator.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/GuestShareControls.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/LinkRequestCard.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/MarkdownThreadLink.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ModelPickerContent.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ProposedPlanCard.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/QueuedRunsControl.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/SideChatPane.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadActivityBanners.tsx": "действие Pause для активной цели и видимый термин chat вместо thread",
+      "web/components/chat/ThreadAutomationsPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadDetailsCard.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadDetailsPrRow.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadFindBar.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadRelationshipsControl.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/ThreadServersPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/TimelineWorkEntryRow.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/UsageLimitRecoveryBanner.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/V2LifecycleRow.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/chatViewSend.ts": "видимый термин chat вместо thread",
+      "web/components/chat/composerSend.logic.ts": "видимый термин chat вместо thread",
+      "web/components/chat/externalLinkContextMenu.ts": "видимый термин chat вместо thread",
+      "web/components/chat/useComposerMenuItems.ts": "видимый термин chat вместо thread",
+      "web/components/chat/useComposerResume.ts": "видимый термин chat вместо thread",
+      "web/components/chat/useForceStopThread.ts": "видимый термин chat вместо thread",
+      "web/components/chat/useMultipleModelSend.ts": "видимый термин chat вместо thread",
+      "web/components/chat/useSystemComposerBanners.tsx": "видимый термин chat вместо thread",
+      "web/components/chat/useTimelineRewind.ts": "видимый термин chat вместо thread",
+      "web/components/clerk/RemoveT3ConnectEnvironmentDialog.tsx": "видимый термин chat вместо thread",
+      "web/components/guest/GuestPage.tsx": "видимый термин chat вместо thread",
+      "web/components/issue/IssueThreadLinks.tsx": "видимый термин chat вместо thread",
+      "web/components/preview/PreviewEmptyState.tsx": "видимый термин chat вместо thread",
+      "web/components/projectScriptEditor.tsx": "видимый термин chat вместо thread",
+      "web/components/promptLinks/HostedPromptLinkLanding.tsx": "видимый термин chat вместо thread",
+      "web/components/promptLinks/NewThreadLinkView.tsx": "видимый термин chat вместо thread",
+      "web/components/promptLinks/linkedPrompt.ts": "видимый термин chat вместо thread",
+      "web/components/pullRequest/LinkPullRequestDialog.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestActionsMenu.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestCodeTab.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestDetailActions.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestDetailCrumbs.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestDetailPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestGhosts.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestReviewAnnotation.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestSummaryTab.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/PullRequestThreadLinks.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/ThreadPullRequestsPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/pullRequest/pullRequestDetail.logic.ts": "видимый термин chat вместо thread",
+      "web/components/pullRequest/usePullRequestActions.ts": "видимый термин chat вместо thread",
+      "web/components/pullRequest/useThreadLinkedPullRequest.ts": "видимый термин chat вместо thread",
+      "web/components/settings/AcpSessionManagementSection.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/AppearanceSettingsPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ConnectionsSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/EasDeviceHostEditor.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/KeybindingsSettings.logic.ts": "видимый термин chat вместо thread",
+      "web/components/settings/LabsSettingsPanel.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/LinkAccessPicker.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/LinkedEnvironmentsSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/LoadBalancingSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/NotificationSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ProjectDefaultsSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ProjectSettingsPanel.tsx": "локальное управление названием, папкой, закреплением и архивом проекта",
+      "web/components/settings/ProjectsSettings.tsx": "описание доступных настроек проекта HoH",
+      "web/components/settings/ProviderAuthenticationSection.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ProviderSettingsForm.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ProviderSetupSection.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ScheduledTasksSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/SettingsPanels.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/StorageSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/TextGeneratorsSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/settings/ThreadTitleInstructionsSettings.tsx": "видимый термин chat вместо thread",
+      "web/components/sidebar/SidebarFolderDrop.tsx": "видимый термин chat вместо thread",
+      "web/components/sidebar/SidebarProjectFolderHeader.tsx": "видимый термин chat вместо thread; счётчик свёрнутой папки включает открытый разговор",
+      "web/components/sidebar/SidebarThreadHeader.tsx": "поиск чатов и действия проектов в боковой панели HoH",
+      "web/components/sidebar/SidebarThreadRow.tsx": "видимый термин chat вместо thread",
+      "web/components/sidebar/UpdateEverythingDialog.tsx": "видимый термин chat вместо thread",
+      "web/components/threadTitleRegenerationToast.ts": "видимый термин chat вместо thread",
+      "web/connection/storage.ts": "видимый термин chat вместо thread; фоновая загрузка кэша иконок не задерживает оболочку",
+      "web/hooks/useStartTriage.ts": "видимый термин chat вместо thread",
+      "web/hooks/useThreadActions.ts": "видимый термин chat вместо thread",
+      "web/lib/copyThreadReference.ts": "видимый термин chat вместо thread",
+      "web/lib/openPullRequestLink.ts": "видимый термин chat вместо thread",
+      "web/routes/__root.tsx": "видимый термин chat вместо thread",
+      "web/routes/_chat.index.tsx": "видимый термин chat вместо thread",
+      "web/session-logic.ts": "видимый термин chat вместо thread",
+      "web/state/sourceControlActions.ts": "видимый термин chat вместо thread",
+      "web/state/use-orchestration-command.ts": "видимый термин chat вместо thread",
+      "web/test-fixtures.ts": "видимый термин chat вместо thread",
+      "client-runtime/composerThreadItems.ts": "видимый термин chat вместо thread",
+      "client-runtime/linkRequest.ts": "видимый термин chat вместо thread",
+      "client-runtime/operations/threadTitle.ts": "видимый термин chat вместо thread",
+      "client-runtime/pullRequestLinkInput.ts": "видимый термин chat вместо thread",
+      "client-runtime/secretRequest.ts": "видимый термин chat вместо thread",
+      "client-runtime/state/projectCommands.ts": "видимый термин chat вместо thread",
+      "client-runtime/state/projectRemoval.ts": "видимый термин chat вместо thread",
+      "client-runtime/state/threadFeedback.ts": "видимый термин chat вместо thread",
+      "client-runtime/state/threadShell.ts": "видимый термин chat вместо thread",
+      "client-runtime/state/threads.ts": "видимый термин chat; курсор HoH передаётся для подтверждённого снимка из памяти окна",
+      "client-runtime/t3ToolSummary.ts": "видимый термин chat вместо thread",
+      "client-runtime/threadReference.ts": "видимый термин chat вместо thread",
+      "client-runtime/work-log/t3ToolSentences.ts": "видимый термин chat вместо thread",
+      "web/hooks/showThreadUndoNotice.ts": "видимый термин chat вместо thread",
+      "client-runtime/work-log/presentation.ts": "видимый термин chat вместо thread",
+      "shared/t3McpToolPresentation.ts": "видимый термин chat вместо thread",
+      "web/desktopAppActivation.ts": "видимый термин chat вместо thread",
+      "contracts/settings.ts": "видимые тексты chat вместо thread",
+      "contracts/project.ts": "видимые тексты chat вместо thread",
+      "contracts/threadTags.ts": "видимые тексты chat вместо thread",
+      "contracts/guestShare.ts": "видимые тексты chat вместо thread",
+      "contracts/mcpApps.ts": "видимые тексты chat вместо thread",
+      "web/components/chat/citationProcedure.ts": "видимые тексты chat вместо thread",
+      "web/components/chat/timelineMinimapItems.ts": "видимые тексты chat вместо thread",
+      "web/lib/threadContextAttachment.ts": "видимые тексты chat вместо thread",
+      "shared/composerContextReferences.ts": "видимые тексты chat вместо thread",
+      "shared/threadLinksCopy.ts": "видимые тексты chat вместо thread",
+      "contracts/provider.ts": "сообщения пользователю: chat вместо thread",
+      "contracts/preview.ts": "сообщения пользователю: chat вместо thread",
+      "contracts/terminal.ts": "сообщения пользователю: chat вместо thread",
+      "contracts/t3ProjectFile.ts": "описания настроек проекта: chat вместо thread",
+      "web/rightPanelStore.ts": "C7f: параметры панели чата",
+      "client-runtime/state/threadExecution.ts": "провайдер больше не запускается после появления кадров ответа или reasoning",
+      "web/components/chat/ProviderModelPicker.tsx": "не показывает имя провайдера вместо ещё неизвестной модели"
+    },
+    "switches": [
+      [
+        "git и source control, запросы на слияние, задачи и трекеры, review, worktree, клон проекта",
+        "маршруты /pull-requests и /issues и разделы настроек не регистрируются (правка routeTree.gen.ts, settingsSearch.ts); кнопки в боковой колонке и палитре — по возможностям окружения (usePullRequestsSupported, useIssuesSupported, capabilities.pullRequests/issues/vcsBranchStatus): хост их не объявляет",
+        "правка + хост (э3)"
+      ],
+      [
+        "терминал",
+        "ящик терминала не открывается (правка terminalUiStateStore.ts: terminalOpen всегда false), кнопки ящика нет (правка PanelLayoutControls.tsx); пункт «Terminal» в меню правой панели — по области AuthTerminalOperateScope от хоста (как Browser, Diff, Device): хост её не даёт; terminal.* хост отвечает «не поддерживается»",
+        "правка + хост (э3)"
+      ],
+      [
+        "превью и встроенный браузер",
+        "capabilities.serverBrowser и находимые порты — от хоста; раздел настроек «Браузер» не регистрируется",
+        "правка + хост (э3)"
+      ],
+      [
+        "облачный вход Clerk, устройства и пары, peer links, guest share, tailscale/ssh",
+        "оболочка входа грузится только при VITE_CLERK_PUBLISHABLE_KEY (main.tsx) — в окне пусто; маршруты /connect, /connect-agent, /approve-agent, /pair, /guest не регистрируются; capabilities.peerLinks — от хоста; @clerk/* — заглушки",
+        "правка + переменная сборки + хост (э3)"
+      ],
+      [
+        "запланированные задачи и отложенные разговоры (snooze)",
+        "раздел настроек не регистрируется; capabilities.threadSnooze, oneTimeSchedules — от хоста",
+        "правка + хост (э3)"
+      ],
+      [
+        "MCP Apps",
+        "появляются только в ответах сервера с MCP-приложением: хост таких не шлёт",
+        "хост (э3)"
+      ],
+      [
+        "панель изменений (diff)",
+        "вкладка правой панели RightPanelTabs.tsx и раздел настроек «Diffs»; раздел не регистрируется, вкладка — по данным хоста (изменений нет)",
+        "правка + хост (э3)"
+      ],
+      [
+        "офисные и двоичные форматы (docx/xlsx/pptx, sqlite, tiff/heic)",
+        "просмотр включается по типу файла в панели файлов; пакеты — заглушки (jszip — прослойка с типами), файлы таких типов не открываются",
+        "заглушки; отказ — э3"
+      ],
+      [
+        "вложения (загрузка) и снимки экрана (snap-shot)",
+        "capabilities.fileAttachments, attachmentUploads, questionAttachments — от хоста; раздел «SnapShots» не регистрируется",
+        "правка + хост (э3)"
+      ],
+      [
+        "использование, телеметрия, диагностика, ресурсы",
+        "маршрут /usage и разделы «Диагностика», «Хранилище» не регистрируются; capabilities.usageLimitSources — от хоста; трассы уходят только при VITE_RELAY_OTLP_TRACES_URL — в окне пусто",
+        "правка + переменная сборки + хост (э3)"
+      ],
+      [
+        "импорт и экспорт тем VS Code / Open VSX",
+        "кнопки «Add theme» в настройках вида нет (правка ThemeSettings.tsx) — диалог импорта и поиск тем (ThemeImportDialog.tsx, ThemeSearchSection.tsx) не открываются; пакеты — заглушки",
+        "правка"
+      ],
+      [
+        "секреты и 1Password",
+        "раздел есть в навигации только при T3CODE_FEATURE_SECRETS (в окне пусто) и не регистрируется; capabilities.secretSourceCheck — от хоста",
+        "правка + переменная сборки"
+      ],
+      [
+        "GitHub-звезда и конфетти",
+        "GitHubStarPrompt.tsx никто не импортирует (у T3 тоже); звезда — через source control, которого нет",
+        "не подключено у T3"
+      ],
+      [
+        "голосовой ввод",
+        "capabilities.voiceTranscription, cloudVoiceTranscription — от хоста; раздел «Голос» не регистрируется",
+        "правка + хост (э3)"
+      ],
+      [
+        "разделы настроек, кроме общих, вида, чата, провайдеров и архива",
+        "не регистрируются (routeTree.gen.ts), не показываются и не ищутся (settingsSearch.ts, HOH_SETTINGS_PATHS)",
+        "правка"
+      ],
+      [
+        "обновления приложения",
+        "capabilities.desktopAppUpdate, serverSelfUpdate, npmReleaseLookup — от хоста",
+        "хост (э3)"
+      ],
+      [
+        "ACP-реестр, установка и вход провайдеров T3",
+        "@t3tools/provider-* — заглушки; список провайдеров даёт providerClients.ts из client-runtime — в э3 рабочая прослойка с исполнителями HoH",
+        "заглушки; прослойка — э3"
+      ],
+      [
+        "импорт сессий агентов",
+        "раздел «Интеграции» не регистрируется; импорт сессий остаётся в карточке провайдера (AcpSessionManagementSection.tsx из ProviderInstanceCard.tsx) и на странице приветствия (WelcomePage.tsx) — выключит хост, не объявив сессий агентов",
+        "правка; остаток — э3/э4"
+      ],
+      [
+        "разделы настроек, кроме общих, вида, чата, провайдеров и доступа",
+        "не регистрируются (routeTree.gen.ts), не показываются и не ищутся (settingsSearch.ts, HOH_SETTINGS_PATHS)",
+        "правка"
+      ]
+    ],
+    "exclude": {
+      "^apps/web/src/components/device/models/.*\\.glb$": "3D-модели устройств скрытой части «устройства и пары» (~12 МБ): не переносятся (решение ведущего); импорты `?url` — адрес-заглушка stubs/absent-url.ts",
+      "^apps/web/src/i18n/translations/(?!(en|ru)\\.json$)[^/]+$": "переводы, кроме en и ru, не переносятся (решение ведущего); список языков сужен правкой gt.config.json"
+    },
+    "typePaths": {
+      "trusted-types/lib/index.js": "types/trusted-types/lib/index.d.ts"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+--- a/web/components/sidebar/SidebarThreadHeader.tsx
++++ b/web/components/sidebar/SidebarThreadHeader.tsx
+@@ -19,0 +20 @@
++  showNewThread?: boolean;
+@@ -38,0 +40 @@
++  showNewThread = true,
+@@ -58,2 +60,2 @@
+-    ? gt("New thread ({shortcut})", { shortcut: newThreadShortcutLabel })
+-    : gt("New thread");
++    ? gt("New chat ({shortcut})", { shortcut: newThreadShortcutLabel })
++    : gt("New chat");
+@@ -73 +75 @@
+-          aria-label={gt("Search threads")}
++          aria-label={gt("Search chats")}
+@@ -91 +93 @@
+-            aria-label={gt("Clear thread search")}
++            aria-label={gt("Clear chat search")}
+@@ -102,10 +104,6 @@
+-        {hasProjects ? (
+-          <>
+-            {projectScope}
+-            <SidebarHeaderIconButton label={gt("Add project")} onClick={onNewProject}>
+-              <FolderPlusIcon />
+-            </SidebarHeaderIconButton>
+-          </>
+-        ) : null}
+-        <SidebarHeaderIconButton
+-          label={gt("New thread")}
++        {hasProjects ? projectScope : null}
++        <SidebarHeaderIconButton label={gt("Add project")} onClick={onNewProject}>
++          <FolderPlusIcon />
++        </SidebarHeaderIconButton>
++        {showNewThread ? <SidebarHeaderIconButton
++          label={gt("New chat")}
+@@ -118 +116 @@
+-                    ? gt("New thread in current project: Shift+click ({shortcut})", {
++                    ? gt("New chat in current project: Shift+click ({shortcut})", {
+@@ -121 +119 @@
+-                    : gt("New thread in current project: Shift+click")}
++                    : gt("New chat in current project: Shift+click")}
+@@ -132 +130 @@
+-        </SidebarHeaderIconButton>
++        </SidebarHeaderIconButton> : null}

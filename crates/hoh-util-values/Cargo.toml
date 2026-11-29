@@ -1,0 +1,18 @@
+[package]
+name = "hoh-util-values"
+description = "Port of @deepseek-ai/dsh-util-values (packages/util/values)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+regex.workspace = true

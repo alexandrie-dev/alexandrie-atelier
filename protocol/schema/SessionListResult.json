@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionListResult",
+  "type": "object",
+  "properties": {
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionSummary"
+      }
+    }
+  },
+  "required": [
+    "sessions"
+  ],
+  "$defs": {
+    "SessionSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "employeeId": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sideChat": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "seedEndSeq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "seedEndSeq"
+          ]
+        },
+        "chatTitle": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/SessionChatTitleKind"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
+          ]
+        },
+        "chatTitleSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "chatTitleRead": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "employeeId",
+        "updatedAt"
+      ]
+    },
+    "SessionChatTitleKind": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "automatic",
+        "manual"
+      ]
+    }
+  },
+  "x-method": "session/list"
+}

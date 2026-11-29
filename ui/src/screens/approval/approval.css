@@ -1,0 +1,66 @@
+/* Окно защиты, вид как у панели разрешения в T3: спокойная карточка и кнопки; красным остаётся только маленькая метка риска. Только var(--…) из tokens.css. */
+
+.ap-page {
+  display: flex; align-items: center; justify-content: center;
+  min-height: var(--viewport-height); padding: var(--space-4);
+  background: var(--color-bg);
+}
+.ap-guard {
+  width: 100%; max-width: var(--width-guard);
+  border: var(--border-width) solid var(--border-card); border-radius: var(--radius-card);
+  background: var(--color-raised); overflow: hidden;
+}
+.ap-title {
+  height: var(--head); display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4);
+  border-bottom: var(--border-width) solid var(--border);
+  font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--font-weight-semibold);
+}
+.ap-title .ic { color: var(--color-muted); }
+.ap-title small { margin-left: auto; font-weight: var(--font-weight-regular); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-dim); }
+
+.ap-body { padding: var(--space-4) var(--space-4) var(--space-1); }
+.ap-ask { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-md); line-height: var(--lh-md); color: var(--color-muted); margin-bottom: var(--space-1); }
+.ap-risk { margin-left: auto; padding: 0 var(--space-2); border-radius: var(--radius-round); background: var(--color-row-hover); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-fg-2); }
+.ap-risk[data-risk='high'] { background: var(--color-wait-soft); color: var(--color-wait); font-weight: var(--font-weight-semibold); }
+.ap-what { font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); overflow-wrap: anywhere; }
+
+.ap-why { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius); background: var(--color-raised-hi); margin-bottom: var(--space-3); font-size: var(--text-md); line-height: var(--lh-md); color: var(--color-fg-2); }
+.ap-why .ic { color: var(--color-muted); margin-top: var(--space-0); }
+.ap-why[data-risk='low'], .ap-why[data-risk='own'], .ap-why[data-risk='unassessed'] { background: var(--color-raised-hi); }
+.ap-why[data-risk='low'] .ic, .ap-why[data-risk='own'] .ic, .ap-why[data-risk='unassessed'] .ic { color: var(--color-muted); }
+.ap-why h2, .ap-said h2 { font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--font-weight-semibold); color: var(--color-fg); margin-bottom: var(--space-0); }
+
+.ap-said { margin-bottom: var(--space-3); padding: var(--space-0) 0 var(--space-0) var(--space-3); border-left: var(--focus-width) solid var(--border-field); font-size: var(--text-md); line-height: var(--lh-md); color: var(--color-fg-2); }
+.ap-said p { overflow-wrap: anywhere; }
+.ap-said p::before { content: '«'; }
+.ap-said p::after { content: '»'; }
+.ap-said .ap-said-empty { color: var(--color-dim); }
+.ap-said .ap-said-empty::before, .ap-said .ap-said-empty::after { content: none; }
+
+.ap-timer { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-md); line-height: var(--lh-md); color: var(--color-fg-2); margin-bottom: var(--space-1); }
+.ap-timer .ic { color: var(--color-muted); }
+.ap-timer b { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-semibold); color: var(--color-fg); }
+.ap-bar { height: var(--size-bar); border-radius: var(--radius-key); background: var(--color-row-active); overflow: hidden; margin-bottom: var(--space-1); }
+.ap-bar i { display: block; height: 100%; width: 100%; background: var(--color-fg-2); transform-origin: left; transform: scaleX(var(--share)); transition: transform var(--dur-timer) linear; }
+.ap-timer-note { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-dim); margin-bottom: var(--space-4); }
+
+.ap-actions { display: flex; gap: var(--space-2); padding: 0 var(--space-4) var(--space-4); }
+.ap-actions .btn { flex: 1; height: var(--size-main); font-size: var(--text-md); }
+/* Главное действие — безопасное: отказ. Разрешение — тихая кнопка, как в T3. */
+.ap-safe { background: var(--color-fg); color: var(--color-on-light); font-weight: var(--font-weight-semibold); }
+.ap-safe:hover:not(:disabled) { background: var(--color-fg-hover); }
+.ap-risky { color: var(--color-fg); }
+
+.ap-foot { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-3) var(--space-4); border-top: var(--border-width) solid var(--border); font-size: var(--text-sm); color: var(--color-dim); line-height: var(--lh-sm); }
+.ap-foot .ic { width: var(--size-icon-xs); height: var(--size-icon-xs); margin-top: var(--space-0); color: var(--color-muted); }
+
+.ap-done { padding: var(--space-6) var(--space-5); text-align: center; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--font-weight-medium); }
+.ap-done small { display: block; margin-top: var(--space-1); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--font-weight-regular); color: var(--color-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-bar i { transition: none; }
+}
+
+.ap-details { margin-block-end: var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-muted); }
+.ap-details summary { cursor: pointer; }
+.ap-details pre { margin-block-start: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere; }

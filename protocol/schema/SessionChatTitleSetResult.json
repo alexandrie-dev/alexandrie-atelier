@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionChatTitleSetResult",
+  "type": "object",
+  "properties": {
+    "applied": {
+      "type": "boolean"
+    },
+    "chatTitle": {
+      "$ref": "#/$defs/SessionChatTitle"
+    },
+    "seq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "applied",
+    "chatTitle",
+    "seq"
+  ],
+  "$defs": {
+    "SessionChatTitle": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionChatTitleKind"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ]
+    },
+    "SessionChatTitleKind": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "automatic",
+        "manual"
+      ]
+    }
+  },
+  "x-method": "session/chat-title/set"
+}

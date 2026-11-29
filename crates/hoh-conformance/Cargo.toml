@@ -1,0 +1,65 @@
+[package]
+name = "hoh-conformance"
+description = "Replays recorded DeepSeek Harness scenarios through the built hoh binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+jiff.workspace = true
+regex.workspace = true
+rustix.workspace = true
+saphyr-parser.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
+hoh-util-values = { path = "../hoh-util-values" }
+hoh-commands = { path = "../hoh-commands" }
+hoh-attachment = { path = "../hoh-attachment" }
+hoh-mcp-client = { path = "../hoh-mcp-client" }
+hoh-command-feedback = { path = "../hoh-command-feedback" }
+hoh-message-feedback = { path = "../hoh-message-feedback" }
+hoh-web = { path = "../hoh-web" }
+hoh-web-fetch-http = { path = "../hoh-web-fetch-http" }
+hoh-timeout = { path = "../hoh-timeout" }
+hoh-util-workspace-path = { path = "../hoh-util-workspace-path" }
+hoh-session-format = { path = "../hoh-session-format" }
+hoh-session-format-v0-to-v1 = { path = "../hoh-session-format-v0-to-v1" }
+hoh-session-format-catalog = { path = "../hoh-session-format-catalog" }
+hoh-jsdiff = { path = "../hoh-jsdiff" }
+hoh-kernel = { path = "../hoh-kernel" }
+hoh-error = { path = "../hoh-error" }
+hoh-loader = { path = "../hoh-loader" }
+hoh-agent = { path = "../hoh-agent" }
+hoh-agent-preset-registry = { path = "../hoh-agent-preset-registry" }
+hoh-sandbox = { path = "../hoh-sandbox" }
+hoh-sandbox-policy = { path = "../hoh-sandbox-policy" }
+hoh-system-prompt = { path = "../hoh-system-prompt" }
+hoh-tools = { path = "../hoh-tools" }
+hoh-session = { path = "../hoh-session" }
+hoh-subagent = { path = "../hoh-subagent" }
+hoh-user-questions = { path = "../hoh-user-questions" }
+hoh-working-directory = { path = "../hoh-working-directory" }
+hoh-llm = { path = "../hoh-llm" }
+serde.workspace = true
+schemars.workspace = true
+
+[[bin]]
+name = "hoh-conformance"
+path = "src/main.rs"
+
+[[bin]]
+name = "hoh-conformance-fake"
+path = "src/bin/fake.rs"
+
+[dev-dependencies]
+hoh-session-projection = { path = "../hoh-session-projection" }
+hoh-agent-loop-testkit = { path = "../hoh-agent-loop-testkit" }
+hoh-attachment-local = { path = "../hoh-attachment-local" }
+futures-util.workspace = true

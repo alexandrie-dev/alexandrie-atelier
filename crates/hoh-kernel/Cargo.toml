@@ -1,0 +1,27 @@
+[package]
+name = "hoh-kernel"
+description = "Kernel of HoH: fibers, effects, services, events, config (docs/kernel.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-util.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+regex.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+hoh-kernel-macros = { path = "../hoh-kernel-macros" }
+hoh-util-values = { path = "../hoh-util-values" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

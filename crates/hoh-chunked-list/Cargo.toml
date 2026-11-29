@@ -1,0 +1,14 @@
+[package]
+name = "hoh-chunked-list"
+description = "Port of @deepseek-ai/dsh-chunked-list (packages/util/chunked-list)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

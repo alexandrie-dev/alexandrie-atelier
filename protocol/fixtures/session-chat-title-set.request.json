@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/chat-title/set","method":"session/chat-title/set","params":{"sessionId":"session-1","chatTitle":{"kind":"pending","title":"New chat"}}}

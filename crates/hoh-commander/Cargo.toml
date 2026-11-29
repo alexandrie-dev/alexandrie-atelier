@@ -1,0 +1,19 @@
+[package]
+name = "hoh-commander"
+description = "Port of the part of commander 15.0.0 (npm) that the harness's command lines use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hoh-util-values = { path = "../hoh-util-values" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["termios"] }

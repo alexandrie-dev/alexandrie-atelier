@@ -1,0 +1,410 @@
+stage	decision	dsh_path	dsh_name	hoh_crate	src_lines	test_lines	status	note
+0	kernel	packages/boot/app-boot	@deepseek-ai/dsh-app-boot	hoh-loader	5425	9882	done	загрузчик и профили
+0	kernel	packages/boot/cmdline	@deepseek-ai/dsh-cmdline	hoh-loader	239	371	done	загрузчик и профили
+0	kernel	packages/boot/config-editor	@deepseek-ai/dsh-config-editor	hoh-loader	155	0	done	загрузчик и профили
+0	kernel	vendor/cordis	@deepseek-ai/cordis	hoh-kernel	2865	0	done	
+0	kernel	vendor/cosmokit	@deepseek-ai/cosmokit	hoh-kernel	591	0	done	
+0	kernel	vendor/group	@deepseek-ai/cordis-plugin-group	hoh-loader	3	0	done	
+0	kernel	vendor/include	@deepseek-ai/cordis-plugin-include	hoh-loader	1004	0	done	
+0	kernel	vendor/loader	@deepseek-ai/cordis-plugin-loader	hoh-loader	1224	0	done	
+0	kernel	vendor/logger-console	@deepseek-ai/cordis-plugin-logger-console	hoh-kernel	145	0	done	
+0	kernel	vendor/schemastery	@deepseek-ai/schemastery	hoh-kernel	962	0	done	
+0	kernel	vendor/timer	@deepseek-ai/cordis-plugin-timer	hoh-kernel	153	0	done	
+1	port	apps/cli	@deepseek-ai/dsh	apps/hoh	1070	20216	done	становится apps/hoh
+1	port	native/system/packages/entry	@deepseek-ai/node-addon-system	hoh-node-addon-system	646	0	done	запуск под Landlock и блокировка файлов flock
+1	port	packages/attachment/attachment	@deepseek-ai/dsh-attachment	hoh-attachment	710	476	done	
+1	port	packages/attachment/attachment-local	@deepseek-ai/dsh-attachment-local	hoh-attachment-local	1559	1810	done	
+1	port	packages/bundle/sdk-app	@deepseek-ai/dsh-sdk-app	hoh-sdk-app	62	100	done	профиль как данные; зависит от: dsh-client-connection=skip, dsh-client-file-upload=skip
+1	port	packages/bundle/sdk-minimal	@deepseek-ai/dsh-sdk-minimal	hoh-sdk-minimal	9	92	writing:x8	профиль как данные
+1	port	packages/compaction/compaction	@deepseek-ai/dsh-compaction	hoh-compaction	504	605	done	
+1	port	packages/compaction/compaction-basic	@deepseek-ai/dsh-compaction-basic	hoh-compaction-basic	1789	4434	writing:x4	
+1	port	packages/compaction/compaction-image-offload	@deepseek-ai/dsh-compaction-image-offload	hoh-compaction-image-offload	197	614	done	
+1	port	packages/compaction/compaction-tool-result-pruner	@deepseek-ai/dsh-compaction-tool-result-pruner	hoh-compaction-tool-result-pruner	303	356	done	
+1	port	packages/context/file-reference	@deepseek-ai/dsh-file-reference	hoh-file-reference	112	21	done	
+1	port	packages/context/file-reference-local	@deepseek-ai/dsh-file-reference-local	hoh-file-reference-local	523	541	done	
+1	port	packages/context/time-context	@deepseek-ai/dsh-time-context	hoh-time-context	377	977	done	
+1	port	packages/core/agent	@deepseek-ai/dsh-agent	hoh-agent	1791	1677	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/core/agent-default-model	@deepseek-ai/dsh-agent-default-model	hoh-agent-default-model	98	70	done	
+1	port	packages/core/agent-loop	@deepseek-ai/dsh-agent-loop	hoh-agent-loop	2149	15523	done	
+1	port	packages/core/scope	@deepseek-ai/dsh-scope	hoh-scope	471	511	done	
+1	port	packages/core/session	@deepseek-ai/dsh-session	hoh-session	3485	6855	done	
+1	port	packages/core/system-prompt	@deepseek-ai/dsh-system-prompt	hoh-system-prompt	699	1167	done	
+1	port	packages/core/tool-executor-native	@deepseek-ai/dsh-tool-executor-native	hoh-tool-executor-native	35	0	done	
+1	port	packages/core/tools	@deepseek-ai/dsh-tools	hoh-tools	3797	5419	done	
+1	port	packages/credentials/credentials	@deepseek-ai/dsh-credentials	hoh-credentials	409	176	done	
+1	port	packages/deliverables/deliverable-file-references	@deepseek-ai/dsh-deliverable-file-references	hoh-deliverable-file-references	30	42	done	
+1	port	packages/deliverables/tool-present	@deepseek-ai/dsh-tool-present	hoh-tool-present	127	282	done	
+1	port	packages/document/office-kit	@deepseek-ai/dsh-office-kit	hoh-office-kit	1399	2071	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/document/tool-office	@deepseek-ai/dsh-tool-office	hoh-tool-office	761	1082	done	
+1	port	packages/fs/fs	@deepseek-ai/dsh-fs	hoh-fs	640	248	done	
+1	port	packages/fs/fs-local	@deepseek-ai/dsh-fs-local	hoh-fs-local	1401	2552	done	
+1	port	packages/fs/fs-patch	@deepseek-ai/dsh-fs-patch	hoh-fs-patch	350	334	done	
+1	port	packages/fs/tool-fs	@deepseek-ai/dsh-tool-fs	hoh-tool-fs	2444	4566	done	
+1	port	packages/goal/goal	@deepseek-ai/dsh-goal	hoh-goal	1309	1250	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/identity/anonymous-user-id	@deepseek-ai/dsh-anonymous-user-id	hoh-anonymous-user-id	100	105	done	
+1	port	packages/interaction/commands	@deepseek-ai/dsh-commands	hoh-commands	734	716	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/interaction/permission-presets	@deepseek-ai/dsh-permission-presets	hoh-permission-presets	556	786	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/interaction/tool-ask-user	@deepseek-ai/dsh-tool-ask-user	hoh-tool-ask-user	332	698	done	
+1	port	packages/interaction/user-approval	@deepseek-ai/dsh-user-approval	hoh-user-approval	430	761	done	
+1	port	packages/interaction/user-questions	@deepseek-ai/dsh-user-questions	hoh-user-questions	964	1370	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/jobs/jobs	@deepseek-ai/dsh-jobs	hoh-jobs	714	312	done	
+1	port	packages/jobs/jobs-local	@deepseek-ai/dsh-jobs-local	hoh-jobs-local	1050	2117	done	
+1	port	packages/llm/deepseek-llm-api-extensions	@deepseek-ai/dsh-deepseek-llm-api-extensions	hoh-deepseek-llm-api-extensions	203	182	review	
+1	port	packages/llm/llm	@deepseek-ai/dsh-llm	hoh-llm	4245	4172	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/llm/llm-deepseek	@deepseek-ai/dsh-llm-deepseek	hoh-llm-deepseek	3737	9293	done	
+1	port	packages/llm/llm-deepseek-api-key	@deepseek-ai/dsh-llm-deepseek-api-key	hoh-llm-deepseek-api-key	185	272	done	
+1	port	packages/llm/llm-retry	@deepseek-ai/dsh-llm-retry	hoh-llm-retry	319	1674	done	
+1	port	packages/llm/plugin-package-inventory-deepseek	@deepseek-ai/dsh-plugin-package-inventory-deepseek	hoh-plugin-package-inventory-deepseek	233	426	done	
+1	port	packages/llm/token-meter	@deepseek-ai/dsh-token-meter	hoh-token-meter	1625	2708	done	
+1	port	packages/mcp/mcp-resources	@deepseek-ai/dsh-mcp-resources	hoh-mcp-resources	223	373	done	
+1	port	packages/preset/agent-preset-registry	@deepseek-ai/dsh-agent-preset-registry	hoh-agent-preset-registry	1082	928	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/sandbox/sandbox	@deepseek-ai/dsh-sandbox	hoh-sandbox	759	494	done	
+1	port	packages/sandbox/sandbox-local	@deepseek-ai/dsh-sandbox-local	hoh-sandbox-local	686	1811	done	
+1	port	packages/sandbox/sandbox-policy	@deepseek-ai/dsh-sandbox-policy	hoh-sandbox-policy	328	388	done	
+1	port	packages/schedule/schedule	@deepseek-ai/dsh-schedule	hoh-schedule	3569	7346	done	зависит от: dsh-api-session-controller=skip, dsh-typert-protocol=skip
+1	port	packages/schedule/tool-schedule	@deepseek-ai/dsh-tool-schedule	hoh-tool-schedule	496	664	done	
+1	port	packages/sdk/protocol	@deepseek-ai/dsh-sdk-protocol	hoh-sdk-protocol	571	310	done	
+1	port	packages/sdk/server	@deepseek-ai/dsh-sdk-jsonrpc-server	hoh-sdk-jsonrpc-server	1049	4674	done	
+1	port	packages/session-query/session-query	@deepseek-ai/dsh-session-query	hoh-session-query	2241	3066	done	
+1	port	packages/session/session-checkpoint-policy	@deepseek-ai/dsh-session-checkpoint-policy	hoh-session-checkpoint-policy	83	453	done	
+1	port	packages/session/session-format	@deepseek-ai/dsh-session-format	hoh-session-format	945	758	done	
+1	port	packages/session/session-format-catalog	@deepseek-ai/dsh-session-format-catalog	hoh-session-format-catalog	154	563	done	
+1	port	packages/session/session-format-v0-to-v1	@deepseek-ai/dsh-session-format-v0-to-v1	hoh-session-format-v0-to-v1	2879	2509	done	
+1	port	packages/session/session-format-v1-to-v2	@deepseek-ai/dsh-session-format-v1-to-v2	hoh-session-format-v1-to-v2	1256	1989	done	
+1	port	packages/session/session-format-v2-to-v3	@deepseek-ai/dsh-session-format-v2-to-v3	hoh-session-format-v2-to-v3	815	2057	done	
+1	port	packages/session/session-format-v3-to-v4	@deepseek-ai/dsh-session-format-v3-to-v4	hoh-session-format-v3-to-v4	1702	3119	done	
+1	port	packages/session/session-log-deepseek	@deepseek-ai/dsh-session-log-deepseek	hoh-session-log-deepseek	396	1083	done	
+1	port	packages/session/session-persistence	@deepseek-ai/dsh-session-persistence	hoh-session-persistence	636	1243	done	
+1	port	packages/session/session-persistence-jsonl	@deepseek-ai/dsh-session-persistence-jsonl	hoh-session-persistence-jsonl	5145	9634	done	
+1	port	packages/session/session-projection	@deepseek-ai/dsh-session-projection	hoh-session-projection	1031	2011	done	
+1	port	packages/session/session-projection-cache	@deepseek-ai/dsh-session-projection-cache	hoh-session-projection-cache	579	2076	done	
+1	port	packages/session/session-title	@deepseek-ai/dsh-session-title	hoh-session-title	1027	1851	done	
+1	port	packages/session/tool-working-directory	@deepseek-ai/dsh-tool-working-directory	hoh-tool-working-directory	43	0	done	
+1	port	packages/session/working-directory	@deepseek-ai/dsh-working-directory	hoh-working-directory	290	456	done	
+1	port	packages/settings/settings	@deepseek-ai/dsh-settings	hoh-settings	704	800	done	
+1	port	packages/shell/shell	@deepseek-ai/dsh-shell	hoh-shell	377	125	done	
+1	port	packages/shell/tool-bash-persistent	@deepseek-ai/dsh-tool-bash-persistent	hoh-tool-bash-persistent	488	989	writing:x7	
+1	port	packages/skill/skill	@deepseek-ai/dsh-skill	hoh-skill	902	1275	done	
+1	port	packages/skill/skill-office	@deepseek-ai/dsh-skill-office	hoh-skill-office	141	1141	done	
+1	port	packages/skill/tool-workspace-dependencies	@deepseek-ai/dsh-tool-workspace-dependencies	hoh-tool-workspace-dependencies	388	629	done	
+1	port	packages/storage/storage	@deepseek-ai/dsh-storage	hoh-storage	364	346	done	
+1	port	packages/storage/storage-domain	@deepseek-ai/dsh-storage-domain	hoh-storage-domain	910	714	done	
+1	port	packages/subagent/subagent	@deepseek-ai/dsh-subagent	hoh-subagent	5057	11365	done	зависит от: dsh-typert-protocol=skip
+1	port	packages/subprocess/subprocess	@deepseek-ai/dsh-subprocess	hoh-subprocess	576	334	done	
+1	port	packages/subprocess/subprocess-local	@deepseek-ai/dsh-subprocess-local	hoh-subprocess-local	5104	8920	done	
+1	port	packages/terminal/terminal	@deepseek-ai/dsh-terminal	hoh-terminal	694	634	done	
+1	port	packages/terminal/terminal-bash	@deepseek-ai/dsh-terminal-bash	hoh-terminal-bash	1369	3391	writing:x5	
+1	infra	packages/test-support/agent-loop-testkit	@deepseek-ai/dsh-agent-loop-testkit	hoh-agent-loop-testkit	211	174	done	нужное переносится в hoh-conformance и тестовые помощники; зависит от: dsh-tool-executor-ptc=redesign
+1	infra	packages/test-support/llm-mock-server	@deepseek-ai/dsh-llm-mock-server	hoh-llm-mock-server	1018	489	done	HTTP-сервер сбоев модели для тестов apps/cli; в прогоне сценариев не участвует
+1	infra	packages/test-support/llm-replay	@deepseek-ai/dsh-llm-replay	hoh-llm-replay	1212	2528	done	плагин: подменяет модель записанным потоком StreamChunk внутри процесса; подключается к hoh только в сборке для прогона сценариев
+1	infra	packages/test-support/loader-smoke	@deepseek-ai/dsh-loader-smoke	hoh-loader-smoke	375	742	done	нужное переносится в hoh-conformance и тестовые помощники
+1	infra	packages/test-support/session-snapshot	@deepseek-ai/dsh-session-snapshot	hoh-conformance	4819	6449	done	прогон и сверка сценариев: внутрь hoh-conformance (описание в crates/hoh-conformance/README.md)
+1	infra	packages/test-support/tool-testkit	@deepseek-ai/dsh-tool-testkit	hoh-tool-testkit	92	42	done	нужное переносится в hoh-conformance и тестовые помощники
+1	port	packages/todo/tool-todo	@deepseek-ai/dsh-tool-todo	hoh-tool-todo	271	683	done	
+1	port	packages/util/atomic-write	@deepseek-ai/dsh-atomic-write	hoh-atomic-write	293	513	done	
+1	port	packages/util/brand	@deepseek-ai/dsh-brand	hoh-brand	39	13	done	
+1	port	packages/util/chunked-list	@deepseek-ai/dsh-chunked-list	hoh-chunked-list	58	59	done	
+1	port	packages/util/code-language	@deepseek-ai/dsh-util-code-language	hoh-util-code-language	233	174	done	
+1	port	packages/util/crypto	@deepseek-ai/dsh-util-crypto	hoh-util-crypto	41	37	done	
+1	port	packages/util/deque	@deepseek-ai/dsh-deque	hoh-deque	95	94	done	в переносимых пакетах никем не импортируется
+1	port	packages/util/error	@deepseek-ai/dsh-error	hoh-error	22	19	done	
+1	port	packages/util/home-paths	@deepseek-ai/dsh-home-paths	hoh-home-paths	238	155	done	
+1	port	packages/util/http-proxy	@deepseek-ai/dsh-http-proxy	hoh-http-proxy	737	921	done	
+1	port	packages/util/launch-environment	@deepseek-ai/dsh-launch-environment	hoh-launch-environment	137	87	done	
+9	drop	packages/util/lazy-require	@deepseek-ai/dsh-lazy-require	-	24	29	-	ленивая загрузка модуля Node (createRequire с кэшем): в Rust зависимости связываются при сборке, потребители обращаются к crate напрямую
+1	port	packages/util/native-command	@deepseek-ai/dsh-native-command	hoh-native-command	1052	978	done	
+1	port	packages/util/official-bundles	@deepseek-ai/dsh-official-bundles	hoh-official-bundles	213	32	done	
+1	port	packages/util/output-retention	@deepseek-ai/dsh-output-retention	hoh-output-retention	460	409	done	
+1	port	packages/util/package-manifest	@deepseek-ai/dsh-package-manifest	hoh-package-manifest	167	0	done	
+1	port	packages/util/time	@deepseek-ai/dsh-util-time	hoh-util-time	1708	1250	done	
+1	port	packages/util/timeout	@deepseek-ai/dsh-timeout	hoh-timeout	212	306	done	тип сигнала отмены и таймеры согласовать с ядром после docs/kernel.md
+1	port	packages/util/values	@deepseek-ai/dsh-util-values	hoh-util-values	959	1317	done	
+1	port	packages/util/workspace-path	@deepseek-ai/dsh-util-workspace-path	hoh-util-workspace-path	236	251	done	в образце используется только окном; перенесён, пригодится hoh-client
+1	port	packages/workspace/workspace	@deepseek-ai/dsh-workspace	hoh-workspace	1448	1587	done	зависит от: dsh-typert-protocol=skip
+2	port	packages/bundle/base	@deepseek-ai/dsh-base	hoh-base	9	85	done	профиль как данные; строки pwsh подключаются на этапе 5
+2	port	packages/bundle/headless	@deepseek-ai/dsh-headless	hoh-headless	992	2273	done	профиль как данные
+2	port	packages/compaction/command-compact	@deepseek-ai/dsh-command-compact	hoh-command-compact	109	469	done	
+2	port	packages/context/agent-instructions	@deepseek-ai/dsh-agent-instructions	hoh-agent-instructions	2114	6711	done	
+2	port	packages/credentials/authorization	@deepseek-ai/dsh-authorization	hoh-authorization	541	603	done	
+2	port	packages/credentials/credentials-local	@deepseek-ai/dsh-credentials-local	hoh-credentials-local	930	1577	done	
+2	port	packages/feedback/command-feedback	@deepseek-ai/dsh-command-feedback	hoh-command-feedback	197	388	done	зависит от: dsh-typert-protocol=skip
+2	port	packages/feedback/message-feedback	@deepseek-ai/dsh-message-feedback	hoh-message-feedback	490	1061	done	зависит от: dsh-typert-protocol=skip
+2	port	packages/fs/fs-observation-policy	@deepseek-ai/dsh-fs-observation-policy	hoh-fs-observation-policy	170	257	done	
+2	port	packages/fs/fs-sandbox	@deepseek-ai/dsh-fs-sandbox	hoh-fs-sandbox	257	404	done	
+2	port	packages/fs/tool-fs-search	@deepseek-ai/dsh-tool-fs-search	hoh-tool-fs-search	1546	2017	writing:x7	
+2	port	packages/goal/command-goal	@deepseek-ai/dsh-command-goal	hoh-command-goal	200	355	done	
+2	port	packages/goal/goal-round-driver	@deepseek-ai/dsh-goal-round-driver	hoh-goal-round-driver	510	1300	done	
+2	port	packages/goal/tool-goal	@deepseek-ai/dsh-tool-goal	hoh-tool-goal	482	751	done	
+2	port	packages/guard/repeat-tool-reminder	@deepseek-ai/dsh-repeat-tool-reminder	hoh-repeat-tool-reminder	234	415	writing:x7	
+2	port	packages/guard/timeout-policy	@deepseek-ai/dsh-tool-call-timeout-policy	hoh-tool-call-timeout-policy	81	252	done	
+2	port	packages/jobs/tool-jobs	@deepseek-ai/dsh-tool-jobs	hoh-tool-jobs	698	2005	done	
+2	port	packages/plan/plan-mode	@deepseek-ai/dsh-plan-mode	hoh-plan-mode	580	1737	writing:x7	
+2	port	packages/preset/agent-preset	@deepseek-ai/dsh-agent-preset	hoh-agent-preset	30	271	done	
+2	port	packages/preset/persona	@deepseek-ai/dsh-persona	hoh-persona	75	179	done	
+2	port	packages/session-query/session-query-sqlite	@deepseek-ai/dsh-session-query-sqlite	hoh-session-query-sqlite	1781	2215	accepted	
+2	port	packages/session/session-telemetry	@deepseek-ai/dsh-session-telemetry	hoh-session-telemetry	479	910	done	
+2	port	packages/session/session-telemetry-otel	@deepseek-ai/dsh-session-telemetry-otel	hoh-session-telemetry-otel	278	1323	todo	
+2	port	packages/session/session-title-first-prompt-llm	@deepseek-ai/dsh-session-title-first-prompt-llm	hoh-session-title-first-prompt-llm	168	551	accepted	
+2	port	packages/session/session-title-llm	@deepseek-ai/dsh-session-title-llm	hoh-session-title-llm	291	569	done	
+2	port	packages/shell/bash-local	@deepseek-ai/dsh-bash-local	hoh-bash-local	404	589	done	
+2	port	packages/shell/bash-sandbox	@deepseek-ai/dsh-bash-sandbox	hoh-bash-sandbox	206	1565	done	
+2	port	packages/shell/shell-env	@deepseek-ai/dsh-shell-env	hoh-shell-env	255	249	done	
+2	port	packages/shell/tool-bash	@deepseek-ai/dsh-tool-bash	hoh-tool-bash	871	2569	done	
+2	port	packages/skill/skill-filesystem	@deepseek-ai/dsh-skill-filesystem	hoh-skill-filesystem	1064	1530	done	
+2	port	packages/skill/tool-skill	@deepseek-ai/dsh-tool-skill	hoh-tool-skill	452	1240	done
+2	port	packages/spill/spill	@deepseek-ai/dsh-spill	hoh-spill	138	61	done	
+2	port	packages/spill/spill-local	@deepseek-ai/dsh-spill-local	hoh-spill-local	727	663	done	
+2	port	packages/spill/spill-policy	@deepseek-ai/dsh-spill-policy	hoh-spill-policy	346	1235	done	
+2	port	packages/storage/storage-json	@deepseek-ai/dsh-storage-json	hoh-storage-json	844	839	done	
+2	port	packages/subagent/subagent-fork-in-process	@deepseek-ai/dsh-subagent-fork-in-process	hoh-subagent-fork-in-process	83	347	done	
+2	port	packages/subagent/subagent-spawn-in-process	@deepseek-ai/dsh-subagent-spawn-in-process	hoh-subagent-spawn-in-process	59	525	done	
+2	port	packages/subagent/tool-subagent	@deepseek-ai/dsh-tool-subagent	hoh-tool-subagent	965	3380	done	
+2	port	packages/subagent/tool-subagent-control	@deepseek-ai/dsh-tool-subagent-control	hoh-tool-subagent-control	373	1468	done	
+2	port	packages/team/agent-team	@deepseek-ai/dsh-agent-team	hoh-agent-team	1109	1862	writing:x8	зависит от: dsh-typert-protocol=skip
+2	port	packages/team/tool-agent-team	@deepseek-ai/dsh-tool-agent-team	hoh-tool-agent-team	235	1064	writing:x8	
+2	port	packages/telemetry/otel	@deepseek-ai/dsh-otel	hoh-otel	475	466	writing:x8	
+2	port	packages/util/ripgrep	@deepseek-ai/dsh-util-ripgrep	hoh-util-ripgrep	109	189	done	
+2	port	packages/web/tool-web	@deepseek-ai/dsh-tool-web	hoh-tool-web	1054	1692	done	
+2	port	packages/web/web	@deepseek-ai/dsh-web	hoh-web	507	394	done	зависит от: dsh-typert-protocol=skip
+2	port	packages/web/web-deepseek-api	@deepseek-ai/dsh-web-deepseek-api	hoh-web-deepseek-api	1052	2105	done	зависит от: dsh-deepseek-account=later, dsh-llm-deepseek-account=later
+2	port	packages/web/web-fetch-http	@deepseek-ai/dsh-web-fetch-http	hoh-web-fetch-http	601	853	done	
+2	port	packages/web/web-search-deepseek	@deepseek-ai/dsh-web-search-deepseek	hoh-web-search-deepseek	696	1322	done	зависит от: dsh-deepseek-account=later
+3	port	packages/browser-use/browser-use	@deepseek-ai/dsh-browser-use	hoh-browser-use	65	51	done	
+3	port	packages/computer-use/computer-use	@deepseek-ai/dsh-computer-use	hoh-computer-use	65	51	done	
+3	port	packages/context/harness-dev-context	@deepseek-ai/dsh-harness-dev-context	hoh-harness-dev-context	158	231	done	
+3	port	packages/context/session-reference	@deepseek-ai/dsh-session-reference	hoh-session-reference	1011	1545	writing:x4	
+3	port	packages/context/tmux-context	@deepseek-ai/dsh-tmux-context	hoh-tmux-context	272	484	done	
+3	port	packages/core/agent-tool-presentation	@deepseek-ai/dsh-agent-tool-presentation	hoh-agent-tool-presentation	54	139	done	
+3	port	packages/deliverables/workspace-changes	@deepseek-ai/dsh-workspace-changes	hoh-workspace-changes	1294	1477	done	
+3	port	packages/fs/tool-str-replace-editor	@deepseek-ai/dsh-tool-str-replace-editor	hoh-tool-str-replace-editor	537	690	done	
+3	port	packages/mcp/mcp-client	@deepseek-ai/dsh-mcp-client	hoh-mcp-client	2175	5064	accepted	
+3	port	packages/mcp/mcp-manager	@deepseek-ai/dsh-mcp-manager	hoh-mcp-manager	652	1349	done	
+3	port	packages/preset/agent-preset/skills/dsh-doc/templates/decoration	@local/my-decoration	hoh-my-decoration	0	0	todo	
+3	port	packages/preset/agent-preset/skills/dsh-doc/templates/mcp	@local/demo-mcp	hoh-demo-mcp	0	0	todo	
+3	port	packages/session-query/session-log-export	@deepseek-ai/dsh-session-log-export	hoh-session-log-export	2013	3283	done	
+3	port	packages/session/message-quotes	@deepseek-ai/dsh-message-quotes	hoh-message-quotes	230	325	done	
+3	port	packages/session/session-stats	@deepseek-ai/dsh-session-stats	hoh-session-stats	299	450	writing:x9	
+3	port	packages/session/session-turn-outline	@deepseek-ai/dsh-session-turn-outline	hoh-session-turn-outline	229	377	writing:x4	
+3	port	packages/storage/storage-sqlite	@deepseek-ai/dsh-storage-sqlite	hoh-storage-sqlite	516	499	accepted
+3	port	packages/util/text-search	@deepseek-ai/dsh-util-text-search	hoh-util-text-search	301	203	done	
+4	port4	packages/acp/acp	@deepseek-ai/dsh-acp	hoh-acp	1782	3583	todo	
+4	port4	packages/bundle/acp-app	@deepseek-ai/dsh-acp-app	hoh-acp-app	48	97	todo	профиль ACP
+4	port4	packages/lsp/lsp	@deepseek-ai/dsh-lsp	hoh-lsp	320	188	todo	
+4	port4	packages/lsp/lsp-stdio	@deepseek-ai/dsh-lsp-stdio	hoh-lsp-stdio	1757	2674	todo	
+4	port4	packages/lsp/tool-lsp	@deepseek-ai/dsh-tool-lsp	hoh-tool-lsp	438	581	todo	
+4	port4	packages/ssh/fs-ssh	@deepseek-ai/dsh-fs-ssh	hoh-fs-ssh	126	242	todo	
+4	port4	packages/ssh/sandbox-ssh	@deepseek-ai/dsh-sandbox-ssh	hoh-sandbox-ssh	33	89	todo	
+4	port4	packages/ssh/ssh	@deepseek-ai/dsh-ssh	hoh-ssh	1509	3142	todo	
+4	port4	packages/ssh/ssh-helper-runtime	@deepseek-ai/dsh-ssh-helper-runtime	hoh-ssh-helper-runtime	39	266	todo	
+4	port4	packages/ssh/subprocess-ssh	@deepseek-ai/dsh-subprocess-ssh	hoh-subprocess-ssh	345	812	todo	
+5	windows	packages/sandbox/sandbox-windows-acl	@deepseek-ai/dsh-sandbox-windows-acl	hoh-sandbox-windows-acl	2194	4742	todo	этап Windows
+5	windows	packages/shell/pwsh-local	@deepseek-ai/dsh-pwsh-local	hoh-pwsh-local	528	840	todo	этап Windows
+5	windows	packages/shell/pwsh-sandbox	@deepseek-ai/dsh-pwsh-sandbox	hoh-pwsh-sandbox	320	717	todo	этап Windows
+5	windows	packages/shell/tool-pwsh	@deepseek-ai/dsh-tool-pwsh	hoh-tool-pwsh	945	2458	todo	этап Windows
+5	windows	packages/shell/tool-pwsh-persistent	@deepseek-ai/dsh-tool-pwsh-persistent	hoh-tool-pwsh-persistent	500	1624	todo	этап Windows
+5	windows	packages/subprocess/win32-process	@deepseek-ai/dsh-win32-process	hoh-win32-process	1195	1252	todo	этап Windows
+9	skip	apps/desktop	@deepseek-ai/dsh-desktop	-	11581	34808	-	их окно и публикация
+9	skip	apps/desktop-host	@deepseek-ai/dsh-desktop-host	-	614	612	-	их окно и публикация
+9	skip	apps/desktop-publisher	@deepseek-ai/dsh-desktop-publisher	-	2142	1673	-	их окно и публикация
+9	skip	apps/plugin-market-generator	@deepseek-ai/dsh-plugin-market-generator	-	1453	1085	-	их окно и публикация
+9	skip	apps/web	@deepseek-ai/dsh-web-frontend	-	67	94200	-	их окно и публикация
+9	drop	native/system	@deepseek-ai/node-addon-system-workspace	-	0	0	-	корень рабочего каталога npm без кода
+9	drop	native/system/packages/darwin-arm64	@deepseek-ai/node-addon-system-darwin-arm64	-	0	0	-	готовые двоичные файлы под платформу: в Rust это код внутри hoh-node-addon-system
+9	drop	native/system/packages/darwin-x64	@deepseek-ai/node-addon-system-darwin-x64	-	0	0	-	готовые двоичные файлы под платформу: в Rust это код внутри hoh-node-addon-system
+9	drop	native/system/packages/linux-arm64	@deepseek-ai/node-addon-system-linux-arm64	-	0	0	-	готовые двоичные файлы под платформу: в Rust это код внутри hoh-node-addon-system
+9	drop	native/system/packages/linux-x64	@deepseek-ai/node-addon-system-linux-x64	-	0	0	-	готовые двоичные файлы под платформу: в Rust это код внутри hoh-node-addon-system
+9	skip	packages/api/gateway	@deepseek-ai/dsh-api-gateway	-	5671	12104	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/job-controller	@deepseek-ai/dsh-api-job-controller	-	994	1362	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/remote-access	@deepseek-ai/dsh-api-remote-access	-	1073	1135	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/remotes	@deepseek-ai/dsh-api-remotes	-	472	601	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/session-controller	@deepseek-ai/dsh-api-session-controller	-	9416	22129	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/settings-controller	@deepseek-ai/dsh-api-settings-controller	-	461	245	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/terminal-controller	@deepseek-ai/dsh-api-terminal-controller	-	2857	3805	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/workspace-controller	@deepseek-ai/dsh-api-workspace-controller	-	1963	1973	-	их браузерный интерфейс и его транспорт
+9	skip	packages/api/workspace-files	@deepseek-ai/dsh-api-workspace-files	-	1624	3736	-	их браузерный интерфейс и его транспорт
+9	drop	packages/boot/hmr	@deepseek-ai/dsh-hmr	-	1740	4024	-	остаётся только перекомпоновка конфигурации в загрузчике
+9	redesign	packages/boot/plugin-manager	@deepseek-ai/dsh-plugin-manager	-	3934	6197	-	установка через npm заменяется установкой каталога-пакета
+9	after-v1	packages/boot/plugin-market	@deepseek-ai/dsh-plugin-market	-	1943	1996	-	marketplace
+9	skip	packages/bundle/web-app	@deepseek-ai/dsh-web-app	-	428	1484	-	окно; preset standard берётся как данные
+9	skip	packages/client/connection	@deepseek-ai/dsh-client-connection	-	2304	3958	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/file-upload	@deepseek-ai/dsh-client-file-upload	-	975	693	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/hmr	@deepseek-ai/dsh-client-hmr	-	346	489	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/locale	@deepseek-ai/dsh-client-locale	-	1341	1112	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/modules	@deepseek-ai/dsh-client-modules	-	2905	4053	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/product-analytics	@deepseek-ai/dsh-client-product-analytics	-	495	765	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/resources	@deepseek-ai/dsh-client-resources	-	371	610	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/script-realm	@deepseek-ai/dsh-client-script-realm	-	130	80	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/script-realm-iframe	@deepseek-ai/dsh-client-script-realm-iframe	-	189	237	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/shortcuts	@deepseek-ai/dsh-client-shortcuts	-	1245	1468	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/store	@deepseek-ai/dsh-client-store	-	393	295	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-account-notifications	@deepseek-ai/dsh-client-ui-account-notifications	-	589	1575	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-agent-preset	@deepseek-ai/dsh-client-ui-agent-preset	-	3264	3285	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-agent-team	@deepseek-ai/dsh-client-ui-agent-team	-	1087	1054	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-approval	@deepseek-ai/dsh-client-ui-approval	-	849	725	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-attachment	@deepseek-ai/dsh-client-ui-attachment	-	1536	1177	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-brand-official	@deepseek-ai/dsh-client-ui-brand-official	-	1115	534	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-chat	@deepseek-ai/dsh-client-ui-chat	-	19944	21118	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-commands	@deepseek-ai/dsh-client-ui-commands	-	1998	2484	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-context-menu	@deepseek-ai/dsh-client-ui-context-menu	-	749	953	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-conversation	@deepseek-ai/dsh-client-ui-conversation	-	19899	18624	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-deliverables	@deepseek-ai/dsh-client-ui-deliverables	-	2792	2686	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-directory-picker-browse	@deepseek-ai/dsh-client-ui-directory-picker-browse	-	1755	2012	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-directory-picker-native	@deepseek-ai/dsh-client-ui-directory-picker-native	-	121	364	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-dockkit	@deepseek-ai/dsh-client-ui-dockkit	-	5499	4870	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-entry-customization	@deepseek-ai/dsh-client-ui-entry-customization	-	263	291	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-file-actions	@deepseek-ai/dsh-client-ui-file-actions	-	424	318	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-file-drag	@deepseek-ai/dsh-client-ui-file-drag	-	274	304	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-goal	@deepseek-ai/dsh-client-ui-goal	-	1039	1189	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-input-trigger	@deepseek-ai/dsh-client-ui-input-trigger	-	2123	2204	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-jobs	@deepseek-ai/dsh-client-ui-jobs	-	1548	1085	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-layout	@deepseek-ai/dsh-client-ui-layout	-	1469	1805	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-message-feedback	@deepseek-ai/dsh-client-ui-message-feedback	-	1339	1640	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-model-selection	@deepseek-ai/dsh-client-ui-model-selection	-	2068	1929	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-open-in-app	@deepseek-ai/dsh-client-ui-open-in-app	-	1668	2098	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-permission-presets	@deepseek-ai/dsh-client-ui-permission-presets	-	1445	1318	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-plan	@deepseek-ai/dsh-client-ui-plan	-	908	850	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-plugin-manager	@deepseek-ai/dsh-client-ui-plugin-manager	-	9891	6812	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-plugin-market	@deepseek-ai/dsh-client-ui-plugin-market	-	2488	1196	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-primitives	@deepseek-ai/dsh-client-ui-primitives	-	18512	17109	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-reference	@deepseek-ai/dsh-client-ui-reference	-	601	872	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-renderer	@deepseek-ai/dsh-client-ui-renderer	-	2993	5148	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-schedule	@deepseek-ai/dsh-client-ui-schedule	-	10282	10755	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-secret-mask	@deepseek-ai/dsh-client-ui-secret-mask	-	978	575	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-session	@deepseek-ai/dsh-client-ui-session	-	674	700	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-session-status	@deepseek-ai/dsh-client-ui-session-status	-	739	1492	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings	@deepseek-ai/dsh-client-ui-settings	-	1077	1141	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-account	@deepseek-ai/dsh-client-ui-settings-account	-	13252	4721	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-agent-loop	@deepseek-ai/dsh-client-ui-settings-agent-loop	-	314	230	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-general	@deepseek-ai/dsh-client-ui-settings-general	-	2601	2204	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-models	@deepseek-ai/dsh-client-ui-settings-models	-	7525	7616	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-plugin-inventory	@deepseek-ai/dsh-client-ui-settings-plugin-inventory	-	1504	875	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-plugins	@deepseek-ai/dsh-client-ui-settings-plugins	-	415	191	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-session-log	@deepseek-ai/dsh-client-ui-settings-session-log	-	232	139	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-shell	@deepseek-ai/dsh-client-ui-settings-shell	-	352	354	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-subagent	@deepseek-ai/dsh-client-ui-settings-subagent	-	1380	1035	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-settings-web-search	@deepseek-ai/dsh-client-ui-settings-web-search	-	1606	1697	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-shortcuts	@deepseek-ai/dsh-client-ui-shortcuts	-	1120	1311	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar	@deepseek-ai/dsh-client-ui-sidebar	-	2067	2956	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar-browser	@deepseek-ai/dsh-client-ui-sidebar-browser	-	2063	1314	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar-documentpreview	@deepseek-ai/dsh-client-ui-sidebar-documentpreview	-	7294	9829	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar-files	@deepseek-ai/dsh-client-ui-sidebar-files	-	4697	5879	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar-right	@deepseek-ai/dsh-client-ui-sidebar-right	-	5133	5710	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-sidebar-terminal	@deepseek-ai/dsh-client-ui-sidebar-terminal	-	1067	1236	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-skill	@deepseek-ai/dsh-client-ui-skill	-	833	888	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-slots	@deepseek-ai/dsh-client-ui-slots	-	2051	914	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-subagent	@deepseek-ai/dsh-client-ui-subagent	-	2272	2453	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-theme	@deepseek-ai/dsh-client-ui-theme	-	3784	3827	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-tool	@deepseek-ai/dsh-client-ui-tool	-	6278	6963	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-trajectory	@deepseek-ai/dsh-client-ui-trajectory	-	13867	6821	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-user-questions	@deepseek-ai/dsh-client-ui-user-questions	-	3345	3284	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-workflow-run	@deepseek-ai/dsh-client-ui-workflow-run	-	1201	1022	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/ui-workspace	@deepseek-ai/dsh-client-ui-workspace	-	8209	10541	-	их браузерный интерфейс и его транспорт
+9	skip	packages/client/web	@deepseek-ai/dsh-client-web	-	1152	1349	-	их браузерный интерфейс и его транспорт
+9	redesign	packages/core/tool-executor-ptc	@deepseek-ai/dsh-tool-executor-ptc	-	1573	3851	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	later	packages/credentials/deepseek-account	@deepseek-ai/dsh-deepseek-account	-	1530	3032	-	учётная запись DeepSeek
+9	later	packages/experimental/action-cards	@deepseek-ai/dsh-action-cards	-	659	692	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/api-speech-to-text	@deepseek-ai/dsh-experimental-api-speech-to-text	-	136	104	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/auto-review	@deepseek-ai/dsh-experimental-auto-review	-	872	2543	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/badge-skill-bundle	@deepseek-ai/dsh-experimental-badge-skill-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/browser-use-chrome-devtools-mcp	@deepseek-ai/dsh-experimental-browser-use-chrome-devtools-mcp	-	43	45	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/browser-use-playwright-mcp	@deepseek-ai/dsh-experimental-browser-use-playwright-mcp	-	51	47	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/browser-use-runtime	@deepseek-ai/dsh-experimental-browser-use-runtime	-	471	1418	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/browser-use-stagehand-native	@deepseek-ai/dsh-experimental-browser-use-stagehand-native	-	733	1708	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/claude-code-mods	@deepseek-ai/dsh-experimental-claude-code-mods	-	3824	3157	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-action-cards	@deepseek-ai/dsh-client-ui-action-cards	-	480	272	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-claude-code-mods	@deepseek-ai/dsh-experimental-client-ui-claude-code-mods	-	470	296	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-cot-translation	@deepseek-ai/dsh-experimental-client-ui-cot-translation	-	785	1180	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-creation-recommendations	@deepseek-ai/dsh-client-ui-creation-recommendations	-	635	316	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-forge	@deepseek-ai/dsh-experimental-client-ui-forge	-	22533	17704	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-plugin-recommendations	@deepseek-ai/dsh-client-ui-plugin-recommendations	-	476	310	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-stats	@deepseek-ai/dsh-experimental-client-ui-stats	-	7245	5576	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/client-ui-voice-input	@deepseek-ai/dsh-experimental-client-ui-voice-input	-	1831	1666	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/computer-use-cua-driver-mcp	@deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp	-	72	450	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/computer-use-cua-driver-native	@deepseek-ai/dsh-experimental-computer-use-cua-driver-native	-	182	632	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cot-translation-bundle	@deepseek-ai/dsh-experimental-cot-translation-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/creation-recommendations	@deepseek-ai/dsh-creation-recommendations	-	552	1393	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cua	@deepseek-ai/dsh-cua	-	4114	5931	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cua-bundle	@deepseek-ai/dsh-cua-bundle	-	2	36	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cua-macos	@deepseek-ai/dsh-cua-macos	-	701	3272	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cua-mcp	@deepseek-ai/dsh-cua-mcp	-	557	1268	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/cua-windows	@deepseek-ai/dsh-cua-windows	-	707	1313	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/deepseek-chat-import	@deepseek-ai/dsh-deepseek-chat-import	-	3093	3050	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/forge	@deepseek-ai/dsh-experimental-forge	-	1394	1367	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/forge-bundle	@deepseek-ai/dsh-experimental-forge-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/forge-github	@deepseek-ai/dsh-experimental-forge-github	-	2573	2854	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/forge-session	@deepseek-ai/dsh-experimental-forge-session	-	944	2013	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/hook-protocol	@deepseek-ai/dsh-hook-protocol	-	759	754	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/hooks-claude-code	@deepseek-ai/dsh-hooks-claude-code	-	496	1390	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/hooks-codex	@deepseek-ai/dsh-hooks-codex	-	422	1054	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/inspector	@deepseek-ai/dsh-experimental-inspector	-	16371	8280	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/inspector-profile	@deepseek-ai/dsh-experimental-inspector-profile	-	3	30	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/liveshare	@deepseek-ai/dsh-experimental-liveshare	-	21263	37264	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/liveshare-protocol	@deepseek-ai/dsh-experimental-liveshare-protocol	-	1171	1671	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/personalized-recommendations	@deepseek-ai/dsh-personalized-recommendations	-	2	145	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/plugin-market-bundle	@deepseek-ai/dsh-experimental-plugin-market-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/plugin-recommendations	@deepseek-ai/dsh-plugin-recommendations	-	240	614	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/ralph-bundle	@deepseek-ai/dsh-experimental-ralph-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/session-inspector	@deepseek-ai/dsh-experimental-session-inspector	-	3381	3536	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/session-search	@deepseek-ai/dsh-experimental-session-search	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/session-title-all-prompts-llm	@deepseek-ai/dsh-session-title-all-prompts-llm	-	177	337	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/session-titles-bundle	@deepseek-ai/dsh-experimental-session-titles-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/skill-badge	@deepseek-ai/dsh-skill-badge	-	60	53	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/speech-to-text	@deepseek-ai/dsh-experimental-speech-to-text	-	370	280	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/speech-to-text-sensevoice	@deepseek-ai/dsh-experimental-speech-to-text-sensevoice	-	922	1359	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/subagent-oar	@deepseek-ai/dsh-experimental-subagent-oar	-	456	1190	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/terminal-bundle	@deepseek-ai/dsh-experimental-terminal-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/terminal-panel	@deepseek-ai/dsh-terminal-panel	-	755	921	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/timeline	@deepseek-ai/dsh-timeline	-	10846	10221	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/tool-ralph	@deepseek-ai/dsh-tool-ralph	-	524	729	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/tool-session-query	@deepseek-ai/dsh-tool-session-query	-	1413	2367	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/tool-subagent-oar	@deepseek-ai/dsh-experimental-tool-subagent-oar	-	108	154	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/tool-terminal	@deepseek-ai/dsh-tool-terminal	-	622	763	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/tool-worktree	@deepseek-ai/dsh-experimental-tool-worktree	-	43	116	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/translator	@deepseek-ai/dsh-experimental-translator	-	825	1959	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/voice-input-bundle	@deepseek-ai/dsh-experimental-voice-input-bundle	-	2	0	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/webhook	@deepseek-ai/dsh-webhook	-	457	658	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/webhook-github	@deepseek-ai/dsh-webhook-github	-	286	458	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/webworker-packer	@deepseek-ai/dsh-experimental-webworker-packer	-	1372	910	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/webworker-runtime	@deepseek-ai/dsh-experimental-webworker-runtime	-	14750	10227	-	экспериментальное: брать отдельным решением
+9	later	packages/experimental/worktree	@deepseek-ai/dsh-experimental-worktree	-	1236	1889	-	экспериментальное: брать отдельным решением
+9	drop	packages/extensions/cordis-client-runner	@deepseek-ai/dsh-cordis-client-runner	-	9607	2120	-	исполнение сгенерированного кода dsh сам убрал
+9	drop	packages/extensions/cordis-host-runner	@deepseek-ai/dsh-cordis-host-runner	-	3537	2008	-	исполнение сгенерированного кода dsh сам убрал
+9	later	packages/extensions/tool-cordis	@deepseek-ai/dsh-tool-cordis	-	11524	488	-	самоинспекция ядра для агента
+9	drop	packages/extensions/ui-cordis	@deepseek-ai/dsh-client-ui-cordis	-	2839	538	-	исполнение сгенерированного кода dsh сам убрал
+9	skip	packages/host/authentication-desktop	@deepseek-ai/dsh-host-authentication-desktop	-	42	28	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/authentication-token	@deepseek-ai/dsh-host-authentication-token	-	569	762	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/directory-picker	@deepseek-ai/dsh-host-directory-picker	-	154	35	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/directory-picker-auto	@deepseek-ai/dsh-host-directory-picker-auto	-	217	425	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/directory-picker-browse	@deepseek-ai/dsh-host-directory-picker-browse	-	324	231	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/directory-picker-native	@deepseek-ai/dsh-host-directory-picker-native	-	781	1075	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/frontend-static	@deepseek-ai/dsh-host-frontend-static	-	153	421	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/open-in-app	@deepseek-ai/dsh-host-open-in-app	-	1662	1577	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/plugin-inventory	@deepseek-ai/dsh-host-plugin-inventory	-	198	254	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/product-telemetry-otel	@deepseek-ai/dsh-host-product-telemetry-otel	-	121	395	-	их браузерный интерфейс и его транспорт
+9	skip	packages/host/webserver	@deepseek-ai/dsh-host-webserver	-	991	1512	-	их браузерный интерфейс и его транспорт
+9	later	packages/llm/llm-deepseek-account	@deepseek-ai/dsh-llm-deepseek-account	-	196	336	-	учётная запись DeepSeek
+9	redesign	packages/llm/llm-pi-ai	@deepseek-ai/dsh-llm-pi-ai	-	4638	9052	-	обёртка над JS-библиотекой: пишем свой адаптер hoh-llm-openai
+9	redesign	packages/ptc-runtime/ptc-runtime	@deepseek-ai/dsh-ptc-runtime	-	364	118	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	redesign	packages/ptc-runtime/ptc-runtime-node	@deepseek-ai/dsh-ptc-runtime-node	-	4084	7663	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	skip	packages/sdk/client	@deepseek-ai/dsh-sdk-client	-	1426	2434	-	клиент на TypeScript; наш клиент — hoh-client
+9	after-v1	packages/subagent/subagent-acp	@deepseek-ai/dsh-subagent-acp	-	747	2241	-	чужие харнессы внутри HoH
+9	after-v1	packages/subagent/subagent-claude-code	@deepseek-ai/dsh-subagent-claude-code	-	893	2975	-	чужие харнессы внутри HoH
+9	after-v1	packages/subagent/subagent-codex	@deepseek-ai/dsh-subagent-codex	-	1280	3963	-	чужие харнессы внутри HoH
+9	after-v1	packages/subagent/subagent-dsh-sdk	@deepseek-ai/dsh-subagent-dsh-sdk	-	561	1644	-	чужие харнессы внутри HoH
+9	skip	packages/test-support/client-runtime	@deepseek-ai/dsh-client-test-runtime	-	3147	2625	-	тестовая среда их браузерного окна
+9	skip	packages/test-support/remote-mock	@deepseek-ai/dsh-remote-mock	-	929	910	-	мок транспорта их окна
+9	skip	packages/typert/generator	@deepseek-ai/dsh-typert-generator	-	7598	14383	-	их браузерный интерфейс и его транспорт
+9	skip	packages/typert/loader	@deepseek-ai/dsh-typert-loader	-	507	849	-	их браузерный интерфейс и его транспорт
+9	skip	packages/typert/protocol	@deepseek-ai/dsh-typert-protocol	-	1804	1137	-	их браузерный интерфейс и его транспорт
+9	skip	packages/typert/registry	@deepseek-ai/dsh-typert-registry	-	977	780	-	их браузерный интерфейс и его транспорт
+9	skip	packages/util/file-drag	@deepseek-ai/dsh-util-file-drag	-	76	31	-	используется только окном dsh
+9	after-v1	packages/util/plugin-detail	@deepseek-ai/dsh-plugin-detail	-	485	252	-	marketplace: в переносимых пакетах никем не импортируется
+9	after-v1	packages/util/plugin-market-index	@deepseek-ai/dsh-plugin-market-index	-	445	312	-	marketplace: в переносимых пакетах никем не импортируется
+9	redesign	packages/workflow/tool-workflow	@deepseek-ai/dsh-tool-workflow	-	620	743	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	redesign	packages/workflow/workflow	@deepseek-ai/dsh-workflow	-	397	130	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	redesign	packages/workflow/workflow-ptc	@deepseek-ai/dsh-workflow-ptc	-	1363	2421	-	исполнение программ модели в Node: в Rust нужен другой механизм
+9	skip	python/sdk-runtime	dsh-python-runtime-closure	-	339	0	-	
+9	drop	vendor/hmr	@deepseek-ai/cordis-plugin-hmr	-	464	0	-	замена кода на лету не переносится
+9	skip	website	@deepseek-ai/website	-	0	1520	-	
+1	own	refs/jsdiff (v9.0.0)	diff	hoh-jsdiff	1421	0	done	общий перенос structuredPatch из jsdiff 9.0.0 (BSD-3-Clause); в dsh это npm-библиотека, не пакет
+1	own	refs/commander (v15.0.0)	commander	hoh-commander	4180	0	done	общий перенос используемой части commander 15.0.0 (MIT); в dsh это npm-библиотека, не пакет

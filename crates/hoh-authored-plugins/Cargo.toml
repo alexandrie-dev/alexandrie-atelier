@@ -1,0 +1,16 @@
+[package]
+name = "hoh-authored-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hoh-loader = { path = "../hoh-loader" }
+# BEGIN GENERATED PLUGINS
+plugin_0 = { package = "hoh-plugin-turn-note", path = "../../plugins/turn-note" }
+plugin_1 = { package = "hoh-plugin-whisper-dictation", path = "../../plugins/whisper-dictation" }
+# END GENERATED PLUGINS

@@ -1,0 +1,20 @@
+{
+  "lockSha256": "94916739ec5e0d1f5d2f76696d8993fcf95a12d64ce804db225e0a5a09d0d439",
+  "checkedAt": "2026-11-27T11:53:14.383271+00:00",
+  "report": {
+    "advisories": {},
+    "metadata": {
+      "vulnerabilities": {
+        "info": 0,
+        "low": 0,
+        "moderate": 0,
+        "high": 0,
+        "critical": 0
+      },
+      "dependencies": 258,
+      "devDependencies": 38,
+      "optionalDependencies": 0,
+      "totalDependencies": 296
+    }
+  }
+}

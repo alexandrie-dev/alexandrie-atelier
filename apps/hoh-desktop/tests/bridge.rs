@@ -1,0 +1,1041 @@
+use hoh_desktop::{
+    approval::{Broker, Resolution, now_ms},
+    bridge,
+    engine::{Connector, Engine, HostEvent, Message, ProcessConfig, Transport},
+};
+use hoh_protocol::{framing, transport::classify};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+type Frames = Arc<Mutex<Vec<Value>>>;
+struct MemoryConnector {
+    host: bool,
+    frames: Frames,
+    launches: Arc<AtomicUsize>,
+    controls: mpsc::Sender<(u64, mpsc::Sender<Message>)>,
+}
+struct MemoryTransport {
+    host: bool,
+    frames: Frames,
+    generation: u64,
+    inbox: mpsc::Sender<Message>,
+    closed: bool,
+}
+
+struct FailingInitializeConnector {
+    launches: Arc<AtomicUsize>,
+}
+
+struct FailingInitializeTransport;
+
+impl Connector for FailingInitializeConnector {
+    fn connect(
+        &self,
+        _generation: u64,
+        _inbox: mpsc::Sender<Message>,
+    ) -> Result<Box<dyn Transport>, String> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FailingInitializeTransport))
+    }
+}
+
+impl Transport for FailingInitializeTransport {
+    fn send(&mut self, _frame: Value) -> Result<(), String> {
+        Err("initialize send failed".into())
+    }
+
+    fn exited(&mut self) -> bool {
+        false
+    }
+
+    fn close(&mut self) {}
+}
+impl Connector for MemoryConnector {
+    fn connect(
+        &self,
+        generation: u64,
+        inbox: mpsc::Sender<Message>,
+    ) -> Result<Box<dyn Transport>, String> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        self.controls.send((generation, inbox.clone())).unwrap();
+        Ok(Box::new(MemoryTransport {
+            host: self.host,
+            frames: self.frames.clone(),
+            generation,
+            inbox,
+            closed: false,
+        }))
+    }
+}
+impl Transport for MemoryTransport {
+    fn send(&mut self, frame: Value) -> Result<(), String> {
+        self.frames.lock().unwrap().push(frame.clone());
+        if frame["method"] == "hoh/executor/title/generate" {
+            if frame["params"]["sessionId"] == "cold" {
+                let error = framing::error(
+                    frame["id"].clone(),
+                    -32000,
+                    "CHAT_TITLE_ROUTE_UNAVAILABLE: private engine detail /secret",
+                );
+                self.inbox
+                    .send(Message::Incoming(self.generation, classify(error).unwrap()))
+                    .unwrap();
+            }
+            return Ok(());
+        }
+        if frame["method"] == "hoh/test/missing" {
+            self.inbox
+                .send(Message::Incoming(
+                    self.generation,
+                    classify(framing::error(
+                        frame["id"].clone(),
+                        -32601,
+                        "method not found: /etc/secret",
+                    ))
+                    .unwrap(),
+                ))
+                .unwrap();
+            return Ok(());
+        }
+        if frame["method"] == "session/delete" {
+            let error = framing::error(
+                frame["id"].clone(),
+                -32000,
+                "CHAT_DELETE_BUSY: private engine detail /secret",
+            );
+            self.inbox
+                .send(Message::Incoming(self.generation, classify(error).unwrap()))
+                .unwrap();
+            return Ok(());
+        }
+        if frame["method"] == "hoh/test/folder-fixed-prefix" {
+            // Exactly what the engine sends: the code in front of the text, no `data`.
+            let error = framing::error(
+                frame["id"].clone(),
+                -32000,
+                "EXECUTOR_FOLDER_FIXED: Чат с Claude работает в одной папке. Чтобы работать в другой, начните новый чат",
+            );
+            self.inbox
+                .send(Message::Incoming(self.generation, classify(error).unwrap()))
+                .unwrap();
+            return Ok(());
+        }
+        if frame["method"] == "hoh/test/folder-fixed" || frame["method"] == "hoh/test/refused" {
+            let mut error = framing::error(
+                frame["id"].clone(),
+                -32000,
+                "secret path /home/u/.ssh/id_rsa",
+            );
+            if frame["method"] == "hoh/test/folder-fixed" {
+                error["error"]["data"] =
+                    json!({"code": "EXECUTOR_FOLDER_FIXED", "cwd": "/home/u/secret"});
+            }
+            self.inbox
+                .send(Message::Incoming(self.generation, classify(error).unwrap()))
+                .unwrap();
+            return Ok(());
+        }
+        let result = if frame["method"] == "initialize" && self.host {
+            json!({"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"test"},"hoh":{"protocolVersion":1,"approvals":"host"}})
+        } else if frame["method"] == "initialize" {
+            json!({"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"legacy"}})
+        } else if frame["method"] == "hoh/executor/access/set" {
+            frame["params"].clone()
+        } else if frame["method"] == "hoh/executor/title/cancel" {
+            json!({"cancelled": true})
+        } else {
+            json!({})
+        };
+        self.inbox
+            .send(Message::Incoming(
+                self.generation,
+                classify(framing::success(frame["id"].clone(), result)).unwrap(),
+            ))
+            .unwrap();
+        Ok(())
+    }
+    fn exited(&mut self) -> bool {
+        self.closed
+    }
+    fn close(&mut self) {
+        self.closed = true;
+    }
+}
+
+fn wait_memory_ready(events: &mpsc::Receiver<HostEvent>) {
+    loop {
+        if matches!(events.recv_timeout(Duration::from_secs(3)).unwrap(), HostEvent::Status(value) if value["state"] == "ready")
+        {
+            return;
+        }
+    }
+}
+
+#[test]
+fn title_cancellation_is_acknowledged_with_all_ordinary_request_slots_full() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let (_, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    wait_memory_ready(&event_rx);
+    let mut replies = Vec::new();
+    for _ in 0..65 {
+        let (reply, response) = mpsc::channel();
+        inbox.send(Message::Request {
+            method: "hoh/executor/title/generate".into(),
+            params: json!({"executor":"pi","sessionId":"s","prompt":"Title this","cancellationId":"auto"}),
+            reply,
+            on_send: None,
+        }).unwrap();
+        replies.push(response);
+    }
+    assert!(
+        replies
+            .last()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        bridge::request(
+            &engine,
+            "main",
+            "hoh/executor/title/cancel",
+            json!({"cancellationId":"auto"})
+        )
+        .unwrap(),
+        json!({"cancelled": true})
+    );
+    let wire = frames.lock().unwrap();
+    assert_eq!(
+        wire.iter()
+            .filter(|frame| frame["method"] == "hoh/executor/title/generate")
+            .count(),
+        64
+    );
+    assert_eq!(wire.last().unwrap()["method"], "hoh/executor/title/cancel");
+    drop(wire);
+    engine.stop();
+}
+
+#[test]
+fn privileged_catalog_and_conditional_boundaries_are_fail_closed() {
+    for method in hoh_protocol::PRIVILEGED_METHODS {
+        assert!(bridge::WINDOW_METHODS.contains(method), "missing {method}");
+    }
+    let explicit_null = json!({"id":"employee-1","patch":{"permissions":null},"rev":1});
+    assert!(bridge::needs_approval(
+        "hoh/employee/update",
+        &explicit_null
+    ));
+    assert!(bridge::check_main("main", "hoh/employee/update", &explicit_null).is_err());
+    assert!(bridge::needs_approval(
+        "hoh/settings/set",
+        &json!({"security":{}})
+    ));
+    assert!(bridge::needs_approval(
+        "hoh/settings/set",
+        &json!({"model":{}})
+    ));
+    assert!(!bridge::needs_approval(
+        "hoh/settings/set",
+        &json!({"view":{"theme":"system","fontSize":16}})
+    ));
+}
+
+#[test]
+fn missing_engine_method_is_marked_without_leaking_error_text() {
+    let (controls, _control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: Arc::default(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let error = engine.request("hoh/test/missing", json!({})).unwrap_err();
+    assert_eq!(error, hoh_desktop::engine::METHOD_UNAVAILABLE);
+    engine.stop();
+}
+
+/// What the window gets from `engine_request` is `host_error(<what the engine layer says>)`: the reasons are codes, and the
+/// engine's own text and data never travel on.
+#[test]
+fn the_window_gets_codes_for_the_engine_and_host_refusals() {
+    let (controls, _control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: Arc::default(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let sent =
+        |error: String| serde_json::to_value(hoh_desktop::errors::host_error(error)).unwrap();
+    let missing = sent(engine.request("hoh/test/missing", json!({})).unwrap_err());
+    assert_eq!(
+        missing,
+        json!({"code": "unavailable", "message": "method-unavailable"})
+    );
+    let fixed = sent(
+        engine
+            .request("hoh/test/folder-fixed", json!({}))
+            .unwrap_err(),
+    );
+    assert_eq!(fixed["code"], "folder-fixed");
+    assert!(!fixed.to_string().contains("secret"), "{fixed}");
+    let by_prefix = sent(
+        engine
+            .request("hoh/test/folder-fixed-prefix", json!({}))
+            .unwrap_err(),
+    );
+    assert_eq!(
+        by_prefix,
+        json!({"code": "folder-fixed", "message": "Чат с Claude работает в одной папке. Чтобы работать в другой, начните новый чат"})
+    );
+    let refused = sent(engine.request("hoh/test/refused", json!({})).unwrap_err());
+    assert_eq!(
+        refused,
+        json!({"code": "refused", "message": "Помощник отклонил запрос"})
+    );
+    assert!(!refused.to_string().contains("id_rsa"), "{refused}");
+    let busy = sent(
+        engine
+            .request("session/delete", json!({"sessionId":"busy"}))
+            .unwrap_err(),
+    );
+    assert_eq!(
+        busy,
+        json!({"code":"chat-delete-busy","message":"chat-delete-busy"})
+    );
+    assert!(!busy.to_string().contains("secret"));
+    let title_route = sent(
+        engine
+            .request(
+                "hoh/executor/title/generate",
+                json!({"executor":"codex","sessionId":"cold","prompt":"Name the chat"}),
+            )
+            .unwrap_err(),
+    );
+    assert_eq!(
+        title_route,
+        json!({"code":"chat-title-route-unavailable","message":"chat-title-route-unavailable"})
+    );
+    // The bridge's own refusals of the confirmation (what `native.rs` returns for «Отклонить» and for a timeout).
+    for (message, code) in [
+        (hoh_desktop::errors::REJECTED, "rejected"),
+        (hoh_desktop::errors::NOT_RECEIVED, "expired"),
+    ] {
+        assert_eq!(
+            sent(message.to_owned()),
+            json!({"code": code, "message": message})
+        );
+    }
+    engine.stop();
+}
+
+#[test]
+fn initialize_send_failure_observes_stop_without_restart_spin() {
+    let launches = Arc::new(AtomicUsize::new(0));
+    let engine = Engine::start(
+        Arc::new(FailingInitializeConnector {
+            launches: launches.clone(),
+        }),
+        json!({}),
+        Arc::new(|_| {}),
+    );
+    let (done, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        engine.stop();
+        let _ = done.send(());
+    });
+    assert!(stopped.recv_timeout(Duration::from_secs(1)).is_ok());
+    assert!(launches.load(Ordering::SeqCst) <= 2);
+}
+
+#[test]
+fn second_parallel_privileged_call_never_reaches_the_engine() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, _control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches,
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let broker = Arc::new(Broker::new([0x42; 32]).unwrap());
+    let (opened, open_rx) = mpsc::channel();
+    let first_engine = engine.clone();
+    let first_broker = broker.clone();
+    let first = thread::spawn(move || {
+        bridge::request_with_approval(
+            &first_engine,
+            "main",
+            "hoh/model/probe",
+            json!({"baseUrl":"https://first.example.test","model":"first"}),
+            |params| {
+                let (open, receiver) =
+                    first_broker.begin_preflight("hoh/model/probe", params, now_ms())?;
+                opened.send(open.label).unwrap();
+                match receiver.recv_timeout(Duration::from_secs(3)) {
+                    Ok(true) => Ok(()),
+                    _ => Err("rejected".into()),
+                }
+            },
+        )
+    });
+    let first_label = open_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    let before = frames.lock().unwrap().len();
+    let second = bridge::request_with_approval(
+        &engine,
+        "main",
+        "hoh/model/probe",
+        json!({"baseUrl":"https://second.example.test","model":"second"}),
+        |params| {
+            broker
+                .begin_preflight("hoh/model/probe", params, now_ms())
+                .map(|_| ())
+        },
+    );
+    assert!(second.is_err());
+    assert_eq!(frames.lock().unwrap().len(), before);
+    match broker.reject(&first_label, now_ms()).unwrap() {
+        Resolution::Preflight { reply, allowed } => {
+            assert!(!allowed);
+            reply.send(allowed).unwrap();
+        }
+        Resolution::Engine { .. } => panic!("expected preflight resolution"),
+    }
+    assert!(first.join().unwrap().is_err());
+    assert_eq!(frames.lock().unwrap().len(), before);
+    engine.stop();
+}
+#[test]
+fn filtered_calls_notifications_restart_and_shutdown_use_replaceable_transport() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: launches.clone(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |e| {
+            let _ = events.send(e);
+        }),
+    );
+    let ready = || loop {
+        if matches!(event_rx.recv_timeout(Duration::from_secs(3)).unwrap(), HostEvent::Status(v) if v["state"] == "ready")
+        {
+            break;
+        }
+    };
+    ready();
+    let (generation, inbox) = control_rx.recv().unwrap();
+    assert!(bridge::request(&engine, "main", "session/cancel", json!({"sessionId":"s"})).is_ok());
+    for method in ["initialize", "shutdown", "approval/request", "not/a/method"] {
+        assert!(bridge::request(&engine, "main", method, json!({})).is_err());
+    }
+    assert!(
+        bridge::request(
+            &engine,
+            "approval",
+            "session/cancel",
+            json!({"sessionId":"s"})
+        )
+        .is_err()
+    );
+    let before = frames.lock().unwrap().len();
+    assert!(
+        bridge::request(
+            &engine,
+            "main",
+            "hoh/model/probe",
+            json!({"baseUrl":"https://example.invalid","model":"m"})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        frames.lock().unwrap().len(),
+        before,
+        "unconfirmed privileged method never reaches engine"
+    );
+    let gate_before = frames.lock().unwrap().len();
+    assert!(
+        bridge::request_with_approval(
+            &engine,
+            "main",
+            "hoh/model/probe",
+            json!({"baseUrl":"https://example.invalid","model":"m"}),
+            |_| Err("rejected by native preflight".into()),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        frames.lock().unwrap().len(),
+        gate_before,
+        "the helper used by the Tauri command does not send before consent"
+    );
+    inbox
+        .send(Message::Incoming(
+            generation,
+            classify(framing::notification(
+                "approval.resolved",
+                json!({"approvalId":"a","outcome":"rejected"}),
+            ))
+            .unwrap(),
+        ))
+        .unwrap();
+    loop {
+        if matches!(event_rx.recv_timeout(Duration::from_secs(3)).unwrap(), HostEvent::Notification(v) if v["method"] == "approval.resolved")
+        {
+            break;
+        }
+    }
+    inbox.send(Message::Disconnected(generation)).unwrap();
+    ready();
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    engine.stop();
+    assert!(
+        engine
+            .request("session/cancel", json!({"sessionId":"s"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn legacy_handshake_cannot_enable_window_requests() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (controls, _controls) = mpsc::channel();
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: false,
+            frames: frames.clone(),
+            launches: Arc::new(AtomicUsize::new(0)),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |e| {
+            let _ = events.send(e);
+        }),
+    );
+    loop {
+        if let HostEvent::Status(v) = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+            assert_ne!(v["state"], "ready");
+            if v["state"] == "restarting" {
+                break;
+            }
+        }
+    }
+    assert!(
+        engine
+            .request("session/cancel", json!({"sessionId":"s"}))
+            .is_err()
+    );
+    engine.stop();
+    assert!(
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|f| f["method"] == "initialize" || f["method"] == "shutdown")
+    );
+}
+
+#[test]
+fn real_stub_child_accepts_host_handshake_serves_settings_and_stops() {
+    let path = std::env::var_os("HOH_TEST_ENGINE")
+        .expect("set HOH_TEST_ENGINE to the built hoh-window-stub");
+    let (events, rx) = mpsc::channel();
+    let cwd = std::env::current_dir().unwrap();
+    let init = json!({"cwd":cwd,"provider":"mock","model":"mock","capabilities":{"approvals":"host"},"hoh":{"protocolVersion":1,"approvalKey":"42".repeat(32)}});
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: path.into(),
+            args: vec![],
+            env: vec![],
+            stderr_file: None,
+            cwd,
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        init,
+        Arc::new(move |e| {
+            let _ = events.send(e);
+        }),
+    );
+    loop {
+        if matches!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), HostEvent::Status(v) if v["state"] == "ready")
+        {
+            break;
+        }
+    }
+    let settings = bridge::request(&engine, "main", "hoh/settings/get", json!({})).unwrap();
+    hoh_protocol::validate_result("hoh/settings/get", &settings).unwrap();
+    let opened = bridge::request(
+        &engine,
+        "main",
+        "hoh/employee/open",
+        json!({"id":"employee-1"}),
+    )
+    .unwrap();
+    let session = opened["sessionId"].as_str().unwrap();
+    bridge::request(
+        &engine,
+        "main",
+        "session/resume",
+        json!({"sessionId":session}),
+    )
+    .unwrap();
+    let prompt = bridge::request(&engine, "main", "session/prompt", json!({"sessionId":session,"contentBlocks":[{"type":"text","text":"Reply with exactly: SDK snapshot OK"}]})).unwrap();
+    assert!(!prompt["messageId"].as_str().unwrap().is_empty());
+    bridge::request(
+        &engine,
+        "main",
+        "session/wait",
+        json!({"sessionId":session}),
+    )
+    .unwrap();
+    loop {
+        if let HostEvent::Notification(v) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            assert!(
+                !serde_json::to_string(&v)
+                    .unwrap()
+                    .contains(&"42".repeat(32))
+            );
+            if v["method"] == "session.event" && v["params"]["event"]["type"] == "assistant/message"
+            {
+                let text: String = v["params"]["event"]["data"]["message"]["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect();
+                assert_eq!(text, "SDK snapshot OK");
+                break;
+            }
+        }
+    }
+    engine.stop();
+    assert!(engine.request("hoh/settings/get", json!({})).is_err());
+}
+
+#[test]
+fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
+    let mut executor: Vec<&str> = bridge::WINDOW_METHODS
+        .iter()
+        .copied()
+        .filter(|method| method.starts_with("hoh/executor/"))
+        .collect();
+    executor.sort_unstable();
+    assert_eq!(
+        executor,
+        [
+            "hoh/executor/access/get",
+            "hoh/executor/access/set",
+            "hoh/executor/commands",
+            "hoh/executor/discover",
+            "hoh/executor/limits",
+            "hoh/executor/select",
+            "hoh/executor/title/cancel",
+            "hoh/executor/title/generate",
+            "hoh/executor/trust/get",
+            "hoh/executor/trust/set"
+        ]
+    );
+    // 47 methods before the executor ones, the ten executor ones, `hoh/workspace/entries` and
+    // `hoh/workspace/add` (HOH-41), delete, two folder-rebinding methods, plugin inventory,
+    // dictation and side-chat forks.
+    assert_eq!(
+        bridge::WINDOW_METHODS.len(),
+        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1
+    );
+    assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/status"));
+    assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/rebind"));
+    assert!(bridge::needs_approval(
+        "session/working-directory/rebind",
+        &json!({})
+    ));
+    for method in [
+        "hoh/executor/access/get",
+        "hoh/executor/discover",
+        "hoh/executor/limits",
+        "hoh/executor/title/cancel",
+        "hoh/executor/title/generate",
+        "hoh/executor/trust/get",
+    ] {
+        assert!(!bridge::needs_approval(
+            method,
+            &json!({"executor":"claude"})
+        ));
+    }
+    assert!(bridge::needs_approval(
+        "hoh/executor/trust/set",
+        &json!({"executor":"claude","cwd":"/work","trust":true})
+    ));
+}
+
+#[test]
+fn plugin_inventory_is_a_typed_read_for_the_main_window() {
+    let method = "hoh/plugins/list";
+    let params = json!({"sessionId": "chat"});
+    assert!(bridge::check_main("main", method, &params).is_ok());
+    assert!(bridge::check_main("other", method, &params).is_err());
+    assert!(bridge::check_main("main", method, &json!({"sessionId": 1})).is_err());
+    assert!(!bridge::needs_approval(method, &params));
+}
+
+#[test]
+fn whisper_dictation_is_typed_and_main_window_only() {
+    let method = "hoh/voice/whisper";
+    let settings = json!({"action": "getSettings"});
+    assert!(bridge::check_main("main", method, &settings).is_ok());
+    assert!(bridge::check_main("other", method, &settings).is_err());
+    assert!(bridge::check_main("main", method, &json!({"action": "setSettings"})).is_err());
+    assert!(
+        bridge::check_main(
+            "main",
+            method,
+            &json!({"action": "getSettings", "url": "https://example.com"})
+        )
+        .is_err()
+    );
+}
+
+/// The access mode goes from the main window straight to the engine (no confirmation window): the
+/// main window's own action is journaled as the person's. Any other window is refused before
+/// anything is confirmed or sent.
+#[test]
+fn access_mode_from_the_main_window_goes_without_a_window_and_from_others_is_refused() {
+    let (controls, _control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let frames: Frames = Arc::default();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let broker = Arc::new(Broker::new([0x21; 32]).unwrap());
+    let send = |label: &str, params: &Value| {
+        let arm = {
+            let (broker, params) = (broker.clone(), params.clone());
+            Box::new(move |generation: u64, id: &str| {
+                broker.arm_in_flight("hoh/executor/access/set", &params, generation, id, now_ms());
+            })
+        };
+        bridge::request_with_approval_armed(
+            &engine,
+            label,
+            "hoh/executor/access/set",
+            params.clone(),
+            |params| {
+                broker.confirm_from_main_window("hoh/executor/access/set", params, None, now_ms())
+            },
+            Some(arm),
+        )
+    };
+    let sent = |expected: &Value| {
+        frames.lock().unwrap().iter().any(|frame| {
+            frame["method"] == "hoh/executor/access/set" && frame["params"] == *expected
+        })
+    };
+    // The four exact T3 modes take the same protected path. Intermediate modes are scoped to a
+    // concrete conversation and retain the downgrade-safe `mode: confirm` projection.
+    let cases = [
+        json!({"executor":"claude","mode":"full","runtimeMode":"full"}),
+        json!({"executor":"claude","sessionId":"chat-edits","mode":"confirm","runtimeMode":"auto-accept-edits"}),
+        json!({"executor":"claude","sessionId":"chat-auto","mode":"confirm","runtimeMode":"auto"}),
+        json!({"executor":"claude","mode":"confirm","runtimeMode":"confirm"}),
+    ];
+    let mut params = json!({});
+    for (n, case) in cases.into_iter().enumerate() {
+        params = case;
+        let mode = params["runtimeMode"].as_str().unwrap();
+        for label in ["approval-1", "executor", "claude"] {
+            assert!(send(label, &params).is_err(), "{mode} from {label}");
+        }
+        assert_eq!(
+            broker.audit_log().len(),
+            n,
+            "{mode}: nothing journaled for a refusal"
+        );
+        assert!(
+            !sent(&params),
+            "{mode} reached the engine from another window"
+        );
+        send("main", &params).unwrap();
+        assert!(sent(&params), "{mode} from the main window");
+        let log = broker.audit_log();
+        assert_eq!(log.len(), n + 1, "{mode}");
+        assert_eq!((log[n].who, log[n].via), ("human", "main-window"), "{mode}");
+        assert_eq!(log[n].method, "hoh/executor/access/set", "{mode}");
+    }
+    // The plain path without the host's confirmation step stays closed.
+    assert!(bridge::request(&engine, "main", "hoh/executor/access/set", params.clone()).is_err());
+    // Lead 22.11 20:43: choosing Claude and the folder of its conversation — the same rule; from
+    // any other window they are refused before the person's confirmation is even considered.
+    for (method, params, session_executor) in [
+        (
+            "hoh/executor/select",
+            json!({"executor":"claude","model":"default"}),
+            None,
+        ),
+        (
+            "session/working-directory/set",
+            json!({"sessionId":"s-claude","path":"/home/u/work"}),
+            Some("claude"),
+        ),
+        (
+            "hoh/executor/select",
+            json!({"executor":"codex","model":"gpt"}),
+            None,
+        ),
+        (
+            "session/working-directory/set",
+            json!({"sessionId":"s-codex","path":"/home/u/work"}),
+            Some("codex"),
+        ),
+        ("hoh/workspace/add", json!({"cwd":"/home/u/work"}), None),
+    ] {
+        for label in ["approval-1", "executor", "claude"] {
+            let sent = bridge::request_with_approval_armed(
+                &engine,
+                label,
+                method,
+                params.clone(),
+                |params| {
+                    broker.confirm_from_main_window(method, params, session_executor, now_ms())
+                },
+                None,
+            );
+            assert!(sent.is_err(), "{label} {method}");
+        }
+        assert!(
+            !frames
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|frame| frame["method"] == method)
+        );
+    }
+    assert_eq!(broker.audit_log().len(), 4, "the four modes, nothing more");
+    // HOH-41: "Add project" in the main window is the person's confirmation of that folder.
+    let add = json!({"cwd":"/home/u/work"});
+    assert!(bridge::needs_approval("hoh/workspace/add", &add));
+    assert!(bridge::request(&engine, "main", "hoh/workspace/add", add.clone()).is_err());
+    let _ = bridge::request_with_approval_armed(
+        &engine,
+        "main",
+        "hoh/workspace/add",
+        add.clone(),
+        |params| broker.confirm_from_main_window("hoh/workspace/add", params, None, now_ms()),
+        None,
+    );
+    assert!(
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|frame| frame["method"] == "hoh/workspace/add")
+    );
+    let log = broker.audit_log();
+    assert_eq!(log.len(), 5);
+    assert_eq!((log[4].who, log[4].via), ("human", "main-window"));
+    assert_eq!(log[4].human_text, "Add folder «/home/u/work» as a project?");
+    engine.stop();
+}
+
+/// HOH-41: the composer's `/`, `$` and `@` reach the engine only from the main window, with
+/// parameters of the protocol, and without a confirmation (they only read); from any other window
+/// nothing is sent.
+#[test]
+fn commands_and_folder_entries_go_only_from_the_main_window() {
+    let (controls, _control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let frames: Frames = Arc::default();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let calls = [
+        (
+            "hoh/workspace/entries",
+            json!({"cwd":"/home/u/work","query":"src","limit":80}),
+        ),
+        (
+            "hoh/executor/commands",
+            json!({"executor":"claude","cwd":"/home/u/work"}),
+        ),
+    ];
+    let sent = |method: &str| {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|frame| frame["method"] == method)
+            .count()
+    };
+    for (method, params) in &calls {
+        assert!(!bridge::needs_approval(method, params), "{method}");
+        for label in ["approval-1", "executor", "claude", "preview", ""] {
+            assert!(
+                bridge::request(&engine, label, method, params.clone()).is_err(),
+                "{label} {method}"
+            );
+        }
+        assert_eq!(
+            sent(method),
+            0,
+            "{method} left a window that is not the main one"
+        );
+    }
+    for (method, params) in [
+        (
+            "hoh/workspace/entries",
+            json!({"cwd":"/home/u/work","query":"src"}),
+        ),
+        (
+            "hoh/workspace/entries",
+            json!({"cwd":1,"query":"src","limit":80}),
+        ),
+        (
+            "hoh/workspace/entries",
+            json!({"cwd":"/w","query":"src","limit":-1}),
+        ),
+        ("hoh/executor/commands", json!({"cwd":"/home/u/work"})),
+    ] {
+        assert!(
+            bridge::request(&engine, "main", method, params.clone()).is_err(),
+            "{method} {params}"
+        );
+        assert_eq!(sent(method), 0, "{method} {params}");
+    }
+    for (method, params) in &calls {
+        let _ = bridge::request(&engine, "main", method, params.clone());
+        assert_eq!(sent(method), 1, "{method} from the main window");
+    }
+    engine.stop();
+}
+
+#[test]
+fn session_delete_is_confined_to_main_and_requires_the_typed_session_id() {
+    assert!(bridge::check_main("main", "session/delete", &json!({"sessionId":"chat"})).is_ok());
+    assert!(bridge::check_main("other", "session/delete", &json!({"sessionId":"chat"})).is_err());
+    assert!(bridge::check_main("main", "session/delete", &json!({"sessionId":null})).is_err());
+}
+
+#[test]
+fn prompt_executor_choices_pass_native_validation_without_admitting_other_fields() {
+    let prompt = json!({"sessionId":"chat","contentBlocks":[{"type":"text","text":"Test"}],
+        "interactionMode":"default","effort":"medium","executorModel":"kimi-code/k3.1-pro"});
+    assert!(bridge::check_main("main", "session/prompt", &prompt).is_ok());
+    assert!(bridge::check_main("other", "session/prompt", &prompt).is_err());
+
+    for effort in [json!(42), json!(""), Value::Null] {
+        let mut invalid = prompt.clone();
+        invalid["effort"] = effort;
+        assert!(bridge::check_main("main", "session/prompt", &invalid).is_err());
+    }
+    for model in [json!(42), json!(" "), Value::Null, json!("a".repeat(513))] {
+        let mut invalid = prompt.clone();
+        invalid["executorModel"] = model;
+        assert!(bridge::check_main("main", "session/prompt", &invalid).is_err());
+    }
+    let mut model_only = prompt.clone();
+    model_only.as_object_mut().unwrap().remove("effort");
+    assert!(bridge::check_main("main", "session/prompt", &model_only).is_ok());
+
+    let mut invalid = prompt;
+    invalid["unexpected"] = json!(true);
+    assert!(bridge::check_main("main", "session/prompt", &invalid).is_err());
+}
+
+#[test]
+fn kimi_stop_generation_is_accepted_only_with_a_prompt_model_or_with_cancel() {
+    let stamp = json!({"source":"window-a","generation":0});
+    let mut prompt = json!({"sessionId":"chat","contentBlocks":[{"type":"text","text":"Test"}],
+        "executorModel":"kimi-code/pro","kimiStopGeneration":stamp});
+    assert!(bridge::check_main("main", "session/prompt", &prompt).is_ok());
+    prompt.as_object_mut().unwrap().remove("executorModel");
+    assert!(bridge::check_main("main", "session/prompt", &prompt).is_err());
+
+    let mut cancel = json!({"sessionId":"chat","kimiStopGeneration":stamp});
+    assert!(bridge::check_main("main", "session/cancel", &cancel).is_ok());
+    assert!(bridge::check_main("other", "session/cancel", &cancel).is_err());
+    for bad in [
+        json!(null),
+        json!({"source":"window-a","generation":-1}),
+        json!({"source":"","generation":0}),
+    ] {
+        cancel["kimiStopGeneration"] = bad;
+        assert!(bridge::check_main("main", "session/cancel", &cancel).is_err());
+    }
+}

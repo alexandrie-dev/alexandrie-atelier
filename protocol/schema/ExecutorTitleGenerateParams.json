@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorTitleGenerateParams",
+  "type": "object",
+  "properties": {
+    "executor": {
+      "type": "string"
+    },
+    "prompt": {
+      "type": "string",
+      "maxLength": 16384
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "cancellationId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "executor",
+    "prompt"
+  ]
+}

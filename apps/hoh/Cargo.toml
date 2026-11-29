@@ -1,0 +1,145 @@
+[package]
+name = "hoh"
+description = "HoH stage-0 profile launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Rust counterparts of dsh's `local:` test plugins, for the conformance runner only.
+conformance-fixtures = ["dep:hoh-conformance"]
+
+[dependencies]
+hoh-plugin-creator = { path = "../../crates/hoh-plugin-creator" }
+hoh-authored-plugins = { path = "../../crates/hoh-authored-plugins" }
+hoh-loader = { path = "../../crates/hoh-loader" }
+hoh-kernel = { path = "../../crates/hoh-kernel" }
+hoh-commander = { path = "../../crates/hoh-commander" }
+hoh-error = { path = "../../crates/hoh-error" }
+hoh-util-values = { path = "../../crates/hoh-util-values" }
+hoh-home-paths = { path = "../../crates/hoh-home-paths" }
+hoh-launch-environment = { path = "../../crates/hoh-launch-environment" }
+hoh-http-proxy = { path = "../../crates/hoh-http-proxy" }
+hoh-official-bundles = { path = "../../crates/hoh-official-bundles" }
+hoh-persona = { path = "../../crates/hoh-persona" }
+hoh-llm = { path = "../../crates/hoh-llm" }
+hoh-session = { path = "../../crates/hoh-session" }
+hoh-session-projection = { path = "../../crates/hoh-session-projection" }
+hoh-fs-sandbox = { path = "../../crates/hoh-fs-sandbox" }
+hoh-fs-local = { path = "../../crates/hoh-fs-local" }
+hoh-system-prompt = { path = "../../crates/hoh-system-prompt" }
+hoh-skill = { path = "../../crates/hoh-skill" }
+hoh-storage = { path = "../../crates/hoh-storage" }
+hoh-storage-json = { path = "../../crates/hoh-storage-json" }
+hoh-storage-domain = { path = "../../crates/hoh-storage-domain" }
+hoh-attachment-local = { path = "../../crates/hoh-attachment-local" }
+hoh-deepseek-llm-api-extensions = { path = "../../crates/hoh-deepseek-llm-api-extensions" }
+hoh-web = { path = "../../crates/hoh-web" }
+hoh-web-fetch-http = { path = "../../crates/hoh-web-fetch-http" }
+hoh-deliverable-file-references = { path = "../../crates/hoh-deliverable-file-references" }
+hoh-util-time = { path = "../../crates/hoh-util-time" }
+hoh-shell-env = { path = "../../crates/hoh-shell-env" }
+hoh-agent = { path = "../../crates/hoh-agent" }
+hoh-agent-loop = { path = "../../crates/hoh-agent-loop" }
+hoh-bash-sandbox = { path = "../../crates/hoh-bash-sandbox" }
+hoh-bash-local = { path = "../../crates/hoh-bash-local" }
+hoh-sandbox-local = { path = "../../crates/hoh-sandbox-local" }
+hoh-sandbox-policy = { path = "../../crates/hoh-sandbox-policy" }
+hoh-sdk-app = { path = "../../crates/hoh-sdk-app" }
+hoh-model-host = { path = "../../crates/hoh-model-host" }
+hoh-credentials-local = { path = "../../crates/hoh-credentials-local" }
+hoh-session-persistence-jsonl = { path = "../../crates/hoh-session-persistence-jsonl" }
+hoh-atomic-write = { path = "../../crates/hoh-atomic-write" }
+hoh-protocol = { path = "../../crates/hoh-protocol" }
+hoh-sdk-jsonrpc-server = { path = "../../crates/hoh-sdk-jsonrpc-server" }
+hoh-subprocess-local = { path = "../../crates/hoh-subprocess-local" }
+hoh-tool-ask-user = { path = "../../crates/hoh-tool-ask-user" }
+hoh-tool-bash = { path = "../../crates/hoh-tool-bash" }
+hoh-tool-executor-native = { path = "../../crates/hoh-tool-executor-native" }
+hoh-tool-fs = { path = "../../crates/hoh-tool-fs" }
+hoh-tool-todo = { path = "../../crates/hoh-tool-todo" }
+hoh-tool-working-directory = { path = "../../crates/hoh-tool-working-directory" }
+hoh-tools = { path = "../../crates/hoh-tools" }
+hoh-user-questions = { path = "../../crates/hoh-user-questions" }
+hoh-user-approval = { path = "../../crates/hoh-user-approval" }
+hoh-window-destructive-guard = { path = "../../crates/hoh-window-destructive-guard" }
+hoh-destructive-classifier = { path = "../../crates/hoh-destructive-classifier" }
+hoh-external-harness = { path = "../../crates/hoh-external-harness" }
+hoh-harness-claude = { path = "../../crates/hoh-harness-claude" }
+hoh-harness-codex = { path = "../../crates/hoh-harness-codex" }
+hoh-harness-kimi = { path = "../../crates/hoh-harness-kimi" }
+hoh-harness-pi = { path = "../../crates/hoh-harness-pi" }
+hoh-working-directory = { path = "../../crates/hoh-working-directory" }
+hoh-agent-default-model = { path = "../../crates/hoh-agent-default-model" }
+hoh-agent-instructions = { path = "../../crates/hoh-agent-instructions" }
+hoh-command-compact = { path = "../../crates/hoh-command-compact" }
+hoh-command-feedback = { path = "../../crates/hoh-command-feedback" }
+hoh-command-goal = { path = "../../crates/hoh-command-goal" }
+hoh-commands = { path = "../../crates/hoh-commands" }
+hoh-compaction-image-offload = { path = "../../crates/hoh-compaction-image-offload" }
+hoh-compaction-tool-result-pruner = { path = "../../crates/hoh-compaction-tool-result-pruner" }
+hoh-goal = { path = "../../crates/hoh-goal" }
+hoh-goal-round-driver = { path = "../../crates/hoh-goal-round-driver" }
+hoh-headless = { path = "../../crates/hoh-headless" }
+hoh-llm-replay = { path = "../../crates/hoh-llm-replay" }
+hoh-llm-retry = { path = "../../crates/hoh-llm-retry" }
+hoh-mcp-resources = { path = "../../crates/hoh-mcp-resources" }
+hoh-permission-presets = { path = "../../crates/hoh-permission-presets" }
+hoh-plugin-package-inventory-deepseek = { path = "../../crates/hoh-plugin-package-inventory-deepseek" }
+hoh-session-checkpoint-policy = { path = "../../crates/hoh-session-checkpoint-policy" }
+hoh-session-log-deepseek = { path = "../../crates/hoh-session-log-deepseek" }
+hoh-session-projection-cache = { path = "../../crates/hoh-session-projection-cache" }
+hoh-session-query-sqlite = { path = "../../crates/hoh-session-query-sqlite" }
+hoh-session-title = { path = "../../crates/hoh-session-title" }
+hoh-settings = { path = "../../crates/hoh-settings" }
+hoh-skill-filesystem = { path = "../../crates/hoh-skill-filesystem" }
+hoh-spill-local = { path = "../../crates/hoh-spill-local" }
+hoh-spill-policy = { path = "../../crates/hoh-spill-policy" }
+hoh-subagent = { path = "../../crates/hoh-subagent" }
+hoh-subagent-fork-in-process = { path = "../../crates/hoh-subagent-fork-in-process" }
+hoh-subagent-spawn-in-process = { path = "../../crates/hoh-subagent-spawn-in-process" }
+hoh-token-meter = { path = "../../crates/hoh-token-meter" }
+hoh-tool-call-timeout-policy = { path = "../../crates/hoh-tool-call-timeout-policy" }
+hoh-tool-goal = { path = "../../crates/hoh-tool-goal" }
+hoh-tool-skill = { path = "../../crates/hoh-tool-skill" }
+hoh-tool-subagent-control = { path = "../../crates/hoh-tool-subagent-control" }
+hoh-tool-web = { path = "../../crates/hoh-tool-web" }
+hoh-web-deepseek-api = { path = "../../crates/hoh-web-deepseek-api" }
+hoh-web-search-deepseek = { path = "../../crates/hoh-web-search-deepseek" }
+hoh-authorization = { path = "../../crates/hoh-authorization" }
+hoh-file-reference-local = { path = "../../crates/hoh-file-reference-local" }
+hoh-fs-observation-policy = { path = "../../crates/hoh-fs-observation-policy" }
+hoh-message-feedback = { path = "../../crates/hoh-message-feedback" }
+hoh-office-kit = { path = "../../crates/hoh-office-kit" }
+hoh-schedule = { path = "../../crates/hoh-schedule" }
+hoh-session-title-first-prompt-llm = { path = "../../crates/hoh-session-title-first-prompt-llm" }
+hoh-skill-office = { path = "../../crates/hoh-skill-office" }
+hoh-time-context = { path = "../../crates/hoh-time-context" }
+hoh-tool-office = { path = "../../crates/hoh-tool-office" }
+hoh-tool-present = { path = "../../crates/hoh-tool-present" }
+hoh-tool-schedule = { path = "../../crates/hoh-tool-schedule" }
+hoh-tool-workspace-dependencies = { path = "../../crates/hoh-tool-workspace-dependencies" }
+hoh-workspace = { path = "../../crates/hoh-workspace" }
+hoh-conformance = { path = "../../crates/hoh-conformance", optional = true }
+futures-util.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tempfile.workspace = true
+thiserror.workspace = true
+jiff.workspace = true
+getrandom.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+hoh-llm-openai-mock = { path = "../../crates/hoh-llm-openai-mock" }
+hoh-scope = { path = "../../crates/hoh-scope" }
+hoh-timeout = { path = "../../crates/hoh-timeout" }
+rustix.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

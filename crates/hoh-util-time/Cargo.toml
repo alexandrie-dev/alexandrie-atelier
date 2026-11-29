@@ -1,0 +1,14 @@
+[package]
+name = "hoh-util-time"
+description = "Port of @deepseek-ai/dsh-util-time (packages/util/time)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+thiserror.workspace = true

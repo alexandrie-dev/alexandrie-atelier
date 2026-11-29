@@ -1,0 +1,42 @@
+--- a/web/components/chat/DraftHeroHeadline.tsx
++++ b/web/components/chat/DraftHeroHeadline.tsx
+@@ -2 +2,2 @@
+-import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
++import { useComposerDraftStore } from "~/composerDraftStore";
++import { selectChatProject } from "../../../../../t3-entry/hoh-screens/ChatProjectMenu";
+@@ -4 +5 @@
+-import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
++import { scopedProjectKey } from "@t3tools/client-runtime/environment";
+@@ -20 +20,0 @@
+-import { seedDraftModelSelection } from "~/lib/seedDraftModelSelection";
+@@ -75,4 +74,0 @@
+-  const setLogicalProjectDraftThreadId = useComposerDraftStore(
+-    (store) => store.setLogicalProjectDraftThreadId,
+-  );
+-  const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
+@@ -139,0 +136 @@
++  const isHohHomeDraft = activeProject?.id === "hoh-project";
+@@ -175 +171,0 @@
+-  // Retargeting an empty draft would overwrite the project's draft and strand browser tabs.
+@@ -177,3 +173 @@
+-    if (!draftId) {
+-      return;
+-    }
++    if (!draftId) return;
+@@ -181,7 +175 @@
+-    const projectRef = scopeProjectRef(project.environmentId, project.id);
+-    if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
+-      void openProjectDraft(projectRef);
+-      return;
+-    }
+-    setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
+-    seedDraftModelSelection(draftId, projectRef);
++    void selectChatProject(project, logicalProjectKey, draftId, openProjectDraft);
+@@ -368 +356,3 @@
+-          {isScratchDraft ? (
++          {isHohHomeDraft ? (
++            <>What should we build in HoH?</>
++          ) : isScratchDraft ? (
+@@ -379 +369 @@
+-      {scratchWorkspaceRoot === null ? null : (
++      {scratchWorkspaceRoot === null || isHohHomeDraft ? null : (

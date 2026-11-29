@@ -1,0 +1,38 @@
+[package]
+name = "hoh-sandbox-policy"
+description = "Port of @deepseek-ai/dsh-sandbox-policy (packages/sandbox/sandbox-policy)"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hoh-agent = { path = "../hoh-agent" }
+hoh-error = { path = "../hoh-error" }
+hoh-kernel = { path = "../hoh-kernel" }
+hoh-sandbox = { path = "../hoh-sandbox" }
+hoh-session = { path = "../hoh-session" }
+hoh-session-projection = { path = "../hoh-session-projection" }
+hoh-system-prompt = { path = "../hoh-system-prompt" }
+hoh-timeout = { path = "../hoh-timeout" }
+hoh-util-values = { path = "../hoh-util-values" }
+hoh-util-workspace-path = { path = "../hoh-util-workspace-path" }
+hoh-working-directory = { path = "../hoh-working-directory" }
+indexmap.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+hoh-brand = { path = "../hoh-brand" }
+hoh-llm = { path = "../hoh-llm" }
+hoh-scope = { path = "../hoh-scope" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

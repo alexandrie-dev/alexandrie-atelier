@@ -1,0 +1,69 @@
+/* Общие элементы окон первого запуска, подтверждения и чата. Только var(--…) из tokens.css. */
+
+.hoh-page {
+  margin: 0;
+  min-width: 0;
+  min-height: var(--viewport-height);
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-feature-settings: var(--font-features);
+  font-size: var(--text-md);
+  line-height: var(--lh-md);
+  -webkit-font-smoothing: antialiased;
+}
+:where(.hoh-page) *:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); }
+:where(.hoh-page) :is(button, input) { font: inherit; color: inherit; }
+:where(.hoh-page) button { cursor: pointer; }
+:where(.hoh-page) :is(h1, h2, p) { margin: 0; }
+:where(.hoh-page) * { scrollbar-width: thin; scrollbar-color: var(--color-row-active) transparent; }
+
+.ic { width: var(--size-icon); height: var(--size-icon); fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.ic-sm { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+/* Значок «работает»: орбита, единственное постоянное движение. */
+.ic-spin { color: var(--color-work); animation: ic-orbit var(--dur-orbit) linear infinite; }
+@keyframes ic-orbit { to { transform: rotate(360deg); } }
+
+/* Знак продукта: скруглённый квадрат аватарки, без заливки цветом. */
+.mark {
+  width: var(--size-mark); height: var(--size-mark); border-radius: var(--radius-row); flex: none;
+  background: var(--color-avatar); border: var(--border-width) solid var(--border); color: var(--color-avatar-ink);
+  display: grid; place-items: center; font-weight: var(--font-weight-semibold); font-size: var(--text-sm); line-height: var(--lh-sm);
+}
+
+/* Тихая кнопка: фон белый 6–8 %, без рамки, высота 28. */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: var(--size-small); padding: 0 var(--space-3);
+  border-radius: var(--radius); border: 0;
+  background: var(--color-row-hover); color: var(--color-fg);
+  font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--font-weight-medium); white-space: nowrap;
+  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out;
+}
+.btn:hover:not(:disabled) { background: var(--color-row-active); }
+.btn:disabled { opacity: var(--opacity-disabled); cursor: default; }
+/* Главное действие экрана: сплошная светлая кнопка 36. */
+.btn-primary { height: var(--size-main); padding: 0 var(--space-4); background: var(--color-fg); color: var(--color-on-light); font-weight: var(--font-weight-semibold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-fg-hover); }
+.btn-lg { height: var(--size-main); padding: 0 var(--space-4); }
+
+.field { display: flex; flex-direction: column; gap: var(--space-1); margin-bottom: var(--space-4); }
+.field label { font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--font-weight-medium); color: var(--color-muted); }
+.field input {
+  height: var(--size-main); padding: 0 var(--space-3);
+  border: var(--border-width) solid var(--border-field); border-radius: var(--radius);
+  background: var(--color-raised); outline: 0; font-size: var(--text-md);
+}
+.field input:focus { border-color: var(--color-work-line); }
+.field input:focus-visible { outline: 0; }
+.field .help { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ic-spin { animation: none; }
+  .btn { transition: none; }
+}
+
+/* Значок поставщика модели (набор T3): один размер, цвет текста. */
+.provider-mark { display: inline-grid; place-items: center; flex: none; inline-size: var(--size-icon); block-size: var(--size-icon); color: var(--color-fg); }
+.provider-mark > svg { inline-size: var(--size-icon-sm); block-size: var(--size-icon-sm); }
+.provider-mark > .ic { color: var(--color-muted); }

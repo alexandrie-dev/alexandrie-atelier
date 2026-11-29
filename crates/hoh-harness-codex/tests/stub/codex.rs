@@ -1,0 +1,1046 @@
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Value, json};
+
+fn send(value: Value) {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{value}").unwrap();
+    stdout.flush().unwrap();
+}
+
+/// Publish `turn/started` and make interrupts acceptable atomically from the peer's view: the
+/// flag changes while stdout is locked, before the notification is flushed to the client.
+fn send_turn_started(value: Value, active: &AtomicBool) {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{value}").unwrap();
+    active.store(true, Ordering::SeqCst);
+    stdout.flush().unwrap();
+}
+
+fn log(value: &Value) {
+    let Some(path) = std::env::var_os("CODEX_STUB_LOG") else {
+        return;
+    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{value}").unwrap();
+}
+
+fn finish_turn(status: &str) {
+    if status == "completed" {
+        send(
+            json!({"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"reasoning-1","delta":"checking "}}),
+        );
+        send(
+            json!({"method":"item/reasoning/textDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"reasoning-1","delta":"the result"}}),
+        );
+        send(
+            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"reasoning","id":"reasoning-1","summary":[{"text":"checking the result"}],"content":[]}}}),
+        );
+        send(
+            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"mcpToolCall","id":"tool-1","server":"stub","tool":"inspect","arguments":{"path":"src/lib.rs"},"status":"inProgress"}}}),
+        );
+        send(
+            json!({"method":"item/mcpToolCall/outputDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"tool-1","delta":"inspected src/lib.rs"}}),
+        );
+        send(
+            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"mcpToolCall","id":"tool-1","server":"stub","tool":"inspect","arguments":{"path":"src/lib.rs"},"status":"completed","output":"inspected src/lib.rs"}}}),
+        );
+        send(
+            json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","delta":"hello\n"}}),
+        );
+        send(
+            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"commandExecution","id":"cmd-1","command":"printf hello","cwd":"/work","status":"completed","aggregatedOutput":"hello\n","exitCode":0}}}),
+        );
+        send(
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"message-1","delta":"part "}}),
+        );
+        send(
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"message-1","delta":"done"}}),
+        );
+        send(
+            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"agentMessage","id":"message-1","text":"part done","phase":"final_answer"}}}),
+        );
+    }
+    send(
+        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":status}}}),
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args[1..]
+        .iter()
+        .map(String::as_str)
+        .eq(["features", "list"])
+    {
+        if std::env::var("CODEX_STUB_LEGACY").as_deref() != Ok("1") {
+            println!("code_mode_host stable true");
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--version") {
+        println!(
+            "{}",
+            std::env::var("CODEX_STUB_VERSION").unwrap_or_else(|_| "codex-cli 0.166.0".into())
+        );
+        return;
+    }
+    let scenario = std::env::var("CODEX_STUB_SCENARIO").unwrap_or_else(|_| "stream".into());
+    let title_home = || std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let shared_home =
+        || std::path::PathBuf::from(std::env::var_os("CODEX_STUB_SHARED_HOME").unwrap());
+    let switch_title_account = || {
+        let home = shared_home();
+        std::fs::rename(home.join("replacement-auth.json"), home.join("auth.json")).unwrap();
+    };
+    let read_title_account = || {
+        let auth = std::fs::read(title_home().join("auth.json")).unwrap();
+        serde_json::from_slice::<Value>(&auth).unwrap()["account"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    if args.get(1).map(String::as_str) == Some("exec") {
+        use std::os::unix::fs::PermissionsExt;
+        if scenario == "title-auth-switch" {
+            switch_title_account();
+        }
+        assert_ne!(title_home(), shared_home());
+        assert_eq!(
+            std::fs::metadata(title_home())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(title_home().join("auth.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(read_title_account() == "original@example.test");
+        let auth: Value =
+            serde_json::from_slice(&std::fs::read(title_home().join("auth.json")).unwrap())
+                .unwrap();
+        assert!(auth["tokens"]["access_token"] == "fixture-access");
+        assert!(auth["tokens"]["id_token"] == "fixture-id");
+        assert!(auth["tokens"]["account_id"] == "fixture-account");
+        assert!(auth["last_refresh"] == "2026-01-01T00:00:00Z");
+        assert!(auth["tokens"]["refresh_token"] == "");
+        let mut prompt = String::new();
+        std::io::stdin().read_to_string(&mut prompt).unwrap();
+        log(
+            &json!({"stubEvent":"title-exec", "args":&args[1..], "cwd":std::env::current_dir().unwrap(), "prompt":prompt}),
+        );
+        assert!(scenario.starts_with("title-"));
+        if scenario == "title-unauthorized" {
+            send(json!({"type":"turn.failed","error":{"message":"Unauthorized"}}));
+            return;
+        }
+        let output = if scenario == "title-invalid-output" {
+            json!({"title":"Valid-looking title", "extra":true})
+        } else {
+            json!({"title":"Доступ к кабинету CEO"})
+        };
+        send(
+            json!({"type":"item.completed","item":{"type":"agent_message","text":output.to_string()}}),
+        );
+        send(json!({"type":"turn.completed"}));
+        return;
+    }
+    assert_eq!(args.get(1).map(String::as_str), Some("app-server"));
+    log(&json!({"stubEvent":"argv", "program":args[0], "args": &args[1..]}));
+    let stdin = std::io::stdin();
+    let mut approval = 0_u8;
+    let mut child: Option<Child> = None;
+    let mut duplicate_after_answer: Option<Value> = None;
+    let mut late_turn_start: Option<Value> = None;
+    let mut late_interrupt: Option<Value> = None;
+    let delayed_turn_active = Arc::new(AtomicBool::new(false));
+    let mut turn_count = 0_u8;
+    let persisted_pause = Path::new(&std::env::var("CODEX_STUB_LOG").unwrap_or_default())
+        .with_extension("goal-paused");
+    let goal_file = persisted_pause.with_extension("goal.json");
+    let persist_goal = matches!(
+        scenario.as_str(),
+        "goal-controls" | "goal-stale-interrupt" | "goal-rejected-handoff" | "goal-late-admitted"
+    );
+    let mut goal = match scenario.as_str() {
+        "goal-resume-active" => json!({
+            "threadId":"thread-stub","objective":"persisted goal",
+            "status":if persisted_pause.exists() { "paused" } else { "active" },
+            "tokensUsed":1800,"timeUsedSeconds":62,"tokenBudget":null
+        }),
+        "goal-replace-budget-limited" | "goal-replace-budget-cap" => json!({
+            "threadId":"thread-stub","objective":"exhausted goal","status":"budgetLimited",
+            "tokensUsed":1800,"timeUsedSeconds":62,"tokenBudget":1800
+        }),
+        _ => Value::Null,
+    };
+    if persist_goal && let Ok(saved_goal) = std::fs::read(&goal_file) {
+        goal = serde_json::from_slice(&saved_goal).unwrap();
+    }
+    let mut supervised_cwd = None;
+    let mut live_thread = false;
+    for line in BufReader::new(stdin.lock()).lines() {
+        let line = line.unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        log(&message);
+        let method = message.get("method").and_then(Value::as_str);
+        let id = message.get("id").cloned();
+        match method {
+            Some("initialize") => {
+                let banner = std::env::var("CODEX_STUB_VERSION")
+                    .unwrap_or_else(|_| "codex-cli 0.166.0".into());
+                let version = if scenario == "title-changing-version"
+                    && Path::new("changed-version").exists()
+                {
+                    "0.167.0"
+                } else {
+                    banner.strip_prefix("codex-cli ").unwrap_or(&banner)
+                };
+                let result = if scenario == "bad-initialize" {
+                    Value::Null
+                } else {
+                    let mut result = json!({"serverInfo":{"name":"codex-stub","version":version}});
+                    if let Some(home) = std::env::var_os("CODEX_HOME") {
+                        let home = if scenario == "title-wrong-private-home" {
+                            shared_home()
+                        } else {
+                            PathBuf::from(home)
+                        };
+                        result["codexHome"] = json!(home);
+                    }
+                    result
+                };
+                send(json!({"id":id,"result":result}));
+            }
+            Some("initialized") => {}
+            Some("model/list") => send(json!({"id":id,"result":{"data":[
+                {"id":"gpt-stub","model":"gpt-stub","displayName":"GPT Stub","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"},{"reasoningEffort":"high","description":"Deep"}]},
+                {"id":"hidden","model":"hidden","displayName":"Hidden","hidden":true,"isDefault":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[]}
+            ],"nextCursor":null}})),
+            Some("account/read") => {
+                if scenario.starts_with("title-") && !live_thread {
+                    assert_ne!(title_home(), shared_home());
+                    if scenario == "title-slow-account" {
+                        std::thread::sleep(std::time::Duration::from_secs(6));
+                    }
+                    if scenario == "title-probe-unauthorized" {
+                        let auth: Value = serde_json::from_slice(
+                            &std::fs::read(title_home().join("auth.json")).unwrap(),
+                        )
+                        .unwrap();
+                        assert!(auth["tokens"]["refresh_token"] == "");
+                        log(&json!({"stubEvent":"private-probe-unauthorized"}));
+                        send(json!({"id":id,"error":{"code":-32000,"message":"Unauthorized"}}));
+                        continue;
+                    }
+                }
+                let observed = scenario.starts_with("title-").then(read_title_account);
+                let email = if live_thread && scenario == "title-auth-switch-before-snapshot" {
+                    "original@example.test"
+                } else if Path::new("changed-account").exists() {
+                    if live_thread {
+                        "previous@example.test"
+                    } else {
+                        "new@example.test"
+                    }
+                } else {
+                    observed.as_deref().unwrap_or("founder@example.test")
+                };
+                send(
+                    json!({"id":id,"result":{"account":{"type":"chatgpt","email":email,"planType":"pro"},"requiresOpenaiAuth":true,"workspaceRouting":null}}),
+                );
+            }
+            Some("account/rateLimits/read") => {
+                let main = json!({
+                    "limitId": "codex",
+                    "primary": {"usedPercent": 16, "windowDurationMins": 300, "resetsAt": 1795672800},
+                    "secondary": {"usedPercent": 57, "windowDurationMins": 10080, "resetsAt": 1796176800},
+                });
+                send(json!({"id": id, "result": {
+                    "rateLimits": main,
+                    "rateLimitsByLimitId": {
+                        "codex": main,
+                        "review": {
+                            "limitId": "review",
+                            "limitName": "Code review",
+                            "primary": {"usedPercent": 100, "windowDurationMins": 10080},
+                            "secondary": null,
+                        },
+                    },
+                }}));
+            }
+            Some("skills/list") => {
+                let cwd = message["params"]["cwds"][0].as_str().unwrap();
+                assert_ne!(std::env::current_dir().unwrap().to_str(), Some(cwd));
+                send(json!({"id":id,"result":{"data":[
+                    {"cwd":"/other-workspace","skills":[{"name":"other","enabled":true}]},
+                    {"cwd":cwd,"skills":[
+                        {"name":"review","enabled":true,"description":"Review changes"},
+                        {"name":"review","enabled":true,"description":"Duplicate entry"},
+                        {"name":"disabled","enabled":false},
+                        {"name":"not a token","enabled":true}
+                    ]}
+                ]}}));
+            }
+            Some("config/read") => {
+                let provider = if scenario == "title-custom-config" {
+                    "custom"
+                } else {
+                    "openai"
+                };
+                let auth_store = match scenario.as_str() {
+                    "title-keyring" => "keyring",
+                    "title-auto-store" => "auto",
+                    _ => "file",
+                };
+                let mut config =
+                    json!({"model_provider":provider,"cli_auth_credentials_store":auth_store});
+                if Path::new("custom-route").exists() {
+                    config["openai_base_url"] = json!("https://gateway.example.invalid/v1");
+                }
+                send(json!({"id":id,"result":{"config":config}}));
+            }
+            Some("configRequirements/read") => {
+                if scenario == "title-probe-unauthorized"
+                    && Path::new("require-refresh-guard").exists()
+                {
+                    assert_eq!(
+                        std::env::var("CODEX_REFRESH_TOKEN_URL_OVERRIDE").as_deref(),
+                        Ok("file:///dev/null"),
+                    );
+                }
+                if scenario == "title-auth-switch-before-snapshot"
+                    && !live_thread
+                    && title_home() == shared_home()
+                    && Path::new("switch-account").exists()
+                {
+                    switch_title_account();
+                }
+                let requirements = if scenario == "title-managed" {
+                    json!({"featureRequirements":{"shell_tool":true}})
+                } else {
+                    Value::Null
+                };
+                send(json!({"id":id,"result":{"requirements":requirements}}));
+            }
+            Some("thread/start") => {
+                live_thread = true;
+                let provider = if scenario == "title-custom-thread" {
+                    "custom"
+                } else {
+                    "openai"
+                };
+                send(
+                    json!({"id":id,"result":{"thread":{"id":"thread-stub"},"modelProvider":provider}}),
+                );
+            }
+            Some("thread/resume") => {
+                if scenario == "resume-crash" {
+                    eprintln!("dependency not found; credential sk-abcdefghijklmnopqrstuv");
+                    std::process::exit(17);
+                }
+                if scenario == "resume-closed-stdout" {
+                    use std::os::unix::process::CommandExt;
+                    let error = Command::new("sh")
+                        .args(["-c", "exec 1>&-; exec sleep 120"])
+                        .exec();
+                    panic!("could not close stub stdout: {error}");
+                }
+                if scenario == "resume-missing" {
+                    send(json!({"id":id,"error":{"code":-32602,"message":"No rollout found"}}));
+                    continue;
+                }
+                live_thread = true;
+                let thread = message
+                    .pointer("/params/threadId")
+                    .and_then(Value::as_str)
+                    .unwrap();
+                if scenario == "goal-resume-active"
+                    && turn_count == 0
+                    && !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists()
+                {
+                    send(
+                        json!({"id":id,"error":{"code":-32600,"message":"test resume rejection"}}),
+                    );
+                    continue;
+                }
+                let returned = if scenario == "resume-mismatch" {
+                    "different-thread"
+                } else {
+                    thread
+                };
+                let turns = if scenario == "resume-invalid-frame"
+                    || (scenario == "resume-large-history"
+                        && message["params"]["excludeTurns"] != true)
+                {
+                    json!([{"items":[{"type":"userMessage","content":[{"type":"text","text":"x".repeat(8 * 1024 * 1024)}]}]}])
+                } else {
+                    json!([])
+                };
+                send(json!({"id":id,"result":{"thread":{"id":returned,"turns":turns},"modelProvider":"openai"}}));
+                if goal["status"] == "active" {
+                    send(json!({"method":"turn/started","params":{"threadId":thread,
+                        "turn":{"id":"resumed-orphan","status":"inProgress"}}}));
+                }
+            }
+            Some("thread/settings/update" | "thread/inject_items")
+                if scenario.starts_with("goal-") =>
+            {
+                send(json!({"id": id, "result": {}}));
+            }
+            Some("thread/goal/get") if scenario == "goal-unsupported" => {
+                send(json!({"id": id, "error": {"code": -32601, "message": "Method not found"}}))
+            }
+            Some("thread/goal/get") if scenario == "goal-unsupported-legacy" => send(
+                json!({"id": id, "error": {"code": -32600, "message": "Invalid request: unknown variant `thread/goal/get`"}}),
+            ),
+            Some("thread/goal/get") => send(json!({"id": id, "result": {"goal": goal}})),
+            Some("thread/goal/set") if scenario.starts_with("goal-") => {
+                let params = &message["params"];
+                let mut status = params["status"].as_str().unwrap();
+                if let Some(objective) = params.get("objective") {
+                    if status == "active" && objective == "refused objective" {
+                        send(
+                            json!({"id": id, "error": {"code": -32602, "message": "test refusal"}}),
+                        );
+                        continue;
+                    }
+                    if goal.is_null() {
+                        goal = json!({"threadId":"thread-stub","tokensUsed":0,
+                            "timeUsedSeconds":0,"tokenBudget":null});
+                    }
+                    goal["objective"] = objective.clone();
+                }
+                if let Some(budget) = params.get("tokenBudget") {
+                    goal["tokenBudget"] = if scenario == "goal-replace-budget-cap" {
+                        json!(1800)
+                    } else {
+                        budget.clone()
+                    };
+                }
+                if (status == "paused" && goal["status"] == "budgetLimited")
+                    || (status == "active"
+                        && !goal["tokenBudget"].is_null()
+                        && goal["tokensUsed"].as_u64() >= goal["tokenBudget"].as_u64())
+                {
+                    status = "budgetLimited";
+                }
+                if status == "paused" && goal["status"] == "active" && scenario == "goal-stop" {
+                    goal["tokensUsed"] = json!(234);
+                    send(
+                        json!({"method":"thread/goal/updated","params":{"threadId":"thread-stub","goal":goal}}),
+                    );
+                    goal["status"] = json!(status);
+                    send(json!({"id": id, "result": {"goal": goal}}));
+                    continue;
+                }
+                if status == "paused" && !live_thread && scenario == "goal-resume-active" {
+                    std::fs::write(&persisted_pause, "").unwrap();
+                }
+                if status == "active" && scenario == "goal-activation-timeout" {
+                    while !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    log(&json!({"stubEvent":"activation-applied"}));
+                }
+                goal["status"] = json!(status);
+                if persist_goal {
+                    std::fs::write(&goal_file, goal.to_string()).unwrap();
+                }
+                send(
+                    json!({"method":"thread/goal/updated","params":{"threadId":"thread-stub","goal":goal}}),
+                );
+                if status == "active"
+                    && matches!(
+                        scenario.as_str(),
+                        "goal-continuation" | "goal-first-turn-fails"
+                    )
+                {
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                        "turn":{"id":"goal-continuation","status":"inProgress"}}}),
+                    );
+                    if scenario == "goal-first-turn-fails" {
+                        goal["status"] = json!("blocked");
+                        send(
+                            json!({"method":"thread/goal/updated","params":{"threadId":"thread-stub","goal":goal}}),
+                        );
+                        send(
+                            json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                            "turn":{"id":"goal-continuation","status":"failed","error":{"message":"first goal turn failed"}}}}),
+                        );
+                        let mut active = goal.clone();
+                        active["status"] = json!("active");
+                        send(json!({"id": id, "result": {"goal": active}}));
+                        continue;
+                    }
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub",
+                        "turnId":"goal-continuation","item":{"id":"goal-answer","type":"agentMessage","text":"goal verified"}}}),
+                    );
+                    goal["status"] = json!("complete");
+                    goal["tokensUsed"] = json!(1800);
+                    goal["timeUsedSeconds"] = json!(62);
+                    send(
+                        json!({"method":"thread/goal/updated","params":{"threadId":"thread-stub","goal":goal}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                        "turn":{"id":"goal-continuation","status":"completed"}}}),
+                    );
+                    // An activation reply may describe an older state than the latest notification.
+                    let mut stale = goal.clone();
+                    stale["status"] = json!("active");
+                    send(json!({"id": id, "result": {"goal": stale}}));
+                } else {
+                    send(json!({"id": id, "result": {"goal": goal}}));
+                    if status == "paused" && scenario == "goal-late-admitted" {
+                        while !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        log(&json!({"stubEvent":"late-goal-start"}));
+                        send(
+                            json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                            "turn":{"id":"late-goal-continuation","status":"inProgress"}}}),
+                        );
+                    }
+                    if status == "active" && live_thread {
+                        send(
+                            json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                            "turn":{"id":"goal-continuation","status":"inProgress"}}}),
+                        );
+                        if matches!(
+                            scenario.as_str(),
+                            "goal-approval" | "goal-foreign-resolution"
+                        ) {
+                            send(
+                                json!({"method":"item/permissions/requestApproval","id":"goal-permission",
+                                "params":{"threadId":"thread-stub","turnId":"goal-continuation",
+                                    "itemId":"permission-item","permissions":{"fileSystem":{"read":["/work"]}}}}),
+                            );
+                        }
+                    }
+                }
+            }
+            Some("thread/goal/clear") if scenario.starts_with("goal-") => {
+                let cleared = !goal.is_null();
+                goal = Value::Null;
+                if persist_goal {
+                    std::fs::write(&goal_file, goal.to_string()).unwrap();
+                }
+                send(json!({"method":"thread/goal/cleared","params":{"threadId":"thread-stub"}}));
+                send(json!({"id": id, "result": {"cleared": cleared}}));
+            }
+            Some("turn/start") if scenario.starts_with("goal-") => {
+                turn_count += 1;
+                if scenario == "goal-stop-start-rejected" {
+                    while !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    send(
+                        json!({"id": id, "error": {"code": -32600, "message": "test turn rejection"}}),
+                    );
+                    continue;
+                }
+                if scenario == "goal-resume-active"
+                    && message["params"]["input"][0]["text"] == "Reject this turn"
+                {
+                    send(
+                        json!({"id": id, "error": {"code": -32600, "message": "test turn rejection"}}),
+                    );
+                    continue;
+                }
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                    "turn":{"id":"turn-stub","status":"inProgress"}}}),
+                );
+                if matches!(
+                    scenario.as_str(),
+                    "goal-stop-unobserved" | "goal-unsupported" | "goal-unsupported-legacy"
+                ) {
+                    if scenario == "goal-stop-unobserved" {
+                        goal = json!({"threadId":"thread-stub","objective":"native goal","status":"active",
+                            "tokensUsed":12,"timeUsedSeconds":1,"tokenBudget":null});
+                    }
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}),
+                    );
+                    continue;
+                }
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                    "turn":{"id":"turn-stub","status":"completed"}}}),
+                );
+                send(json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}));
+            }
+            Some("turn/start") => {
+                if scenario == "supervised-write" {
+                    let cwd = message["params"]["cwd"].as_str().unwrap();
+                    assert_eq!(message["params"]["approvalPolicy"], "untrusted");
+                    assert_eq!(
+                        message["params"]["sandboxPolicy"],
+                        json!({"type":"workspaceWrite", "writableRoots":[cwd]})
+                    );
+                    supervised_cwd = Some(cwd.to_owned());
+                }
+                turn_count += 1;
+                if scenario == "result-before-turn-started" {
+                    let spawned = Command::new("sh")
+                        .args(["-c", "sleep 120"])
+                        .spawn()
+                        .unwrap();
+                    log(&json!({"childPid":spawned.id()}));
+                    child = Some(spawned);
+                    delayed_turn_active.store(false, Ordering::SeqCst);
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                    );
+                    let active = delayed_turn_active.clone();
+                    let release = std::env::var("CODEX_STUB_RELEASE").unwrap();
+                    std::thread::spawn(move || {
+                        while !std::path::Path::new(&release).exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        log(&json!({"stubEvent":"turn-started-sent"}));
+                        send_turn_started(
+                            json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                            &active,
+                        );
+                    });
+                    continue;
+                }
+                if scenario == "late-start-error" || scenario == "late-interrupt-error" {
+                    if turn_count == 1 {
+                        late_turn_start = id;
+                        if scenario == "late-interrupt-error" {
+                            // The test calls Stop while neither source of the native id is visible.
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                        send(
+                            json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                        );
+                    } else {
+                        send(
+                            json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress","startedAt":2}}}),
+                        );
+                        send(
+                            json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":2}}}),
+                        );
+                        if let Some(old) = late_turn_start.take() {
+                            send(
+                                json!({"id":old,"error":{"code":-32000,"message":"late old turn/start failure"}}),
+                            );
+                        }
+                        if let Some(old) = late_interrupt.take() {
+                            send(
+                                json!({"id":old,"error":{"code":-32000,"message":"late old interrupt failure"}}),
+                            );
+                        }
+                    }
+                    continue;
+                }
+                if scenario == "early-interrupt" {
+                    let spawned = Command::new("sh")
+                        .args(["-c", "sleep 120"])
+                        .spawn()
+                        .unwrap();
+                    log(&json!({"childPid":spawned.id()}));
+                    child = Some(spawned);
+                    // Keep turn/start in flight long enough for HoH to receive Stop before either
+                    // source of the native turn id reaches it.
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                    );
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                    );
+                    continue;
+                }
+                if scenario == "stale-resolved" || scenario == "cross-turn-request-id" {
+                    let turn = if turn_count == 1 {
+                        "resolved-first"
+                    } else {
+                        "resolved-second"
+                    };
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":turn,"status":"inProgress","startedAt":1}}}),
+                    );
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":turn,"status":"inProgress","startedAt":1}}}),
+                    );
+                    if turn_count == 1 {
+                        send(
+                            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"resolved-first","item":{"type":"commandExecution","id":"cmd-resolved","command":"printf resolved","cwd":"/work","status":"inProgress","aggregatedOutput":""}}}),
+                        );
+                        send(
+                            json!({"id":"resolved-old","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"resolved-first","itemId":"cmd-resolved","command":"printf resolved","cwd":"/work","reason":"old request"}}),
+                        );
+                        send(
+                            json!({"method":"serverRequest/resolved","params":{"threadId":"thread-stub","requestId":"resolved-old"}}),
+                        );
+                        send(
+                            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"resolved-first","item":{"type":"commandExecution","id":"cmd-resolved","command":"printf resolved","cwd":"/work","status":"completed","aggregatedOutput":"resolved","exitCode":0}}}),
+                        );
+                        send(
+                            json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"resolved-first","status":"completed"}}}),
+                        );
+                    } else if scenario == "stale-resolved" {
+                        send(
+                            json!({"method":"serverRequest/resolved","params":{"threadId":"thread-stub","requestId":"resolved-old"}}),
+                        );
+                    } else {
+                        send(
+                            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"resolved-second","item":{"type":"commandExecution","id":"cmd-current","command":"printf current","cwd":"/work","status":"inProgress","aggregatedOutput":""}}}),
+                        );
+                        send(
+                            json!({"id":"resolved-old","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"resolved-second","itemId":"cmd-current","command":"printf current","cwd":"/work","reason":"reused native id"}}),
+                        );
+                    }
+                    continue;
+                }
+                if scenario == "stale-prior-turn" {
+                    let turn = if turn_count == 1 {
+                        "turn-first"
+                    } else {
+                        "turn-second"
+                    };
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":turn,"status":"inProgress","startedAt":1}}}),
+                    );
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":turn,"status":"inProgress","startedAt":1}}}),
+                    );
+                    if turn_count == 1 {
+                        send(
+                            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-first","item":{"type":"commandExecution","id":"cmd-reused","command":"printf old","cwd":"/old","status":"inProgress","aggregatedOutput":""}}}),
+                        );
+                        send(
+                            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-first","item":{"type":"commandExecution","id":"cmd-reused","command":"printf old","cwd":"/old","status":"completed","aggregatedOutput":"old","exitCode":0}}}),
+                        );
+                        send(
+                            json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-first","status":"completed"}}}),
+                        );
+                    } else {
+                        send(
+                            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-second","item":{"type":"commandExecution","id":"cmd-reused","command":"printf current","cwd":"/current","status":"inProgress","aggregatedOutput":""}}}),
+                        );
+                        send(
+                            json!({"id":"stale-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-first","itemId":"cmd-reused","command":"printf old","cwd":"/old","reason":"old turn action"}}),
+                        );
+                    }
+                    continue;
+                }
+                send(
+                    json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                );
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
+                );
+                if scenario == "credential-card" {
+                    send(
+                        json!({"id":"native-secret","method":"item/tool/requestUserInput","params":{
+                            "threadId":"thread-stub", "turnId":"turn-stub","itemId":"question-1",
+                            "questions":[{"id":"raw","header":"Secret","question":"Enter a key","isSecret":true}]
+                        }}),
+                    );
+                    send(
+                        json!({"id":"file-secret","method":"item/tool/call","params":{
+                            "threadId":"thread-stub","turnId":"turn-stub","callId":"call-secret","tool":"request_secret",
+                            "arguments":{"label":"Test key","reason":"Run the test"}
+                        }}),
+                    );
+                    continue;
+                }
+                if scenario == "subagent-notifications" {
+                    for (thread, turn, input, cached) in [
+                        ("child-thread", "child-turn", 900, 200),
+                        ("thread-stub", "stale-turn", 900, 200),
+                        ("thread-stub", "turn-stub", 10, 20),
+                        ("thread-stub", "turn-stub", 320, 200),
+                    ] {
+                        send(json!({
+                            "method": "thread/tokenUsage/updated",
+                            "params": {
+                                "threadId": thread, "turnId": turn,
+                                "tokenUsage": {
+                                    "last": { "inputTokens": input, "cachedInputTokens": cached, "outputTokens": 30 },
+                                    "total": { "inputTokens": 3500, "cachedInputTokens": 2300, "outputTokens": 900 },
+                                    "modelContextWindow": 200000
+                                }
+                            }
+                        }));
+                    }
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"child-thread","turn":{"id":"child-turn","status":"inProgress"}}}),
+                    );
+                    send(
+                        json!({"method":"item/agentMessage/delta","params":{"threadId":"child-thread","turnId":"child-turn","itemId":"message-1","delta":"child output"}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"child-thread","turn":{"id":"child-turn","status":"completed"}}}),
+                    );
+                    finish_turn("completed");
+                    continue;
+                }
+                if scenario == "nested-parent" {
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","parentItemId":"collab-parent","item":{"type":"commandExecution","id":"cmd-1","command":"printf hello","cwd":"/work","status":"inProgress","aggregatedOutput":""}}}),
+                    );
+                } else {
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"commandExecution","id":"cmd-1","command":"printf hello","cwd":"/work","status":"inProgress","aggregatedOutput":""}}}),
+                    );
+                }
+                if scenario == "interrupt" {
+                    // A signal to the harness's group cannot reach this command.
+                    let spawned = Command::new("/bin/sleep")
+                        .arg("120")
+                        .process_group(0)
+                        .spawn()
+                        .unwrap();
+                    log(&json!({"childPid":spawned.id()}));
+                    child = Some(spawned);
+                } else if scenario == "duplicate-string" || scenario == "duplicate-number" {
+                    let duplicate_id = if scenario == "duplicate-string" {
+                        json!("duplicate-approval")
+                    } else {
+                        json!(404)
+                    };
+                    log(&json!({"stubEvent":"first-duplicate-action","id":duplicate_id.clone()}));
+                    send(
+                        json!({"id":duplicate_id.clone(),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","approvalId":"first","command":"printf hello","cwd":"/work","reason":"first action"}}),
+                    );
+                    duplicate_after_answer = Some(duplicate_id);
+                } else if scenario == "foreign-thread-request" {
+                    let spawned = Command::new("sh")
+                        .args(["-c", "sleep 120"])
+                        .spawn()
+                        .unwrap();
+                    log(&json!({"childPid":spawned.id()}));
+                    child = Some(spawned);
+                    let release = std::env::var_os("CODEX_STUB_RELEASE").unwrap();
+                    while !std::path::Path::new(&release).exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    send(
+                        json!({"id":"foreign-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-foreign","turnId":"turn-stub","itemId":"cmd-1","command":"printf foreign","cwd":"/work","reason":"foreign thread"}}),
+                    );
+                } else if scenario == "foreign-resolved" {
+                    send(
+                        json!({"method":"serverRequest/resolved","params":{"threadId":"thread-foreign","requestId":"ghost"}}),
+                    );
+                } else if scenario == "unknown-resolved" {
+                    send(
+                        json!({"method":"serverRequest/resolved","params":{"threadId":"thread-stub","requestId":"ghost"}}),
+                    );
+                } else if scenario == "untyped-resolved" {
+                    send(
+                        json!({"method":"serverRequest/resolved","params":{"threadId":"thread-stub","requestId":{"not":"an id"}}}),
+                    );
+                } else if scenario == "canonical-resolved" {
+                    send(
+                        json!({"id":"canonical-resolved","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","command":"printf hello","cwd":"/work","reason":"canonical resolved"}}),
+                    );
+                    send(
+                        json!({"method":"serverRequest/resolved","params":{"threadId":"thread-stub","requestId":"canonical-resolved"}}),
+                    );
+                } else if scenario == "mcp-no-active" {
+                    finish_turn("completed");
+                    send(
+                        json!({"id":"mcp-no-active","method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","message":"No active turn","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
+                    );
+                } else if scenario == "mcp-omitted" {
+                    send(
+                        json!({"id":"mcp-omitted","method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","message":"Allow fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
+                    );
+                } else if scenario == "mcp-null" {
+                    send(
+                        json!({"id":909,"method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","turnId":null,"message":"Allow fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
+                    );
+                } else if scenario == "mcp-foreign" {
+                    send(
+                        json!({"id":"mcp-foreign","method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-foreign","message":"Foreign fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
+                    );
+                } else if scenario == "mcp-stale-turn" {
+                    send(
+                        json!({"id":"mcp-stale","method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","turnId":"turn-old","message":"Old fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
+                    );
+                } else if scenario == "reused-item" {
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"commandExecution","id":"cmd-1","command":"printf replacement","cwd":"/other","status":"inProgress","aggregatedOutput":""}}}),
+                    );
+                } else {
+                    send(
+                        json!({"id":"approval-command","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","approvalId":"approval-command","command":"printf hello","cwd":"/work","reason":"run it"}}),
+                    );
+                }
+            }
+            Some("turn/interrupt") => {
+                if scenario.starts_with("goal-") {
+                    let turn_id = message["params"]["turnId"].as_str().unwrap();
+                    if matches!(
+                        scenario.as_str(),
+                        "goal-stop-unobserved" | "goal-unsupported" | "goal-unsupported-legacy"
+                    ) {
+                        assert_eq!(turn_id, "turn-stub");
+                    } else {
+                        assert_eq!(turn_id, "goal-continuation");
+                    }
+                    let status = match scenario.as_str() {
+                        "goal-stale-interrupt" => {
+                            goal["status"] = json!("complete");
+                            std::fs::write(&goal_file, goal.to_string()).unwrap();
+                            send(
+                                json!({"id":id,"error":{"code":-32600,"message":"no active turn to interrupt"}}),
+                            );
+                            "completed"
+                        }
+                        "goal-finishing" | "goal-late-admitted" => "completed",
+                        "goal-model-pauses" => {
+                            goal["status"] = json!("paused");
+                            "completed"
+                        }
+                        _ => {
+                            send(json!({"id":id,"result":{}}));
+                            "interrupted"
+                        }
+                    };
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                        "turn":{"id":turn_id,"status":status}}}),
+                    );
+                    if matches!(
+                        scenario.as_str(),
+                        "goal-approval" | "goal-foreign-resolution"
+                    ) {
+                        let thread_id = if scenario == "goal-approval" {
+                            "thread-stub"
+                        } else {
+                            "foreign"
+                        };
+                        send(
+                            json!({"method":"serverRequest/resolved","params":{"threadId":thread_id,
+                            "requestId":"goal-permission"}}),
+                        );
+                    }
+                    continue;
+                }
+                if scenario == "result-before-turn-started"
+                    && !delayed_turn_active.load(Ordering::SeqCst)
+                {
+                    log(&json!({"stubEvent":"interrupt-before-turn-started"}));
+                    send(
+                        json!({"id":id,"error":{"code":-32000,"message":"no active turn to interrupt"}}),
+                    );
+                    continue;
+                }
+                if scenario == "late-interrupt-error" && turn_count == 1 {
+                    late_interrupt = id;
+                    finish_turn("interrupted");
+                    continue;
+                }
+                send(json!({"id":id,"result":{}}));
+                finish_turn("interrupted");
+            }
+            None if scenario == "credential-card" && id == Some(json!("file-secret")) => {
+                finish_turn("completed");
+            }
+            None if duplicate_after_answer
+                .as_ref()
+                .is_some_and(|duplicate| message.get("id") == Some(duplicate)) =>
+            {
+                let duplicate_id = duplicate_after_answer.take().unwrap();
+                log(&json!({"stubEvent":"second-duplicate-action","id":duplicate_id.clone()}));
+                send(
+                    json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"fileChange","id":"file-duplicate","status":"inProgress","changes":[{"path":"second.txt","kind":"update","diff":"+second"}]}}}),
+                );
+                send(
+                    json!({"id":duplicate_id,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"file-duplicate","reason":"second action"}}),
+                );
+            }
+            None if message.get("id") == Some(&json!("approval-command")) => {
+                approval = 1;
+                if scenario == "supervised-write" {
+                    assert_eq!(message["result"]["decision"], "accept");
+                    let cwd = supervised_cwd.as_deref().unwrap();
+                    std::fs::write(std::path::Path::new(cwd).join("approved.txt"), "approved")
+                        .unwrap();
+                    finish_turn("completed");
+                } else if scenario == "approvals" {
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"fileChange","id":"file-1","status":"inProgress","changes":[{"path":"src/lib.rs","kind":"update","diff":"+ok"}]}}}),
+                    );
+                    send(
+                        json!({"id":71,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"file-1","reason":"edit it"}}),
+                    );
+                } else if scenario == "nested-parent" {
+                    send(
+                        json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","delta":"nested output"}}),
+                    );
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"commandExecution","id":"cmd-1","command":"printf hello","cwd":"/work","status":"completed","aggregatedOutput":"nested output","exitCode":0}}}),
+                    );
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","parentItemId":"collab-parent","item":{"type":"agentMessage","id":"nested-message","text":"","phase":"final_answer"}}}),
+                    );
+                    send(
+                        json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"nested-message","delta":"nested text"}}),
+                    );
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"agentMessage","id":"nested-message","text":"nested text","phase":"final_answer"}}}),
+                    );
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","parentItemId":"collab-parent","item":{"type":"reasoning","id":"nested-reasoning","summary":[],"content":[]}}}),
+                    );
+                    send(
+                        json!({"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"nested-reasoning","delta":"nested thought"}}),
+                    );
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"reasoning","id":"nested-reasoning","summary":["nested thought"],"content":[]}}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"completed"}}}),
+                    );
+                } else {
+                    finish_turn("completed");
+                }
+            }
+            None if message.get("id") == Some(&json!(71)) => {
+                approval = 2;
+                send(
+                    json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"fileChange","id":"file-1","status":"declined","changes":[{"path":"src/lib.rs","kind":"update","diff":"+ok"}]}}}),
+                );
+                finish_turn("completed");
+            }
+            None if message.get("id") == Some(&json!("mcp-omitted"))
+                || message.get("id") == Some(&json!(909)) =>
+            {
+                finish_turn("completed");
+            }
+            _ => {}
+        }
+    }
+    let _ = approval;
+    // Deliberately do not kill the child: the harness supervisor must remove the whole tree.
+    if let Some(mut child) = child.take() {
+        let _ = child.wait();
+    }
+}

@@ -1,0 +1,22 @@
+Использование: hoh [--profile] <имя> [параметры] [аргументы приложения…]
+
+Запуск профиля HoH и просмотр его конфигурации.
+
+Аргументы:
+  аргументы                        Аргументы, передаваемые приложению профиля
+
+Параметры:
+  -V, --version                    Показать версию
+  --profile <имя>                  Имя профиля в $DSH_HOME/profiles
+  --from-default-profile <шаблон>  Пересоздать профиль из встроенного шаблона
+  --patch <путь>                   Добавить патч (можно указать несколько раз)
+  --dump-config                    Вывести итоговую конфигурацию профиля
+  --dump-config-schema             Вывести JSON Schema конфигурации и патчей
+  --dump-default-config            Вывести встроенную конфигурацию профиля
+
+Примеры:
+  hoh headless "Составь список файлов"
+  hoh sdk-minimal --dump-config
+  hoh sdk-minimal --dump-config-schema
+  hoh sdk-minimal --patch ./extra.yml --dump-config
+  hoh plugin --help                 Команды создания и проверки плагинов

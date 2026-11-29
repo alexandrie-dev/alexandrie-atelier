@@ -1,0 +1,141 @@
+@import 'tailwindcss';
+/* Перенесённый код T3 (src/t3) пока не в сборке: его классы не должны раздувать CSS. При включении (src/t3/render.tsx) строку убрать. */
+@source not "../t3";
+
+/*
+ * Токены окна HoH. Система вида заморожена по главной раунда 8 (design/DESIGN.md, design/round8/style.css).
+ * Все цвета, размеры, радиусы, отступы и времена — только здесь. В компонентах — только var(--…).
+ * Один набор: тёмная тема. Градиентов, свечений, теней-украшений и размытия нет.
+ */
+
+/* Шрифт системы — Open Sans. Файла шрифта в сборке нет (решение о лицензии и размере — за ведущим),
+   поэтому показывается Open Sans, если он есть в системе, иначе вложенный Inter. */
+@font-face { font-family: 'Inter'; font-weight: 400; font-style: normal; font-display: block; src: url('../assets/fonts/Inter-Regular.woff') format('woff'); }
+@font-face { font-family: 'Inter'; font-weight: 500; font-style: normal; font-display: block; src: url('../assets/fonts/Inter-Medium.woff') format('woff'); }
+@font-face { font-family: 'Inter'; font-weight: 600; font-style: normal; font-display: block; src: url('../assets/fonts/Inter-SemiBold.woff') format('woff'); }
+
+:root {
+  color-scheme: dark;
+  --viewport-height: 100dvh;
+
+  /* ───── шрифт и текст: кегли только 12/14/16/18/30 ───── */
+  --font-sans: 'Open Sans', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-features: 'calt';
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --text-sm: 12px;
+  --lh-sm: 16px;
+  --text-md: 14px;
+  --lh-md: 20px;
+  --lh-prose: 22.75px;
+  --text-title: 16px;
+  --lh-title: 22px;
+  --text-lg: 18px;
+  --lh-lg: 24px;
+  --text-hero: 30px;
+  --lh-hero: 36px;
+  --tracking-tight: -0.025em;
+
+  /* ───── цвета: поверхности ───── */
+  --color-bg: #000;
+  --color-raised: #111;
+  --color-raised-hi: #1c1c1c;
+  --color-selected: #2a2a2a;
+  --color-scrim: rgb(0 0 0 / 72%);
+
+  /* ───── цвета: текст ───── */
+  --color-fg: oklch(97% 0 0);
+  --color-fg-hover: color-mix(in oklab, oklch(97% 0 0) 86%, #000);
+  --color-fg-2: color-mix(in oklab, oklch(97% 0 0) 80%, transparent);
+  --color-muted: #a3a3a3;
+  --color-dim: #8f8f8f;
+  --color-key: rgb(255 255 255 / 7%);
+  --color-icon: color-mix(in srgb, #a3a3a3 85%, #000);
+  --color-on-light: #000;
+
+  /* ───── цвета: линии и наведение (белый на чёрном) ───── */
+  --border: rgb(255 255 255 / 8%);
+  --border-card: rgb(255 255 255 / 10%);
+  --border-field: rgb(255 255 255 / 11%);
+  --border-composer: rgb(255 255 255 / 5%);
+  --color-hover: rgb(255 255 255 / 4%);
+  --color-row-hover: rgb(255 255 255 / 8%);
+  --color-row-active: rgb(255 255 255 / 11%);
+  --color-disabled: rgb(255 255 255 / 12%);
+  --color-avatar: #1b1b1b;
+  --color-avatar-ink: rgb(255 255 255 / 85%);
+
+  /* ───── цвета: красный — ждут человека, синий — работает система ───── */
+  --color-wait: #fe3f4f;
+  --color-wait-soft: color-mix(in oklab, #fe3f4f 14%, transparent);
+  --color-wait-line: color-mix(in oklab, #fe3f4f 38%, transparent);
+  --color-work: #4dacf6;
+  --color-work-soft: color-mix(in oklab, #4dacf6 14%, transparent);
+  --color-work-line: color-mix(in oklab, #4dacf6 38%, transparent);
+  --color-provider-claude: #d97757;
+  --color-focus: color-mix(in oklab, #4dacf6 70%, transparent);
+
+  /* ───── радиусы: 4 клавиша, 6 строка списка, 8 кнопка и меню, 16 карточка и поле ввода, круг ───── */
+  --radius-key: 4px;
+  --radius-row: 6px;
+  --radius: 8px;
+  --radius-card: 16px;
+  --radius-round: 999px;
+
+  /* ───── отступы: 8 внутри блока и между карточками, 16 поля карточки, 32 между блоками ───── */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* ───── размеры элементов: высоты 28 / 32 / 36 ───── */
+  --border-width: 1px;
+  --focus-width: 2px;
+  --icon-stroke: 1.75;
+  --size-icon: 16px;
+  --size-icon-sm: 14px;
+  --size-icon-xs: 12px;
+  --size-small: 28px;
+  --size-row: 32px;
+  --size-main: 36px;
+  --size-badge: 20px;
+  --size-mark: 26px;
+  --size-bar: 4px;
+  --size-orbit-dot: 4px;
+  --head: 52px;
+  --side-width: 256px;
+  --side-width-compact: 56px;
+  --col: 736px;
+  --col-margin: 48px;
+  --width-wizard: 34rem;
+  --width-guard: 29rem;
+  --opacity-disabled: 0.4;
+
+  /* ───── чат ───── */
+  --chat-zero: 0;
+  --chat-full: 100%;
+  --chat-viewport: 100dvh;
+  --chat-transparent: transparent;
+  --chat-user-max: 80%;
+  --chat-input-height: 46px;
+  --chat-input-max: 208px;
+  --chat-step-offset: 32px;
+  --chat-detail-width: 25rem;
+  --chat-estimated-row: 90px;
+  --chat-compact-breakpoint: 1000px;
+  --chat-caret-width: 7px;
+  --chat-chevron-open: 90deg;
+  --chat-chats-min: 144px;
+  --chat-fade: 12px;
+
+  /* ───── движение: только значок-орбита «работает» и короткие переходы ───── */
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-fast: 90ms;
+  --dur: 180ms;
+  --dur-timer: 1s;
+  --dur-orbit: 2.4s;
+}
