@@ -3174,9 +3174,8 @@ export class HohHost {
           void this.persistChatTitle(thread, { kind: 'automatic', title }).catch(() => {});
         }
       } else if (hasTitleSubject(titleInput)) {
-        // A later retry still names the first substantive request.
-        const opening = thread.firstTitlePrompt() ?? titleInput;
-        void this.generateTitle(thread, opening, true).catch(() => { /* A later send can retry. */ });
+        const prompts = thread.titlePrompts(false);
+        void this.generateTitle(thread, prompts.length ? prompts : [titleInput], true).catch(() => { /* A later send can retry. */ });
       }
     }
     if (thread.automaticTitlePending) this.save();
@@ -3448,7 +3447,7 @@ export class HohHost {
     return this.generateTitle(thread, undefined, false);
   }
 
-  private generateTitle(thread: ThreadModel, firstMessage: string | undefined, automatic: boolean): Promise<string> {
+  private generateTitle(thread: ThreadModel, acceptedPrompts: readonly string[] | undefined, automatic: boolean): Promise<string> {
     const pending = this.titleRequests.get(thread.id);
     if (pending && (automatic || !pending.automatic)) return pending.result;
     const newCancellationId = () => globalThis.crypto?.randomUUID?.() ?? `${this.now()}-${Math.random()}`;
@@ -3466,7 +3465,7 @@ export class HohHost {
       if (!automatic) await this.loaded(thread.id, true);
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
-      const prompts = firstMessage === undefined ? thread.recentTitlePrompts() : [firstMessage];
+      const prompts = acceptedPrompts ?? thread.titlePrompts();
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
         throw new Error('This chat title can be edited manually.');
       }

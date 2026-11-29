@@ -1312,6 +1312,7 @@ test('Claude supplies the first title without replacing a manual rename', async 
   assert.equal(titleCall.params.executor, 'claude');
   assert.equal(titleCall.params.sessionId, 'title-ok');
   assert.match(titleCall.params.prompt, /exactly 2 or 3 words in the user's language, counting prepositions and articles/);
+  assert.deepEqual(JSON.parse(titleCall.params.prompt.split('\n').at(-1)), ['Покажи заполнение контекста']);
   successful.host.stop();
   const reopenedTitle = connect(new FakeEngine({ store: success.store }));
   await reopenedTitle.host.start(); await tick(10);
@@ -1469,7 +1470,10 @@ test('a Codex draft gets its first short title from a prompt accepted by the eng
     assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
     const requests = engine.requests.filter(request => request.method === 'hoh/executor/title/generate');
     assert.deepEqual(requests.map(request => [request.params.executor, request.params.sessionId]), [['codex', threadId]]);
-    assert.deepEqual(JSON.parse(requests[0].params.prompt.split('\n').at(-1)), ['Проверь, почему не запускается сервер после обновления.']);
+    assert.deepEqual(JSON.parse(requests[0].params.prompt.split('\n').at(-1)), [
+      'Привет!',
+      'Проверь, почему не запускается сервер после обновления.',
+    ]);
     const stream = await client.stream('orchestration.subscribeThread', { threadId });
     finishTitle({ title: 'Запуск сервера' });
     await stream.until(value => value.projection?.thread.title === 'Запуск сервера');
@@ -1526,7 +1530,7 @@ test('a chat awaiting a harness title keeps its placeholder over the engine list
   const request = reopenedEngine.request.bind(reopenedEngine);
   reopenedEngine.request = (method, params) => {
     if (method !== 'hoh/executor/title/generate') return request(method, params);
-    assert.deepEqual(JSON.parse(params.prompt.split('\n').at(-1)), [opening]);
+    assert.deepEqual(JSON.parse(params.prompt.split('\n').at(-1)), [opening, 'Добавь проверку галереи']);
     return Promise.resolve({ title: 'Предпросмотр изображений' });
   };
   await client.call('orchestration.dispatchCommand', {
@@ -1660,13 +1664,26 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   await longEnglishTitle;
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
+  for (let index = 0; index < 6; index++) {
+    engine.emitEvent('current-subject', 'user/message', {
+      id: 'context-' + index, source: { kind: 'user' }, content: [{ type: 'text', text: 'Проверь модуль ' + index }],
+    });
+  }
   await client.call('orchestration.dispatchCommand', {
     type: 'message.dispatch', commandId: 'subject-change', threadId: 'current-subject',
     messageId: 'subject-change', text: 'Проверь загрузку картинок', attachments: [],
   });
+  await client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'latest-ack', threadId: 'current-subject',
+    messageId: 'latest-ack', text: 'Ну так делай', attachments: [],
+  });
   const renamed = settings.rename('current-subject');
   await tick(5);
-  assert.match(titleRequests.at(-1).params.prompt, /OldSubject.*Проверь загрузку картинок/);
+  const context = JSON.parse(titleRequests.at(-1).params.prompt.split('\n').at(-1));
+  assert.deepEqual(context, [
+    'Делаю плагин «OldSubject»', 'Проверь модуль 3', 'Проверь модуль 4', 'Проверь модуль 5',
+    'Проверь загрузку картинок', 'Ну так делай',
+  ]);
   titleRequests.at(-1).resolve({ title: 'Загрузка картинок' });
   assert.equal(await renamed, 'Загрузка картинок');
 
@@ -1685,7 +1702,9 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   await settings.setEnabled(true);
   await sendAgain('while-on', 'Проверь обработку ошибок');
   assert.equal(titleRequests.length, previousRequests + 1);
-  assert.deepEqual(JSON.parse(titleRequests.at(-1).params.prompt.split('\n').at(-1)), [text]);
+  assert.deepEqual(JSON.parse(titleRequests.at(-1).params.prompt.split('\n').at(-1)), [
+    text, 'Проверь обработку ошибок',
+  ]);
   titleRequests.at(-1).resolve({ title: 'Недоступность кабинета CEO' });
   await tick(5);
   assert.equal((await projection('pending-name')).thread.title, 'Недоступность кабинета CEO');

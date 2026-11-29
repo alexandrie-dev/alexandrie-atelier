@@ -1240,26 +1240,25 @@ export class ThreadModel {
   latestRunCompletion() { return this.currentRun()?.completedAt ?? null; }
   latestUserActivity() { return this.messages.findLast(message => message.role === 'user')?.createdAt ?? this.createdAt; }
   userMessageCount() { return this.userMessages; }
-  firstTitlePrompt(): string | undefined {
+  titlePrompts(includeRecent = true): string[] {
     const accepted = new Set(this.echoed.values());
-    for (const message of this.messages) {
-      if (message.role !== 'user' || !accepted.has(message.id)) continue;
-      const source = titleSource(message.text);
-      if (hasTitleSubject(source)) return source;
-    }
-  }
+    const fromUser = (message: Message) => message.role === 'user' && accepted.has(message.id);
+    const hasUserText = (message: Message) => fromUser(message) && titleSource(message.text) !== '';
+    const first = this.messages.findIndex(hasUserText);
+    if (first === -1) return [];
+    const last = this.messages.findLastIndex(hasUserText);
+    const limit = !includeRecent && first === last ? undefined : 1_000;
+    const hasSubject = (message: Message) => fromUser(message) && hasTitleSubject(titleSource(message.text, limit));
+    const opening = this.messages.findIndex(hasSubject);
+    if (opening === -1) return [];
 
-  recentTitlePrompts(): string[] {
-    const accepted = new Set(this.echoed.values());
-    const prompts: string[] = [];
-    for (const message of this.searchableMessages()) {
-      if (message.role !== 'user' || !accepted.has(message.id)) continue;
-      const source = titleSource(message.text, 1_000);
-      if (!hasTitleSubject(source)) continue;
-      prompts.push(source);
-      if (prompts.length === 6) break;
+    // Reserve both ends before filling the remaining space with recent requests.
+    const selected = new Set([first, opening, last]);
+    const maxPrompts = includeRecent ? 6 : selected.size;
+    for (let index = last - 1; index > first && selected.size < maxPrompts; index--) {
+      if (!selected.has(index) && hasSubject(this.messages[index])) selected.add(index);
     }
-    return prompts.reverse();
+    return [...selected].sort((a, b) => a - b).map(index => titleSource(this.messages[index].text, limit));
   }
   editableUserMessage(id: string) {
     const source = this.editableMessages.get(id);
