@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfigFromFile } from 'vite';
 import { buildHost } from './build.mjs';
 import { DEFAULT_FOLDER, FakeEngine } from './fake-engine.mjs';
-import { WireClient } from './wire-client.mjs';
+import { WireClient, tick } from './wire-client.mjs';
 
 let built; let mod;
 before(async () => {
@@ -191,8 +191,12 @@ test('an image-only chat keeps its image label across a restart until a text pro
   const restarted = connect(restartedEngine, { storage });
   t.after(() => restarted.host.stop());
   assert.equal((await restarted.client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Attached image');
+  const stream = await restarted.client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
   await restarted.client.call('orchestration.dispatchCommand', dispatch(threadId, 'text', 'Fix login redirect'));
-  assert.equal((await restarted.client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Login Redirect');
+  await tick(5);
+  restartedEngine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await stream.until(value => value.projection?.thread.title === 'Login Redirect');
   assert.deepEqual(sent(restartedEngine, 'hoh/executor/title/generate').map(({ params }) => [params.executor, params.sessionId]), [['codex', threadId]]);
 });
 

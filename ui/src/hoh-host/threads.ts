@@ -5,7 +5,7 @@
 import { EXECUTOR_INSTANCES, runtimeModeOf, type HohAccessMode, type HohExecutor, type T3InteractionMode } from './config.ts';
 import type { EngineQuestion } from './engine.ts';
 import { providerFailure } from './errors.ts';
-import { hasTitleSubject, isAttachmentBootstrapTitle, shortGeneratedTitle, titleSource } from './chat-title.ts';
+import { isAttachmentBootstrapTitle, selectTitleMessages, shortGeneratedTitle, type ChatTitleMessage } from './chat-title.ts';
 import { isSecretaryThreadId, readSecretaryPromptPrefix } from './secretary-chat.ts';
 import { readThreadOrganization, type ThreadOrganization } from './thread-metadata.ts';
 import type { SearchableMessage, SearchableTurnItem } from './thread-search.ts';
@@ -59,7 +59,14 @@ interface Run { id: string; ordinal: number; model: string; userMessageId: strin
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
 /** A picture of a message as T3 lists it (`ChatImageAttachment`): its bytes went to the engine, not into the thread. */
 export interface ShownAttachment { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number }
-interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[] }
+interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[] }
+interface JournalTurn {
+  id: unknown;
+  runs: Run[];
+  kimiRequestedModel?: string;
+  outcome?: { seq: number; reason: string };
+}
+interface MessageJournal { seq: number; turn: JournalTurn | null }
 interface Request {
   id: string; kind: string; status: 'pending' | 'resolved' | 'expired' | 'cancelled';
   createdAt: number; resolvedAt: number | null; decision?: string; answers?: Record<string, unknown>;
@@ -191,6 +198,7 @@ export class ThreadModel {
   readonly id: string;
   title: string;
   automaticTitlePending: boolean;
+  latestTitleCompletionSeq = -1;
   savedChatTitleKind?: ChatTitleKind;
   savedChatTitleSeq = -1;
   pendingTitleBeforeJournal?: string;
@@ -237,7 +245,9 @@ export class ThreadModel {
   private readonly runs: Run[] = [];
   private readonly runsById = new Map<string, Run>();
   private kimiJournalModel: string | undefined;
-  private journalTurn: { id: unknown; runs: Run[]; kimiRequestedModel?: string } | null = null;
+  private journalTurn: JournalTurn | null = null;
+  private readonly journalTurnsById = new Map<unknown, JournalTurn>();
+  private readonly messageJournal = new WeakMap<Message, MessageJournal>();
   private readonly items: Item[] = [];
   private readonly itemsById = new Map<string, Item>();
   private readonly itemsByRun = new Map<string, Set<Item>>();
@@ -523,7 +533,7 @@ export class ThreadModel {
     this.running = true;
   }
 
-  private assistantText(key: string, messageId: string, value: string, at: number, parentItemId: string | null, run: Run | null) {
+  private assistantText(key: string, messageId: string, value: string, at: number, parentItemId: string | null, run: Run | null, interrupted: boolean, journal: MessageJournal) {
     if (run?.status === 'interrupted' && run.completedAt !== null && this.stopTimes[String(run.ordinal)] !== undefined) at = Math.min(at, run.completedAt);
     const found = [...this.live.entries()].find(([, live]) => live.key === key && live.parts.text);
     const part = found?.[1].parts.text;
@@ -545,9 +555,11 @@ export class ThreadModel {
     // A child assistant message belongs to the Task inspector. Putting it in `messages` as well would make
     // T3 render it as a second, top-level answer instead of work performed inside the subagent.
     if (!parentItemId) {
-      const message = this.messagesById.get(msgId);
-      if (message) Object.assign(message, { text: value, streaming: false, updatedAt: at });
-      else this.addMessage({ id: msgId, runId: run?.id ?? null, role: 'assistant', text: value, streaming: false, createdAt: at, updatedAt: at });
+      const existingMessage = this.messagesById.get(msgId);
+      const message: Message = existingMessage ?? { id: msgId, runId: run?.id ?? null, role: 'assistant', text: value, streaming: false, interrupted, createdAt: at, updatedAt: at };
+      if (existingMessage) Object.assign(message, { text: value, streaming: false, interrupted, updatedAt: at });
+      else this.addMessage(message);
+      this.messageJournal.set(message, journal);
     }
     if (parentItemId) this.refreshSubagent(parentItemId);
   }
@@ -822,8 +834,9 @@ export class ThreadModel {
 
   /** One durable session event of the engine (`session/events` or `session.event`). Returns whether it changed the thread. */
   applyEvent(event: { seq?: unknown; type?: unknown; time?: unknown; data?: unknown }, acceptEngineTitle = false): boolean {
-    if (!Number.isSafeInteger(event?.seq) || this.seen.has(event.seq as number)) return false;
-    this.seen.add(event.seq as number);
+    const seq = event?.seq as number;
+    if (!Number.isSafeInteger(seq) || this.seen.has(seq)) return false;
+    this.seen.add(seq);
     const at = typeof event.time === 'number' && event.time > 0 ? event.time : Date.now();
     const data = record(event.data);
     if (event.type === 'plugin:external-harness/goal') {
@@ -909,13 +922,16 @@ export class ThreadModel {
       case 'agent/inbox/spliced':
         for (const message of Array.isArray(data.inserted) ? data.inserted : []) {
           const inserted = record(message);
-          if (inserted.source?.kind === 'user' && text(inserted.id)) this.userMessage(text(inserted.id), contentText(inserted.content), at);
+          if (inserted.source?.kind !== 'user' || !text(inserted.id)) continue;
+          this.userMessage(text(inserted.id), contentText(inserted.content), at);
         }
         break;
       case 'user/message': {
         if (data.source?.kind !== 'user' || !text(data.id)) return false;
         const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null);
         if (run) {
+          const message = this.messagesById.get(run.userMessageId);
+          if (message) this.messageJournal.set(message, { seq, turn });
           turn?.runs.push(run);
           if (kimiJournal && turn) this.linkLiveItems(run, String(turn.id), true);
           const model = turn?.kimiRequestedModel ?? this.kimiJournalModel;
@@ -926,6 +942,7 @@ export class ThreadModel {
       case 'turn/start': {
         this.pendingTurnStart = at;
         this.journalTurn = { id: data.turn, runs: [] };
+        if (data.turn != null) this.journalTurnsById.set(data.turn, this.journalTurn);
         // A turn without a message of its own continues the last run; a message, when it follows, starts its own.
         const run = kimiJournal ? undefined : this.currentRun();
         if (run && (run.status === 'running' || run.status === 'waiting')) {
@@ -949,6 +966,10 @@ export class ThreadModel {
         this.pendingTurnStart = null;
         this.journalTurn = null;
         const reason = record(data.reason);
+        if (turn) turn.outcome = { seq, reason: text(reason.kind) };
+        if (reason.kind === 'completed') {
+          this.latestTitleCompletionSeq = Math.max(this.latestTitleCompletionSeq, seq);
+        }
         const run = kimiTurnEnd ? turn?.runs.at(-1) ?? null : undefined;
         if (run && !(reason.kind === 'aborted' && record(reason.reason).kind === 'user')) this.clearStopTime(run.ordinal);
         this.endTurn(text(reason.kind), at, reason.error, reason.reason, data.usage, run);
@@ -961,7 +982,8 @@ export class ThreadModel {
         const parentItemId = this.parentItem(data);
         const key = String(data.turn ?? '') + ':' + String(data.step ?? '') + (text(data.parentCallId) ? ':' + text(data.parentCallId) : '');
         this.assistantReasoning(key, text(message.id), contentReasoning(message.content), at, parentItemId, outputRun?.id ?? null);
-        this.assistantText(key, text(message.id), contentText(message.content), at, parentItemId, outputRun);
+        const messageTurn = data.turn == null ? turn : this.journalTurnsById.get(data.turn) ?? turn;
+        this.assistantText(key, text(message.id), contentText(message.content), at, parentItemId, outputRun, data.interrupted === true, { seq, turn: messageTurn });
         break;
       }
       case 'tool/call': this.toolCall(data, at, outputRun?.id ?? null); break;
@@ -1240,25 +1262,21 @@ export class ThreadModel {
   latestRunCompletion() { return this.currentRun()?.completedAt ?? null; }
   latestUserActivity() { return this.messages.findLast(message => message.role === 'user')?.createdAt ?? this.createdAt; }
   userMessageCount() { return this.userMessages; }
-  titlePrompts(includeRecent = true): string[] {
-    const accepted = new Set(this.echoed.values());
-    const fromUser = (message: Message) => message.role === 'user' && accepted.has(message.id);
-    const hasUserText = (message: Message) => fromUser(message) && titleSource(message.text) !== '';
-    const first = this.messages.findIndex(hasUserText);
-    if (first === -1) return [];
-    const last = this.messages.findLastIndex(hasUserText);
-    const limit = !includeRecent && first === last ? undefined : 1_000;
-    const hasSubject = (message: Message) => fromUser(message) && hasTitleSubject(titleSource(message.text, limit));
-    const opening = this.messages.findIndex(hasSubject);
-    if (opening === -1) return [];
-
-    // Reserve both ends before filling the remaining space with recent requests.
-    const selected = new Set([first, opening, last]);
-    const maxPrompts = includeRecent ? 6 : selected.size;
-    for (let index = last - 1; index > first && selected.size < maxPrompts; index--) {
-      if (!selected.has(index) && hasSubject(this.messages[index])) selected.add(index);
-    }
-    return [...selected].sort((a, b) => a - b).map(index => titleSource(this.messages[index].text, limit));
+  titleContext(completionSeq?: number): ChatTitleMessage[] {
+    const messages = this.messages.filter((message): message is Message & ChatTitleMessage => {
+      if (message.streaming || message.interrupted) return false;
+      const journal = this.messageJournal.get(message);
+      const turn = journal?.turn;
+      if (completionSeq !== undefined && (!journal || journal.seq > completionSeq
+        || (turn && (!turn.outcome || turn.outcome.seq > completionSeq)))) return false;
+      if (message.role === 'user') return journal !== undefined;
+      if (message.role !== 'assistant') return false;
+      if (turn) return !!turn.outcome && !['aborted', 'interrupted', 'error'].includes(turn.outcome.reason);
+      const status = message.runId === null ? undefined : this.runsById.get(message.runId)?.status;
+      return status !== 'interrupted' && status !== 'failed';
+    });
+    const journalSeq = (message: Message) => this.messageJournal.get(message)?.seq ?? Number.MAX_SAFE_INTEGER;
+    return selectTitleMessages(messages.sort((left, right) => journalSeq(left) - journalSeq(right)), completionSeq !== undefined);
   }
   editableUserMessage(id: string) {
     const source = this.editableMessages.get(id);

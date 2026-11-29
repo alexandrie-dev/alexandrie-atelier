@@ -25,6 +25,16 @@ function connect(engine, options = {}) {
 }
 const lastSnapshot = stream => stream.values.filter(value => value.kind === 'snapshot').at(-1);
 const itemsOf = snapshot => snapshot.projection.turnItems;
+const finishTitleTurn = async (engine, threadId, answer) => {
+  await tick(5); // Let the fake engine deliver its accepted user message first.
+  if (answer) engine.emitEvent(threadId, 'assistant/message', {
+    turn: 1, step: 1, message: { id: 'title-answer-' + engine.counter, content: [{ type: 'text', text: answer }] },
+  });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await tick(0);
+};
+const titleExcerpts = prompt => JSON.parse(prompt.split('\n').at(-1));
+
 
 test('the secretary uses an ordinary selected harness and returns a completed proposal for the current cabinet', async () => {
   const engine = new FakeEngine();
@@ -1291,7 +1301,7 @@ test('cold history restores usage from both plugin and legacy events', async () 
   }
 });
 
-test('Claude supplies the first title without replacing a manual rename', async () => {
+test('Claude supplies a title after the first completed turn without replacing a manual rename', async () => {
   const launch = (client, id, text) => client.call('orchestration.launchThread', {
     commandId: 'title-' + id, threadId: id, projectId: 'hoh-project',
     title: text, generateTitle: true,
@@ -1306,13 +1316,19 @@ test('Claude supplies the first title without replacing a manual rename', async 
   };
   const titleData = new Map();
   const titleStorage = { getItem: key => titleData.get(key) ?? null, setItem: (key, value) => titleData.set(key, value) };
-  const successful = connect(success, { storage: titleStorage }); await launch(successful.client, 'title-ok', 'Покажи заполнение контекста'); await tick(5);
+  const successful = connect(success, { storage: titleStorage });
+  await launch(successful.client, 'title-ok', 'Покажи заполнение контекста');
+  assert(!success.requests.some(request => request.method === 'hoh/executor/title/generate'));
+  await finishTitleTurn(success, 'title-ok', 'Добавил индикатор заполнения контекста в чате.');
   assert.equal((await successful.client.call('orchestration.getThreadProjection', { threadId: 'title-ok' })).thread.title, 'Context Window Indicator');
   const titleCall = success.requests.find(request => request.method === 'hoh/executor/title/generate');
   assert.equal(titleCall.params.executor, 'claude');
   assert.equal(titleCall.params.sessionId, 'title-ok');
-  assert.match(titleCall.params.prompt, /exactly 2 or 3 words in the user's language, counting prepositions and articles/);
-  assert.deepEqual(JSON.parse(titleCall.params.prompt.split('\n').at(-1)), ['Покажи заполнение контекста']);
+  assert.match(titleCall.params.prompt, /Include the known cause, trigger, or condition/);
+  assert.deepEqual(titleExcerpts(titleCall.params.prompt), [
+    { role: 'user', text: 'Покажи заполнение контекста' },
+    { role: 'assistant', text: 'Добавил индикатор заполнения контекста в чате.' },
+  ]);
   successful.host.stop();
   const reopenedTitle = connect(new FakeEngine({ store: success.store }));
   await reopenedTitle.host.start(); await tick(10);
@@ -1321,14 +1337,16 @@ test('Claude supplies the first title without replacing a manual rename', async 
 
   const failed = new FakeEngine(); const failedRequest = failed.request.bind(failed);
   failed.request = (method, params) => method === 'hoh/executor/title/generate' ? Promise.reject(new Error('offline')) : failedRequest(method, params);
-  const failure = connect(failed); await launch(failure.client, 'title-fail', 'Сохрани начало сообщения при ошибке'); await tick(5);
+  const failure = connect(failed); await launch(failure.client, 'title-fail', 'Сохрани начало сообщения при ошибке');
+  await finishTitleTurn(failed, 'title-fail');
   assert.equal((await failure.client.call('orchestration.getThreadProjection', { threadId: 'title-fail' })).thread.title, 'New chat');
 
   const invalid = new FakeEngine(); const invalidRequest = invalid.request.bind(invalid);
   invalid.request = (method, params) => method === 'hoh/executor/title/generate'
-    ? Promise.resolve({ title: 'A very long generated title' }) : invalidRequest(method, params);
+    ? Promise.resolve({ title: 'Устранение повторяющейся проблемы' }) : invalidRequest(method, params);
   const rejected = connect(invalid);
   await launch(rejected.client, 'title-invalid', 'Please fix the login redirect after sign-in.');
+  await finishTitleTurn(invalid, 'title-invalid');
   assert.equal((await rejected.client.call('orchestration.getThreadProjection', { threadId: 'title-invalid' })).thread.title, 'New chat');
 
   let finishTitle; const pending = new Promise(resolve => { finishTitle = resolve; });
@@ -1339,6 +1357,7 @@ test('Claude supplies the first title without replacing a manual rename', async 
   const guarded = connect(stale, { storage });
   const awaitingTitle = await launch(guarded.client, 'title-stale', 'Первое имя');
   assert.equal(awaitingTitle.projection.thread.title, 'New chat');
+  await finishTitleTurn(stale, 'title-stale');
   await guarded.client.call('orchestration.dispatchCommand', { type: 'thread.metadata.update', commandId: 'rename', threadId: 'title-stale', title: 'Моё название' });
   finishTitle({ title: 'Late Generated Title' }); await tick(5);
   assert.equal((await guarded.client.call('orchestration.getThreadProjection', { threadId: 'title-stale' })).thread.title, 'Моё название');
@@ -1431,7 +1450,7 @@ test('title regeneration uses the saved route and revision before reconnect inve
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.title, 'Login Redirect');
 });
 
-test('a Codex draft gets its first short title from a prompt accepted by the engine', async () => {
+test('a Codex draft names the affected feature and trigger from a completed turn', async () => {
   const engine = new FakeEngine();
   const request = engine.request.bind(engine);
   let finishTitle;
@@ -1457,30 +1476,140 @@ test('a Codex draft gets its first short title from a prompt accepted by the eng
     const send = (messageId, text) => client.call('orchestration.dispatchCommand', {
       type: 'message.dispatch', commandId: messageId, threadId, messageId, text, attachments: [],
     });
-    await send('acknowledgement', 'Ну так делай');
-    await send('continuation', 'Keep going');
-    await send('sounds-good', 'Sounds good!');
-    await send('all-right', 'All right');
-    await send('of-course', 'Of course!');
-    await send('da-konechno', 'Да, конечно');
+    await finishTitleTurn(engine, threadId);
+    for (const [id, text] of [
+      ['acknowledgement', 'Ну так делай'], ['continuation', 'Keep going'],
+      ['sounds-good', 'Sounds good!'], ['all-right', 'All right'],
+      ['of-course', 'Of course!'], ['da-konechno', 'Да, конечно'],
+    ]) {
+      await send(id, text);
+      await finishTitleTurn(engine, threadId);
+    }
     assert(!engine.requests.some(request => request.method === 'hoh/executor/title/generate'));
     await assert.rejects(send('failed', 'Failed draft prompt'), /transport down/);
-    await send('accepted', 'Проверь, почему не запускается сервер после обновления.');
+    const opening = 'ОПЯТЬ СЛОМАЛОСЬ, МОЖЕШЬ РАЗ И НАВСЕГДА ИСКОРЕНИТЬ ЭТУ ПРОБЛЕМУ';
+    const answer = 'Картинки в старых сообщениях пропадали при удалении временной папки /tmp. HoH теперь сохраняет копии.';
+    await send('accepted', opening);
+    assert(!engine.requests.some(request => request.method === 'hoh/executor/title/generate'));
+    await finishTitleTurn(engine, threadId, answer);
     await send('next', 'Обнови зависимости проекта');
+    await finishTitleTurn(engine, threadId);
     assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
     const requests = engine.requests.filter(request => request.method === 'hoh/executor/title/generate');
     assert.deepEqual(requests.map(request => [request.params.executor, request.params.sessionId]), [['codex', threadId]]);
-    assert.deepEqual(JSON.parse(requests[0].params.prompt.split('\n').at(-1)), [
-      'Привет!',
-      'Проверь, почему не запускается сервер после обновления.',
+    assert.deepEqual(titleExcerpts(requests[0].params.prompt), [
+      { role: 'user', text: 'Привет!' },
+      { role: 'user', text: opening },
+      { role: 'assistant', text: answer },
     ]);
     const stream = await client.stream('orchestration.subscribeThread', { threadId });
-    finishTitle({ title: 'Запуск сервера' });
-    await stream.until(value => value.projection?.thread.title === 'Запуск сервера');
+    const title = 'Пропажа картинок в старых сообщениях после очистки /tmp';
+    finishTitle({ title });
+    await stream.until(value => value.projection?.thread.title === title);
+    assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'automatic', title });
   } finally {
     host.stop();
     client.close();
   }
+});
+
+test('regenerating a vague title retains the early diagnosis across later workflow updates', async t => {
+  const engine = new FakeEngine();
+  const id = 'vague-old-title';
+  const opening = 'Ну так делай';
+  const diagnosis = 'Старые сообщения ссылались на картинки в удалённой временной папке /tmp.';
+  const user = (id, text) => ['user/message', { id, source: { kind: 'user' }, content: [{ type: 'text', text }] }];
+  const assistant = (id, text) => ['assistant/message', { message: { id, content: [{ type: 'text', text }] } }];
+  engine.seed(id, 'Устранение повторяющейся проблемы', [
+    ['assistant/message', { interrupted: true, message: {
+      id: 'discarded', content: [{ type: 'text', text: 'DIAGNOSIS_FROM_INTERRUPTED_TURN' }],
+    } }],
+    ['turn/start', { turn: 1 }],
+    user('first', opening),
+    assistant('diagnosis', 'Подробности проверки. '.repeat(350) + '\n```\nTOOL_OUTPUT\n```\n' + diagnosis),
+    assistant('change', 'HoH сохраняет копии картинок в данных приложения.'),
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ['turn/start', { turn: 2 }],
+    user('follow-up', 'Слей исправление в основную ветку'),
+    assistant('checks', 'Локальные проверки прошли.'),
+    assistant('merge', 'Исправление слито.'),
+    ['turn/end', { turn: 2, reason: { kind: 'completed' } }],
+  ]);
+  const request = engine.request.bind(engine);
+  const title = 'Пропажа картинок в старых сообщениях после очистки /tmp';
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/title/generate') return request(method, params);
+    const excerpts = titleExcerpts(params.prompt);
+    assert.deepEqual(excerpts[0], { role: 'user', text: opening });
+    assert.equal(excerpts[1].role, 'assistant');
+    assert(excerpts[1].text.endsWith(diagnosis));
+    assert(!params.prompt.includes('TOOL_OUTPUT'));
+    assert(!params.prompt.includes('DIAGNOSIS_FROM_INTERRUPTED_TURN'));
+    assert(excerpts.some(excerpt => excerpt.role === 'user' && excerpt.text === 'Слей исправление в основную ветку'));
+    assert.equal(excerpts.at(-1).text, 'Исправление слито.');
+    return Promise.resolve({ title });
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  assert.equal(await host.chatTitles.rename(id), title);
+  assert.deepEqual(engine.store.get(id).chatTitle, { kind: 'manual', title });
+});
+
+test('title excerpts use the journal outcome across split runs', () => {
+  for (const kind of ['aborted', 'error']) {
+    const thread = new mod.threads.ThreadModel({ id: 'split-title-turn', createdAt: 1000, model: 'default', mode: 'full' });
+    thread.builtin = true;
+    let seq = 0;
+    const emit = (type, data) => thread.applyEvent({ seq: ++seq, type, time: 1000 + seq, data });
+    const user = (id, text) => emit('user/message', { id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+    const assistant = (turn, id, text) => emit('assistant/message', { turn, message: { id, content: [{ type: 'text', text }] } });
+    emit('turn/start', { turn: 1 });
+    user('opening', 'Investigate the upload failure');
+    assistant(1, 'early', 'Incorrect early diagnosis');
+    user('steer', 'Check the directory permissions');
+    assert.equal(thread.projection().runs[0].status, 'completed');
+    emit('turn/end', { turn: 1, reason: { kind } });
+    emit('turn/start', { turn: 2 });
+    emit('agent/inbox/spliced', { inserted: [{
+      id: 'follow-up', source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the uploader logs' }],
+    }] });
+    user('follow-up', 'Inspect the uploader logs');
+    assistant(1, 'late', 'Incorrect late diagnosis');
+    emit('agent/inbox/spliced', { inserted: [{
+      id: 'queued', source: { kind: 'user' }, content: [{ type: 'text', text: 'Review the deployment schedule' }],
+    }] });
+    assistant(2, 'confirmed', 'Cleanup removed the upload directory');
+    emit('turn/end', { turn: 2, reason: { kind: 'completed' } });
+    emit('turn/start', { turn: 3 });
+    user('active', 'Trace the cleanup schedule');
+    assistant(3, 'unfinished', 'The cleanup schedule changed last week');
+
+    for (const excerpts of [thread.titleContext(), thread.titleContext(thread.latestTitleCompletionSeq)]) {
+      assert(excerpts.some(message => message.role === 'user' && message.text === 'Inspect the uploader logs'));
+      assert(!excerpts.some(message => message.text === 'Review the deployment schedule'));
+      assert.deepEqual(excerpts.filter(message => message.role === 'assistant'), [
+        { role: 'assistant', text: 'Cleanup removed the upload directory' },
+      ]);
+    }
+    assert(thread.titleContext().some(message => message.text === 'Trace the cleanup schedule'));
+    assert(!thread.titleContext(thread.latestTitleCompletionSeq).some(message => message.text === 'Trace the cleanup schedule'));
+    user('queued', 'Review the deployment schedule');
+    assert.deepEqual(
+      thread.titleContext().map(message => message.text).filter(text =>
+        text === 'Cleanup removed the upload directory' || text === 'Review the deployment schedule'),
+      ['Cleanup removed the upload directory', 'Review the deployment schedule'],
+    );
+  }
+});
+
+test('automatic title context keeps the latest substantive task behind a short reply', async () => {
+  const { selectTitleMessages } = await built.load('chat-title');
+  const messages = [
+    { role: 'user', text: 'Review the gallery' },
+    { role: 'user', text: 'Fix uploader failures on expired login tokens' },
+    { role: 'user', text: 'Go ahead' },
+  ];
+  assert.deepEqual(selectTitleMessages(messages, true), messages);
 });
 
 test('the shared title filter rejects acknowledgements and connector-only titles', async () => {
@@ -1496,18 +1625,17 @@ test('the shared title filter rejects acknowledgements and connector-only titles
     assert.equal(shortGeneratedTitle(fragment), '');
   }
   assert.equal(shortGeneratedTitle('Access to billing'), 'Access to billing');
-  assert.equal(shortGeneratedTitle('Access to the dashboard'), '');
+  assert.equal(shortGeneratedTitle('Access to the dashboard'), 'Access to the dashboard');
   assert.equal(shortGeneratedTitle('Contrôle du trafic'), 'Contrôle du trafic');
-  assert.equal(shortGeneratedTitle('Accès à la facturation'), '');
+  assert.equal(shortGeneratedTitle('Accès à la facturation'), 'Accès à la facturation');
+  assert.equal(shortGeneratedTitle('Fix recurring issue'), '');
+  assert.equal(shortGeneratedTitle('Login redirect loop in ui/src/host.ts'), 'Login redirect loop in ui/src/host.ts');
 });
 
-test('a chat awaiting a harness title keeps its placeholder over the engine list fallback and retries the opening request', async t => {
+test('reopening a pending chat names a completed turn missed by the window', async t => {
   const values = new Map();
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const engine = new FakeEngine();
-  const firstRequest = engine.request.bind(engine);
-  engine.request = (method, params) => method === 'hoh/executor/title/generate'
-    ? Promise.reject(new Error('Offline')) : firstRequest(method, params);
   const threadId = 'pending-after-title-failure';
   const opening = 'Ну так делай, исправь предпросмотр изображений';
   const first = connect(engine, { storage });
@@ -1519,27 +1647,85 @@ test('a chat awaiting a harness title keeps its placeholder over the engine list
   await tick(5);
   engine.store.get(threadId).title = opening;
   first.host.stop();
+  const reply = 'Предпросмотр изображений не открывался после удаления временной папки.';
+  engine.persist(threadId, 'assistant/message', { message: { id: 'closed-window', content: [{ type: 'text', text: reply }] } });
+  engine.persist(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  for (const [turn, kind] of [[2, 'aborted'], [3, 'error']]) {
+    engine.persist(threadId, 'turn/start', { turn });
+    engine.persist(threadId, 'user/message', {
+      id: 'follow-up-' + turn, source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep going' }],
+    });
+    engine.persist(threadId, 'assistant/message', {
+      turn, message: { id: kind, content: [{ type: 'text', text: 'Incorrect diagnosis from ' + kind + ' turn' }] },
+    });
+    engine.persist(threadId, 'turn/end', { turn, reason: { kind } });
+  }
 
   const reopenedEngine = new FakeEngine({ store: engine.store });
   reopenedEngine.counter = engine.counter;
-  const { host, client } = connect(reopenedEngine);
-  t.after(() => { host.stop(); client.close(); });
-  const projection = () => client.call('orchestration.getThreadProjection', { threadId });
-  assert.equal((await projection()).thread.title, 'New chat');
-  assert(!reopenedEngine.requests.some(request => request.method === 'hoh/executor/title/generate'));
   const request = reopenedEngine.request.bind(reopenedEngine);
   reopenedEngine.request = (method, params) => {
     if (method !== 'hoh/executor/title/generate') return request(method, params);
-    assert.deepEqual(JSON.parse(params.prompt.split('\n').at(-1)), [opening, 'Добавь проверку галереи']);
+    assert.deepEqual(titleExcerpts(params.prompt), [
+      { role: 'user', text: opening },
+      { role: 'assistant', text: reply },
+    ]);
     return Promise.resolve({ title: 'Предпросмотр изображений' });
   };
-  await client.call('orchestration.dispatchCommand', {
-    type: 'message.dispatch', commandId: 'follow-up', threadId, messageId: 'follow-up', text: 'Добавь проверку галереи',
-  });
-  assert.equal((await projection()).thread.title, 'Предпросмотр изображений');
+  const { host, client } = connect(reopenedEngine);
+  t.after(() => { host.stop(); client.close(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.projection?.thread.title === 'Предпросмотр изображений');
   const named = connect(new FakeEngine({ store: engine.store }));
   t.after(() => { named.host.stop(); named.client.close(); });
   assert.equal((await named.client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Предпросмотр изображений');
+});
+
+test('a failed automatic title retries once using a newer successful turn', async t => {
+  const engine = new FakeEngine();
+  const request = engine.request.bind(engine);
+  const attempts = [];
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/title/generate') return request(method, params);
+    return new Promise((resolve, reject) => attempts.push({ prompt: params.prompt, reject }));
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const threadId = 'retry-title-after-completion';
+  await client.call('orchestration.launchThread', {
+    commandId: 'launch', threadId, projectId: 'hoh-project', generateTitle: true,
+    initialMessage: { messageId: 'first', text: 'Investigate the broken uploader', attachments: [] },
+  });
+  await finishTitleTurn(engine, threadId);
+  assert.equal(attempts.length, 1);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'follow-up', threadId, messageId: 'follow-up', text: 'Check the upload directory',
+  });
+  const diagnosis = 'The uploader loses its temporary directory after cleanup.';
+  await finishTitleTurn(engine, threadId, diagnosis);
+  const unfinishedPrompt = 'Investigate an unrelated database timeout';
+  const unfinishedReply = 'The database connection pool was exhausted.';
+  await client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'unfinished', threadId, messageId: 'unfinished', text: unfinishedPrompt,
+  });
+  await tick(5);
+  engine.emitEvent(threadId, 'assistant/message', {
+    turn: 1, step: 1, message: { id: 'unfinished-answer', content: [{ type: 'text', text: unfinishedReply }] },
+  });
+  await tick(0);
+  assert.equal(attempts.length, 1);
+  assert(!attempts[0].prompt.includes(diagnosis));
+  attempts[0].reject(new Error('Title request timed out'));
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  assert(titleExcerpts(attempts[1].prompt).some(message => message.role === 'assistant' && message.text === diagnosis));
+  assert(!attempts[1].prompt.includes(unfinishedPrompt));
+  assert(!attempts[1].prompt.includes(unfinishedReply));
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'aborted' } });
+  attempts[1].reject(new Error('Title retry failed'));
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
 });
 
 test('turning off automatic titles persists and explicit naming uses the bound chat even while off', async t => {
@@ -1574,7 +1760,9 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const observed = [];
   const unsubscribe = settings.subscribe(() => observed.push([settings.getEnabled(), settings.getCancellationPending()]));
   await launch('pending-name');
+  await finishTitleTurn(engine, 'pending-name');
   await launch('queued-name');
+  await finishTitleTurn(engine, 'queued-name');
   assert.equal(titleRequests.length, 2);
   const firstAutomaticId = titleRequests[0].params.cancellationId;
   const secondAutomaticId = titleRequests[1].params.cancellationId;
@@ -1592,6 +1780,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
     type: 'message.dispatch', commandId: messageId, threadId: 'pending-name', messageId, text: message,
   });
   await sendAgain('while-off', 'Добавь диагностику входа');
+  await finishTitleTurn(engine, 'pending-name');
   assert.equal(titleRequests.length, 2);
   assert.deepEqual(engine.store.get('pending-name').chatTitle, { kind: 'pending', title: 'New chat' });
   await settings.setEnabled(true);
@@ -1602,6 +1791,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   assert.notEqual((await projection('queued-name')).thread.title, 'Недоступность кабинета CEO');
 
   await launch('cancel-retry');
+  await finishTitleTurn(engine, 'cancel-retry');
   await assert.rejects(settings.setEnabled(false), /Cancellation queue is full/);
   assert.equal(settings.getCancellationPending(), true);
   await settings.setEnabled(false);
@@ -1632,7 +1822,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const retry = settings.rename('explicit-name');
   const rejected = assert.rejects(retry, /valid chat title/);
   await tick(5);
-  titleRequests[4].resolve({ title: 'Доступ к кабинету CEO' });
+  titleRequests[4].resolve({ title: 'Исправление ошибки' });
   await rejected;
   assert.equal((await projection('explicit-name')).thread.title, 'Недоступность кабинета CEO');
 
@@ -1660,10 +1850,11 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   await launch('english-noun-phrase', 'Review login redirect behavior');
   const longEnglishTitle = assert.rejects(settings.rename('english-noun-phrase'), /valid chat title/);
   await tick(5);
-  titleRequests.at(-1).resolve({ title: 'Login Redirect Authorization Failure' });
+  titleRequests.at(-1).resolve({ title: 'Investigate broken login redirect after resetting the team password twice' });
   await longEnglishTitle;
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
+  await tick(5);
   for (let index = 0; index < 6; index++) {
     engine.emitEvent('current-subject', 'user/message', {
       id: 'context-' + index, source: { kind: 'user' }, content: [{ type: 'text', text: 'Проверь модуль ' + index }],
@@ -1677,10 +1868,10 @@ test('turning off automatic titles persists and explicit naming uses the bound c
     type: 'message.dispatch', commandId: 'latest-ack', threadId: 'current-subject',
     messageId: 'latest-ack', text: 'Ну так делай', attachments: [],
   });
+  await tick(5);
   const renamed = settings.rename('current-subject');
   await tick(5);
-  const context = JSON.parse(titleRequests.at(-1).params.prompt.split('\n').at(-1));
-  assert.deepEqual(context, [
+  assert.deepEqual(titleExcerpts(titleRequests.at(-1).params.prompt).map(excerpt => excerpt.text), [
     'Делаю плагин «OldSubject»', 'Проверь модуль 3', 'Проверь модуль 4', 'Проверь модуль 5',
     'Проверь загрузку картинок', 'Ну так делай',
   ]);
@@ -1701,10 +1892,10 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const previousRequests = titleRequests.length;
   await settings.setEnabled(true);
   await sendAgain('while-on', 'Проверь обработку ошибок');
+  await finishTitleTurn(engine, 'pending-name');
   assert.equal(titleRequests.length, previousRequests + 1);
-  assert.deepEqual(JSON.parse(titleRequests.at(-1).params.prompt.split('\n').at(-1)), [
-    text, 'Проверь обработку ошибок',
-  ]);
+  assert.deepEqual(titleExcerpts(titleRequests.at(-1).params.prompt).map(excerpt => excerpt.text),
+    [text, 'Проверь обработку ошибок']);
   titleRequests.at(-1).resolve({ title: 'Недоступность кабинета CEO' });
   await tick(5);
   assert.equal((await projection('pending-name')).thread.title, 'Недоступность кабинета CEO');
@@ -1731,6 +1922,7 @@ test('an unconfirmed automatic title cancellation can be retried after restart',
     modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
     initialMessage: { messageId: 'cancel-message', text: 'Fix login redirect', attachments: [] },
   });
+  await finishTitleTurn(engine, 'cancel');
   assert.equal(typeof automaticId, 'string');
   await assert.rejects(original.host.chatTitles.setEnabled(false), /Offline/);
   original.host.stop();
@@ -1781,13 +1973,14 @@ test('executor naming accepts code and URLs without synthetic image references',
       initialMessage: { messageId: 'm-' + threadId, text: content + ' ![picture](t3-context://v1/image/image_1)', attachments: [] },
     });
     assert.equal(launched.projection.thread.title, 'New chat');
+    await finishTitleTurn(engine, threadId);
     const reopened = connect(new FakeEngine({ store: engine.store }), { storage });
     t.after(() => { reopened.host.stop(); reopened.client.close(); });
     assert.equal((await reopened.client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
     assert.equal(titleCalls.at(-1).sessionId, threadId);
-    assert(titleCalls.at(-1).prompt.includes(JSON.stringify([content])));
+    assert(titleCalls.at(-1).prompt.includes(JSON.stringify([{ role: 'user', text: content }])));
     assert.equal(await host.chatTitles.rename(threadId), 'Input Review');
-    assert(titleCalls.at(-1).prompt.includes(JSON.stringify([content])));
+    assert(titleCalls.at(-1).prompt.includes(JSON.stringify([{ role: 'user', text: content }])));
     assert(!titleCalls.at(-1).prompt.includes('t3-context://'));
   }
   assert.equal(titleCalls.length, 4);
@@ -1822,7 +2015,7 @@ test('the first prompt names a side chat reopened with an empty journal after it
     modelSelection, runtimeMode: 'approval-required',
     initialMessage: { messageId: 'side-message', text: 'Discuss the side topic', attachments: [] },
   });
-  await tick(5);
+  await finishTitleTurn(engine, 'new-side-chat');
   const projection = await reopened.client.call('orchestration.getThreadProjection', { threadId: 'new-side-chat' });
   assert.equal(projection.thread.title, 'Side Topic');
 });
@@ -1875,6 +2068,7 @@ test('automatic title cancellation is reconciled on either side of the journal c
       commandId: 'launch', threadId, projectId: 'hoh-project', generateTitle: true,
       initialMessage: { messageId: 'message', text: 'Investigate the broken uploader', attachments: [] },
     });
+    await finishTitleTurn(engine, threadId);
     await startedSaving;
     if (action === 'archive') {
       await client.call('orchestration.dispatchCommand', { type: 'thread.archive', commandId: 'archive', threadId });
@@ -1915,13 +2109,13 @@ test('a rejected title save recovers the authoritative title after a lost acknow
     commandId: 'launch', threadId, projectId: 'hoh-project', generateTitle: true,
     initialMessage: { messageId: 'message', text: 'Investigate the broken uploader', attachments: [] },
   });
-  await tick(5);
+  await finishTitleTurn(engine, threadId);
   assert.equal(engine.store.get(threadId).chatTitle.title, 'Uploader Repair');
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
   await client.call('orchestration.dispatchCommand', {
     type: 'message.dispatch', commandId: 'follow-up', threadId, messageId: 'follow-up', text: 'Repair the uploader',
   });
-  await tick(5);
+  await finishTitleTurn(engine, threadId);
   assert.equal(attempts, 2);
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Uploader Repair');
 });
@@ -2066,6 +2260,7 @@ test('a window restart rolls back an unflushed first title and can retry generat
     type: 'message.dispatch', commandId: 'retry-title', threadId: id, messageId: 'retry-message',
     text: 'Investigate the upload failure', runtimeMode: 'approval-required',
   });
+  await finishTitleTurn(replacement, id);
   await recovered.until(value => value.projection?.thread.title === 'Uploader Repair');
   assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Uploader Repair' });
 });

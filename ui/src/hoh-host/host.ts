@@ -26,7 +26,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { hasTitleSubject, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource } from './chat-title.ts';
+import { shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -1842,6 +1842,7 @@ export class HohHost {
         if (!this.currentJournal(thread, journal) || thread.loaded) return;
         this.applyThreadMetadata(thread);
         thread.settleUnfinished(this.now());
+        this.maybeGenerateAutomaticTitle(thread);
         this.peeked.add(thread.id);
         if (!thread.homeProjectStats) dispositionChanged = true;
         thread.homeProjectStats = thread.projectStats();
@@ -2087,6 +2088,7 @@ export class HohHost {
         thread.loaded = true;
         // Publish the journal-backed turn state and any generated title it supplied.
         this.changed(threadId);
+        this.maybeGenerateAutomaticTitle(thread);
         return thread;
       })().finally(() => { if (this.loading.get(threadId) === pending) this.loading.delete(threadId); });
       this.loading.set(threadId, pending);
@@ -2223,12 +2225,16 @@ export class HohHost {
     switch (notification.method) {
       case 'session.event': {
         const thread = this.threadFor(params.sessionId);
+        const previousTitleCompletion = thread?.latestTitleCompletionSeq;
         const acceptEngineTitle = eventType === 'session/title' && this.autoTitlesEnabled && thread?.builtin
           && this.canApplyEngineTitle(thread);
         if (thread?.applyEvent(params.event, acceptEngineTitle)) {
           if (acceptEngineTitle) this.save();
           if (!replaying && !thread.loaded && !this.peeked.has(thread.id)) this.schedulePeekToday();
           this.changed(thread.id);
+          if (!replaying && thread.latestTitleCompletionSeq !== previousTitleCompletion) {
+            this.maybeGenerateAutomaticTitle(thread);
+          }
         }
         if (thread && params.event?.type === 'plugin:external-harness/launch') {
           const runningPlan = params.event?.data?.runtimeMode === 'plan';
@@ -3167,15 +3173,10 @@ export class HohHost {
       if (!saved) void this.persistOpeningChatTitle(thread);
     });
     if (!thread.automaticTitlePending || !supportsHarnessTitle(thread.executor)) return;
-    if (titleInput && !this.titleRequests.has(thread.id) && this.canApplyAutomaticTitle(thread)) {
-      if (!this.autoTitlesEnabled) {
-        const title = thread.title.trim();
-        if (title && !/^(?:new chat|new thread)$/i.test(title) && !(thread.sideChat && title === SIDE_CHAT_PLACEHOLDER)) {
-          void this.persistChatTitle(thread, { kind: 'automatic', title }).catch(() => {});
-        }
-      } else if (hasTitleSubject(titleInput)) {
-        const prompts = thread.titlePrompts(false);
-        void this.generateTitle(thread, prompts.length ? prompts : [titleInput], true).catch(() => { /* A later send can retry. */ });
+    if (titleInput && !this.autoTitlesEnabled && !this.titleRequests.has(thread.id) && this.canApplyAutomaticTitle(thread)) {
+      const title = thread.title.trim();
+      if (title && !/^(?:new chat|new thread)$/i.test(title) && !(thread.sideChat && title === SIDE_CHAT_PLACEHOLDER)) {
+        void this.persistChatTitle(thread, { kind: 'automatic', title }).catch(() => {});
       }
     }
     if (thread.automaticTitlePending) this.save();
@@ -3425,6 +3426,16 @@ export class HohHost {
     return cancellation;
   }
 
+  private maybeGenerateAutomaticTitle(thread: ThreadModel) {
+    if (thread.latestTitleCompletionSeq < 0 || !this.resumedSessions.has(thread.id) || !this.autoTitlesEnabled
+      || !thread.automaticTitlePending || this.titleRequests.has(thread.id)
+      || !this.canApplyEngineTitle(thread)
+      || (!thread.builtin && (!thread.bindingKnown || !supportsHarnessTitle(thread.executor)))) return;
+    const context = thread.titleContext(thread.latestTitleCompletionSeq);
+    if (!context.some(message => message.role === 'user')) return;
+    void this.generateTitle(thread, true, context).catch(() => {});
+  }
+
   private armTitleRegeneration(thread: ThreadModel, requestId?: string): Promise<string> {
     if (requestId !== undefined && !requestId.trim()) throw new Error('Invalid chat title request.');
     if (thread.archivedAt !== null) throw new Error('This chat is archived.');
@@ -3444,10 +3455,10 @@ export class HohHost {
       startedAt: this.iso(),
     };
     this.changed(thread.id);
-    return this.generateTitle(thread, undefined, false);
+    return this.generateTitle(thread, false);
   }
 
-  private generateTitle(thread: ThreadModel, acceptedPrompts: readonly string[] | undefined, automatic: boolean): Promise<string> {
+  private generateTitle(thread: ThreadModel, automatic: boolean, context?: readonly ChatTitleMessage[]): Promise<string> {
     const pending = this.titleRequests.get(thread.id);
     if (pending && (automatic || !pending.automatic)) return pending.result;
     const newCancellationId = () => globalThis.crypto?.randomUUID?.() ?? `${this.now()}-${Math.random()}`;
@@ -3455,6 +3466,7 @@ export class HohHost {
       ? `${this.automaticTitleCancellationId ??= newCancellationId()}/${newCancellationId()}`
       : newCancellationId();
     const regeneration = automatic ? null : thread.titleRegeneration;
+    const titleCompletionSeq = thread.latestTitleCompletionSeq;
     const processGeneration = this.accessProcessGeneration;
     const current = (): boolean => processGeneration === this.accessProcessGeneration
       && this.titleRequests.get(thread.id) === request && this.titleThreadAvailable(thread);
@@ -3465,11 +3477,11 @@ export class HohHost {
       if (!automatic) await this.loaded(thread.id, true);
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
-      const prompts = acceptedPrompts ?? thread.titlePrompts();
+      const messages = context ?? thread.titleContext();
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
         throw new Error('This chat title can be edited manually.');
       }
-      if (!prompts.length) throw new Error('Send a message describing the work before generating a title.');
+      if (!messages.length) throw new Error('Send a message describing the work before generating a title.');
       if (!automatic) {
         await this.ensureSessionResumed(thread.id, true);
         if (!current()) throw new Error('The title request was superseded.');
@@ -3490,7 +3502,7 @@ export class HohHost {
       const response = await this.engine.request('hoh/executor/title/generate', {
         executor: thread.builtin ? 'builtin' : thread.executor,
         sessionId: thread.id,
-        prompt: titleGenerationPrompt(prompts, automatic ? undefined : baseline),
+        prompt: titleGenerationPrompt(messages, automatic ? undefined : baseline),
         cancellationId,
       }).catch(error => {
         if (hostFailure(error).code === 'chat-title-route-unavailable') {
@@ -3499,7 +3511,7 @@ export class HohHost {
         throw error;
       });
       const title = shortGeneratedTitle(response?.title);
-      if (!title) throw new Error('The harness did not return a valid chat title of 2 or 3 words.');
+      if (!title) throw new Error('The harness did not return a valid chat title.');
       if (automatic) await this.ensureSessionResumed(thread.id);
       if (!current() || (automatic && (!this.autoTitlesEnabled || !thread.automaticTitlePending || !this.canApplyAutomaticTitle(thread)))) {
         throw new Error('The title request was superseded.');
@@ -3519,6 +3531,8 @@ export class HohHost {
       throw error;
     }).finally(() => {
       if (this.titleRequests.get(thread.id) !== request) return;
+      const retry = automatic && status === 'failed' && current()
+        && thread.latestTitleCompletionSeq > titleCompletionSeq;
       this.titleRequests.delete(thread.id);
       if (regeneration) {
         thread.titleRegeneration = null;
@@ -3526,6 +3540,7 @@ export class HohHost {
         this.changed(thread.id);
       }
       this.flush();
+      if (retry) this.maybeGenerateAutomaticTitle(thread);
     });
     const request = { automatic, cancellationId, result };
     this.titleRequests.set(thread.id, request);
