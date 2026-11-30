@@ -11,7 +11,7 @@ resolver = "3"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:webkit2gtk", "dep:gtk", "dep:javascriptcore-rs", "dep:soup3", "dep:tauri-build", "dep:tempfile", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+desktop = ["dep:tauri", "dep:webkit2gtk", "dep:gtk", "dep:javascriptcore-rs", "dep:soup3", "dep:tauri-build", "dep:tempfile", "dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:objc2-web-kit"]
 probe = ["desktop"]
 
 [[bin]]
@@ -40,9 +40,11 @@ soup3 = { version = "=0.5.0", optional = true }
 webkit2gtk = { version = "=2.0.2", default-features = false, features = ["v2_40"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "=0.6.2", optional = true }
 objc2 = { version = "=0.6.5", optional = true }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSSavePanel", "NSWindow"], optional = true }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSString", "NSURL"], optional = true }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSURLRequest", "NSURLResponse"], optional = true }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["WKFrameInfo", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit"], optional = true }
 
 [profile.dev]
 debug = 0

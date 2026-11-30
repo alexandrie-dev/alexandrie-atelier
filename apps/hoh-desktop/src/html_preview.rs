@@ -7,10 +7,18 @@ use std::{
 };
 use tauri::Url;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::create_main_window;
+
 const SCHEME: &str = "hoh-preview";
 const LIMIT: usize = 12;
 const TTL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const PERMISSIONS: &str =
+    "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()";
+const NOT_FOUND: &[u8] = b"Preview unavailable. Reload the preview.";
 
 struct Document {
     token: String,
@@ -69,6 +77,18 @@ pub fn navigation_allowed(url: &Url) -> bool {
     token(url).is_some()
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn preview_action_allowed(source: Option<&Url>, destination: Option<&Url>, subframe: bool) -> bool {
+    if let Some(source) = source.filter(|url| url.scheme() == SCHEME) {
+        // Allow a preview to navigate between anchors in its own document.
+        return subframe && token(source).is_some() && destination.and_then(token) == token(source);
+    }
+    if let Some(destination) = destination.filter(|url| url.scheme() == SCHEME) {
+        return subframe && token(destination).is_some();
+    }
+    true
+}
+
 #[cfg(target_os = "linux")]
 pub fn install(view: &webkit2gtk::WebView, previews: HtmlPreviews) {
     use gtk::gio::MemoryInputStream;
@@ -102,10 +122,7 @@ pub fn install(view: &webkit2gtk::WebView, previews: HtmlPreviews) {
         } else {
             None
         };
-        let (status, body) = document.map_or_else(
-            || (404, b"Preview unavailable. Reload the preview.".to_vec()),
-            |body| (200, body),
-        );
+        let (status, body) = document.map_or_else(|| (404, NOT_FOUND.to_vec()), |body| (200, body));
         let length = body.len() as i64;
         let input = MemoryInputStream::from_bytes(&Bytes::from_owned(body));
         let response = URISchemeResponse::new(&input, length);
@@ -116,10 +133,7 @@ pub fn install(view: &webkit2gtk::WebView, previews: HtmlPreviews) {
         headers.append("X-Content-Type-Options", "nosniff");
         headers.append("Referrer-Policy", "no-referrer");
         headers.append("Cache-Control", "no-store");
-        headers.append(
-            "Permissions-Policy",
-            "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()",
-        );
+        headers.append("Permissions-Policy", PERMISSIONS);
         response.set_http_headers(headers);
         request.finish_with_response(&response);
     });
@@ -164,5 +178,24 @@ mod tests {
             previews.store(index.to_string()).unwrap();
         }
         assert_eq!(previews.get(first_token), None);
+    }
+
+    #[test]
+    fn previews_load_only_as_subframes_and_cannot_leave_their_document() {
+        let app = Url::parse("tauri://localhost/").unwrap();
+        let preview = Url::parse(&format!("{SCHEME}://localhost/{}", "0".repeat(48))).unwrap();
+        let other = Url::parse(&format!("{SCHEME}://localhost/{}", "1".repeat(48))).unwrap();
+        let mut fragment = preview.clone();
+        fragment.set_fragment(Some("anchor"));
+        assert!(preview_action_allowed(Some(&app), Some(&preview), true));
+        assert!(!preview_action_allowed(Some(&app), Some(&preview), false));
+        assert!(preview_action_allowed(
+            Some(&preview),
+            Some(&fragment),
+            true
+        ));
+        assert!(!preview_action_allowed(Some(&preview), Some(&other), true));
+        assert!(!preview_action_allowed(Some(&preview), Some(&app), true));
+        assert!(preview_action_allowed(None, Some(&app), false));
     }
 }

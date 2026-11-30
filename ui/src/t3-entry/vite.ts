@@ -660,7 +660,7 @@ function markdownHtml(code: string): string {
     ['      />\n    );\n  };\n\n  const componentState = {', `      />
     );
     if (!inline && fileLinkMeta.line === undefined && threadRef?.environmentId === HOH_ENVIRONMENT_ID && isTauri() &&
-        navigator.platform.startsWith("Linux") && /[.]html?$/i.test(fileLinkMeta.filePath)) {
+        /^(Linux|Mac)/.test(navigator.platform) && /[.]html?$/i.test(fileLinkMeta.filePath)) {
       return <HohHtmlDocument key={threadRef.threadId + ":" + fileLinkMeta.filePath} sessionId={threadRef.threadId}
         path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
         autoOpen={showHtmlPreview && renderInsights && !isStreaming} file={renderChip} />;

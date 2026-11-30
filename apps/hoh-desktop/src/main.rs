@@ -1,6 +1,9 @@
 use tauri::Manager;
 
 fn setup_application(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    hoh_desktop::html_preview::create_main_window(app)?;
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     app.state::<hoh_desktop::auto_update::Installation>()
         .watch_update_worker(app.handle().clone());
@@ -30,6 +33,16 @@ fn main() {
     #[cfg(all(feature = "probe", target_os = "linux"))]
     hoh_desktop::probe::trace("process:start");
     let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let context = {
+        let mut context = context;
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" {
+                window.create = false;
+            }
+        }
+        context
+    };
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let builder =

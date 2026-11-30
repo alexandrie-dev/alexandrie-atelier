@@ -319,7 +319,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             config.env.push(("PATH".into(), path));
         }
     }
-    if cfg!(target_os = "linux") && in_chat {
+    if cfg!(any(target_os = "linux", target_os = "macos")) && in_chat {
         config
             .env
             .push(("HOH_CHAT_HTML_PREVIEW".into(), "1".into()));
@@ -1734,12 +1734,12 @@ pub async fn preview_html(
     if window.label() != "main" {
         return Err("HTML preview is available to the main window only.".into());
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (state, previews, session_id, path);
         Err("HTML preview is unavailable on this platform.".into())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let engine = state.engine.clone();
         let private = state.chat_secret_directory().to_owned();
