@@ -959,10 +959,12 @@ function markdownVisualizeReferences(code: string): string {
 
 function markdownMacExternalLinks(code: string): string {
   const externalLinks = resolve(UI, 'src/t3-entry/external-links.ts');
-  return anchorPatch('ChatMarkdown.tsx', code, [[
-    '              if (isElectron && event.altKey) {',
-    '              if ((isMacDesktop() && event.nativeEvent.isTrusted) || (isElectron && event.altKey)) {',
-  ]], `import { isMacDesktop } from ${JSON.stringify(externalLinks)};\n`);
+  return anchorPatch('ChatMarkdown.tsx', code, [
+    ['              if (isElectron && event.altKey) {',
+      '              if ((isMacDesktop() && event.nativeEvent.isTrusted) || (isElectron && event.altKey)) {'],
+    ['              mediaKindFromPath(href) !== "audio" &&',
+      '              mediaKindFromPath(href) !== "audio" &&\n              !(isTauri() && mediaKindFromPath(href) === "image") &&'],
+  ], `import { isMacDesktop } from ${JSON.stringify(externalLinks)};\n`);
 }
 
 /** From a clean profile, New chat invokes the same scratch action as Home. */
@@ -1220,6 +1222,13 @@ function hohT3(): Plugin {
         return { code: markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code)))), map: null };
       }
       if (id === resolve(T3_WEB, 'components/chat/ChatMarkdownMedia.tsx')) return { code: externalMarkdownImage(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/markdownImageGallery.ts')) return {
+        code: anchorPatch('markdownImageGallery.ts', code, [[
+          '    const item = linkedSource',
+          '    const item = linkedSource && !(isTauri() && registered.src.startsWith("blob:"))',
+        ]], 'import { isTauri } from "@tauri-apps/api/core";\n'),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };
       if (id === resolve(T3_BASE, 'shared/markdownPipeline.ts')) return { code: markdownHtmlMarker(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.index.tsx')) return { code: chatIndexHome(code), map: null };
