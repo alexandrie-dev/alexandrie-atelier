@@ -10,6 +10,14 @@ mod secretary;
 #[path = "external_ui_secretary_chat.rs"]
 mod secretary_chat;
 
+#[cfg(target_os = "linux")]
+#[path = "external_ui_storage.rs"]
+mod storage;
+
+#[cfg(target_os = "linux")]
+#[path = "external_ui_tracker.rs"]
+mod tracker;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PagePlugin {
@@ -39,13 +47,74 @@ pub struct PagePlugin {
     secretary_chat: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceBounds {
     x: f64,
     y: f64,
     width: f64,
     height: f64,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceBackdrop {
+    color: String,
+    tint: String,
+    foreground: String,
+    art: Option<WorkspaceBackdropArt>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceBackdropArt {
+    source: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    fit: BackdropFit,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BackdropFit {
+    Cover,
+    Stretch,
+}
+
+impl WorkspaceBackdrop {
+    fn is_valid(&self) -> bool {
+        [&self.color, &self.tint, &self.foreground]
+            .into_iter()
+            .all(|color| {
+                color.len() == 9
+                    && color.starts_with('#')
+                    && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+            })
+            && self.art.as_ref().is_none_or(WorkspaceBackdropArt::is_valid)
+    }
+}
+
+impl WorkspaceBackdropArt {
+    fn is_valid(&self) -> bool {
+        self.source.len() <= 512 * 1024
+            && ["data:image/webp;base64,", "data:image/svg+xml;base64,"]
+                .into_iter()
+                .find_map(|prefix| self.source.strip_prefix(prefix))
+                .is_some_and(|data| {
+                    !data.is_empty()
+                        && data
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+                })
+            && [self.x, self.y]
+                .into_iter()
+                .all(|value| (-32_768.0..=32_768.0).contains(&value))
+            && [self.width, self.height]
+                .into_iter()
+                .all(|value| value > 0.0 && value <= 32_768.0)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -200,9 +269,11 @@ pub async fn open_external_ui_plugin(
     {
         let app = window.app_handle().clone();
         let folder = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let snapshot = tauri::async_runtime::spawn_blocking(move || linux::open(&folder, &package))
-            .await
-            .map_err(|_| "The plugin package could not be read.")??;
+        let profile = folder.clone();
+        let snapshot =
+            tauri::async_runtime::spawn_blocking(move || linux::open(&profile, &package))
+                .await
+                .map_err(|_| "The plugin package could not be read.")??;
         let engine = app
             .try_state::<crate::native::Host>()
             .map(|host| host.engine.clone());
@@ -227,6 +298,7 @@ pub async fn open_external_ui_plugin(
                         linux::open_workspace(
                             &parent,
                             snapshot,
+                            &folder,
                             engine,
                             Some((id, channel.channel_on(window.as_ref().clone()))),
                         )
@@ -234,7 +306,9 @@ pub async fn open_external_ui_plugin(
                 (None, None, None) if snapshot.is_workspace_page() => window
                     .default_vbox()
                     .map_err(|_| "The main HoH window is unavailable.".into())
-                    .and_then(|parent| linux::open_workspace(&parent, snapshot, engine, None)),
+                    .and_then(|parent| {
+                        linux::open_workspace(&parent, snapshot, &folder, engine, None)
+                    }),
                 (None, None, None) => window
                     .gtk_window()
                     .map_err(|_| "The main HoH window is unavailable.".into())
@@ -290,6 +364,7 @@ pub fn layout_external_ui_workspace(
     window: WebviewWindow,
     id: String,
     bounds: Option<WorkspaceBounds>,
+    backdrop: Option<WorkspaceBackdrop>,
 ) -> Result<(), String> {
     ensure_main(&window)?;
     if let Some(bounds) = &bounds
@@ -301,12 +376,18 @@ pub fn layout_external_ui_workspace(
     {
         return Err("Invalid workspace view bounds.".into());
     }
+    if backdrop
+        .as_ref()
+        .is_some_and(|backdrop| !backdrop.is_valid())
+    {
+        return Err("Invalid workspace background.".into());
+    }
     #[cfg(target_os = "linux")]
     window
-        .run_on_main_thread(move || linux::layout_workspace(&id, bounds))
+        .run_on_main_thread(move || linux::layout_workspace(&id, bounds, backdrop))
         .map_err(|_| "The workspace view could not be positioned.".to_owned())?;
     #[cfg(not(target_os = "linux"))]
-    let _ = (id, bounds);
+    let _ = (id, bounds, backdrop);
     Ok(())
 }
 
@@ -433,12 +514,14 @@ mod linux {
     enum WorkspaceBridge<'a> {
         Model(&'a [u8]),
         Chat(&'a [u8]),
+        Tracker(&'a [u8]),
     }
 
     pub(super) struct Snapshot {
         package: PagePlugin,
         script: String,
         secretary: bool,
+        tracker: bool,
     }
 
     impl Snapshot {
@@ -447,7 +530,7 @@ mod linux {
         }
     }
 
-    fn valid_id(id: &str) -> bool {
+    pub(super) fn valid_id(id: &str) -> bool {
         !id.is_empty()
             && id.len() <= 64
             && id.split('-').all(|part| {
@@ -458,7 +541,11 @@ mod linux {
             })
     }
 
-    fn open_beneath(dir: &File, path: &Path, flags: libc::c_int) -> std::io::Result<File> {
+    pub(super) fn open_beneath(
+        dir: &File,
+        path: &Path,
+        flags: libc::c_int,
+    ) -> std::io::Result<File> {
         let path = CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: classically zero-initialized open_how v0 flags are valid.
         let mut how = unsafe { std::mem::zeroed::<libc::open_how>() };
@@ -582,6 +669,7 @@ mod linux {
                     },
                     script: String::new(),
                     secretary: false,
+                    tracker: false,
                 })
             }
             (
@@ -617,6 +705,7 @@ mod linux {
                     },
                     script: format!("{script}\n{}", include_str!("external_ui_panel.js")),
                     secretary: false,
+                    tracker: false,
                 })
             }
             (
@@ -627,25 +716,33 @@ mod linux {
                 },
                 Some(ui),
                 Some(digest),
-            ) if (protocols == [1] && permissions == &["page"])
-                || (matches!(protocols, [4] | [5])
-                    && page.sidebar_label.is_some()
-                    && permissions.len() == 2
-                    && permissions.iter().any(|p| p == "page")
-                    && permissions.iter().any(|p| {
-                        (protocols == [4] && p == "secretary")
-                            || (protocols == [5] && p == "secretaryChat")
-                    })) =>
+            ) if protocols == [1] && permissions == &["page"]
+                || (page.sidebar_label.is_some()
+                    && workspace_permissions(protocols, permissions)) =>
             {
                 let bridge = match protocols {
                     [4] => Some(WorkspaceBridge::Model(&manifest_bytes)),
                     [5] => Some(WorkspaceBridge::Chat(&manifest_bytes)),
+                    [6] => Some(WorkspaceBridge::Tracker(&manifest_bytes)),
                     _ => None,
                 };
                 read_page(dir, id, manifest.version, page, ui, digest, bridge)
             }
             _ => Err("This package does not match a supported external UI contract.".into()),
         }
+    }
+
+    fn workspace_permissions(protocols: [u32; 1], permissions: &[String]) -> bool {
+        let expected: &[_] = match protocols {
+            [4] => &["page", "secretary"],
+            [5] => &["page", "secretaryChat"],
+            [6] => &["page", "secretaryChat", "storage", "reportPreview"],
+            _ => return false,
+        };
+        permissions.len() == expected.len()
+            && expected
+                .iter()
+                .all(|p| permissions.iter().any(|candidate| candidate == p))
     }
 
     fn valid_label(label: &str) -> bool {
@@ -681,11 +778,24 @@ mod linux {
         }
         let source = read_script(dir, ui, &expected_digest)?;
         let (digest, mount) = if let Some(bridge) = bridge {
+            const CHAT: &str = include_str!("external_ui_secretary_chat.js");
+            const TRACKER: &str = include_str!("external_ui_tracker.js");
             let (manifest, mount) = match bridge {
-                WorkspaceBridge::Model(bytes) => (bytes, include_str!("external_ui_secretary.js")),
-                WorkspaceBridge::Chat(bytes) => {
-                    (bytes, include_str!("external_ui_secretary_chat.js"))
+                WorkspaceBridge::Model(bytes) => {
+                    (bytes, include_str!("external_ui_secretary.js").to_owned())
                 }
+                WorkspaceBridge::Chat(bytes) => (
+                    bytes,
+                    format!(
+                        ";mount(document.getElementById('hoh-plugin-root'), Object.freeze({{version:5, secretary:({CHAT})()}}));"
+                    ),
+                ),
+                WorkspaceBridge::Tracker(bytes) => (
+                    bytes,
+                    format!(
+                        ";mount(document.getElementById('hoh-plugin-root'), Object.freeze({{version:6, secretary:({CHAT})(), ...({TRACKER})()}}));"
+                    ),
+                ),
             };
             (
                 format!(
@@ -697,7 +807,7 @@ mod linux {
         } else {
             (
                 expected_digest,
-                ";mount(document.getElementById('hoh-plugin-root'));\n",
+                ";mount(document.getElementById('hoh-plugin-root'));\n".into(),
             )
         };
         Ok(Snapshot {
@@ -709,10 +819,15 @@ mod linux {
                 chat_panel: None,
                 home_review_carousel: None,
                 workspace_label: page.sidebar_label,
-                secretary_chat: matches!(bridge, Some(WorkspaceBridge::Chat(_))).then_some(true),
+                secretary_chat: matches!(
+                    bridge,
+                    Some(WorkspaceBridge::Chat(_) | WorkspaceBridge::Tracker(_))
+                )
+                .then_some(true),
             },
             script: format!("{source}\n{mount}"),
             secretary: matches!(bridge, Some(WorkspaceBridge::Model(_))),
+            tracker: matches!(bridge, Some(WorkspaceBridge::Tracker(_))),
         })
     }
 
@@ -976,12 +1091,21 @@ mod linux {
         overlay: gtk::Overlay,
         host: webkit2gtk::WebView,
         page: Option<WorkspacePage>,
+        bounds: Cell<Option<WorkspaceBounds>>,
+        backdrop: RefCell<Option<WorkspaceBackdrop>>,
     }
 
     struct WorkspacePage {
         package: PagePlugin,
         view: webkit2gtk::WebView,
         secretary_chat: Option<Rc<secretary_chat::Bridge>>,
+        preview: Option<RefCell<Option<ReportPreview>>>,
+        host_background: Cell<bool>,
+    }
+
+    struct ReportPreview {
+        view: webkit2gtk::WebView,
+        bounds: Option<WorkspaceBounds>,
     }
 
     fn detach_workspace(overlay: &gtk::Overlay, view: &webkit2gtk::WebView) {
@@ -1009,6 +1133,8 @@ mod linux {
                 overlay,
                 host,
                 page: None,
+                bounds: Cell::new(None),
+                backdrop: RefCell::new(None),
             })
         }
     }
@@ -1016,6 +1142,7 @@ mod linux {
     pub(super) fn open_workspace(
         parent: &gtk::Box,
         snapshot: Snapshot,
+        profile: &Path,
         engine: Option<std::sync::Arc<crate::engine::Engine>>,
         channel: Option<(u32, Channel<secretary_chat::WorkspaceEvent>)>,
     ) -> Result<(), String> {
@@ -1043,16 +1170,22 @@ mod linux {
             };
             let secretary_chat =
                 channel.map(|(id, events)| secretary_chat::Bridge::new(id, events));
+            let tracker = snapshot
+                .tracker
+                .then(|| tracker::Bridge::new(profile.to_owned(), snapshot.package.id.clone()));
             let (view, url) = isolated_view(
                 snapshot.script,
                 None,
                 true,
                 secretary_engine,
                 secretary_chat.clone(),
+                tracker,
             )?;
             if let Some(previous) = workspace.page.take() {
+                remove_report(&workspace.overlay, &previous);
                 detach_workspace(&workspace.overlay, &previous.view);
             }
+            workspace.bounds.set(None);
             view.set_halign(gtk::Align::Start);
             view.set_valign(gtk::Align::Start);
             view.set_no_show_all(true);
@@ -1061,6 +1194,8 @@ mod linux {
                 package: snapshot.package,
                 view,
                 secretary_chat,
+                preview: snapshot.tracker.then(|| RefCell::new(None)),
+                host_background: Cell::new(false),
             });
             Ok(())
         })
@@ -1092,9 +1227,12 @@ mod linux {
         });
     }
 
-    pub(super) fn layout_workspace(id: &str, bounds: Option<WorkspaceBounds>) {
+    pub(super) fn layout_workspace(
+        id: &str,
+        bounds: Option<WorkspaceBounds>,
+        backdrop: Option<WorkspaceBackdrop>,
+    ) {
         use gtk::prelude::*;
-        use webkit2gtk::WebViewExt;
         WORKSPACE.with_borrow(|workspace| {
             let Some(workspace) = workspace.as_ref() else {
                 return;
@@ -1102,30 +1240,209 @@ mod linux {
             let Some(page) = workspace.page.as_ref().filter(|page| page.package.id == id) else {
                 return;
             };
-            let view = &page.view;
+            if let Some(backdrop) = backdrop {
+                workspace.backdrop.replace(Some(backdrop));
+            }
+            workspace.bounds.set(bounds);
             let Some(bounds) = bounds else {
-                detach_workspace(&workspace.overlay, view);
+                layout_report(workspace, page);
+                detach_workspace(&workspace.overlay, &page.view);
                 return;
             };
             if let Some(parent) = workspace.overlay.parent().and_downcast::<gtk::Box>() {
                 close_panel(&parent);
             }
-            // DOM rectangles are in CSS pixels; GTK allocates in logical pixels.
-            let zoom = workspace.host.zoom_level();
-            let pixels = |value: f64| (value * zoom).round() as i32;
-            let x = pixels(bounds.x);
-            let y = pixels(bounds.y);
-            view.set_zoom_level(zoom);
-            view.set_margin_start(x);
-            view.set_margin_top(y);
-            view.set_size_request(
-                pixels(bounds.x + bounds.width) - x,
-                pixels(bounds.y + bounds.height) - y,
-            );
-            if view.parent().is_none() {
-                workspace.overlay.add_overlay(view);
+            position_view(workspace, &page.view, bounds);
+            if page.host_background.get() {
+                paint_workspace_background(workspace, page);
             }
-            view.show();
+            layout_report(workspace, page);
+        });
+    }
+
+    pub(super) fn use_host_background(view: &webkit2gtk::WebView) {
+        WORKSPACE.with_borrow(|workspace| {
+            if let Some(workspace) = workspace.as_ref()
+                && let Some(page) = workspace.page.as_ref().filter(|page| &page.view == view)
+            {
+                page.host_background.set(true);
+                paint_workspace_background(workspace, page);
+            }
+        });
+    }
+
+    fn paint_workspace_background(workspace: &WorkspaceView, page: &WorkspacePage) {
+        use serde_json::json;
+        use webkit2gtk::WebViewExt;
+
+        let backdrop = workspace.backdrop.borrow();
+        let detail = match backdrop.as_ref() {
+            Some(backdrop) => {
+                let art = backdrop
+                    .art
+                    .as_ref()
+                    .zip(workspace.bounds.get())
+                    .map(|(art, bounds)| {
+                        json!({
+                            "source": art.source,
+                            "x": art.x - bounds.x,
+                            "y": art.y - bounds.y,
+                            "width": art.width,
+                            "height": art.height,
+                            "fit": art.fit,
+                        })
+                    });
+                json!({
+                    "color": backdrop.color,
+                    "tint": backdrop.tint,
+                    "foreground": backdrop.foreground,
+                    "art": art,
+                })
+            }
+            None => json!({ "color": "#111111ff", "tint": "#00000000", "foreground": "#f2f1eeff" }),
+        };
+        page.view.evaluate_javascript(
+            &format!("window.dispatchEvent(new CustomEvent('hoh-workspace-backdrop', {{detail: {detail}}}));"),
+            None,
+            None,
+            None::<&gtk::gio::Cancellable>,
+            |_| {},
+        );
+    }
+
+    fn position_view(
+        workspace: &WorkspaceView,
+        view: &webkit2gtk::WebView,
+        bounds: WorkspaceBounds,
+    ) {
+        use gtk::prelude::*;
+        use webkit2gtk::WebViewExt;
+        // DOM rectangles are in CSS pixels; GTK allocates in logical pixels.
+        let zoom = workspace.host.zoom_level();
+        let pixels = |value: f64| (value * zoom).round() as i32;
+        let x = pixels(bounds.x);
+        let y = pixels(bounds.y);
+        view.set_zoom_level(zoom);
+        view.set_margin_start(x);
+        view.set_margin_top(y);
+        view.set_size_request(
+            pixels(bounds.x + bounds.width) - x,
+            pixels(bounds.y + bounds.height) - y,
+        );
+        if view.parent().is_none() {
+            workspace.overlay.add_overlay(view);
+        }
+        view.show();
+    }
+
+    fn clip_report(page: WorkspaceBounds, region: WorkspaceBounds) -> Option<WorkspaceBounds> {
+        let x = region.x.max(0.0);
+        let y = region.y.max(0.0);
+        let width = (region.x + region.width).min(page.width) - x;
+        let height = (region.y + region.height).min(page.height) - y;
+        (width > 0.0 && height > 0.0).then_some(WorkspaceBounds {
+            x: page.x + x,
+            y: page.y + y,
+            width,
+            height,
+        })
+    }
+
+    fn layout_report(workspace: &WorkspaceView, page: &WorkspacePage) {
+        let Some(preview) = &page.preview else {
+            return;
+        };
+        let preview = preview.borrow();
+        let Some(preview) = preview.as_ref() else {
+            return;
+        };
+        match workspace
+            .bounds
+            .get()
+            .zip(preview.bounds)
+            .and_then(|(page, region)| clip_report(page, region))
+        {
+            Some(bounds) => position_view(workspace, &preview.view, bounds),
+            None => detach_workspace(&workspace.overlay, &preview.view),
+        }
+    }
+
+    fn remove_report(overlay: &gtk::Overlay, page: &WorkspacePage) {
+        if let Some(preview) = page
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.borrow_mut().take())
+        {
+            detach_workspace(overlay, &preview.view);
+        }
+    }
+
+    pub(super) fn open_report(
+        owner: &webkit2gtk::WebView,
+        html: String,
+        bounds: WorkspaceBounds,
+    ) -> Result<(), String> {
+        use gtk::prelude::*;
+        use webkit2gtk::WebViewExt;
+        WORKSPACE.with_borrow(|workspace| {
+            let workspace = workspace
+                .as_ref()
+                .ok_or("The Workspace page is unavailable.")?;
+            let page = workspace
+                .page
+                .as_ref()
+                .filter(|page| &page.view == owner)
+                .ok_or("The Workspace page is unavailable.")?;
+            let preview = page
+                .preview
+                .as_ref()
+                .ok_or("The report preview is unavailable.")?;
+            let (view, url) = isolated_document(
+                html.into_bytes(),
+                crate::html_preview::CSP.to_owned(),
+                ViewBridges::default(),
+            )?;
+            remove_report(&workspace.overlay, page);
+            view.set_halign(gtk::Align::Start);
+            view.set_valign(gtk::Align::Start);
+            view.set_no_show_all(true);
+            view.load_uri(&url);
+            preview.replace(Some(ReportPreview {
+                view,
+                bounds: Some(bounds),
+            }));
+            layout_report(workspace, page);
+            Ok(())
+        })
+    }
+
+    pub(super) fn resize_report(owner: &webkit2gtk::WebView, bounds: Option<WorkspaceBounds>) {
+        WORKSPACE.with_borrow(|workspace| {
+            let Some(workspace) = workspace.as_ref() else {
+                return;
+            };
+            let Some(page) = workspace.page.as_ref().filter(|page| &page.view == owner) else {
+                return;
+            };
+            if let Some(preview) = &page.preview
+                && let Some(preview) = preview.borrow_mut().as_mut()
+            {
+                preview.bounds = bounds;
+            }
+            layout_report(workspace, page);
+        });
+    }
+
+    pub(super) fn close_report(owner: &webkit2gtk::WebView) {
+        // WebKit can announce an initial load while open_workspace is still
+        // installing the page. There is no old preview to close in that case.
+        WORKSPACE.with(|workspace| {
+            if let Ok(workspace) = workspace.try_borrow()
+                && let Some(workspace) = workspace.as_ref()
+                && let Some(page) = workspace.page.as_ref().filter(|page| &page.view == owner)
+            {
+                remove_report(&workspace.overlay, page);
+            }
         });
     }
 
@@ -1182,8 +1499,14 @@ mod linux {
             revision: Cell::new(0),
             activation: Cell::new(None),
         });
-        let (view, url) =
-            isolated_view(snapshot.script, Some(Rc::clone(&bridge)), false, None, None)?;
+        let (view, url) = isolated_view(
+            snapshot.script,
+            Some(Rc::clone(&bridge)),
+            false,
+            None,
+            None,
+            None,
+        )?;
         close_panel(parent);
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel.set_width_request((parent.allocated_width() / 3).clamp(180, 380));
@@ -1233,12 +1556,53 @@ mod linux {
         Ok(())
     }
 
+    #[derive(Default)]
+    struct ViewBridges {
+        panel: Option<Rc<PanelBridge>>,
+        secretary_engine: Option<std::sync::Arc<crate::engine::Engine>>,
+        secretary_chat: Option<Rc<secretary_chat::Bridge>>,
+        tracker: Option<Rc<tracker::Bridge>>,
+    }
+
     fn isolated_view(
         script: String,
         panel: Option<Rc<PanelBridge>>,
         workspace: bool,
         secretary_engine: Option<std::sync::Arc<crate::engine::Engine>>,
         secretary_chat: Option<Rc<secretary_chat::Bridge>>,
+        tracker: Option<Rc<tracker::Bridge>>,
+    ) -> Result<(webkit2gtk::WebView, String), String> {
+        let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+        let style = if workspace || panel.is_some() {
+            "'unsafe-inline'"
+        } else {
+            "'none'"
+        };
+        let placement = if workspace {
+            r#" data-hoh-placement="workspace""#
+        } else {
+            ""
+        };
+        let csp = format!(
+            "default-src 'none'; script-src 'sha256-{hash}'; style-src {style}; img-src data:; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts"
+        );
+        let body = format!(r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><main id="hoh-plugin-root"{placement}></main><script type="module">{script}</script>"#).into_bytes();
+        isolated_document(
+            body,
+            csp,
+            ViewBridges {
+                panel,
+                secretary_engine,
+                secretary_chat,
+                tracker,
+            },
+        )
+    }
+
+    fn isolated_document(
+        body: Vec<u8>,
+        csp: String,
+        bridges: ViewBridges,
     ) -> Result<(webkit2gtk::WebView, String), String> {
         use gtk::{
             gio::MemoryInputStream,
@@ -1263,22 +1627,6 @@ mod linux {
             "{SCHEME}://{}.localhost/page",
             hoh_protocol::approval::hex(&random)
         );
-        let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
-        let style = if workspace || panel.is_some() {
-            "'unsafe-inline'"
-        } else {
-            "'none'"
-        };
-        let placement = if workspace {
-            r#" data-hoh-placement="workspace""#
-        } else {
-            ""
-        };
-        let csp = format!(
-            "default-src 'none'; script-src 'sha256-{hash}'; style-src {style}; img-src data:; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts"
-        );
-        let body = format!(r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><main id="hoh-plugin-root"{placement}></main><script type="module">{script}</script>"#).into_bytes();
-
         let context = WebContext::new_ephemeral();
         context.set_sandbox_enabled(true);
         if !context.is_ephemeral() || !context.is_sandbox_enabled() {
@@ -1309,7 +1657,7 @@ mod linux {
         let builder = WebView::builder()
             .web_context(&context)
             .user_content_manager(&manager);
-        if let Some(bridge) = &panel {
+        if let Some(bridge) = &bridges.panel {
             use javascriptcore::ValueExt;
 
             let bridge = Rc::clone(bridge);
@@ -1338,11 +1686,14 @@ mod linux {
             }
         }
         let view = builder.build();
-        if let Some(engine) = secretary_engine {
+        if let Some(engine) = bridges.secretary_engine {
             secretary::attach(&view, &manager, engine)?;
         }
-        if let Some(bridge) = secretary_chat {
+        if let Some(bridge) = bridges.secretary_chat {
             secretary_chat::attach(&view, &manager, bridge)?;
+        }
+        if let Some(bridge) = bridges.tracker {
+            tracker::attach(&view, &manager, bridge)?;
         }
         let settings =
             WebViewExt::settings(&view).ok_or("Plugin view restrictions are unavailable.")?;
@@ -1370,7 +1721,7 @@ mod linux {
             request.cancel();
             true
         });
-        let pointer = panel.clone();
+        let pointer = bridges.panel.clone();
         view.connect_button_press_event(move |_, event| {
             if event.button() == 1
                 && let Some(bridge) = &pointer
@@ -1388,7 +1739,7 @@ mod linux {
             let pressed = event.keyval();
             let modifiers = event.state();
             if matches!(pressed, key::Return | key::KP_Enter | key::space)
-                && let Some(bridge) = &panel
+                && let Some(bridge) = &bridges.panel
             {
                 bridge.activation.set(Some(Instant::now()));
             }
@@ -1454,7 +1805,7 @@ mod linux {
     pub(super) fn show(parent: &gtk::ApplicationWindow, snapshot: Snapshot) -> Result<(), String> {
         use gtk::prelude::*;
         use webkit2gtk::WebViewExt;
-        let (view, url) = isolated_view(snapshot.script, None, false, None, None)?;
+        let (view, url) = isolated_view(snapshot.script, None, false, None, None, None)?;
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         let title = format!(
             "HoH — Plugin {} ({})",
@@ -1626,6 +1977,78 @@ mod linux {
             assert_eq!(
                 catalog(&profile.0).unwrap().rejected[0].id,
                 "hello-workspace"
+            );
+        }
+
+        #[test]
+        fn tracker_needs_every_v6_permission_and_a_workspace() {
+            let profile = Profile::new();
+            let dir = profile.0.join("external_plugins/hello-workspace");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("ui.js"),
+                include_bytes!("../../../docs/examples/hello-workspace/ui.js"),
+            )
+            .unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../docs/examples/hello-workspace/hoh-package.json"
+            ))
+            .unwrap();
+            let path = dir.join("hoh-package.json");
+            manifest["requires"]["services"]["ui"]["protocolVersions"] = serde_json::json!([6]);
+            manifest["requestedPermissions"]["ui"] =
+                serde_json::json!(["page", "storage", "reportPreview", "secretaryChat"]);
+            fs::write(&path, manifest.to_string()).unwrap();
+            let page = catalog(&profile.0).unwrap().packages.pop().unwrap();
+            assert_eq!(page.secretary_chat, Some(true));
+            let snapshot = open(&profile.0, &page).unwrap();
+            assert!(snapshot.tracker);
+            assert!(!snapshot.secretary);
+            assert!(snapshot.script.contains("hohWorkspaceTracker"));
+
+            manifest["requestedPermissions"]["ui"] =
+                serde_json::json!(["page", "storage", "storage", "secretaryChat"]);
+            fs::write(&path, manifest.to_string()).unwrap();
+            assert_eq!(catalog(&profile.0).unwrap().rejected.len(), 1);
+
+            manifest["requestedPermissions"]["ui"] =
+                serde_json::json!(["page", "storage", "reportPreview", "secretaryChat"]);
+            manifest["contributes"]["ui"]["pages"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("sidebarLabel");
+            fs::write(&path, manifest.to_string()).unwrap();
+            assert_eq!(catalog(&profile.0).unwrap().rejected.len(), 1);
+        }
+
+        #[test]
+        fn report_overlay_is_clipped_to_the_workspace() {
+            let page = WorkspaceBounds {
+                x: 200.0,
+                y: 50.0,
+                width: 500.0,
+                height: 400.0,
+            };
+            let region = WorkspaceBounds {
+                x: -50.0,
+                y: 150.0,
+                width: 750.0,
+                height: 350.0,
+            };
+            let clipped = clip_report(page, region).unwrap();
+            assert_eq!(
+                (clipped.x, clipped.y, clipped.width, clipped.height),
+                (200.0, 200.0, 500.0, 250.0)
+            );
+            assert!(
+                clip_report(
+                    page,
+                    WorkspaceBounds {
+                        y: -1000.0,
+                        ..region
+                    }
+                )
+                .is_none()
             );
         }
 

@@ -1,4 +1,4 @@
-;{
+(() => {
   const encoder = new TextEncoder();
   let nextId = 0;
   let pending;
@@ -42,11 +42,8 @@
     });
   }
 
-  mount(document.getElementById('hoh-plugin-root'), Object.freeze({
-    version: 5,
-    secretary: Object.freeze({
-      async openChat(input) { await call('openChat', input); },
-      getProposal() { return call('getProposal'); },
-    }),
-  }));
-}
+  return Object.freeze({
+    async openChat(input) { await call('openChat', input); },
+    getProposal() { return call('getProposal'); },
+  });
+})

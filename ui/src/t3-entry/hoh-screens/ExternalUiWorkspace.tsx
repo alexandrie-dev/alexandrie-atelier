@@ -3,6 +3,7 @@ import { ArrowLeftIcon } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { externalUiError, type PagePlugin } from './external-ui-sdk';
 import { pages } from './pages';
+import { readWorkspaceBackdrop } from './workspace-backdrop';
 import { useWorkspaceSecretaryChat, type SecretaryChatEvent } from './workspace-secretary-chat';
 
 // Serialize open, layout and hide across page changes. A package read can outlive its React page.
@@ -41,6 +42,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
     let active = true;
     let frame = 0;
     let previous = '';
+    const transparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
     setError('');
 
     const onError = (failure: unknown) => {
@@ -55,11 +57,12 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       const width = Math.min(window.innerWidth, rect.right) - x;
       const height = Math.min(window.innerHeight, rect.bottom) - y;
       const bounds = width > 0 && height > 0 && !coveredByPopup(rect) ? { x, y, width, height } : null;
-      const key = JSON.stringify([bounds, window.devicePixelRatio]);
+      const backdrop = bounds ? readWorkspaceBackdrop(target, transparency.matches) : undefined;
+      const key = JSON.stringify([bounds, window.devicePixelRatio, backdrop]);
       if (key === previous) return;
       previous = key;
       void updateWorkspace(() => {
-        if (active) return invoke('layout_external_ui_workspace', { id, bounds });
+        if (active) return invoke('layout_external_ui_workspace', { id, bounds, backdrop });
       }).catch(onError);
     };
     const schedule = () => {
@@ -102,9 +105,14 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       if (!active) return;
       resize.observe(target);
       window.addEventListener('resize', schedule);
+      transparency.addEventListener('change', schedule);
       mutation.observe(document.body, {
         subtree: true, childList: true, attributes: true,
         attributeFilter: ['open', 'aria-hidden', 'hidden', 'data-open', 'data-closed', 'data-state'],
+      });
+      mutation.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme-id', 'style'],
       });
       schedule();
     }, onError);
@@ -115,6 +123,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       resize.disconnect();
       mutation.disconnect();
       window.removeEventListener('resize', schedule);
+      transparency.removeEventListener('change', schedule);
       void updateWorkspace(() => invoke('layout_external_ui_workspace', { id, bounds: null })).catch(console.error);
     };
   }, [id, digest, name, version, workspaceLabel, secretaryChat, attempt]);

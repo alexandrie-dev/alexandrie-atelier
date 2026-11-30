@@ -67,7 +67,7 @@ html.dark[data-theme-id="hoh.midnight-prism"] [data-hoh-shell] > [data-slot="sid
   background-color: rgb(10 9 16 / 74%);
 }
 
-html.dark[data-theme-id="hoh"] [data-hoh-shell] > [data-slot="sidebar-inset"]:has([data-hoh-home-body]) {
+html.dark[data-theme-id="hoh"] [data-hoh-shell] > [data-slot="sidebar-inset"]:has([data-hoh-home-body], > .hoh-workspace-page) {
   background-color: transparent;
 }
 
@@ -133,7 +133,7 @@ html.dark[data-theme-id="hoh.midnight-prism"] [data-mobile="true"][data-sidebar=
     background-image: none;
   }
 
-  html.dark[data-theme-id="hoh"] [data-hoh-shell] > [data-slot="sidebar-inset"]:is(:has([data-chat-column]), :has([data-hoh-home-body])),
+  html.dark[data-theme-id="hoh"] [data-hoh-shell] > [data-slot="sidebar-inset"]:has([data-chat-column], [data-hoh-home-body], > .hoh-workspace-page),
   html.dark[data-theme-id="hoh.midnight-prism"] [data-hoh-shell] > [data-slot="sidebar-inset"] {
     background-color: var(--background);
   }
@@ -325,6 +325,7 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
 
 [data-slot="sidebar-inset"]:has(> .hoh-workspace-page) > :not(.hoh-workspace-page) {
   visibility: hidden;
+  opacity: 0;
 }
 
 .hoh-workspace-page {
@@ -332,6 +333,7 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
   flex-direction: column;
   overflow: hidden;
   color: var(--foreground);
+  background-color: transparent;
 }
 
 .hoh-workspace-page__bar {
