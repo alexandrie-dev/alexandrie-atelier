@@ -56,15 +56,38 @@ export function refreshExternalUiCatalog() {
   return request;
 }
 
+interface InstalledPlugin {
+  package: PagePlugin;
+  catalog: Catalog;
+}
+
 export async function installExternalUiPlugin(prepared?: PagePlugin) {
-  const installed = await invoke<{ package: PagePlugin; catalog: Catalog } | null>(
+  const installed = await invoke<InstalledPlugin | null>(
     'install_external_ui_plugin',
     { prepared: prepared ?? null },
   );
-  if (!installed) return null;
+  return installed ? completeInstall(installed) : null;
+}
+
+export async function installMarketplacePlugin(id: string) {
+  return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', { id }));
+}
+
+function completeInstall({ package: plugin, catalog }: InstalledPlugin) {
+  // Merge the confirmed install into the current view before re-reading the directory.
+  const current = readCatalog().catalog;
+  const visible = current ?? catalog;
+  const packages = new Map(visible.packages.map(item => [item.id, item]));
+  packages.set(plugin.id, plugin);
   catalogRequest = undefined;
-  publishCatalog(installed.catalog);
-  return installed.package;
+  publishCatalog({
+    ...visible,
+    packages: [...packages.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    rejected: visible.rejected.filter(item => item.id !== plugin.id),
+    prepared: visible.prepared?.id === plugin.id ? null : visible.prepared,
+  });
+  void refreshExternalUiCatalog();
+  return plugin;
 }
 
 export function useExternalUiCatalog() {

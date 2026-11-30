@@ -72,6 +72,7 @@ https://github.com/${TZe(n
 https://github.com/${e.owner}/${e.name}.git
 https://github.com/${e.owner}/${e.name}/pull/${e.number}
 https://github.com/${owt}
+https://github.com/alexandrie-dev/ah-plugins
 https://github.com/apps/t3-code-for-github/installations/new
 https://github.com/ionide/ionide-fsgrammar/issues/155
 https://github.com/jj-vcs/jj

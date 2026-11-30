@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type Ref } from 'react';
 import type { PluginInventoryItem } from '../../hoh-host/plugin-inventory';
 import { EntityLogo, entityText, pluginEntity } from './plugin-entities';
 import { ExternalUiPlugins } from './ExternalUiPlugins';
+import { PluginMarketplace } from './PluginMarketplace';
 import './plugins.css';
 
 type Inventory = { list(sessionId?: string): Promise<PluginInventoryItem[]> };
@@ -254,6 +255,7 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
               </label>
             ) : null}
           </header>
+          <PluginMarketplace />
           <ExternalUiPlugins />
           {!plugins && !error ? <p role="status">Loading plugins…</p> : null}
           {plugins ? (

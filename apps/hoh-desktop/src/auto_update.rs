@@ -212,6 +212,8 @@ fn available_version(release: &Release, installed: &Version) -> Result<Option<Ve
 enum Response {
     Metadata,
     Archive(u64),
+    #[cfg(target_os = "linux")]
+    PluginFile(u64),
 }
 
 enum StagingError {
@@ -261,24 +263,26 @@ fn fetch(
     let mut command = Command::new("/usr/bin/curl");
     let (accept, timeout, limit) = match response {
         Response::Metadata => ("application/vnd.github+json", 20, 2 * 1024 * 1024),
-        Response::Archive(size) => {
-            unsafe {
-                command.pre_exec(move || {
-                    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-                    if libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let mut limit = limit.assume_init();
-                    limit.rlim_cur = limit.rlim_cur.min(size as libc::rlim_t);
-                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            ("application/octet-stream", 300, size)
-        }
+        Response::Archive(size) => ("application/octet-stream", 300, size),
+        #[cfg(target_os = "linux")]
+        Response::PluginFile(size) => ("application/vnd.github.raw+json", 20, size),
     };
+    if !matches!(response, Response::Metadata) {
+        unsafe {
+            command.pre_exec(move || {
+                let mut resource = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+                if libc::getrlimit(libc::RLIMIT_FSIZE, resource.as_mut_ptr()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut resource = resource.assume_init();
+                resource.rlim_cur = resource.rlim_cur.min(limit as libc::rlim_t);
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &resource) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     command.process_group(0).arg("--disable");
     if token.is_some() {
         // Send the credential over stdin. curl drops Authorization on cross-host redirects.
@@ -286,12 +290,16 @@ fn fetch(
     } else {
         command.stdin(Stdio::null());
     }
+    #[cfg(target_os = "linux")]
+    let follow_redirects = !matches!(response, Response::PluginFile(_));
+    #[cfg(not(target_os = "linux"))]
+    let follow_redirects = true;
+    if follow_redirects {
+        command.args(["--location", "--max-redirs", "5"]);
+    }
     command
         .args([
             "--silent",
-            "--location",
-            "--max-redirs",
-            "5",
             "--proto",
             "=https",
             "--proto-redir",
@@ -392,6 +400,44 @@ fn github_token(cancelled: impl Fn() -> bool) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn download_github_plugin_file(
+    url: &str,
+    limit: u64,
+    token: &mut Option<String>,
+) -> Result<Vec<u8>, String> {
+    let staging = tempfile::tempdir().map_err(|_| "Could not prepare the plugin download.")?;
+    let destination = staging.path().join("download");
+    let mut result = fetch(
+        url,
+        &destination,
+        token.as_deref(),
+        Response::PluginFile(limit),
+        || false,
+    );
+    if token.is_none() && matches!(result, Ok(401 | 403 | 404)) {
+        *token = github_token(|| false);
+        if let Some(token) = token.as_deref() {
+            result = fetch(
+                url,
+                &destination,
+                Some(token),
+                Response::PluginFile(limit),
+                || false,
+            );
+        }
+    }
+    let (status, _staging) = retain_if_shutdown_unconfirmed(result, staging)?;
+    match status {
+        200 => fs::read(destination).map_err(|_| "Could not read the downloaded plugin file.".into()),
+        401 | 403 | 404 => Err(
+            "GitHub could not provide this plugin. For the private catalog, run gh auth login with an account that has access to alexandrie-dev/ah-plugins."
+                .into(),
+        ),
+        status => Err(format!("GitHub returned HTTP {status} while downloading the plugin.")),
+    }
 }
 
 fn release_repository() -> Result<&'static str, String> {

@@ -26,6 +26,7 @@ fn main() {
             "preview_html",
             "list_external_ui_plugins",
             "install_external_ui_plugin",
+            "install_marketplace_plugin",
             "open_external_ui_plugin",
             "layout_external_ui_workspace",
             "reply_external_ui_secretary",

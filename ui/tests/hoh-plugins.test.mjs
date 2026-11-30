@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { componentHarness, textOf } from './screens-a/component-harness.mjs';
 
 const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginsPage.tsx');
+const pageMocks = { './PluginMarketplace': { PluginMarketplace: 'plugin-marketplace' } };
 
 test('opens a compiled plugin from the inventory for the selected session', async () => {
   const calls = [];
@@ -13,7 +14,7 @@ test('opens a compiled plugin from the inventory for the selected session', asyn
     status: 'mounted', diagnostic: null, data: { turn: 3 },
   };
   const inventory = { async list(id) { calls.push(id); return [plugin]; } };
-  const h = componentHarness(page, 'PluginsPage', {}, { inventory, session: 'chat-1' });
+  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory, session: 'chat-1' });
   await h.settle();
   assert.deepEqual(calls, ['chat-1']);
   assert.match(h.text(), /Последний ход/);
@@ -30,7 +31,7 @@ test('recognizes service names and filters the catalog by description', async ()
     { id: 'write-notion', manifest: { name: 'Write to Notion', description: 'Send notes from YouTube to Stripey.' }, status: 'mounted' },
     { id: 'turn-note', manifest: { name: 'Last turn' }, status: 'disabled' },
   ] };
-  const h = componentHarness(page, 'PluginsPage', {}, { inventory });
+  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory });
   await h.settle();
   const search = h.nodes().find(node => node.type === 'input');
   search.props.onChange({ target: { value: ' yOuTuBe ' } });
@@ -47,7 +48,7 @@ test('keeps plugin cards searchable when an older manifest supplies non-string d
   const inventory = { list: async () => [
     { id: 'fallback-plugin', manifest: { name: 42, description: 17 }, status: 'disabled' },
   ] };
-  const h = componentHarness(page, 'PluginsPage', {}, { inventory });
+  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory });
   await h.settle();
   const search = h.nodes().find(node => node.type === 'input');
   search.props.onChange({ target: { value: 'fallback' } });
@@ -61,7 +62,7 @@ test('keeps plugin cards searchable when an older manifest supplies non-string d
 });
 
 test('reports inventory failure instead of claiming the plugin list is empty', async () => {
-  const h = componentHarness(page, 'PluginsPage', {}, { inventory: { list: async () => { throw new Error('offline'); } } });
+  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory: { list: async () => { throw new Error('offline'); } } });
   await h.settle();
   assert.match(h.text(), /Could not load plugin diagnostics/);
   assert.doesNotMatch(h.text(), /No plugins installed/);
@@ -69,7 +70,7 @@ test('reports inventory failure instead of claiming the plugin list is empty', a
 });
 
 test('shows the empty state only after the engine returns an empty inventory', async () => {
-  const h = componentHarness(page, 'PluginsPage', {}, { inventory: { list: async () => [] } });
+  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory: { list: async () => [] } });
   await h.settle();
   assert.match(h.text(), /No plugins installed/);
   assert(h.nodes().some(node => node.props['data-plugin-empty'] !== undefined));

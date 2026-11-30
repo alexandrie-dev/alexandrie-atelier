@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-marketplace-plugin"
+description = "Enables the install_marketplace_plugin command without any pre-configured scope."
+commands.allow = ["install_marketplace_plugin"]
+
+[[permission]]
+identifier = "deny-install-marketplace-plugin"
+description = "Denies the install_marketplace_plugin command without any pre-configured scope."
+commands.deny = ["install_marketplace_plugin"]

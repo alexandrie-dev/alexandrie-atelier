@@ -1,0 +1,18 @@
+[
+  {
+    "id": "cabinet",
+    "name": "Cabinet",
+    "description": "An executive workspace for tracking projects and working with your AI secretary.",
+    "version": "0.0.4",
+    "commit": "3baa38f22330adb1d712e5a001589ad421432b70",
+    "digest": "sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f"
+  },
+  {
+    "id": "carousel",
+    "name": "Review Carousel",
+    "description": "Work through conversations waiting for your review, right from Home.",
+    "version": "0.3.0",
+    "commit": "3baa38f22330adb1d712e5a001589ad421432b70",
+    "digest": "sha256:afdceaa6e75a00418d92564b66db57777cce3e77a5ec17f820875ddac982d787"
+  }
+]

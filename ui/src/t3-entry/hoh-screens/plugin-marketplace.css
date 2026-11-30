@@ -1,0 +1,180 @@
+.hoh-marketplace {
+  margin-block: 0 32px;
+}
+
+.hoh-marketplace__header,
+.hoh-marketplace-card__title,
+.hoh-marketplace-card__readme summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hoh-marketplace__header {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.hoh-marketplace__header h2,
+.hoh-marketplace-card__title h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.hoh-marketplace__source,
+.hoh-marketplace-card__markdown a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  text-underline-offset: 3px;
+}
+
+.hoh-marketplace__source:hover,
+.hoh-marketplace-card__markdown a:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.hoh-marketplace svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.hoh-marketplace__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.hoh-marketplace-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--plugin-line);
+  border-radius: 12px;
+  background: var(--plugin-surface);
+  box-shadow: var(--plugin-shadow);
+}
+
+.hoh-marketplace-card__cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2.8;
+  object-fit: cover;
+  background: var(--plugin-inset);
+}
+
+.hoh-marketplace-card__body {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+}
+
+.hoh-marketplace-card__title span,
+.hoh-marketplace-card__body p,
+.hoh-marketplace__notice {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.hoh-marketplace__notice {
+  margin-bottom: 8px;
+}
+
+.hoh-marketplace-card__actions {
+  margin-top: 6px;
+}
+
+.hoh-marketplace-card__install,
+.hoh-marketplace-card__status {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+
+.hoh-marketplace-card__install {
+  padding-inline: 12px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.hoh-marketplace-card__install:enabled:hover {
+  background: color-mix(in srgb, var(--primary) 88%, var(--primary-foreground));
+}
+
+.hoh-marketplace-card__install:disabled {
+  opacity: 0.55;
+}
+
+.hoh-marketplace :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.hoh-marketplace-card__readme summary:focus-visible {
+  outline-offset: -4px;
+}
+
+.hoh-marketplace-card__body .hoh-marketplace-card__error {
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.hoh-marketplace-card__readme {
+  border-top: 1px solid var(--plugin-line);
+}
+
+.hoh-marketplace-card__readme summary {
+  align-items: center;
+  padding: 10px 16px;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.hoh-marketplace-card__readme summary::-webkit-details-marker {
+  display: none;
+}
+
+.hoh-marketplace-card__readme summary:hover,
+.hoh-marketplace-card__readme[open] summary {
+  color: var(--foreground);
+  background: var(--plugin-inset);
+}
+
+.hoh-marketplace-card__readme[open] summary svg {
+  rotate: 180deg;
+}
+
+.hoh-marketplace-card__markdown {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px 16px;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.hoh-marketplace-card__markdown :is(h1, h2, h3) {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.hoh-marketplace-card__markdown ul {
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+.hoh-marketplace-card__markdown > a {
+  justify-self: start;
+  margin-top: 4px;
+}

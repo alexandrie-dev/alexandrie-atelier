@@ -239,6 +239,37 @@ pub async fn install_external_ui_plugin(
     }
 }
 
+#[cfg(target_os = "linux")]
+mod marketplace;
+
+#[tauri::command]
+pub async fn install_marketplace_plugin(
+    window: WebviewWindow,
+    id: String,
+) -> Result<InstalledPlugin, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let profile = window
+            .app_handle()
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let package = marketplace::install(&profile, &id)?;
+            let catalog = linux::catalog_with_prepared(&profile)?;
+            Ok(InstalledPlugin { package, catalog })
+        })
+        .await
+        .map_err(|_| "The plugin installation was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
 #[tauri::command]
 pub async fn open_external_ui_plugin(
     window: WebviewWindow,
@@ -448,8 +479,8 @@ mod linux {
 
     const SCHEME: &str = "hoh-local-ui";
     const MAX_PACKAGES: usize = 64;
-    const MANIFEST_MAX: u64 = 32 * 1024;
-    const ENTRY_MAX: u64 = 1024 * 1024;
+    pub(super) const MANIFEST_MAX: u64 = 32 * 1024;
+    pub(super) const ENTRY_MAX: u64 = 1024 * 1024;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -958,13 +989,25 @@ mod linux {
     ) -> Result<PagePlugin, String> {
         let (id, source) = source_package(source)?;
         let manifest_bytes = read_file(&source, Path::new("hoh-package.json"), MANIFEST_MAX)?;
+        install_snapshot(profile, id, manifest_bytes, expected, |path| {
+            read_file(&source, path, ENTRY_MAX)
+        })
+    }
+
+    pub(super) fn install_snapshot(
+        profile: &Path,
+        id: &str,
+        manifest_bytes: Vec<u8>,
+        expected: Option<&PagePlugin>,
+        read_entry: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<PagePlugin, String> {
         let manifest = parse_manifest(&manifest_bytes)?;
         let entry = manifest
             .ui
             .as_ref()
             .map(|ui| {
                 let path = script_path(&ui.entry)?;
-                Ok::<_, String>((path, read_file(&source, path, ENTRY_MAX)?))
+                Ok::<_, String>((path, read_entry(path)?))
             })
             .transpose()?;
 
