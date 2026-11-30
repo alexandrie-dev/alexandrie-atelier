@@ -1225,7 +1225,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/markdownImageGallery.ts')) return {
         code: anchorPatch('markdownImageGallery.ts', code, [[
           '    const item = linkedSource',
-          '    const item = linkedSource && !(isTauri() && registered.src.startsWith("blob:"))',
+          '    const item = linkedSource && !(isTauri() && registered.src?.startsWith("blob:"))',
         ]], 'import { isTauri } from "@tauri-apps/api/core";\n'),
         map: null,
       };
