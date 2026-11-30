@@ -6,7 +6,7 @@
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from '@t3tools/client-runtime/state/runtime';
 import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, PlusIcon, XIcon } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { formatCount, formatTokens, formatUsd } from '@t3tools/shared/usageFormat';
 
 import { ProviderDriverKind } from '@t3tools/contracts';
@@ -25,7 +25,10 @@ import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
 import type { HomeAgent as Agent, HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
+import { HomeReviewCarousel } from './HomeReviewCarousel';
 import { openQuickView, QuickViewDialog } from './QuickViewDialog';
+import { useExternalUiCatalog } from './external-ui-sdk';
+import { homeReviewEntries } from './home-review-queue';
 import {
   getGroupAgentsByProject,
   groupEntriesByProject,
@@ -91,7 +94,7 @@ const Mark = ({ entry }: { entry: Entry }) => isFullAccessExecutor(entry.runner)
     ? <OpenAI className="hoh-mark" role="img" aria-label="Codex" />
     : <ClaudeAI className="hoh-mark" role="img" aria-label="Claude" />;
 
-function PluginCreatorMark({ entry }: { entry: Entry }) {
+function PartnershipMark({ entry }: { entry: Entry }) {
   return (
     <span className="hoh-card__partnership" role="img" aria-label={`Alexandrie + ${runnerName[entry.runner]}`}>
       <span className="hoh-card__emblem" aria-hidden><T3AppIcon /></span>
@@ -175,7 +178,7 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving }: {
   return (
     <article className={entry.pluginCreator ? 'hoh-card hoh-card--plugin-creator' : 'hoh-card'} data-state={entry.state} data-thread-id={entry.id}>
       <button type="button" className="hoh-card__open" aria-label={`Open ${entry.title}`} title={waiting ? undefined : entry.title} onClick={() => view.open(entry.id)} />
-      {entry.pluginCreator ? <PluginCreatorMark entry={entry} /> : <Mark entry={entry} />}
+      {entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
       <span className="hoh-card__title">{entry.title}</span>
       {project ? <span className="hoh-card__where">{project}</span> : null}
       {waiting && entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null}
@@ -366,11 +369,12 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
 }
 
 /** Cards: an agent is a card, its subagents are lines inside it; the request that waits for the person stands above them. */
-function Cards({ entries, asking, creators, view }: Lists) {
+function Cards({ entries, asking, creators, featured, view }: Lists) {
   return (
     <div className="hoh-home__inner">
       <div className="hoh-home__main">
-        <Head now={view.now} busy={entries.length + asking.length + creators.length > 0} />
+        <Head now={view.now} hasFeaturedReview={Boolean(featured)} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
+        {featured}
         {creators.length > 0 ? <AgentClusters entries={creators} view={view} pluginCreator /> : null}
         {entries.length > 0 ? <AgentClusters entries={entries} view={view} /> : null}
       </div>
@@ -614,7 +618,7 @@ function ProjectFolders({ groups, view }: { groups: ProjectGroup<Entry>[]; view:
   );
 }
 
-function GroupedCards({ entries, asking, creators, view, projectEntries }: Lists) {
+function GroupedCards({ entries, asking, creators, featured, view, projectEntries }: Lists) {
   const groups = groupEntriesByProject(
     projectEntries,
     (projectId) => view.host?.projectTitle(projectId) ?? 'No project',
@@ -623,7 +627,8 @@ function GroupedCards({ entries, asking, creators, view, projectEntries }: Lists
   return (
     <div className="hoh-home__inner">
       <div className="hoh-home__main">
-        <Head now={view.now} busy={entries.length + asking.length + creators.length > 0} />
+        <Head now={view.now} hasFeaturedReview={Boolean(featured)} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
+        {featured}
         {creators.length > 0 ? <AgentClusters entries={creators} view={view} pluginCreator /> : null}
         {groups.length > 0 ? (
           <section>
@@ -649,21 +654,25 @@ function GroupedCards({ entries, asking, creators, view, projectEntries }: Lists
   );
 }
 
-interface Lists { entries: Entry[]; asking: Entry[]; creators: Entry[]; projectEntries: Entry[]; view: View }
-function Head({ now, busy }: { now: number; busy: boolean }) {
+interface Lists { entries: Entry[]; asking: Entry[]; creators: Entry[]; projectEntries: Entry[]; view: View; featured?: ReactNode }
+function Head({ now, busy, hasFeaturedReview }: { now: number; busy: boolean; hasFeaturedReview: boolean }) {
   const date = new Date(now);
   return (
     <div className="hoh-home__head">
       <h1>{greeting(date.getHours())}</h1>
       <div className="hoh-home__date">{dateLabel(date)}</div>
-      {busy ? <Button size="sm" variant="outline" className="hoh-home__add-project" onClick={() => openCommandPalette({ open: 'add-project' })}>Add project</Button> : null}
+      {busy ? <Button size="sm" variant="outline" className="hoh-home__add-project" onClick={() => openCommandPalette({ open: 'add-project' })}>
+        {hasFeaturedReview ? <PlusIcon aria-hidden /> : null}Add project
+      </Button> : null}
     </div>
   );
 }
 
 export function HomeBody() {
   const host = home();
-  const { archiveThread } = useThreadActions();
+  const { archiveThread, pinThread, confirmAndUnpinThread } = useThreadActions();
+  const { catalog } = useExternalUiCatalog();
+  const carousel = catalog?.packages.find(item => item.homeReviewCarousel)?.homeReviewCarousel;
   const confirmThreadArchive = useClientSettings((settings) => settings.confirmThreadArchive);
   // One snapshot per change of any chat; entries are read after it.
   useSyncExternalStore(host?.subscribe ?? (() => () => {}), host?.version ?? (() => 0));
@@ -677,11 +686,16 @@ export function HomeBody() {
     runner: runnerFor(entry.providerInstanceId),
   });
   const entries = (host?.entries() ?? []).map(withRunner);
+  const projectEntries = grouped || carousel ? (host?.projectEntries() ?? []).map(withRunner) : [];
+  const review = carousel ? homeReviewEntries(projectEntries) : [];
+  const pinned = carousel ? projectEntries.filter(entry => entry.pinnedAt != null)
+    .sort((left, right) => (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || left.id.localeCompare(right.id)) : [];
+  const featuredIds = new Set([...review, ...pinned].map(entry => entry.id));
   const visible = entries.filter((entry) =>
-    entry.state === 'working' || entry.state === 'waiting' ||
-    (entry.state === 'done' && entry.doneAt !== null && sameDay(entry.doneAt, now)),
+    !featuredIds.has(entry.id) && (entry.state === 'working' || entry.state === 'waiting' ||
+    (entry.state === 'done' && entry.doneAt !== null && sameDay(entry.doneAt, now))),
   ).sort((a, b) => b.startedAt - a.startedAt);
-  const asking = entries.filter((entry) => entry.request);
+  const asking = entries.filter(entry => entry.request && !featuredIds.has(entry.id));
   const view: View = {
     host, now, collapsedDone,
     open: openQuickView,
@@ -719,18 +733,36 @@ export function HomeBody() {
       return next;
     }),
   };
-  const projectEntries = grouped ? (host?.projectEntries() ?? []).map(withRunner) : [];
-  const creators = (grouped ? projectEntries : visible)
+  const remainingProjects = grouped ? projectEntries.filter(entry => !featuredIds.has(entry.id)) : [];
+  const creators = (grouped ? remainingProjects : visible)
     .filter((entry) => entry.pluginCreator && entry.state !== 'done')
     .sort((a, b) => b.startedAt - a.startedAt);
   const lists = {
     entries: visible.filter((entry) => !entry.pluginCreator),
     asking, creators, view,
-    projectEntries: projectEntries.filter((entry) => !entry.pluginCreator),
+    projectEntries: remainingProjects.filter((entry) => !entry.pluginCreator),
+    featured: carousel && host && (review.length > 0 || pinned.length > 0) ? (
+      <HomeReviewCarousel title={carousel.title} waiting={review} pinned={pinned}
+        mark={(entry, featured) => entry.pluginCreator || featured ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
+        label={entry => entry.state === 'waiting'
+          ? entry.request?.kind === 'approval' ? 'Waiting for approval' : waitingLabel(entry)
+          : { working: 'Working', done: 'Done', ended: 'Inactive' }[entry.state]}
+        elapsed={from => elapsed(from, now)} complete={host.complete}
+        pin={async (entry, pinned) => {
+          try {
+            const target = scopeThreadRef(HOH_ENVIRONMENT_ID, entry.id);
+            const result = await (pinned ? pinThread(target) : confirmAndUnpinThread(target));
+            if (result._tag !== 'Failure' || isAtomCommandInterrupted(result)) return;
+          } catch {
+            // Display the same failure for a rejected command and a synchronous transport error.
+          }
+          toastManager.add(stackedThreadToast({ type: 'error', title: pinned ? 'Could not pin chat' : 'Could not unpin chat' }));
+        }} />
+    ) : undefined,
   };
-  const busy = lists.entries.length + asking.length + creators.length + lists.projectEntries.length > 0;
+  const busy = Boolean(lists.featured) || lists.entries.length + asking.length + creators.length + lists.projectEntries.length > 0;
   return (
-    <div className="hoh-home" data-hoh-home-body="" data-busy={busy || undefined} tabIndex={-1}>
+    <div className="hoh-home" data-hoh-home-body="" data-hoh-home-review={carousel ? '' : undefined} data-busy={busy || undefined} tabIndex={-1}>
       {grouped ? <GroupedCards {...lists} /> : <Cards {...lists} />}
       <QuickViewDialog />
     </div>

@@ -8,6 +8,7 @@ export interface PagePlugin {
   version: string;
   digest: string;
   chatPanel?: { title: string; sidebarLabel: string };
+  homeReviewCarousel?: { title: string };
   workspaceLabel?: string;
   secretaryChat?: true;
 }

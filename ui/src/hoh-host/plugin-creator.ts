@@ -69,6 +69,11 @@ const CURRENT_STANDALONE_PLUGIN_AUTHORING = PANEL_STANDALONE_PLUGIN_AUTHORING.re
   '## Author inside the selected folder\n\n',
   '## Author inside the selected folder\n\n' + WORKSPACE_AUTHORING + '\n\n',
 );
+const HOME_REVIEW_AUTHORING = CURRENT_STANDALONE_PLUGIN_AUTHORING.replace(
+  '## Author inside the selected folder\n\n',
+  '## Author inside the selected folder\n\n' +
+  '- For a native review carousel on Home, use a manifest-only package with formatVersion 2 and UI protocol version 6. Set requestedPermissions.ui to ["homeReviewCarousel", "reviewQueue", "openQuickView"] and contributes.ui.homeReviewCarousel to { "title": "Tasks for review" }. Atelier renders the live queue, Quick View and the separate pinned section. Supply neither ui.entry nor digest.\n\n',
+);
 
 export function pluginAuthoringPrefixes(skill: string, guide?: string): [string, ...string[]] {
   const instructions = skill.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim();
@@ -79,6 +84,7 @@ export function pluginAuthoringPrefixes(skill: string, guide?: string): [string,
     ? [guide.trim() + '\n\n' + previous, previous]
     : [previous];
   prefix.unshift(
+    HOME_REVIEW_AUTHORING + separator,
     CURRENT_STANDALONE_PLUGIN_AUTHORING + separator,
     PANEL_STANDALONE_PLUGIN_AUTHORING + separator,
     STANDALONE_PLUGIN_AUTHORING + separator,

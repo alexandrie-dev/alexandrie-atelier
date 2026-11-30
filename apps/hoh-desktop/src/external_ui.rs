@@ -22,6 +22,12 @@ pub struct PagePlugin {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        rename = "homeReviewCarousel"
+    )]
+    home_review_carousel: Option<HomeReviewCarousel>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         rename = "workspaceLabel"
     )]
     workspace_label: Option<String>,
@@ -47,6 +53,12 @@ pub struct WorkspaceBounds {
 struct ChatPanel {
     title: String,
     sidebar_label: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HomeReviewCarousel {
+    title: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -167,6 +179,9 @@ pub async fn open_external_ui_plugin(
     on_event: Option<JavaScriptChannelId>,
 ) -> Result<(), String> {
     ensure_main(&window)?;
+    if package.home_review_carousel.is_some() {
+        return Err("This plugin is displayed on Home.".into());
+    }
     if !matches!(
         (
             &package.chat_panel,
@@ -387,6 +402,7 @@ mod linux {
     struct UiContributions {
         pages: Option<[Page; 1]>,
         chat_panel: Option<ChatPanel>,
+        home_review_carousel: Option<HomeReviewCarousel>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -538,7 +554,41 @@ mod linux {
             (
                 UiContributions {
                     pages: None,
+                    chat_panel: None,
+                    home_review_carousel: Some(carousel),
+                },
+                None,
+                None,
+            ) if protocols == [6]
+                && permissions.len() == 3
+                && ["homeReviewCarousel", "reviewQueue", "openQuickView"]
+                    .iter()
+                    .all(|permission| permissions.iter().any(|p| p == permission))
+                && valid_label(&carousel.title) =>
+            {
+                Ok(Snapshot {
+                    package: PagePlugin {
+                        id: id.to_owned(),
+                        name: carousel.title.clone(),
+                        version: manifest.version,
+                        digest: format!(
+                            "sha256:{}",
+                            hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
+                        ),
+                        chat_panel: None,
+                        home_review_carousel: Some(carousel),
+                        workspace_label: None,
+                        secretary_chat: None,
+                    },
+                    script: String::new(),
+                    secretary: false,
+                })
+            }
+            (
+                UiContributions {
+                    pages: None,
                     chat_panel: Some(panel),
+                    home_review_carousel: None,
                 },
                 Some(ui),
                 Some(digest),
@@ -561,6 +611,7 @@ mod linux {
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
                         chat_panel: Some(panel),
+                        home_review_carousel: None,
                         workspace_label: None,
                         secretary_chat: None,
                     },
@@ -572,6 +623,7 @@ mod linux {
                 UiContributions {
                     pages: Some([page]),
                     chat_panel: None,
+                    home_review_carousel: None,
                 },
                 Some(ui),
                 Some(digest),
@@ -655,6 +707,7 @@ mod linux {
                 version,
                 digest,
                 chat_panel: None,
+                home_review_carousel: None,
                 workspace_label: page.sidebar_label,
                 secretary_chat: matches!(bridge, Some(WorkspaceBridge::Chat(_))).then_some(true),
             },
@@ -1445,6 +1498,32 @@ mod linux {
             fn drop(&mut self) {
                 let _ = fs::remove_dir_all(&self.0);
             }
+        }
+
+        #[test]
+        fn installs_home_review_carousel_as_a_manifest_only_contribution() {
+            let profile = Profile::new();
+            let author = Profile::new();
+            let source = author.0.join("carousel");
+            fs::create_dir(&source).unwrap();
+            let mut manifest = serde_json::json!({
+                "formatVersion": 2, "id": "carousel", "version": "0.3.0",
+                "requestedPermissions": {"ui": ["homeReviewCarousel", "reviewQueue", "openQuickView"]},
+                "contributes": {"ui": {"homeReviewCarousel": {"title": "Tasks for review"}}},
+                "requires": {"services": {"ui": {"protocolVersions": [6]}}}
+            });
+            let manifest_path = source.join("hoh-package.json");
+            fs::write(&manifest_path, manifest.to_string()).unwrap();
+            let package = install(&profile.0, &source, None).unwrap();
+            assert_eq!(
+                package.home_review_carousel.as_ref().unwrap().title,
+                "Tasks for review"
+            );
+            assert!(open(&profile.0, &package).unwrap().script.is_empty());
+            manifest["requestedPermissions"]["ui"][2] = "openChat".into();
+            fs::write(&manifest_path, manifest.to_string()).unwrap();
+            let (_, folder) = source_package(&source).unwrap();
+            assert!(read_package(&folder, "carousel").is_err());
         }
 
         #[test]

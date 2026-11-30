@@ -1,7 +1,7 @@
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { useNavigate } from '@tanstack/react-router';
-import { ArrowUpRightIcon } from 'lucide-react';
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { ArrowRightIcon, ArrowUpRightIcon, CheckIcon } from 'lucide-react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 
 import ChatView from '~/components/ChatView';
 import { BackgroundThreadContext } from '~/components/chat/backgroundThread';
@@ -14,10 +14,13 @@ import {
   DialogTitle,
 } from '~/components/ui/dialog';
 import { ComposerHandleContext } from '~/composerHandleContext';
+import { toastManager } from '~/components/ui/toast';
 import { useQuietThreadShell } from '~/state/entities';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
+import type { HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
 import { closeQuickView, openFullFromQuickView, openQuickView, quickViewStore } from './quick-view-store';
+import { skipReviewSequence, useReviewSequence } from './review-sequence';
 import './quick-view.css';
 
 const ENVIRONMENT_ID = 'hoh-local';
@@ -30,7 +33,8 @@ type HomeState = 'working' | 'waiting' | 'done' | 'ended';
 interface QuickViewHome {
   version(): number;
   subscribe(listener: () => void): () => void;
-  entries(): ReadonlyArray<{ readonly id: string; readonly state: HomeState }>;
+  entries(): readonly HomeEntry[];
+  complete(threadId: string, turnOrdinal: number): Promise<boolean>;
 }
 
 function quickViewHome(): QuickViewHome | undefined {
@@ -70,6 +74,31 @@ export function quickViewFrameState(
 
 export { openQuickView };
 
+export function MarkReviewDone({ entry, complete, className }: {
+  entry: HomeEntry;
+  complete: QuickViewHome['complete'];
+  className?: string;
+}) {
+  const [pending, setPending] = useState(false);
+  const markDone = async () => {
+    setPending(true);
+    try {
+      if (!await complete(entry.id, entry.turnOrdinal)) {
+        toastManager.add({ type: 'error', title: 'This chat is no longer ready for review' });
+      }
+    } catch {
+      toastManager.add({ type: 'error', title: 'Could not mark the chat done' });
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Button type="button" variant="ghost" size="sm" className={className} disabled={pending} onClick={() => void markDone()}>
+      <CheckIcon aria-hidden /> Mark done
+    </Button>
+  );
+}
+
 /** One modal host for every Home card; the conversation itself remains T3's ChatView. */
 export function QuickViewDialog() {
   const { threadId } = useSyncExternalStore(quickViewStore.subscribe, quickViewStore.getSnapshot);
@@ -77,8 +106,9 @@ export function QuickViewDialog() {
   const thread = useQuietThreadShell(threadRef);
   const home = quickViewHome();
   useSyncExternalStore(home?.subscribe ?? EMPTY_SUBSCRIBE, home?.version ?? EMPTY_VERSION);
-  const homeState = home?.entries().find((entry) => entry.id === threadId)?.state;
-  const frameState = quickViewFrameState(homeState, thread);
+  const entry = home?.entries().find((item) => item.id === threadId);
+  const frameState = quickViewFrameState(entry?.state, thread);
+  const sequence = useReviewSequence();
   const frameVariant = quickViewFrameVariant();
   const navigate = useNavigate();
   const title = thread?.title?.trim() || 'Conversation';
@@ -113,6 +143,14 @@ export function QuickViewDialog() {
                 </DialogDescription>
               </span>
               <div className="hoh-quick-view__actions">
+                {home && entry?.state === 'waiting' && entry.canComplete && !entry.request ? (
+                  <MarkReviewDone key={`${entry.id}:${entry.turnOrdinal}`} entry={entry} complete={home.complete} />
+                ) : null}
+                {sequence.threadId === threadId ? (
+                  <Button type="button" variant="ghost" size="sm" onClick={skipReviewSequence}>
+                    <ArrowRightIcon aria-hidden /> Next
+                  </Button>
+                ) : null}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -130,6 +168,7 @@ export function QuickViewDialog() {
               <BackgroundThreadContext value>
                 <ComposerHandleContext value={null}>
                   <ChatView
+                    key={threadId}
                     environmentId={ENVIRONMENT_ID}
                     threadId={threadId}
                     routeKind="server"

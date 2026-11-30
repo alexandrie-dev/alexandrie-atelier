@@ -24,9 +24,9 @@ function publish(next: QuickViewState): void {
 }
 
 /** Opens the shared quick-view host from any agent card, including cards supplied by project folders. */
-export function openQuickView(threadId: string): void {
+export function openQuickView(threadId: string, returnFocus?: QuickViewFocusTarget): void {
   if (!threadId) return;
-  publish(Object.freeze({ threadId, returnFocus: activeFocusTarget() }));
+  publish(Object.freeze({ threadId, returnFocus: returnFocus ?? activeFocusTarget() }));
 }
 
 /** Closes quick view; full navigation opts out of restoring focus to the card being left behind. */

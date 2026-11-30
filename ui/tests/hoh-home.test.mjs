@@ -35,6 +35,21 @@ function loadModule(source, fileName = 'module.ts') {
 const { greeting, projectLabel, waitingLabel, projectPanelInsertAfter } = loadFunctions(homeSource, ['greeting', 'projectLabel', 'waitingLabel', 'projectPanelInsertAfter']);
 const grouping = loadModule(groupingSource, 'grouping.ts');
 
+test('the Home review queue keeps pinned chats separate and orders by the actual wait', async () => {
+  const source = await readFile(new URL('../src/t3-entry/hoh-screens/home-review-queue.ts', import.meta.url), 'utf8');
+  const { homeReviewEntries } = loadModule(source, 'home-review-queue.ts');
+  const pending = { state: 'waiting', startedAt: 1, canComplete: true };
+  const question = { id: 'question', state: 'waiting', request: { id: 'q' }, startedAt: 0, requestStartedAt: 17 };
+  assert.deepEqual(homeReviewEntries([
+    { ...pending, id: 'review', doneAt: 12 }, question,
+    { ...pending, id: 'pinned', pinnedAt: 4 },
+    { ...pending, id: 'stopped', stopped: true },
+    { ...pending, id: 'creator', pluginCreator: true, doneAt: 22 },
+    { ...pending, id: 'done', state: 'done' },
+  ]).map(entry => entry.id), ['review', 'question', 'creator']);
+  assert.deepEqual(homeReviewEntries([{ ...pending, id: 'returned', pinnedAt: null }]).map(entry => entry.id), ['returned']);
+});
+
 test('a named project stays a project when its folder is also the engine default', async () => {
   const source = await readFile(new URL('../src/t3/base/client-runtime/state/projects.ts', import.meta.url), 'utf8');
   const tree = ts.createSourceFile('projects.ts', source, ts.ScriptTarget.Latest, true);

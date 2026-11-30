@@ -1,0 +1,33 @@
+import type { HomeEntry } from '../../hoh-host/threads';
+
+export function reviewStartedAt(entry: HomeEntry): number {
+  return entry.request ? entry.requestStartedAt ?? entry.startedAt : entry.doneAt ?? entry.startedAt;
+}
+
+export function homeReviewEntries<T extends HomeEntry>(entries: readonly T[]): T[] {
+  return entries.filter(entry => entry.pinnedAt == null && entry.state === 'waiting'
+    && (entry.request || (entry.canComplete && !entry.stopped && !entry.interrupted)))
+    .sort((left, right) => reviewStartedAt(left) - reviewStartedAt(right) || left.id.localeCompare(right.id));
+}
+
+interface QueueHost {
+  projectEntries(): HomeEntry[];
+  subscribe(listener: () => void): () => void;
+}
+
+function queueHost() {
+  return (globalThis as { __HOH_HOME__?: QueueHost }).__HOH_HOME__;
+}
+
+export function currentReviewQueue() {
+  return homeReviewEntries(queueHost()?.projectEntries() ?? []).map(entry => ({
+    threadId: entry.id,
+    key: JSON.stringify([entry.id, entry.turnOrdinal, entry.request?.id ?? null]),
+  }));
+}
+
+export type ReviewQueueItem = ReturnType<typeof currentReviewQueue>[number];
+
+export function subscribeReviewQueue(listener: () => void): () => void {
+  return queueHost()?.subscribe(listener) ?? (() => {});
+}

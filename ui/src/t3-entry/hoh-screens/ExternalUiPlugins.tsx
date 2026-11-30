@@ -82,7 +82,7 @@ export function ExternalUiPlugins() {
                   <p>{item.id} · {item.version}</p>
                   <code title={item.digest}>{item.digest}</code>
                 </div>
-                {item.chatPanel ? <span>Open from Workspace</span> : <button type="button" aria-label={`Open ${item.name}`}
+                {item.homeReviewCarousel ? <span>Shown on Home</span> : item.chatPanel ? <span>Open from Workspace</span> : <button type="button" aria-label={`Open ${item.name}`}
                   disabled={opening !== null} onClick={() => void open(item)}>
                   <ArrowUpRight aria-hidden="true" /> {opening === item.id ? 'Opening…' : 'Open'}
                 </button>}

@@ -150,6 +150,7 @@ export interface HomeEntry {
   providerInstanceId: string;
   projectStats?: HomeProjectStats;
   pluginCreator?: boolean;
+  pinnedAt?: number;
   state: 'working' | 'waiting' | 'done' | 'ended';
   /** Stable across replay: runs are rebuilt in the same order even when their message ids change after a restart. */
   turnOrdinal: number;
@@ -162,6 +163,7 @@ export interface HomeEntry {
   /** The person explicitly stopped this turn; Home keeps it visible without presenting it as a crash. */
   stopped?: boolean;
   request?: { id: string; kind: 'approval' | 'question'; requestKind: string | null; text: string };
+  requestStartedAt?: number;
   /** Subagents of the run: Claude's Task (Agent) calls — name and kind from the call, state from its result. */
   agents: HomeAgent[];
 }
@@ -1500,7 +1502,10 @@ export class ThreadModel {
       steps: { done: steps.filter(item => item.status !== 'running' && item.status !== 'waiting').length, total: steps.length }, agents,
       ...(interrupted ? { interrupted: true } : {}),
       ...(stopped ? { stopped: true } : {}),
-      ...(pending && waitingItem ? { request: { id: pending.id, kind: pending.kind === 'user_input' || pending.kind === 'secret' ? 'question' : 'approval', requestKind: waitingItem.requestKind ?? null, text: question || text(waitingItem.prompt) } } : {}),
+      ...(pending && waitingItem ? {
+        request: { id: pending.id, kind: pending.kind === 'user_input' || pending.kind === 'secret' ? 'question' : 'approval', requestKind: waitingItem.requestKind ?? null, text: question || text(waitingItem.prompt) },
+        requestStartedAt: pending.createdAt,
+      } : {}),
     };
   }
 

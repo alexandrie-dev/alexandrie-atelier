@@ -832,7 +832,8 @@ export class HohHost {
         state: 'ended', turnOrdinal: 0, startedAt: thread.updatedAt, doneAt: null,
         steps: { done: 0, total: 0 }, agents: [],
       };
-      return [{ ...entry, projectStats: thread.homeProjectStats }];
+      return [{ ...entry, projectStats: thread.homeProjectStats,
+        ...(thread.pinnedAt === null ? {} : { pinnedAt: thread.pinnedAt }) }];
     }),
     // This count is also consumed independently by the project view.
     projectCounts: (): Record<string, number> => {
