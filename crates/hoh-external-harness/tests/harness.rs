@@ -2046,6 +2046,7 @@ async fn goal_driver_rechecks_controls_and_reconciles_stop() {
                     auth: AuthState::Unknown,
                     models: vec![],
                     detail: None,
+                    supported_access_modes: None,
                     failure: None,
                 })
             })

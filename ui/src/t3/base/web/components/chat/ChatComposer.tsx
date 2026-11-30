@@ -942,7 +942,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const piNeedsFullAccess = selectedProviderEntry?.snapshot.driver === "pi" &&
     selectedProviderEntry.snapshot.supportedRuntimeModes?.includes("full-access") === true &&
     (routeKind === "draft" ? composerDraft.runtimeMode !== "full-access" : runtimeMode !== "full-access");
-  const compatibleRuntimeMode = piNeedsFullAccess ? "approval-required" : resolvedRuntimeMode;
+  const codexModeUnavailable =
+    selectedProviderEntry?.snapshot.driver === "codex" &&
+    compatibleRuntimeModes.length > 0 &&
+    !compatibleRuntimeModes.includes("approval-required") &&
+    !compatibleRuntimeModes.includes(runtimeMode);
+  const compatibleRuntimeMode = piNeedsFullAccess
+    ? "approval-required"
+    : codexModeUnavailable ? runtimeMode : resolvedRuntimeMode;
   // Modes above an administrator's ceiling stay listed, disabled with the reason.
   const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
     compatibleRuntimeModes,
@@ -968,6 +975,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? attachmentBlockReason
       : (attachmentBlockReason ??
         (piNeedsFullAccess ? gt("Choose Full access in the composer to use Pi Agent.") : null) ??
+        (codexModeUnavailable ? gt("Choose a permission mode allowed by your Codex policy.") : null) ??
         runtimeModeCeilingDenial ??
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;

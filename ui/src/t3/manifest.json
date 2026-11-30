@@ -208,7 +208,7 @@
       "web/components/ChatView.logic.ts": "термин нового разговора: видимый заголовок черновика — New chat вместо New thread",
       "web/components/chat/DraftHeroHeadline.tsx": "стабильная пустая главная: проект HoH с постоянным id всегда показывает продуктовый вопрос без подписи scratch-проекта",
       "web/components/CommandPalette.tsx": "термин нового разговора: видимые действия палитры — New chat вместо New thread",
-      "web/components/chat/runtimeModeConfig.ts": "режим доступа: только Supervised и Full access выбираются; Auto-accept edits и Auto видны как Coming Soon",
+      "web/components/chat/runtimeModeConfig.ts": "Поле ввода предлагает все режимы, объявленные провайдером, с учётом управляемых ограничений",
       "web/components/chat/MessagesTimeline.logic.ts": "длительности остановленных и коротких ходов сохраняются после следующих ходов и перезапуска",
       "client-runtime/state/projects.ts": "идентичность проекта HoH: No project определяется по id, даже если настоящий проект совпал с папкой запуска",
       "web/components/threadActionMenu.logic.ts": "меню без неподдерживаемых действий: Mark unread, удаление, смена статуса, перегенерация названия; закрепление сохраняется",

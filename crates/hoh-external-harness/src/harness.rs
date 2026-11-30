@@ -273,6 +273,10 @@ pub trait HarnessSession: Send + Sync + 'static {
     /// End the session for good: a graceful stop, then for a process SIGTERM to its group and,
     /// after `grace`, killing the group. Idempotent.
     fn terminate(&self, grace: Duration) -> BoxFuture<'static, ()>;
+    /// The actual mode and flags when managed requirements narrowed the launch.
+    fn effective_launch(&self) -> Option<(AccessMode, Vec<String>)> {
+        None
+    }
     /// Recent diagnostics (stderr of a process), with secrets masked.
     fn diagnostics(&self) -> String;
     fn is_running(&self) -> bool {

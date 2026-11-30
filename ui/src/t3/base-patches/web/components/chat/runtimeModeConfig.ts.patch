@@ -2,6 +2,12 @@
 +++ b/web/components/chat/runtimeModeConfig.ts
 @@ -16,0 +17 @@
 +  unknown: { label: msg("Unknown"), description: msg("Waiting for the conversation access mode."), icon: LockIcon },
+@@ -24 +25 @@
+-    description: msg("Auto-approve edits, ask before other actions."),
++    description: msg("Allow workspace edits. Ask when an action needs more access."),
+@@ -29 +30 @@
+-    description: msg("Supported providers approve routine actions; others still ask."),
++    description: msg("Let the provider review requests for additional access."),
 @@ -40 +41 @@
 -export const runtimeModeOptions = Object.keys(runtimeModeConfig) as RuntimeMode[];
 +export const runtimeModeOptions = (Object.keys(runtimeModeConfig) as RuntimeMode[]).filter((mode) => mode !== "unknown");
@@ -17,14 +23,6 @@
 +      ? runtimeModeOptions
 +      : runtimeModeOptions.filter((mode) => supportedRuntimeModes.includes(mode));
 +  return { modes, mode: runtimeMode === "unknown" ? runtimeMode : modes.includes(runtimeMode) ? runtimeMode : (modes[0] ?? runtimeMode) };
-@@ -65 +66 @@
--  return {
-+  const option = {
-@@ -70,0 +72,4 @@
-+  // HoH implements only Supervised and Full access end to end for both executors.
-+  return mode === "auto-accept-edits" || mode === "auto"
-+    ? { ...option, disabledReason: resolve(msg("Coming Soon")) }
-+    : option;
-@@ -84 +89 @@
+@@ -84 +85 @@
 -    msg("{organization} limits threads to {mode}.", {
 +    msg("{organization} limits chats to {mode}.", {

@@ -2732,6 +2732,143 @@ test('Codex: app-server models and effort are offered; executor and exact mode a
   assert.match(failedCodex.message, /initialize returned an invalid response/);
 });
 
+test('a saved Full access choice follows managed Codex permissions for new and existing chats', async () => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportedRuntimeModes = ['confirm', 'auto-accept-edits', 'auto'];
+  const { client, host } = connect(engine);
+  try {
+    const config = await client.call('server.getConfig', {});
+    assert.deepEqual(config.providers.find(provider => provider.instanceId === 'codex').supportedRuntimeModes,
+      ['approval-required', 'auto-accept-edits', 'auto']);
+    const input = {
+      commandId: 'managed-launch', threadId: 'managed-chat', projectId: 'hoh-project',
+      modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'full-access',
+      initialMessage: { messageId: 'managed-first', text: 'first prompt', attachments: [] },
+    };
+    await client.call('orchestration.launchThread', input);
+    await client.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'managed-followup', threadId: input.threadId,
+      runtimeMode: 'full-access', messageId: 'managed-second', text: 'second prompt',
+    });
+    const access = engine.requests.filter(request => request.method === 'hoh/executor/access/set'
+      && request.params.sessionId === input.threadId);
+    assert.deepEqual(access.map(request => request.params.runtimeMode), ['confirm', 'confirm']);
+    const prompts = engine.requests.filter(request => request.method === 'session/prompt');
+    assert.deepEqual(prompts.map(request => request.params.contentBlocks[0].text), ['first prompt', 'second prompt']);
+  } finally {
+    host.stop();
+  }
+});
+
+test('a managed Codex policy cannot upgrade Supervised to an automatic mode', async () => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportedRuntimeModes = ['auto-accept-edits', 'auto'];
+  const { client, host } = connect(engine);
+  try {
+    await client.call('server.getConfig', {});
+    const input = {
+      commandId: 'managed-approval-launch', threadId: 'managed-approval-chat', projectId: 'hoh-project',
+      modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
+      initialMessage: { messageId: 'managed-approval-draft', text: 'keep my message', attachments: [] },
+    };
+    await assert.rejects(client.call('orchestration.launchThread', input), /managed policy blocks/);
+    assert.equal(engine.requests.some(request => request.method === 'session/prompt'), false);
+    await client.call('orchestration.launchThread', { ...input, commandId: 'managed-approval-retry', runtimeMode: 'auto-accept-edits' });
+    assert.equal(engine.requests.filter(request => request.method === 'session/prompt').length, 1);
+  } finally {
+    host.stop();
+  }
+});
+
+test('a conflicting cached Codex policy is refreshed before refusal or fallback', async () => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportedRuntimeModes = ['auto'];
+  const { client, host } = connect(engine);
+  const probes = () => engine.requests.filter(request => request.method === 'hoh/executor/discover')
+    .map(request => request.params.executor);
+  const codexModes = async () => (await client.call('server.getConfig', {})).providers
+    .find(provider => provider.instanceId === 'codex').supportedRuntimeModes;
+  try {
+    assert.deepEqual(await codexModes(), ['auto']);
+    const start = probes().length;
+    engine.codexDiscovery = { ...engine.codexDiscovery, supportedRuntimeModes: ['confirm', 'auto'] };
+    const threadId = 'stale-managed-chat';
+    await client.call('orchestration.launchThread', {
+      commandId: 'stale-managed-launch', threadId, projectId: 'hoh-project',
+      modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
+    });
+    assert.deepEqual(await codexModes(), ['approval-required', 'auto']);
+    assert.deepEqual(probes().slice(start), ['codex']);
+
+    engine.codexDiscovery = { ...engine.codexDiscovery, supportedRuntimeModes: ['confirm', 'auto', 'full'] };
+    await client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId: 'stale-managed-full', threadId, runtimeMode: 'full-access',
+    });
+    await client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId: 'stale-managed-auto', threadId, runtimeMode: 'auto',
+    });
+    assert.deepEqual(probes().slice(start), ['codex', 'codex']);
+    assert.deepEqual(engine.requests.filter(request => request.method === 'hoh/executor/access/set'
+      && request.params.sessionId === threadId).map(request => request.params.runtimeMode), ['confirm', 'full', 'auto']);
+  } finally {
+    host.stop();
+  }
+});
+
+test('a failed Codex policy refresh keeps the last known restrictions', async () => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportedRuntimeModes = ['auto'];
+  const request = engine.request.bind(engine);
+  let failures = 0;
+  let fail = false;
+  engine.request = async (method, params) => {
+    if (!fail || method !== 'hoh/executor/discover' || params.executor !== 'codex') return request(method, params);
+    if (++failures === 1) throw new Error('Discovery timed out');
+    return {
+      ...engine.codexDiscovery, supportedRuntimeModes: undefined,
+      version: null, versionStatus: 'unknown', models: [], detail: 'Codex probe failed',
+    };
+  };
+  const { client, host } = connect(engine);
+  try {
+    await client.call('server.getConfig', {});
+    fail = true;
+    const threadId = 'failed-managed-probe-chat';
+    const launch = {
+      commandId: 'failed-managed-probe-launch', threadId, projectId: 'hoh-project',
+      modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
+    };
+    await assert.rejects(client.call('orchestration.launchThread', launch), /managed policy blocks/);
+    assert.equal(failures, 1);
+    await client.call('orchestration.launchThread', {
+      ...launch, commandId: 'allowed-managed-probe-launch', runtimeMode: 'auto',
+    });
+    await assert.rejects(client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId: 'failed-managed-probe-change', threadId, runtimeMode: 'full-access',
+    }), /managed policy blocks/);
+    assert.equal(failures, 2);
+    assert.deepEqual(engine.requests.filter(entry => entry.method === 'hoh/executor/access/set'
+      && entry.params.sessionId === threadId).map(entry => entry.params.runtimeMode), ['auto']);
+    const config = await client.call('server.getConfig', {});
+    assert.deepEqual(config.providers.find(provider => provider.instanceId === 'codex').supportedRuntimeModes, ['auto']);
+  } finally {
+    host.stop();
+  }
+});
+
+test('Claude permissions follow the reported CLI capabilities', async () => {
+  const engine = new FakeEngine();
+  engine.discovery.supportedRuntimeModes = ['confirm', 'auto-accept-edits', 'full'];
+  const { client, host } = connect(engine);
+  try {
+    const config = await client.call('server.getConfig', {});
+    assert.deepEqual(config.providers.find(provider => provider.instanceId === 'claudeAgent').supportedRuntimeModes,
+      ['approval-required', 'auto-accept-edits', 'full-access']);
+  } finally {
+    host.stop();
+  }
+});
+
 test('a restored global Codex selection remains the default provider and model', async () => {
   const engine = new FakeEngine({
     access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } },

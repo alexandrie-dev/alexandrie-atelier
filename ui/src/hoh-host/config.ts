@@ -93,6 +93,7 @@ export interface HarnessDiscovery {
     readonly effortLevels?: ReadonlyArray<{ readonly id: string; readonly description?: string }>;
     readonly defaultEffort?: string;
   }>;
+  readonly supportedRuntimeModes?: ReadonlyArray<HohAccessMode>;
   readonly detail?: string | null;
   readonly failure?:
     | { readonly kind: 'timeout'; readonly operation: 'version' | 'initialize'; readonly timeoutSeconds: number }
@@ -101,6 +102,20 @@ export interface HarnessDiscovery {
 }
 export type ClaudeDiscovery = HarnessDiscovery;
 export type CodexDiscovery = HarnessDiscovery;
+
+function providerRuntimeModes(discovery: HarnessDiscovery | null): readonly T3RuntimeMode[] {
+  const supported = discovery?.supportedRuntimeModes;
+  return supported === undefined ? RUNTIME_MODES : MODES.filter(([, access]) => supported.includes(access)).map(([runtime]) => runtime);
+}
+
+export const CODEX_PERMISSION_UNAVAILABLE = "Codex's managed policy blocks this permission mode. Choose an available mode in Permissions or contact your administrator.";
+
+export function codexAccessMode(discovery: CodexDiscovery | null, requested: HohAccessMode): HohAccessMode {
+  const modes = discovery?.supportedRuntimeModes;
+  if (modes === undefined || modes.includes(requested)) return requested;
+  if (modes.includes('confirm')) return 'confirm';
+  throw new Error(CODEX_PERMISSION_UNAVAILABLE);
+}
 
 /** Claude Code's pointer at its own default model: not a model, and T3 does not list it. */
 const CLAUDE_CODE_DEFAULT = 'default';
@@ -280,7 +295,8 @@ function codexMessage(discovery: CodexDiscovery | null, requestFailure?: unknown
 }
 
 export function codexProvider(discovery: CodexDiscovery | null, now: string, requestFailure?: unknown) {
-  const message = codexMessage(discovery, requestFailure);
+  const supportedRuntimeModes = providerRuntimeModes(discovery);
+  const message = codexMessage(discovery, requestFailure) ?? (supportedRuntimeModes.length === 0 ? CODEX_PERMISSION_UNAVAILABLE : undefined);
   const ready = discovery === null
     ? requestFailure === undefined
     : discovery.installed && discovery.auth !== 'unauthenticated'
@@ -290,7 +306,7 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
     driver: CODEX_INSTANCE_ID,
     displayName: 'Codex',
     showInteractionModeToggle: false,
-    supportedRuntimeModes: ['approval-required', 'auto-accept-edits', 'auto', 'full-access'],
+    supportedRuntimeModes,
     supportsConversationRollback: false,
     supportsTextGeneration: false,
     enabled: true,
@@ -351,8 +367,7 @@ export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, a
     driver: CLAUDE_INSTANCE_ID,
     displayName: 'Claude',
     showInteractionModeToggle: true,
-    // T3 renders all four rows; the two unimplemented auto modes are disabled by the base patch.
-    supportedRuntimeModes: accessKnown ? ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] : [],
+    supportedRuntimeModes: accessKnown ? providerRuntimeModes(discovery) : [],
     supportsConversationRollback: false,
     supportsTextGeneration: false,
     reportsContextWindow: true,

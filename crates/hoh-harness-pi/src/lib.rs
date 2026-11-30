@@ -227,6 +227,7 @@ impl PiHarness {
             auth: AuthState::Unknown,
             models: Vec::new(),
             detail: None,
+            supported_access_modes: None,
             failure: None,
         };
         let version = match self.version().await {

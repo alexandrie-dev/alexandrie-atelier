@@ -102,6 +102,7 @@ impl ExternalHarness for StdioHarness {
                             auth: AuthState::Unknown,
                             models: Vec::new(),
                             detail: Some(failure.message),
+                            supported_access_modes: None,
                             failure: None,
                         };
                         return Ok((discovery, VersionStatus::Unknown));

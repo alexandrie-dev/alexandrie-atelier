@@ -19,7 +19,7 @@
 import { WorkspaceGit } from './workspace-git.ts';
 import {
   accessModeOf, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, EXECUTOR_INSTANCES, FULL_ACCESS_EXECUTORS, FULL_ACCESS_LABELS, HOH_EXECUTORS,
-  claudeProvider, codexEffortOf, codexProvider, defaultClaudeModel, defaultCodexModel, effortOf,
+  claudeProvider, codexAccessMode, codexEffortOf, codexProvider, defaultClaudeModel, defaultCodexModel, effortOf,
   fullAccessModel, fullAccessProvider, isAccessMode, isFullAccessExecutor, isHohExecutor, KEYBINDINGS_LOCATION,
   listedClaudeModel, listedCodexModel, presentProvider, runtimeModeOf, serverConfig, serverSettings,
   type ClaudeDiscovery, type CodexDiscovery, type EnvironmentPlatform, type FullAccessExecutor, type HarnessDiscovery,
@@ -354,6 +354,7 @@ export class HohHost {
   /** A person's Refresh supersedes the startup lane; incidental workspace reads share its in-flight probe. */
   private discoveryGeneration = 0;
   private discoveryInFlight: { generation: number; promise: Promise<boolean> } | undefined;
+  private codexDiscoveryInFlight: { generation: number; promise: Promise<CodexDiscovery | null> } | undefined;
   /** T3's "default permissions" setting: every fresh thread records Full in the engine before its first prompt. */
   private defaultMode: HohAccessMode = 'full';
   private selectedExecutor: HohExecutor = 'claude';
@@ -1511,20 +1512,38 @@ export class HohHost {
   private async performDiscovery(generation: number): Promise<boolean> {
     const [claude, codex] = await Promise.all([
       this.engine.request('hoh/executor/discover', { executor: 'claude' }).catch(() => null),
-      this.engine.request('hoh/executor/discover', { executor: 'codex' }).catch(() => null),
+      this.readCodexDiscovery(generation),
     ]);
     if (generation !== this.discoveryGeneration) return this.claudeDiscovery !== null && this.codexDiscovery !== null;
     this.claudeDiscovery = claude;
-    this.codexDiscovery = codex;
     if (claude !== null) this.discoveryFailure = undefined;
-    if (codex !== null) this.codexDiscoveryFailure = undefined;
     if (claude !== null) this.updateCatalog('claude');
-    if (codex !== null) this.updateCatalog('codex');
     if (claude !== null && codex !== null) {
       this.discoveryPending = false;
       return true;
     }
     return false;
+  }
+
+  private readCodexDiscovery(generation: number, retainPolicyOnFailure = false): Promise<CodexDiscovery | null> {
+    if (this.codexDiscoveryInFlight?.generation === generation) return this.codexDiscoveryInFlight.promise;
+    const promise = this.engine.request('hoh/executor/discover', { executor: 'codex' })
+      .catch(() => null)
+      .then((found: CodexDiscovery | null) => {
+        if (this.stopped || generation !== this.discoveryGeneration) return null;
+        if (retainPolicyOnFailure && found?.supportedRuntimeModes === undefined && found?.versionStatus !== 'supported') return null;
+        this.codexDiscovery = found;
+        if (found !== null) {
+          this.codexDiscoveryFailure = undefined;
+          this.updateCatalog('codex');
+        }
+        return found;
+      })
+      .finally(() => {
+        if (this.codexDiscoveryInFlight?.promise === promise) this.codexDiscoveryInFlight = undefined;
+      });
+    this.codexDiscoveryInFlight = { generation, promise };
+    return promise;
   }
 
   private readFullAccessDiscovery(executor: FullAccessExecutor, generation = this.discoveryGeneration): Promise<void> {
@@ -2658,6 +2677,7 @@ export class HohHost {
   ) {
     const interaction = interactionModeOf(interactionMode);
     await this.requireAccess();
+    const processGeneration = this.accessProcessGeneration;
     this.creatingThreads.add(threadId);
     this.registerLocalImageContext(threadId);
     this.failedLocalImageContexts.delete(threadId);
@@ -2667,7 +2687,9 @@ export class HohHost {
         requireInteraction(executor, interaction);
         if (isFullAccessExecutor(executor) && mode !== 'full-access') throw new Error(fullAccessRequired(executor));
         const chosenModel = model ?? this.model(executor);
-        const chosenMode = accessModeOf(mode ?? runtimeModeOf(this.defaultMode));
+        const requestedMode = accessModeOf(mode ?? runtimeModeOf(this.defaultMode));
+        const chosenMode = executor === 'codex' ? await this.resolveCodexAccessMode(requestedMode) : requestedMode;
+        if (this.stopped || processGeneration !== this.accessProcessGeneration) throw new Error(this.accessError ?? 'Executor access mode is unknown while the engine is unavailable.');
         const already = this.threads.get(threadId);
         if (already) {
           if (typeof projectId === 'string' && projectId !== already.projectId) {
@@ -2717,7 +2739,8 @@ export class HohHost {
         this.interactions.set(threadId, interaction);
         thread.cwd = folder ? folder.workspaceRoot : folderPath(directory?.cwd) || null;
         thread.loaded = true;
-        await this.applyMode(thread, mode ?? runtimeModeOf(this.defaultMode));
+        await this.requireAccess();
+        await this.setSessionMode(thread, chosenMode, processGeneration);
         const verified = await this.engine.request('hoh/executor/access/get', { executor, sessionId: threadId });
         if (verified?.session?.executor !== executor || verified?.session?.model !== chosenModel || verified?.session?.runtimeMode !== thread.mode) {
           throw new Error('The engine did not retain the requested executor, model, and access mode. The message was not sent.');
@@ -2905,8 +2928,28 @@ export class HohHost {
     if (!thread.bindingKnown) throw new Error('Conversation executor and access mode are unavailable.');
     await this.requireAccess();
     const processGeneration = this.accessProcessGeneration;
-    const wanted = accessModeOf(mode);
+    const requested = accessModeOf(mode);
+    const wanted = thread.executor === 'codex' ? await this.resolveCodexAccessMode(requested) : requested;
     if (isFullAccessExecutor(thread.executor) && wanted !== 'full') throw new Error(fullAccessRequired(thread.executor));
+    await this.setSessionMode(thread, wanted, processGeneration);
+  }
+
+  private async resolveCodexAccessMode(requested: HohAccessMode): Promise<HohAccessMode> {
+    const cached = this.codexDiscovery;
+    const cachedModes = cached?.supportedRuntimeModes;
+    if (cachedModes === undefined || cachedModes.includes(requested)) return requested;
+    const generation = this.discoveryGeneration;
+    const found = await this.readCodexDiscovery(generation, true);
+    if (generation !== this.discoveryGeneration || found === null
+      || (found.supportedRuntimeModes === undefined && found.versionStatus !== 'supported')) {
+      return codexAccessMode(cached, requested);
+    }
+    this.configChanged();
+    return codexAccessMode(found, requested);
+  }
+
+  private async setSessionMode(thread: ThreadModel, wanted: HohAccessMode, processGeneration: number) {
+    if (this.stopped || processGeneration !== this.accessProcessGeneration) throw new Error(this.accessError ?? 'Executor access mode is unknown while the engine is unavailable.');
     this.modeRevision++;
     // thread.mode describes the running launch; the engine may have a different pending choice.
     // Always submit the person's choice, including a return to the currently displayed mode.

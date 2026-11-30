@@ -468,6 +468,140 @@ async fn codex_title_allows_private_account_discovery_past_the_config_probe_time
 }
 
 #[tokio::test]
+async fn managed_sandbox_downgrades_saved_full_access_before_start_or_resume() {
+    for (scenario, resume, sandbox, turn_sandbox) in [
+        (
+            "managed-permissions",
+            None,
+            "workspace-write",
+            "workspaceWrite",
+        ),
+        (
+            "managed-approval",
+            None,
+            "workspace-write",
+            "workspaceWrite",
+        ),
+        (
+            "managed-permissions",
+            Some("thread-stub"),
+            "workspace-write",
+            "workspaceWrite",
+        ),
+        (
+            "managed-read-only",
+            Some("thread-stub"),
+            "read-only",
+            "readOnly",
+        ),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let (harness, path) = harness(&temp, scenario);
+        let mut started = harness
+            .start_with_access(
+                start_params(&temp, resume.map(str::to_owned)),
+                AccessMode::Full,
+            )
+            .await
+            .unwrap();
+        assert_eq!(started.result.resumed, resume.is_some());
+        started
+            .session
+            .prompt(PromptParams {
+                session_id: "hoh-session".into(),
+                turn_id: "managed-turn".into(),
+                text: "original prompt".into(),
+                images: Vec::new(),
+            })
+            .await
+            .unwrap();
+        while !matches!(
+            event(&mut started.events).await,
+            HarnessEvent::TurnCompleted { .. }
+        ) {}
+        started.session.terminate(Duration::from_millis(100)).await;
+
+        let messages = lines(&path);
+        let thread_method = if resume.is_some() {
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let thread = messages
+            .iter()
+            .find(|message| message["method"] == thread_method)
+            .unwrap();
+        assert_eq!(thread["params"]["sandbox"], sandbox);
+        let mut prompts = messages
+            .iter()
+            .filter(|message| message["method"] == "turn/start");
+        let prompt = prompts.next().unwrap();
+        assert!(prompts.next().is_none());
+        assert_eq!(prompt["params"]["input"][0]["text"], "original prompt");
+        assert_eq!(prompt["params"]["sandboxPolicy"]["type"], turn_sandbox);
+        assert_eq!(
+            prompt["params"]["sandboxPolicy"]["writableRoots"].is_array(),
+            sandbox == "workspace-write"
+        );
+    }
+}
+
+#[tokio::test]
+async fn managed_policy_with_no_compatible_preset_refuses_before_opening_a_thread() {
+    let temp = TempDir::new().unwrap();
+    let (harness, path) = harness(&temp, "managed-incompatible");
+    let failure = match harness
+        .start_with_access(start_params(&temp, None), AccessMode::Full)
+        .await
+    {
+        Ok(_) => panic!("managed policy forbids every Atelier preset"),
+        Err(failure) => failure,
+    };
+    assert_eq!(failure.code, hoh_external_harness::code::POLICY_UNAVAILABLE);
+    assert!(failure.message.contains("managed"));
+    assert!(
+        lines(&path)
+            .iter()
+            .all(|message| message["method"] != "thread/start")
+    );
+}
+
+#[tokio::test]
+async fn native_policy_rejection_without_advertised_requirements_is_actionable() {
+    let temp = TempDir::new().unwrap();
+    let (harness, path) = harness(&temp, "unreported-policy");
+    let started = harness
+        .start_with_access(start_params(&temp, None), AccessMode::Full)
+        .await
+        .unwrap();
+    let failure = started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "managed-rejected".into(),
+            text: "one prompt".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    started.session.terminate(Duration::from_millis(100)).await;
+    assert_eq!(failure.code, hoh_external_harness::code::POLICY_UNAVAILABLE);
+    assert!(
+        failure
+            .message
+            .starts_with("Codex's managed policy rejected")
+    );
+    assert!(failure.message.contains("set by MDM"));
+    assert_eq!(
+        lines(&path)
+            .iter()
+            .filter(|message| message["method"] == "turn/start")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn codex_title_cannot_spend_a_shared_refresh_token_on_unauthorized() {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "title-unauthorized");

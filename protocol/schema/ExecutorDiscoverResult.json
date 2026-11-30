@@ -81,6 +81,12 @@
           ]
         }
       ]
+    },
+    "supportedRuntimeModes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExecutorRuntimeMode"
+      }
     }
   },
   "required": [
@@ -167,6 +173,15 @@
       "enum": [
         "version",
         "initialize"
+      ]
+    },
+    "ExecutorRuntimeMode": {
+      "type": "string",
+      "enum": [
+        "confirm",
+        "auto-accept-edits",
+        "auto",
+        "full"
       ]
     }
   },

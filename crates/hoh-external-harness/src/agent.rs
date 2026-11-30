@@ -1249,10 +1249,14 @@ impl ExternalAgent {
             }
         }
         self.record_native(&started.result.native_session_id, lost.as_ref());
+        let (effective_access, flags) = started
+            .session
+            .effective_launch()
+            .unwrap_or((access, flags));
         self.shared.record_launch(
             self.id.as_ref(),
             Launched {
-                access,
+                access: effective_access,
                 interaction_mode,
                 flags,
                 session: Arc::downgrade(&started.session),
@@ -1261,7 +1265,7 @@ impl ExternalAgent {
         match append_plugin_record(
             &self.session,
             "plugin:external-harness/launch",
-            json!({ "runtimeMode": if interaction_mode == InteractionMode::Plan { json!("plan") } else { json!(access) }, "interactionMode": interaction_mode }),
+            json!({ "runtimeMode": if interaction_mode == InteractionMode::Plan { json!("plan") } else { json!(effective_access) }, "interactionMode": interaction_mode }),
         ) {
             Ok(seq) => self.remember_title_route(seq, &started.session),
             Err(error) => self.ctx.logger().warn(format_args!(

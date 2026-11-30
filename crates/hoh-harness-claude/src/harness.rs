@@ -523,7 +523,7 @@ pub(crate) fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
 /// none). HoH reads none of Claude Code's files.
 async fn commands_of(config: &ClaudeConfig, cwd: PathBuf) -> HarnessResult<HarnessCommands> {
     let version = match check_version(config).await {
-        VersionCheck::Supported(version) => version,
+        VersionCheck::Supported(version) => version::format_version(version),
         VersionCheck::NotInstalled => {
             return Err(HarnessFailure::new(
                 code::NOT_INSTALLED,
@@ -931,7 +931,7 @@ pub(crate) fn random_uuid() -> Result<String, HarnessFailure> {
 
 /// `claude --version`, checked against the supported range.
 enum VersionCheck {
-    Supported(String),
+    Supported((u64, u64, u64)),
     NotInstalled,
     Refused {
         version: Option<String>,
@@ -1037,9 +1037,7 @@ async fn check_version(config: &ClaudeConfig) -> VersionCheck {
             message: version::unrecognized_version_message(&output),
             failure: None,
         },
-        Some(parsed) if version::is_supported(parsed) => {
-            VersionCheck::Supported(version::format_version(parsed))
-        }
+        Some(parsed) if version::is_supported(parsed) => VersionCheck::Supported(parsed),
         Some(parsed) => {
             let shown = version::format_version(parsed);
             VersionCheck::Refused {
@@ -1165,7 +1163,7 @@ pub(crate) fn models_from(response: &Value) -> Vec<HarnessModel> {
 async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
     let checked = check_version(config).await;
     let status = checked.status();
-    let version = match checked {
+    let parsed = match checked {
         VersionCheck::Supported(version) => version,
         VersionCheck::NotInstalled => {
             let discovery = Discovery {
@@ -1174,6 +1172,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some(version::not_installed_message()),
+                supported_access_modes: None,
                 failure: None,
             };
             return (discovery, status);
@@ -1189,11 +1188,18 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some(hoh_external_harness::redact::redact(&message)),
+                supported_access_modes: None,
                 failure,
             };
             return (discovery, status);
         }
     };
+    let version = version::format_version(parsed);
+    let mut modes = vec![AccessMode::Confirm, AccessMode::AutoAcceptEdits];
+    if version::supports_auto_mode(parsed) {
+        modes.push(AccessMode::Auto);
+    }
+    modes.push(AccessMode::Full);
     let probe = spec(config, probe_args(), std::env::temp_dir(), true);
     let started = match spawn(&probe).await {
         Ok(sup) => {
@@ -1217,6 +1223,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some(hoh_external_harness::redact::redact(&failure.message)),
+                supported_access_modes: Some(modes),
                 failure: (failure.code == code::TIMEOUT).then_some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Initialize,
                     timeout_seconds: config.init_timeout.as_secs().max(1),
@@ -1235,6 +1242,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
         detail: (auth == AuthState::Unauthenticated).then(|| {
             "Вход в Claude Code не выполнен: запустите `claude` в терминале и войдите.".to_owned()
         }),
+        supported_access_modes: Some(modes),
         failure: None,
     };
     (discovery, status)
@@ -1324,7 +1332,7 @@ impl ExternalHarness for ClaudeHarness {
                 ));
             }
             // No chat with a version outside the range (the CEO's condition).
-            let version = match check_version(&config).await {
+            let parsed = match check_version(&config).await {
                 VersionCheck::Supported(version) => version,
                 VersionCheck::NotInstalled => {
                     return Err(HarnessFailure::new(
@@ -1336,6 +1344,17 @@ impl ExternalHarness for ClaudeHarness {
                     return Err(HarnessFailure::new(code::UNSUPPORTED_VERSION, message));
                 }
             };
+            let version = version::format_version(parsed);
+            let launch = launch_for_interaction(&params.policy, access, params.interaction_mode);
+            if launch.permission_mode == "auto" && !version::supports_auto_mode(parsed) {
+                let minimum = version::format_version(version::AUTO_MODE_MIN);
+                return Err(HarnessFailure::new(
+                    code::UNSUPPORTED_VERSION,
+                    format!(
+                        "Auto permission mode requires Claude Code {minimum} or newer. Upgrade Claude Code {version} or choose another permission mode."
+                    ),
+                ));
+            }
             let resume = params.resume.as_ref().map(|id| String::from(id.clone()));
             if resume.as_deref().is_some_and(|id| !is_uuid(id)) {
                 return Err(HarnessFailure::new(
@@ -1347,7 +1366,6 @@ impl ExternalHarness for ClaudeHarness {
                 Some(id) => id.clone(),
                 None => random_uuid()?,
             };
-            let launch = launch_for_interaction(&params.policy, access, params.interaction_mode);
             let cwd = PathBuf::from(&params.cwd);
             let command_key = tokio::fs::canonicalize(&cwd)
                 .await

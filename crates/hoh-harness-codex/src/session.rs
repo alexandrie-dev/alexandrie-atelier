@@ -7,19 +7,21 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hoh_external_harness::{
-    ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction, HarnessEvent,
-    HarnessFailure, HarnessGoal, HarnessQuestion, HarnessResponse, HarnessSession, ItemOutcome,
-    PromptParams, QuestionOption, RespondParams, Supervisor, TitleRequest, code,
+    AccessMode, ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction,
+    HarnessEvent, HarnessFailure, HarnessGoal, HarnessQuestion, HarnessResponse, HarnessSession,
+    ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, TitleRequest, code,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::CodexConfig;
+use crate::permissions::{ModeSettings, Requirements, permission_override_failure};
 use crate::title::{self, TitleLauncher, TitleRoute};
 
 mod goal;
 use goal::{GoalState, PendingGoalObservation};
 
+const METHOD_NOT_FOUND: &str = "method-not-found";
 const PIPE_CLOSE_GRACE: Duration = Duration::from_millis(500);
 
 /// Explicit per-process trust masks previously trusted parent entries for an untrusted folder.
@@ -158,50 +160,6 @@ fn context_is_current(state: &State, context: &RequestContext) -> bool {
         && state.hoh_turn.as_deref() == Some(context.hoh_turn.as_str())
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ModeSettings {
-    pub approval_policy: Value,
-    pub reviewer: &'static str,
-    pub sandbox: &'static str,
-    pub sandbox_policy: Value,
-}
-
-pub(crate) fn mode_settings(access: hoh_external_harness::AccessMode) -> ModeSettings {
-    use hoh_external_harness::AccessMode;
-    match access {
-        AccessMode::Confirm => ModeSettings {
-            approval_policy: json!("untrusted"),
-            reviewer: "user",
-            sandbox: "workspace-write",
-            sandbox_policy: json!({"type":"workspaceWrite"}),
-        },
-        AccessMode::AutoAcceptEdits | AccessMode::AcceptEdits => ModeSettings {
-            approval_policy: json!("on-request"),
-            reviewer: "user",
-            sandbox: "workspace-write",
-            sandbox_policy: json!({"type":"workspaceWrite"}),
-        },
-        AccessMode::Auto => ModeSettings {
-            approval_policy: json!("on-request"),
-            reviewer: "auto_review",
-            sandbox: "workspace-write",
-            sandbox_policy: json!({"type":"workspaceWrite"}),
-        },
-        AccessMode::Full => ModeSettings {
-            approval_policy: json!({"granular":{
-                "mcp_elicitations":true,
-                "request_permissions":false,
-                "rules":false,
-                "sandbox_approval":false,
-                "skill_approval":false
-            }}),
-            reviewer: "user",
-            sandbox: "danger-full-access",
-            sandbox_policy: json!({"type":"dangerFullAccess"}),
-        },
-    }
-}
-
 struct HostReply {
     sender: oneshot::Sender<Result<Value, HarnessFailure>>,
     goal: Option<PendingGoalObservation>,
@@ -316,7 +274,7 @@ struct Inner {
     next_request: AtomicU64,
     request_timeout: Duration,
     terminated: AtomicBool,
-    mode: ModeSettings,
+    mode: OnceLock<ModeSettings>,
     cwd: String,
     trusted: bool,
     model: Option<String>,
@@ -343,7 +301,7 @@ impl Drop for Owner {
 pub(crate) struct StartSettings {
     pub event_queue: usize,
     pub request_timeout: Duration,
-    pub mode: ModeSettings,
+    pub access: AccessMode,
     pub cwd: String,
     pub trusted: bool,
     pub model: Option<String>,
@@ -355,6 +313,7 @@ pub(crate) struct Probe {
     pub version: Option<String>,
     pub models: Vec<Value>,
     pub account: Value,
+    pub supported_access_modes: Option<Vec<AccessMode>>,
 }
 
 impl CodexSession {
@@ -362,7 +321,6 @@ impl CodexSession {
         supervisor: Supervisor,
         event_queue: usize,
         request_timeout: Duration,
-        mode: ModeSettings,
         cwd: String,
         trusted: bool,
         model: Option<String>,
@@ -381,7 +339,7 @@ impl CodexSession {
             next_request: AtomicU64::new(1),
             request_timeout,
             terminated: AtomicBool::new(false),
-            mode,
+            mode: OnceLock::new(),
             cwd,
             trusted,
             model,
@@ -420,7 +378,7 @@ impl CodexSession {
         let StartSettings {
             event_queue,
             request_timeout,
-            mode,
+            access,
             cwd,
             trusted,
             model,
@@ -431,22 +389,30 @@ impl CodexSession {
             supervisor,
             event_queue,
             request_timeout,
-            mode,
             cwd,
             trusted,
             model,
             effort,
         )
         .await?;
+        let title_version = crate::version::from_initialize(&initialization)
+            .filter(|_| title::supports_environment(&config));
+        let title_config = if title_version.is_some() {
+            tokio::time::timeout(title::PROBE_TIMEOUT, session.read_config())
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            None
+        };
+        let requirements = session.read_requirements().await?;
+        let mode = Requirements::from_response(requirements.as_ref())?.resolve(access)?;
+        session.inner.mode.set(mode).expect("new Codex session");
         let mut params = session.thread_policy();
-        let title_route = if let Some(version) = crate::version::from_initialize(&initialization)
-            && title::supports_environment(&config)
+        let title_route = if let Some((version, title_config)) = title_version.zip(title_config)
+            && let Some(requirements) = &requirements
         {
-            let auth_store =
-                tokio::time::timeout(title::PROBE_TIMEOUT, session.read_title_auth_store())
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
+            let auth_store = title::verified_auth_store(&title_config, requirements).ok();
             auth_store.and_then(|auth_store| {
                 title::pin_route(&mut params["config"], auth_store);
                 TitleRoute::new(
@@ -487,6 +453,7 @@ impl CodexSession {
             "thread/start"
         };
         let result = session.request(method, params).await.map_err(|failure| {
+            let failure = permission_override_failure(failure);
             if resumed
                 && failure.code == code::HARNESS
                 && (failure.message.contains("not found")
@@ -538,7 +505,6 @@ impl CodexSession {
             supervisor,
             1,
             request_timeout,
-            mode_settings(hoh_external_harness::AccessMode::Confirm),
             cwd.clone(),
             false,
             None,
@@ -552,13 +518,16 @@ impl CodexSession {
         result
     }
 
+    async fn read_config(&self) -> Result<Value, HarnessFailure> {
+        self.request(
+            "config/read",
+            json!({"cwd": self.inner.cwd, "includeLayers": false}),
+        )
+        .await
+    }
+
     async fn read_title_auth_store(&self) -> Result<&'static str, HarnessFailure> {
-        let config = self
-            .request(
-                "config/read",
-                json!({"cwd": self.inner.cwd, "includeLayers": false}),
-            )
-            .await?;
+        let config = self.read_config().await?;
         let requirements = self.request("configRequirements/read", json!({})).await?;
         title::verified_auth_store(&config, &requirements)
     }
@@ -593,17 +562,8 @@ impl CodexSession {
         trusted: bool,
         expected_home: &std::path::Path,
     ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, String), HarnessFailure> {
-        let (session, events, initialization) = Self::open(
-            supervisor,
-            1,
-            request_timeout,
-            mode_settings(hoh_external_harness::AccessMode::Confirm),
-            cwd,
-            trusted,
-            None,
-            None,
-        )
-        .await?;
+        let (session, events, initialization) =
+            Self::open(supervisor, 1, request_timeout, cwd, trusted, None, None).await?;
         if !title::matches_home(&initialization, expected_home) {
             return Err(title::unavailable());
         }
@@ -647,17 +607,8 @@ impl CodexSession {
         request_timeout: Duration,
         cwd: String,
     ) -> Result<Value, HarnessFailure> {
-        let (session, _events, _) = Self::open(
-            supervisor,
-            1,
-            request_timeout,
-            mode_settings(hoh_external_harness::AccessMode::Confirm),
-            cwd,
-            false,
-            None,
-            None,
-        )
-        .await?;
+        let (session, _events, _) =
+            Self::open(supervisor, 1, request_timeout, cwd, false, None, None).await?;
         let result = session
             .request("account/rateLimits/read", Value::Null)
             .await;
@@ -673,7 +624,6 @@ impl CodexSession {
             supervisor,
             1,
             request_timeout,
-            mode_settings(hoh_external_harness::AccessMode::Confirm),
             std::env::temp_dir().to_string_lossy().into_owned(),
             false,
             None,
@@ -708,16 +658,32 @@ impl CodexSession {
         let account = session
             .request("account/read", json!({"refreshToken":false}))
             .await?;
+        let requirements = session.read_requirements().await?;
+        let supported_access_modes =
+            Requirements::from_response(requirements.as_ref())?.supported_modes();
         session.terminate_now(Duration::from_millis(300)).await;
         Ok(Probe {
             version: crate::version::from_initialize(&initialization),
             models,
             account,
+            supported_access_modes,
         })
     }
 
+    async fn read_requirements(&self) -> Result<Option<Value>, HarnessFailure> {
+        match self.request("configRequirements/read", json!({})).await {
+            Ok(response) => Ok(Some(response)),
+            Err(failure) if failure.code == METHOD_NOT_FOUND => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn mode(&self) -> &ModeSettings {
+        self.inner.mode.get().expect("Codex thread permissions")
+    }
+
     fn thread_policy(&self) -> Value {
-        let mode = &self.inner.mode;
+        let mode = self.mode();
         let mut params = json!({
             "cwd": self.inner.cwd,
             "approvalPolicy": mode.approval_policy,
@@ -732,7 +698,7 @@ impl CodexSession {
     }
 
     fn turn_settings(&self) -> Value {
-        let mode = &self.inner.mode;
+        let mode = self.mode();
         let mut params = json!({
             "threadId": lock(&self.inner.state).thread_id,
             "cwd": self.inner.cwd,
@@ -743,7 +709,7 @@ impl CodexSession {
         });
         // Supervised commands still require approval, but an approved command needs the
         // project's writable sandbox rather than a read-only sandbox and a second escalation.
-        if mode.approval_policy == json!("untrusted") {
+        if mode.access == AccessMode::Confirm && mode.sandbox == "workspace-write" {
             params["sandboxPolicy"]["writableRoots"] = json!([self.inner.cwd]);
         }
         if let Some(model) = &self.inner.model {
@@ -947,7 +913,7 @@ impl CodexSession {
                     }
                 }
                 session.inner.goal_activity.notify_waiters();
-                return Err(error);
+                return Err(permission_override_failure(error));
             }
         };
         let mismatch = {
@@ -1206,6 +1172,11 @@ impl HarnessSession for CodexSession {
         Box::pin(async move { session.terminate_now(grace).await })
     }
 
+    fn effective_launch(&self) -> Option<(AccessMode, Vec<String>)> {
+        let mode = self.mode();
+        Some((mode.access, mode.launch_flags(self.inner.trusted)))
+    }
+
     fn diagnostics(&self) -> String {
         hoh_external_harness::redact::redact(&self.inner.supervisor.stderr_tail())
     }
@@ -1401,8 +1372,13 @@ async fn handle_message(inner: &Arc<Inner>, message: Value) {
                         "This Codex CLI does not support goals. Update Codex to use /goal.",
                     ))
                 } else {
+                    let code = if error["code"].as_i64() == Some(-32601) {
+                        METHOD_NOT_FOUND
+                    } else {
+                        code::HARNESS
+                    };
                     Err(HarnessFailure::new(
-                        code::HARNESS,
+                        code,
                         hoh_external_harness::redact::redact(detail),
                     ))
                 }

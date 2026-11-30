@@ -1024,6 +1024,10 @@ impl Window {
         if let Some(failure) = found.failure {
             value["failure"] = json!(failure);
         }
+        if let Some(modes) = found.supported_access_modes {
+            value["supportedRuntimeModes"] =
+                json!(modes.into_iter().map(runtime_wire).collect::<Vec<_>>());
+        }
         value
     }
 
@@ -1836,6 +1840,7 @@ mod tests {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some("localized detail".into()),
+                supported_access_modes: None,
                 failure: Some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Version,
                     timeout_seconds: 20,
@@ -1859,6 +1864,7 @@ mod tests {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some("localized detail".into()),
+                supported_access_modes: None,
                 failure: Some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Initialize,
                     timeout_seconds: 45,

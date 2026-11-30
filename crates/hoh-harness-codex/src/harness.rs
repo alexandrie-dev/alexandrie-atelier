@@ -14,7 +14,8 @@ use hoh_external_harness::{
 };
 use serde_json::Value;
 
-use crate::session::{CodexSession, StartSettings, mode_settings};
+use crate::permissions::mode_settings;
+use crate::session::{CodexSession, StartSettings};
 use crate::version;
 
 #[derive(Clone)]
@@ -203,6 +204,7 @@ fn unavailable_discovery(message: String) -> (Discovery, VersionStatus) {
             auth: AuthState::Unknown,
             models: Vec::new(),
             detail: Some(message),
+            supported_access_modes: None,
             failure: None,
         },
         VersionStatus::Unknown,
@@ -235,6 +237,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
                         "Вход в Codex не выполнен: запустите `codex` в терминале и войдите."
                             .to_owned()
                     }),
+                    supported_access_modes: probe.supported_access_modes,
                     failure: None,
                 },
                 VersionStatus::Supported,
@@ -247,6 +250,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
                 auth: AuthState::Unknown,
                 models: Vec::new(),
                 detail: Some(hoh_external_harness::redact::redact(&error.message)),
+                supported_access_modes: None,
                 failure: None,
             },
             VersionStatus::Unknown,
@@ -461,7 +465,7 @@ impl ExternalHarness for CodexHarness {
                 StartSettings {
                     event_queue: config.event_queue,
                     request_timeout: config.request_timeout,
-                    mode: mode_settings(access),
+                    access,
                     cwd: params.cwd,
                     trusted,
                     model: params.model,
@@ -485,26 +489,16 @@ impl ExternalHarness for CodexHarness {
     }
 
     fn launch_flags(&self, _policy: &HarnessPolicy, access: AccessMode) -> Vec<String> {
-        let settings = mode_settings(access);
-        vec![
-            format!("approval={}", settings.approval_policy),
-            format!("reviewer={}", settings.reviewer),
-            format!("sandbox={}", settings.sandbox),
-            "project-trust=untrusted".to_owned(),
-        ]
+        mode_settings(access).launch_flags(false)
     }
 
     fn launch_flags_for_folder_trust(
         &self,
-        policy: &HarnessPolicy,
+        _policy: &HarnessPolicy,
         access: AccessMode,
         trusted: bool,
     ) -> Vec<String> {
-        let mut flags = self.launch_flags(policy, access);
-        if trusted {
-            *flags.last_mut().expect("trust flag") = "project-trust=trusted".to_owned();
-        }
-        flags
+        mode_settings(access).launch_flags(trusted)
     }
 
     fn stop_ends_process(&self) -> bool {

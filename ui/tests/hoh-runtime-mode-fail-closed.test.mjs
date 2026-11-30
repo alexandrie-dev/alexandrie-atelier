@@ -6,19 +6,32 @@ import ts from 'typescript';
 const root = new URL('../', import.meta.url);
 const base = path => new URL(`src/t3/base/${path}`, root);
 
-test('an explicit empty provider mode list stays empty while undefined keeps T3 legacy modes', async () => {
+async function loadRuntimeModes() {
   const source = await readFile(base('web/components/chat/runtimeModeConfig.ts'), 'utf8');
-  const resolver = source.match(
-    /export function resolveCompatibleRuntimeMode\([\s\S]*?\n}\n(?=\nexport function resolveRuntimeModeOption)/,
-  )?.[0];
-  assert(resolver, 'the patched runtime mode resolver must be present');
-  const unit = `const runtimeModeOptions = ["approval-required", "auto-accept-edits", "auto", "full-access"];\n${resolver}`;
-  const js = ts.transpileModule(unit, {
+  const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
-  new Function('exports', js)(exports);
-  const resolve = exports.resolveCompatibleRuntimeMode;
+  const modules = {
+    '@t3tools/client-runtime/contract-labels': {
+      managedRuntimeModeDenial: (policy, mode) =>
+        policy?.limits?.maxRuntimeMode === 'auto-accept-edits' && ['auto', 'full-access'].includes(mode)
+          ? 'Atelier Test limits permissions'
+          : undefined,
+    },
+    'gt-react': { msg: message => message },
+    '~/i18n/messages': { m: message => message },
+    'lucide-react': {},
+  };
+  new Function('exports', 'require', js)(exports, name => {
+    assert(name in modules, `unexpected runtime mode dependency ${name}`);
+    return modules[name];
+  });
+  return exports;
+}
+
+test('an explicit empty provider mode list stays empty while undefined keeps T3 legacy modes', async () => {
+  const { resolveCompatibleRuntimeMode: resolve } = await loadRuntimeModes();
   assert.deepEqual(resolve('auto', undefined), {
     modes: ['approval-required', 'auto-accept-edits', 'auto', 'full-access'], mode: 'auto',
   });
@@ -26,6 +39,21 @@ test('an explicit empty provider mode list stays empty while undefined keeps T3 
   assert.deepEqual(resolve('full-access', ['approval-required', 'auto']), {
     modes: ['approval-required', 'auto'], mode: 'approval-required',
   });
+});
+
+test('permission options enable provider modes and keep managed restrictions', async () => {
+  const { resolveCompatibleRuntimeMode, resolveRuntimeModeOptions } = await loadRuntimeModes();
+  const all = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+  function options(supported, policy) {
+    const { modes } = resolveCompatibleRuntimeMode('approval-required', supported);
+    return resolveRuntimeModeOptions(modes, policy);
+  }
+  assert.deepEqual(options(all).filter(option => !option.disabledReason).map(option => option.mode), all);
+  assert.deepEqual(options(all.slice(0, -1)).filter(option => !option.disabledReason).map(option => option.mode), all.slice(0, -1));
+  assert.deepEqual(options(['full-access']).map(option => option.mode), ['full-access']);
+
+  const managed = options(all, { organization: 'Atelier Test', limits: { maxRuntimeMode: 'auto-accept-edits' } });
+  assert.deepEqual(managed.filter(option => option.disabledReason).map(option => option.mode), ['auto', 'full-access']);
 });
 
 test('every real permissions surface renders or owns nothing for an explicit empty list', async () => {

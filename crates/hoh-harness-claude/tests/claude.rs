@@ -392,6 +392,55 @@ async fn discover_reports_install_version_sign_in_and_models() {
 }
 
 #[tokio::test]
+async fn auto_permission_discovery_and_launch_follow_the_cli_version() {
+    for (version, supports_auto) in [("2.1.110", false), ("2.1.111", true)] {
+        let mut env = Env::new();
+        env.version = Some(version);
+        let harness = env.harness();
+        let found = harness.discover().await.unwrap();
+        let mut expected = vec![
+            AccessMode::Confirm,
+            AccessMode::AutoAcceptEdits,
+            AccessMode::Full,
+        ];
+        if supports_auto {
+            expected.insert(2, AccessMode::Auto);
+        }
+        assert_eq!(found.supported_access_modes, Some(expected));
+        std::fs::remove_file(env.args_file()).unwrap();
+
+        let parameters = params(env.dir.path(), None, HarnessPolicy::default());
+        let started = harness
+            .start_with_access(parameters, AccessMode::Auto)
+            .await;
+        let (session, permission_mode) = if supports_auto {
+            (started.unwrap().session, "auto")
+        } else {
+            let Err(failure) = started else {
+                panic!("started Auto on Claude Code {version}");
+            };
+            assert_eq!(failure.code, code::UNSUPPORTED_VERSION);
+            assert!(failure.message.contains("Upgrade") && failure.message.contains("2.1.111"));
+            assert!(!env.args_file().exists());
+
+            let mut plan = params(env.dir.path(), None, HarnessPolicy::default());
+            plan.interaction_mode = InteractionMode::Plan;
+            let started = harness
+                .start_with_access(plan, AccessMode::Auto)
+                .await
+                .unwrap();
+            (started.session, "plan")
+        };
+        assert!(
+            env.args()
+                .windows(2)
+                .any(|pair| pair == ["--permission-mode", permission_mode])
+        );
+        session.terminate(Duration::from_millis(500)).await;
+    }
+}
+
+#[tokio::test]
 async fn the_native_session_expands_a_declared_inline_skill() {
     let mut env = Env::new();
     env.mode = Some("skill-prompt");
@@ -2792,6 +2841,7 @@ async fn the_argv_the_function_returns_is_the_one_the_process_gets() {
         AccessMode::Full,
     ] {
         let mut env = Env::new();
+        env.version = Some("2.1.111");
         env.access = access;
         let policy = HarnessPolicy::default();
         let started = env

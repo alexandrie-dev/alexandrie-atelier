@@ -22,12 +22,12 @@ export const runtimeModeConfig: Record<
   },
   "auto-accept-edits": {
     label: msg("Auto-accept edits"),
-    description: msg("Auto-approve edits, ask before other actions."),
+    description: msg("Allow workspace edits. Ask when an action needs more access."),
     icon: PenLineIcon,
   },
   auto: {
     label: msg("Auto", { $context: "permission mode, provider approves routine actions" }),
-    description: msg("Supported providers approve routine actions; others still ask."),
+    description: msg("Let the provider review requests for additional access."),
     icon: ShieldCheckIcon,
   },
   "full-access": {
@@ -63,16 +63,12 @@ export function resolveRuntimeModeOption(
   disabledReason?: string;
 } {
   const config = runtimeModeConfig[mode];
-  const option = {
+  return {
     mode,
     ...config,
     label: resolve(config.label),
     description: resolve(config.description),
   };
-  // HoH implements only Supervised and Full access end to end for both executors.
-  return mode === "auto-accept-edits" || mode === "auto"
-    ? { ...option, disabledReason: resolve(msg("Coming Soon")) }
-    : option;
 }
 
 /** Why `mode` is unavailable under `managedPolicy`, or undefined when it is allowed. */

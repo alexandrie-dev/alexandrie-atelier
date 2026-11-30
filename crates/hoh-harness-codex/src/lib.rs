@@ -5,6 +5,7 @@
 
 mod harness;
 mod installation;
+mod permissions;
 mod session;
 mod title;
 pub mod version;

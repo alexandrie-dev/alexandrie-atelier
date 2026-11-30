@@ -164,6 +164,16 @@ fn main() {
     }
     assert_eq!(args.get(1).map(String::as_str), Some("app-server"));
     log(&json!({"stubEvent":"argv", "program":args[0], "args": &args[1..]}));
+    let requirements = match scenario.as_str() {
+        "managed-permissions" => json!({"allowedSandboxModes":["read-only","workspace-write"]}),
+        "managed-read-only" => json!({"allowedSandboxModes":["read-only"]}),
+        "managed-approval" => json!({"allowedApprovalPolicies":["untrusted","on-request"]}),
+        "managed-incompatible" => json!({
+            "allowedSandboxModes":["read-only","workspace-write"],
+            "allowedApprovalPolicies":["never"]
+        }),
+        _ => Value::Null,
+    };
     let stdin = std::io::stdin();
     let mut approval = 0_u8;
     let mut child: Option<Child> = None;
@@ -317,6 +327,9 @@ fn main() {
                 }
                 send(json!({"id":id,"result":{"config":config}}));
             }
+            Some("configRequirements/read") if scenario == "unreported-policy" => {
+                send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
+            }
             Some("configRequirements/read") => {
                 if scenario == "title-probe-unauthorized"
                     && Path::new("require-refresh-guard").exists()
@@ -336,9 +349,48 @@ fn main() {
                 let requirements = if scenario == "title-managed" {
                     json!({"featureRequirements":{"shell_tool":true}})
                 } else {
-                    Value::Null
+                    requirements.clone()
                 };
                 send(json!({"id":id,"result":{"requirements":requirements}}));
+            }
+            Some("thread/start" | "thread/resume" | "turn/start")
+                if scenario.starts_with("managed-") =>
+            {
+                let params = &message["params"];
+                let sandbox = if method == Some("turn/start") {
+                    match params["sandboxPolicy"]["type"].as_str() {
+                        Some("workspaceWrite") => "workspace-write",
+                        Some("readOnly") => "read-only",
+                        _ => "danger-full-access",
+                    }
+                } else {
+                    params["sandbox"].as_str().unwrap()
+                };
+                if requirements["allowedSandboxModes"]
+                    .as_array()
+                    .is_some_and(|modes| !modes.contains(&json!(sandbox)))
+                {
+                    send(json!({"id":id,"error":{"code":-32600,"message":
+                        "invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite] (set by MDM com.openai.codex:requirements_toml_base64)"
+                    }}));
+                    continue;
+                }
+                if scenario == "managed-incompatible" {
+                    panic!("incompatible approval mode reached Codex: {params}");
+                }
+                assert_eq!(params["approvalPolicy"], "untrusted");
+                if method == Some("turn/start") {
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}),
+                    );
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                        "turn":{"id":"turn-stub","status":"inProgress"}}}),
+                    );
+                    finish_turn("completed");
+                } else {
+                    send(json!({"id":id,"result":{"thread":{"id":"thread-stub"}}}));
+                }
             }
             Some("thread/start") => {
                 live_thread = true;
@@ -593,6 +645,12 @@ fn main() {
                 send(json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}));
             }
             Some("turn/start") => {
+                if scenario == "unreported-policy" {
+                    send(json!({"id":id,"error":{"code":-32600,"message":
+                        "invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite] (set by MDM com.openai.codex:requirements_toml_base64)"
+                    }}));
+                    continue;
+                }
                 if scenario == "supervised-write" {
                     let cwd = message["params"]["cwd"].as_str().unwrap();
                     assert_eq!(message["params"]["approvalPolicy"], "untrusted");

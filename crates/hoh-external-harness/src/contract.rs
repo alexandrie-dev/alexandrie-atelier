@@ -242,6 +242,9 @@ pub struct Discovery {
     /// A stable safe reason for failures whose useful facts cannot be recovered from `detail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<DiscoveryFailure>,
+    /// Available presets when the provider reports an access allowlist. Absent for older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_access_modes: Option<Vec<AccessMode>>,
 }
 
 /// What the harness itself declares for a folder (HOH-41): its slash commands and its skills, as

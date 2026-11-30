@@ -11,6 +11,7 @@ pub const SUPPORTED_MIN: (u64, u64, u64) = (2, 0, 0);
 pub const SUPPORTED_MAX_EXCLUSIVE: (u64, u64, u64) = (3, 0, 0);
 /// The range as the window shows it.
 pub const SUPPORTED_RANGE_TEXT: &str = "2.0.0–2.x";
+pub(crate) const AUTO_MODE_MIN: (u64, u64, u64) = (2, 1, 111);
 
 /// The first `major.minor.patch` in `text` (`2.0.31 (Claude Code)` → `(2, 0, 31)`).
 pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
@@ -30,6 +31,10 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 
 pub fn is_supported(version: (u64, u64, u64)) -> bool {
     version >= SUPPORTED_MIN && version < SUPPORTED_MAX_EXCLUSIVE
+}
+
+pub(crate) fn supports_auto_mode(version: (u64, u64, u64)) -> bool {
+    version >= AUTO_MODE_MIN
 }
 
 pub fn format_version(version: (u64, u64, u64)) -> String {

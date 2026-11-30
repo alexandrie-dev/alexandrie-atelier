@@ -122,6 +122,7 @@ impl KimiHarness {
             auth: AuthState::Unknown,
             models: Vec::new(),
             detail: None,
+            supported_access_modes: None,
             failure: None,
         };
         let mut status = VersionStatus::Unknown;

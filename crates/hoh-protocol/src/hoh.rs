@@ -843,6 +843,9 @@ optional!(ExecutorDiscoverResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     failure: Option<ExecutorDiscoveryFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    supported_runtime_modes: Option<Vec<ExecutorRuntimeMode>>,
 });
 choices!(ExecutorLimitsState {
     Available => "available",
