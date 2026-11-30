@@ -13,12 +13,14 @@ pub mod image_asset;
 #[cfg(feature = "desktop")]
 pub mod native;
 pub mod opener;
-pub mod project_files;
 #[cfg(feature = "desktop")]
 mod platform;
 #[cfg(all(feature = "probe", target_os = "linux"))]
 pub mod probe;
+pub mod project_files;
 pub mod questions;
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+pub mod remote_image;
 pub mod workspace;
 pub mod zoom;
 

@@ -42,7 +42,7 @@ webkit2gtk = { version = "=2.0.2", default-features = false, features = ["v2_40"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "=0.6.2", optional = true }
 objc2 = { version = "=0.6.5", optional = true }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSSavePanel", "NSWindow"], optional = true }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"], optional = true }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSURLRequest", "NSURLResponse"], optional = true }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["WKFrameInfo", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit"], optional = true }
 

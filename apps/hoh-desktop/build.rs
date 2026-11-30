@@ -21,6 +21,7 @@ fn main() {
             "project_available_editors",
             "read_image_asset",
             "confirm_external_image",
+            "read_remote_image",
             "read_pasted_image",
             "copy_file_path",
             "preview_html",

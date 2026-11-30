@@ -81,6 +81,8 @@ fn main() {
             hoh_desktop::native::project_available_editors,
             hoh_desktop::native::read_image_asset,
             hoh_desktop::native::confirm_external_image,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::remote_image::read_remote_image,
             hoh_desktop::native::preview_html,
             hoh_desktop::external_ui::list_external_ui_plugins,
             hoh_desktop::external_ui::install_external_ui_plugin,

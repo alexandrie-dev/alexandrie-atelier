@@ -17,21 +17,25 @@ use std::{
     ptr::NonNull,
 };
 
+pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid project folder",
+        ));
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(path)
+}
+
 pub(crate) fn open_project_directory(
     path: &Path,
     expected: ProjectRootIdentity,
 ) -> Result<File, String> {
     let open = || -> io::Result<File> {
-        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid project folder",
-            ));
-        }
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
-            .open(path)?;
+        let directory = open_directory(path)?;
         let identity = directory.metadata()?;
         if identity.dev() != expected.device
             || identity.ino() != expected.inode
@@ -113,7 +117,7 @@ pub(crate) fn open_project_entry(root: &File, relative: &Path) -> io::Result<Fil
     Ok(directory)
 }
 
-pub(super) fn descriptor_path(handle: &File, kind: &str) -> Result<PathBuf, String> {
+pub(crate) fn descriptor_path(handle: &File, kind: &str) -> Result<PathBuf, String> {
     let mut buffer = [0_u8; libc::MAXPATHLEN as usize];
     // SAFETY: F_GETPATH writes into the live MAXPATHLEN buffer supplied for the open descriptor.
     if unsafe {

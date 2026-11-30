@@ -1569,6 +1569,8 @@ pub async fn read_image_asset(
         return Err("Image unavailable: images are available to the main window only.".into());
     }
     let engine = state.engine.clone();
+    #[cfg(target_os = "macos")]
+    let private = state.chat_secret_directory().to_owned();
     #[cfg(target_os = "linux")]
     let snapshots = state.image_snapshots.clone();
     let snapshot_only = snapshot_only.unwrap_or_default();
@@ -1587,7 +1589,16 @@ pub async fn read_image_asset(
             (&snapshots, &session_id),
             snapshot_only,
         );
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        return crate::image_asset::read_project_image_with_private(
+            &root,
+            identity,
+            &path,
+            &home,
+            &crate::project_files::PrivateDirectory::new(&private),
+        )
+        .map(Some);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         crate::image_asset::read_chat_image(&root, identity, &path, &home).map(Some)
     })
     .await
@@ -1605,12 +1616,12 @@ pub async fn confirm_external_image(
     if window.label() != "main" || !window.is_focused().unwrap_or(false) {
         return Ok(None);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (state, session_id, path);
         Ok(None)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         crate::image_asset::external_image_path(&path)?;
         static CONFIRMING: AtomicBool = AtomicBool::new(false);
@@ -1625,6 +1636,7 @@ pub async fn confirm_external_image(
         }
         let _slot = DialogSlot;
         let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
         let (_, _, home) =
             tauri::async_runtime::spawn_blocking(move || preview_root(&engine, session_id))
                 .await
@@ -1633,26 +1645,7 @@ pub async fn confirm_external_image(
         let shown_path = path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         app.run_on_main_thread(move || {
-            use gtk::prelude::*;
-            let result = window
-                .gtk_window()
-                .map_err(|_| "Could not open the image confirmation.".to_owned())
-                .map(|parent| {
-                    let dialog = gtk::MessageDialog::new(
-                        Some(&parent),
-                        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-                        gtk::MessageType::Question,
-                        gtk::ButtonsType::None,
-                        "Show image from outside the project?",
-                    );
-                    dialog.set_secondary_text(Some(&shown_path));
-                    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-                    dialog.add_button("Show image", gtk::ResponseType::Accept);
-                    dialog.set_default_response(gtk::ResponseType::Cancel);
-                    let accepted = dialog.run() == gtk::ResponseType::Accept;
-                    dialog.close();
-                    accepted
-                });
+            let result = confirm_image_dialog(&window, &shown_path);
             let _ = tx.send(result);
         })
         .map_err(|_| "Could not open the image confirmation.".to_owned())?;
@@ -1663,11 +1656,51 @@ pub async fn confirm_external_image(
             {
                 return Ok(None);
             }
-            crate::image_asset::read_external_image(&path, &home).map(Some)
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            crate::image_asset::read_external_image(&path, &home, &private).map(Some)
         })
         .await
         .map_err(|_| "The image read was interrupted.".to_owned())?
     }
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_image_dialog(window: &tauri::WebviewWindow, shown_path: &str) -> Result<bool, String> {
+    use gtk::prelude::*;
+    window
+        .gtk_window()
+        .map_err(|_| "Could not open the image confirmation.".to_owned())
+        .map(|parent| {
+            let dialog = gtk::MessageDialog::new(
+                Some(&parent),
+                gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+                gtk::MessageType::Question,
+                gtk::ButtonsType::None,
+                "Show image from outside the project?",
+            );
+            dialog.set_secondary_text(Some(shown_path));
+            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+            dialog.add_button("Show image", gtk::ResponseType::Accept);
+            dialog.set_default_response(gtk::ResponseType::Cancel);
+            let accepted = dialog.run() == gtk::ResponseType::Accept;
+            dialog.close();
+            accepted
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_image_dialog(_window: &tauri::WebviewWindow, shown_path: &str) -> Result<bool, String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn};
+    use objc2_foundation::NSString;
+
+    let main = MainThreadMarker::new().ok_or("Could not open the image confirmation.")?;
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str("Show image from outside the project?"));
+    alert.setInformativeText(&NSString::from_str(shown_path));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str("Show image"));
+    Ok(alert.runModal() == NSAlertSecondButtonReturn)
 }
 
 fn preview_root(

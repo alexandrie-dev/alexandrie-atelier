@@ -600,7 +600,8 @@ function composerPaste(code: string): string {
   return anchorPatch('ChatComposer.tsx', code, [
     ['    if (pastedContext) return;', `    if (pastedContext) return;
     // WebKitGTK can expose HTML or other formats while hiding the clipboard image itself.
-    if (window.__TAURI_INTERNALS__ && event.nativeEvent.isTrusted && activeThreadId &&
+    if (window.__TAURI_INTERNALS__ && navigator.platform.startsWith("Linux") &&
+        event.nativeEvent.isTrusted && activeThreadId &&
         !bypassAutoAttachment && files.length === 0 && !plainText) {
       const draftKey = attachmentTargetKeyRef.current;
       pendingDraftWork.begin(draftKey);
@@ -745,6 +746,42 @@ function markdownHtml(code: string): string {
     + 'import { RegistryContext } from "@effect/atom-react";\n'
     + 'import { useContext } from "react";\n'
     + 'const clipboardWorkspaceScans = new Map<string, Promise<unknown>>();\n');
+}
+
+function externalMarkdownImage(code: string): string {
+  const component = resolve(UI, 'src/t3-entry/preview/ExternalImageApproval.tsx');
+  const config = resolve(HOST, 'config.ts');
+  return anchorPatch('ChatMarkdownMedia.tsx', code, [[
+    '  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);',
+    `  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);
+  const resourceKey = JSON.stringify([props.environmentId, resource]);
+  const [approved, setApproved] = useState<{ key: string; url: string } | null>(null);
+  const approvedSrc = approved?.key === resourceKey ? approved.url : undefined;
+  if (props.environmentId === HOH_ENVIRONMENT_ID && isTauri() && externalImageApproval() &&
+      resource._tag === "media-file" && resource.path.startsWith("/") &&
+      props.kind !== "video" && approvedSrc === undefined &&
+      assetUrl._tag === "Failure" && assetUrl.detail?.includes("outside this conversation's project")) {
+    return <ExternalImageApproval key={resourceKey} threadId={resource.threadId} path={resource.path}
+      alt={props.alt} copyMarkdown={props.copyMarkdown} onConfirmed={async () => {
+        const url = await refreshAssetUrl();
+        if (url !== null) setApproved({ key: resourceKey, url });
+      }} />;
+  }`,
+  ], [
+    '  const src =\n    assetUrl._tag === "Success"',
+    '  const src =\n    approvedSrc ?? (assetUrl._tag === "Success"',
+  ], [
+    '        : fallbackSrc + (props.srcFragment ?? "");',
+    '        : fallbackSrc + (props.srcFragment ?? ""));',
+  ], [
+    'sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}',
+    'sourceFailed={approvedSrc === undefined && assetUrl._tag === "Failure" && fallbackSrc === undefined}',
+  ], [
+    'sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}',
+    'sourceFailed={approvedSrc === undefined && assetUrl._tag === "Failure" && fallbackSrc === undefined}',
+  ]], 'import { isTauri } from "@tauri-apps/api/core";\n'
+    + `import { ExternalImageApproval, externalImageApproval } from ${JSON.stringify(component)};\n`
+    + `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(config)};\n`);
 }
 
 function markdownFileLink(code: string): string {
@@ -1182,6 +1219,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
         return { code: markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code)))), map: null };
       }
+      if (id === resolve(T3_WEB, 'components/chat/ChatMarkdownMedia.tsx')) return { code: externalMarkdownImage(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };
       if (id === resolve(T3_BASE, 'shared/markdownPipeline.ts')) return { code: markdownHtmlMarker(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.index.tsx')) return { code: chatIndexHome(code), map: null };

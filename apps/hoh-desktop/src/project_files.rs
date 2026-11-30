@@ -47,7 +47,7 @@ pub struct EditorPosition {
     column: Option<u32>,
 }
 
-#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "desktop")))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use unix::PrivateDirectory;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use unix::open_project_entry;
@@ -59,7 +59,7 @@ pub(crate) use unix::{
 };
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {

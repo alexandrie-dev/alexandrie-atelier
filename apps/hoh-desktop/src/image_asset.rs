@@ -7,16 +7,22 @@
 
 use serde::Serialize;
 use std::{
-    ffi::CString,
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
 };
 
-#[cfg(unix)]
-use std::os::{
-    fd::{AsRawFd, FromRawFd},
-    unix::{ffi::OsStrExt, fs::MetadataExt},
+#[cfg(target_os = "macos")]
+use crate::project_files::macos::{descriptor_path, open_project_entry};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::CString,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
 };
 
 #[cfg(target_os = "linux")]
@@ -754,8 +760,14 @@ fn inspect_image(kind: ImageKind, bytes: &[u8]) -> Result<ImageDecodeProfile, St
 
 fn protected_home_path(path: &Path, home: &Path) -> bool {
     if path.components().any(|component| {
-        matches!(component, Component::Normal(name)
-            if name == ".claude" || name == ".codex" || name == IMAGE_SNAPSHOT_DIRECTORY)
+        matches!(component, Component::Normal(name) if
+        [".claude", ".codex", IMAGE_SNAPSHOT_DIRECTORY].iter().any(|protected| {
+            if cfg!(target_os = "macos") {
+                name.as_encoded_bytes().eq_ignore_ascii_case(protected.as_bytes())
+            } else {
+                name == *protected
+            }
+        }))
     }) {
         return true;
     }
@@ -770,18 +782,18 @@ fn system_pseudo_path(path: &Path) -> bool {
         .any(|root| path.starts_with(root))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const IMAGE_NOT_FOUND: &str = "Image unavailable: the file was not found.";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const FOLDER_NOT_FOUND: &str = "Image unavailable: the image folder was not found.";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct RootDirectory {
     file: File,
     metadata: std::fs::Metadata,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_root_directory(
     path: &Path,
     expected: ProjectRootIdentity,
@@ -857,6 +869,26 @@ fn open_directory(
     }
     // SAFETY: descriptor is fresh, valid, and has no other Rust owner.
     let file = unsafe { File::from_raw_fd(descriptor) };
+    verify_root(file, expected)
+}
+
+#[cfg(target_os = "macos")]
+fn open_directory(
+    path: &Path,
+    expected: Option<ProjectRootIdentity>,
+) -> Result<RootDirectory, String> {
+    let file = crate::project_files::macos::open_directory(path).map_err(|error| {
+        if expected.is_none() && error.kind() == std::io::ErrorKind::NotFound {
+            FOLDER_NOT_FOUND.to_owned()
+        } else {
+            unavailable("the conversation project folder cannot be opened safely")
+        }
+    })?;
+    verify_root(file, expected)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_root(file: File, expected: Option<ProjectRootIdentity>) -> Result<RootDirectory, String> {
     let metadata = file
         .metadata()
         .map_err(|_| unavailable("the conversation project folder cannot be inspected"))?;
@@ -915,6 +947,21 @@ fn open_beneath(root: &File, relative: &Path) -> Result<File, String> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn open_beneath(root: &File, relative: &Path) -> Result<File, String> {
+    let relative: PathBuf = relative
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    open_project_entry(root, &relative).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            IMAGE_NOT_FOUND.to_owned()
+        } else {
+            unavailable("the file cannot be resolved beneath the conversation project")
+        }
+    })
+}
+
 /// Open a name relative to the checked project directory. Metadata-only handles let the caller
 /// distinguish regular files from devices and FIFOs before opening a stream for reading.
 #[cfg(target_os = "linux")]
@@ -959,7 +1006,7 @@ fn open_relative(
     Err(std::io::Error::last_os_error())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unchanged_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     before.dev() == after.dev()
         && before.ino() == after.ino()
@@ -977,7 +1024,7 @@ fn content_fingerprint(bytes: &[u8]) -> u64 {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_project_file<T>(
     root_directory: &RootDirectory,
     requested: &str,
@@ -1098,7 +1145,7 @@ fn read_project_file<T>(
     Ok((bytes, canonical, after_read, expected))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Raster {
     bytes: Vec<u8>,
     kind: ImageKind,
@@ -1107,7 +1154,7 @@ struct Raster {
     profile: ImageDecodeProfile,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Raster {
     fn validate(
         bytes: Vec<u8>,
@@ -1149,13 +1196,18 @@ impl Raster {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn read_raster(root: &RootDirectory, requested: &str, home: &Path) -> Result<Raster, String> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_raster(
+    root: &RootDirectory,
+    requested: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<Raster, String> {
     let (bytes, canonical, metadata, kind) = read_project_file(
         root,
         requested,
         home,
-        &crate::project_files::PrivateDirectory::default(),
+        private,
         MAX_IMAGE_BYTES,
         expected_kind,
     )?;
@@ -1163,7 +1215,7 @@ fn read_raster(root: &RootDirectory, requested: &str, home: &Path) -> Result<Ras
 }
 
 /// Validate an absolute raster outside the project before using its parent as the read root.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn external_image_path(path: &str) -> Result<&Path, String> {
     let candidate = Path::new(path);
     if path.len() > 4096
@@ -1182,22 +1234,33 @@ pub(crate) fn external_image_path(path: &str) -> Result<&Path, String> {
     Ok(candidate)
 }
 
-#[cfg(target_os = "linux")]
-fn read_external_raster(path: &str, home: &Path) -> Result<Raster, String> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_external_raster(
+    path: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<Raster, String> {
     let candidate = external_image_path(path)?;
-    if protected_home_path(candidate, home) || system_pseudo_path(candidate) {
+    if protected_home_path(candidate, home)
+        || system_pseudo_path(candidate)
+        || private.contains(candidate)
+    {
         return Err(unavailable("protected files cannot be shown"));
     }
     let parent = candidate
         .parent()
         .ok_or_else(|| unavailable("the image has no containing folder"))?;
     let root = open_directory(parent, None)?;
-    read_raster(&root, path, home)
+    read_raster(&root, path, home, private)
 }
 
-#[cfg(all(target_os = "linux", feature = "desktop"))]
-pub(crate) fn read_external_image(path: &str, home: &Path) -> Result<ImageAsset, String> {
-    read_external_raster(path, home).map(Raster::into_asset)
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+pub(crate) fn read_external_image(
+    path: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<ImageAsset, String> {
+    read_external_raster(path, home, private).map(Raster::into_asset)
 }
 
 /// Read a raster for a known conversation, including absolute paths to artifacts outside it.
@@ -1252,10 +1315,11 @@ fn read_chat_raster(
     if snapshot_only && !external {
         return Ok(None);
     }
+    let private = crate::project_files::PrivateDirectory::default();
     let live = if external {
-        read_external_raster(requested, home)
+        read_external_raster(requested, home, &private)
     } else {
-        read_raster(&root, requested, home)
+        read_raster(&root, requested, home, &private)
     };
     match live {
         Ok(raster) => {
@@ -1290,7 +1354,7 @@ fn read_chat_raster(
 pub use read_project_image as read_chat_image;
 
 /// Read an explicit HTML artifact through the same root and file checks as a project image.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn read_project_html(
     project_root: &Path,
     expected_root: ProjectRootIdentity,
@@ -1318,19 +1382,36 @@ pub(crate) fn read_project_html(
 }
 
 /// Read one image after binding it to the requesting conversation's authoritative project root.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn read_project_image(
     project_root: &Path,
     expected_root: ProjectRootIdentity,
     requested: &str,
     home: &Path,
 ) -> Result<ImageAsset, String> {
+    read_project_image_with_private(
+        project_root,
+        expected_root,
+        requested,
+        home,
+        &crate::project_files::PrivateDirectory::default(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn read_project_image_with_private(
+    project_root: &Path,
+    expected_root: ProjectRootIdentity,
+    requested: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<ImageAsset, String> {
     let root_directory = open_root_directory(project_root, expected_root)?;
-    read_raster(&root_directory, requested, home).map(Raster::into_asset)
+    read_raster(&root_directory, requested, home, private).map(Raster::into_asset)
 }
 
 /// Image reads are fail-closed where descriptor-relative resolution is not implemented.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn read_project_image(
     _project_root: &Path,
     _expected_root: ProjectRootIdentity,
@@ -1349,6 +1430,37 @@ pub(crate) fn encode_clipboard_image(bytes: &[u8], mime: &str) -> Result<String,
         .ok_or_else(|| unavailable("the clipboard contents do not match the image type"))?;
     inspect_image(kind, bytes)?;
     Ok(encode_base64(bytes))
+}
+
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteImage {
+    pub data_base64: String,
+    pub mime_type: &'static str,
+    pub size_bytes: u64,
+}
+
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn validate_remote_image(bytes: Vec<u8>, mime: &str) -> Result<RemoteImage, String> {
+    let size_bytes = bytes.len() as u64;
+    if !(1..=MAX_IMAGE_BYTES).contains(&size_bytes) {
+        return Err(unavailable(
+            "the download is empty or larger than the preview limit",
+        ));
+    }
+    let mime = mime.split(';').next().unwrap_or_default().trim();
+    let kind = sniff_kind(&bytes)
+        .filter(|kind| kind.mime_type().eq_ignore_ascii_case(mime))
+        .ok_or_else(|| {
+            unavailable("the download is not a supported PNG, JPEG, GIF, or WebP image")
+        })?;
+    inspect_image(kind, &bytes)?;
+    Ok(RemoteImage {
+        data_base64: encode_base64(&bytes),
+        mime_type: kind.mime_type(),
+        size_bytes,
+    })
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -1448,7 +1560,7 @@ mod tests {
         )
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn html_uses_the_project_boundary_and_requires_a_utf8_document() {
         let scratch = Scratch::new("html");
@@ -1481,7 +1593,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn descriptor_relative_reads_fail_closed_on_unsupported_platforms() {
         assert_refused(
@@ -1676,7 +1788,7 @@ mod tests {
         webp_animation_with_bitstream(width, height, frames, Some((width, height)))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn reads_a_raster_inside_the_conversation_project() {
         let scratch = Scratch::new("inside");
@@ -1705,7 +1817,7 @@ mod tests {
         assert_ne!(changed_image.file_revision, image.file_revision);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rejects_parent_segments_and_another_projects_file() {
         let scratch = Scratch::new("scope");
@@ -1880,7 +1992,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rejects_a_symlink_that_escapes_the_project() {
         let scratch = Scratch::new("symlink");
@@ -1895,7 +2007,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rejects_a_hardlink_to_an_image_outside_the_project() {
         let scratch = Scratch::new("hardlink");
@@ -1927,14 +2039,19 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("shown.png"), png(3, 3)).unwrap();
 
-        let image = read_raster(&root, "shown.png", &scratch.0)
-            .unwrap()
-            .into_asset();
+        let image = read_raster(
+            &root,
+            "shown.png",
+            &scratch.0,
+            &crate::project_files::PrivateDirectory::default(),
+        )
+        .unwrap()
+        .into_asset();
         assert_eq!(image.data_base64, encode_base64(&original));
         assert!(Path::new(&image.source_path).starts_with(&held));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rejects_a_project_directory_replaced_before_native_open() {
         let scratch = Scratch::new("root-pre-open-substitution");
@@ -2042,7 +2159,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rejects_non_images_mismatched_contents_and_oversized_images() {
         let scratch = Scratch::new("type-size");
@@ -2064,6 +2181,19 @@ mod tests {
             read_project_image(&project, "large.png", &scratch.0),
             "larger than 20 MiB",
         );
+    }
+
+    #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn a_remote_raster_requires_matching_mime_and_bounded_decode() {
+        let data = png(2, 2);
+        let image = validate_remote_image(data.clone(), "image/png; charset=binary").unwrap();
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(image.size_bytes, data.len() as u64);
+        assert_eq!(image.data_base64, encode_base64(&data));
+        assert!(validate_remote_image(data, "image/jpeg").is_err());
+        assert!(validate_remote_image(b"<svg></svg>".to_vec(), "image/svg+xml").is_err());
+        assert!(validate_remote_image(png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
     }
 
     #[test]

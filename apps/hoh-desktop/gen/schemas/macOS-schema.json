@@ -351,6 +351,12 @@
           "markdownDescription": "Enables the read_pasted_image command without any pre-configured scope."
         },
         {
+          "description": "Enables the read_remote_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-remote-image",
+          "markdownDescription": "Enables the read_remote_image command without any pre-configured scope."
+        },
+        {
           "description": "Enables the reply_external_ui_secretary command without any pre-configured scope.",
           "type": "string",
           "const": "allow-reply-external-ui-secretary",
@@ -547,6 +553,12 @@
           "type": "string",
           "const": "deny-read-pasted-image",
           "markdownDescription": "Denies the read_pasted_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_remote_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-remote-image",
+          "markdownDescription": "Denies the read_remote_image command without any pre-configured scope."
         },
         {
           "description": "Denies the reply_external_ui_secretary command without any pre-configured scope.",
