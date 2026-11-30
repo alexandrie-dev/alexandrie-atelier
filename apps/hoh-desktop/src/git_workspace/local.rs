@@ -150,13 +150,7 @@ impl Repository {
                 _ => return Err("The checkout uses Git metadata outside the project.".into()),
             }
         }
-        let git = std::env::var_os("PATH")
-            .into_iter()
-            .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-            .filter(|path| path.is_absolute())
-            .filter_map(|path| path.join("git").canonicalize().ok())
-            .find(|git| git.is_file() && !git.starts_with(root))
-            .ok_or("Git is not available on this computer.")?;
+        let git = find_git(root).ok_or("Git is not available on this computer.")?;
         let mut repo = Self {
             directory,
             root: root.to_owned(),
@@ -860,6 +854,38 @@ impl Repository {
         };
         Ok(json!({ "oldContents": old, "newContents": new }))
     }
+}
+
+fn find_git(root: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::env::split_paths(&path);
+    #[cfg(target_os = "macos")]
+    let paths = paths.chain(
+        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+            .into_iter()
+            .map(PathBuf::from),
+    );
+    paths
+        .filter(|path| path.is_absolute())
+        .filter_map(|path| path.join("git").canonicalize().ok())
+        .find(|git| {
+            if !git.is_file() || git.starts_with(root) {
+                return false;
+            }
+            // macOS ships a launcher here that opens the Command Line Tools
+            // installation prompt if no active developer directory is configured.
+            !cfg!(target_os = "macos")
+                || git != Path::new("/usr/bin/git")
+                || Command::new("/usr/bin/xcode-select")
+                    .arg("-p")
+                    .current_dir("/")
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        })
 }
 
 fn without_line_ending(text: &str) -> &str {
