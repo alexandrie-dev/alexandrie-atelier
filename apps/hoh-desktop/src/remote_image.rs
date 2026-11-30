@@ -5,7 +5,11 @@ use std::{
     net::{IpAddr, ToSocketAddrs},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -100,9 +104,8 @@ fn cap_output() -> io::Result<()> {
     Ok(())
 }
 
-fn download(mut url: Url) -> Result<RemoteImage, String> {
+fn download(mut url: Url, deadline: Instant) -> Result<RemoteImage, String> {
     let host = url.domain().expect("validated HTTPS domain").to_owned();
-    let deadline = Instant::now() + FETCH_TIMEOUT;
     let resolved = resolve(&host)?;
     for _ in 0..=3 {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -197,9 +200,24 @@ pub async fn read_remote_image(
         }
     }
     let slot = DownloadSlot;
+    let deadline = Instant::now() + FETCH_TIMEOUT;
     tauri::async_runtime::spawn_blocking(move || {
-        let _slot = slot;
-        download(url)
+        let (send, receive) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("atelier-image-download".to_owned())
+            .spawn(move || {
+                // getaddrinfo cannot be cancelled. Retain the slot until the worker
+                // exits so repeated deadlines never leave extra resolvers running.
+                let _slot = slot;
+                let _ = send.send(download(url, deadline));
+            })
+            .map_err(|_| "Could not start the image download.")?;
+        receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => "The image download timed out.",
+                RecvTimeoutError::Disconnected => "The image download was interrupted.",
+            })?
     })
     .await
     .map_err(|_| "The image download was interrupted.".to_owned())?
