@@ -1301,7 +1301,7 @@ test('cold history restores usage from both plugin and legacy events', async () 
   }
 });
 
-test('Claude supplies a title after the first completed turn without replacing a manual rename', async () => {
+test('the first send publishes a title before the prompt receipt and Claude refines it after the turn', { timeout: 5000 }, async () => {
   const launch = (client, id, text) => client.call('orchestration.launchThread', {
     commandId: 'title-' + id, threadId: id, projectId: 'hoh-project',
     title: text, generateTitle: true,
@@ -1310,14 +1310,31 @@ test('Claude supplies a title after the first completed turn without replacing a
   });
 
   const success = new FakeEngine(); const successRequest = success.request.bind(success);
+  let releasePrompt;
+  let promptStarted;
+  const started = new Promise(resolve => { promptStarted = resolve; });
   success.request = (method, params) => {
+    if (method === 'session/prompt') {
+      return new Promise(resolve => {
+        releasePrompt = () => resolve(successRequest(method, params));
+        promptStarted();
+      });
+    }
     if (method === 'hoh/executor/title/generate') { success.requests.push({ method, params }); return Promise.resolve({ title: 'Context Window Indicator' }); }
     return successRequest(method, params);
   };
   const titleData = new Map();
   const titleStorage = { getItem: key => titleData.get(key) ?? null, setItem: (key, value) => titleData.set(key, value) };
   const successful = connect(success, { storage: titleStorage });
-  await launch(successful.client, 'title-ok', 'Покажи заполнение контекста');
+  const opening = 'Покажи заполнение контекста';
+  const shell = await successful.client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot');
+  const sending = launch(successful.client, 'title-ok', opening);
+  await Promise.race([started, sending]);
+  await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'title-ok' && value.thread.title === opening);
+  assert.equal(successful.host.home.entries().find(entry => entry.id === 'title-ok')?.title, opening);
+  releasePrompt();
+  assert.equal((await sending).projection.thread.title, opening);
   assert(!success.requests.some(request => request.method === 'hoh/executor/title/generate'));
   await finishTitleTurn(success, 'title-ok', 'Добавил индикатор заполнения контекста в чате.');
   assert.equal((await successful.client.call('orchestration.getThreadProjection', { threadId: 'title-ok' })).thread.title, 'Context Window Indicator');
@@ -1339,7 +1356,7 @@ test('Claude supplies a title after the first completed turn without replacing a
   failed.request = (method, params) => method === 'hoh/executor/title/generate' ? Promise.reject(new Error('offline')) : failedRequest(method, params);
   const failure = connect(failed); await launch(failure.client, 'title-fail', 'Сохрани начало сообщения при ошибке');
   await finishTitleTurn(failed, 'title-fail');
-  assert.equal((await failure.client.call('orchestration.getThreadProjection', { threadId: 'title-fail' })).thread.title, 'New chat');
+  assert.equal((await failure.client.call('orchestration.getThreadProjection', { threadId: 'title-fail' })).thread.title, 'Сохрани начало сообщения при ошибке');
 
   const invalid = new FakeEngine(); const invalidRequest = invalid.request.bind(invalid);
   invalid.request = (method, params) => method === 'hoh/executor/title/generate'
@@ -1347,7 +1364,7 @@ test('Claude supplies a title after the first completed turn without replacing a
   const rejected = connect(invalid);
   await launch(rejected.client, 'title-invalid', 'Please fix the login redirect after sign-in.');
   await finishTitleTurn(invalid, 'title-invalid');
-  assert.equal((await rejected.client.call('orchestration.getThreadProjection', { threadId: 'title-invalid' })).thread.title, 'New chat');
+  assert.equal((await rejected.client.call('orchestration.getThreadProjection', { threadId: 'title-invalid' })).thread.title, 'Please fix the login redirect after sign-in.');
 
   let finishTitle; const pending = new Promise(resolve => { finishTitle = resolve; });
   const stale = new FakeEngine(); const staleRequest = stale.request.bind(stale);
@@ -1356,7 +1373,7 @@ test('Claude supplies a title after the first completed turn without replacing a
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const guarded = connect(stale, { storage });
   const awaitingTitle = await launch(guarded.client, 'title-stale', 'Первое имя');
-  assert.equal(awaitingTitle.projection.thread.title, 'New chat');
+  assert.equal(awaitingTitle.projection.thread.title, 'Первое имя');
   await finishTitleTurn(stale, 'title-stale');
   await guarded.client.call('orchestration.dispatchCommand', { type: 'thread.metadata.update', commandId: 'rename', threadId: 'title-stale', title: 'Моё название' });
   finishTitle({ title: 'Late Generated Title' }); await tick(5);
@@ -1370,6 +1387,9 @@ test('Claude supplies a title after the first completed turn without replacing a
   await tick(5);
   assert.equal((await named.client.call('orchestration.getThreadProjection', { threadId: 'named-first' })).thread.title, 'Моё имя');
   assert(!namedEngine.requests.some(request => request.method === 'hoh/executor/title/generate'));
+  await named.client.call('orchestration.dispatchCommand', { type: 'thread.create', commandId: 'create-draft', threadId: 'unnamed-first', projectId: 'hoh-project', title: 'New chat' });
+  await named.client.call('orchestration.dispatchCommand', { type: 'message.dispatch', commandId: 'send-draft', threadId: 'unnamed-first', messageId: 'draft-message', text: 'Проверь\nпредпросмотр изображений' });
+  assert.equal((await named.client.call('orchestration.getThreadProjection', { threadId: 'unnamed-first' })).thread.title, 'Проверь предпросмотр изображений');
   named.host.stop();
 });
 
@@ -1582,7 +1602,7 @@ test('a Codex draft names the affected feature and trigger from a completed turn
       modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
       initialMessage: { messageId: 'greeting', text: 'Привет!', attachments: [] },
     });
-    assert.equal(draft.projection.thread.title, 'New chat');
+    assert.equal(draft.projection.thread.title, 'Привет!');
     const send = (messageId, text) => client.call('orchestration.dispatchCommand', {
       type: 'message.dispatch', commandId: messageId, threadId, messageId, text, attachments: [],
     });
@@ -1604,7 +1624,7 @@ test('a Codex draft names the affected feature and trigger from a completed turn
     await finishTitleTurn(engine, threadId, answer);
     await send('next', 'Обнови зависимости проекта');
     await finishTitleTurn(engine, threadId);
-    assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
+    assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Привет!');
     const requests = engine.requests.filter(request => request.method === 'hoh/executor/title/generate');
     assert.deepEqual(requests.map(request => [request.params.executor, request.params.sessionId]), [['codex', threadId]]);
     assert.deepEqual(titleExcerpts(requests[0].params.prompt), [
@@ -1835,7 +1855,7 @@ test('a failed automatic title retries once using a newer successful turn', asyn
   attempts[1].reject(new Error('Title retry failed'));
   await tick(0);
   assert.equal(attempts.length, 2);
-  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Investigate the broken uploader');
 });
 
 test('turning off automatic titles persists and explicit naming uses the bound chat even while off', async t => {
@@ -1846,7 +1866,12 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const titleRequests = [];
   const cancellations = [];
   let acknowledgeCancellation;
+  let refuseOpeningPrompt = true;
   engine.request = (method, params) => {
+    if (method === 'session/prompt' && params.sessionId === 'no-title-seed' && refuseOpeningPrompt) {
+      refuseOpeningPrompt = false;
+      return Promise.reject(new Error('Prompt refused'));
+    }
     if (method === 'hoh/executor/title/cancel') {
       cancellations.push(params.cancellationId);
       if (cancellations.length === 1) return new Promise(resolve => { acknowledgeCancellation = resolve; });
@@ -1892,7 +1917,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   await sendAgain('while-off', 'Добавь диагностику входа');
   await finishTitleTurn(engine, 'pending-name');
   assert.equal(titleRequests.length, 2);
-  assert.deepEqual(engine.store.get('pending-name').chatTitle, { kind: 'pending', title: 'New chat' });
+  assert.deepEqual(engine.store.get('pending-name').chatTitle, { kind: 'pending', title: text });
   await settings.setEnabled(true);
   for (const request of titleRequests) request.resolve({ title: 'Недоступность кабинета CEO' });
   await tick(5);
@@ -1911,7 +1936,10 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   assert.deepEqual(observed, [[false, true], [false, false], [true, false], [false, true], [false, false]]);
   unsubscribe();
   assert.equal((await launch('explicit-name')).projection.thread.title, text);
-  assert.equal((await launch('no-title-seed', text, '')).projection.thread.title, text);
+  await assert.rejects(launch('no-title-seed', text, ''), /Prompt refused/);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'retry-opening', threadId: 'no-title-seed', messageId: 'retry-opening', text,
+  });
   assert.deepEqual(engine.store.get('no-title-seed').chatTitle, { kind: 'automatic', title: text });
   assert.equal(titleRequests.length, 3);
   const reopened = connect(new FakeEngine({ store: engine.store }), { storage });
@@ -2083,11 +2111,11 @@ test('executor naming accepts code and URLs without synthetic image references',
       modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
       initialMessage: { messageId: 'm-' + threadId, text: content + ' ![picture](t3-context://v1/image/image_1)', attachments: [] },
     });
-    assert.equal(launched.projection.thread.title, 'New chat');
+    assert.equal(launched.projection.thread.title, seed);
     await finishTitleTurn(engine, threadId);
     const reopened = connect(new FakeEngine({ store: engine.store }), { storage });
     t.after(() => { reopened.host.stop(); reopened.client.close(); });
-    assert.equal((await reopened.client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
+    assert.equal((await reopened.client.call('orchestration.getThreadProjection', { threadId })).thread.title, seed);
     assert.equal(titleCalls.at(-1).sessionId, threadId);
     assert(titleCalls.at(-1).prompt.includes(JSON.stringify([{ role: 'user', text: content }])));
     assert.equal(await host.chatTitles.rename(threadId), 'Input Review');
@@ -2153,7 +2181,7 @@ test('an unacknowledged opening title write does not block the prompt and can re
   assert(engine.requests.some(call => call.method === 'session/prompt'));
   failWrite(new Error('Title write timed out'));
   await tick(5);
-  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'pending', title: 'New chat' });
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'pending', title: 'Investigate the broken uploader' });
 });
 
 test('automatic title cancellation is reconciled on either side of the journal commit', { timeout: 3000 }, async t => {
@@ -2188,7 +2216,7 @@ test('automatic title cancellation is reconciled on either side of the journal c
     }
     release();
     await tick(5);
-    const expected = commitBeforeCancel ? 'Uploader Repair' : 'New chat';
+    const expected = commitBeforeCancel ? 'Uploader Repair' : 'Investigate the broken uploader';
     assert.equal(engine.store.get(threadId).chatTitle.title, expected);
     assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, expected);
   }
@@ -2222,7 +2250,7 @@ test('a rejected title save recovers the authoritative title after a lost acknow
   });
   await finishTitleTurn(engine, threadId);
   assert.equal(engine.store.get(threadId).chatTitle.title, 'Uploader Repair');
-  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'New chat');
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Investigate the broken uploader');
   await client.call('orchestration.dispatchCommand', {
     type: 'message.dispatch', commandId: 'follow-up', threadId, messageId: 'follow-up', text: 'Repair the uploader',
   });
