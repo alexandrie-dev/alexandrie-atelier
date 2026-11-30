@@ -1,5 +1,5 @@
 {
-  "productName": "HoH",
+  "productName": "Atelier",
   "version": "0.1.0",
   "identifier": "local.hoh.desktop",
   "build": {
@@ -12,7 +12,7 @@
       {
         "label": "main",
         "create": true,
-        "title": "HoH",
+        "title": "Atelier",
         "width": 1200,
         "height": 800,
         "minWidth": 400,
