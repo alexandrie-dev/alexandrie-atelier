@@ -4,7 +4,7 @@ import { createStore } from 'zustand/vanilla';
 type UpdateProgress = { kind: 'downloading' | 'installing'; version: string };
 type UpdateResult =
   | { kind: 'unsupportedInstall' | 'noRelease' | 'upToDate' | 'rolledBack' }
-  | { kind: 'available' | 'manualUpdateAvailable' | 'noCompatiblePackage' | 'restarting'; version: string };
+  | { kind: 'available' | 'manualUpdateAvailable' | 'macosPreviewAvailable' | 'noCompatiblePackage' | 'restarting'; version: string };
 
 export type UpdateState = UpdateResult | UpdateProgress
   | { kind: 'idle' | 'checking' }
@@ -32,7 +32,7 @@ async function requestUpdate(install: boolean): Promise<UpdateState | undefined>
     desktopUpdate.setState(result, true);
     return result;
   } catch (error) {
-    const message = typeof error === 'string' ? error : 'HoH could not check or install updates.';
+    const message = typeof error === 'string' ? error : 'Atelier could not check or install updates.';
     const result = { kind: 'error', message } as const;
     desktopUpdate.setState(result, true);
     return result;
@@ -45,6 +45,13 @@ export function installUpdate() {
 
 export function checkForUpdate() {
   return requestUpdate(false);
+}
+
+export function openUpdateReleases() {
+  const state = desktopUpdate.getState();
+  return state.kind === 'macosPreviewAvailable'
+    ? invoke('open_update_releases', { macosPreview: state.version })
+    : invoke('open_update_releases');
 }
 
 export function startUpdateChecks(): void {

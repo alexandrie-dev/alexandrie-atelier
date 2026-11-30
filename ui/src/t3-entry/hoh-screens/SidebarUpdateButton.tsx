@@ -1,4 +1,4 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import { ArrowUpRightIcon, RefreshCwIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useStore } from 'zustand';
@@ -7,7 +7,7 @@ import {
   Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle, DialogTrigger,
 } from '~/components/ui/dialog';
 import { SidebarMenuButton, SidebarMenuItem } from '~/components/ui/sidebar';
-import { checkForUpdate, desktopUpdate, installUpdate, updateInProgress, type UpdateState } from '../desktop-update';
+import { checkForUpdate, desktopUpdate, installUpdate, openUpdateReleases, updateInProgress, type UpdateState } from '../desktop-update';
 
 function updateMessage(state: UpdateState): string {
   switch (state.kind) {
@@ -20,21 +20,23 @@ function updateMessage(state: UpdateState): string {
     case 'noRelease':
       return 'No stable release has been published yet.';
     case 'upToDate':
-      return 'HoH is up to date.';
+      return 'Atelier is up to date.';
     case 'rolledBack':
-      return 'The update did not complete. HoH kept the previous version.';
+      return 'The update did not complete. Atelier kept the previous version.';
     case 'noCompatiblePackage':
-      return `HoH ${state.version} has no package for this system.`;
+      return `Atelier ${state.version} has no package for this system.`;
     case 'available':
-      return `HoH ${state.version} is available. Installing it restarts HoH and interrupts running tasks.`;
+      return `Atelier ${state.version} is available. Installing it restarts Atelier and interrupts running tasks.`;
     case 'manualUpdateAvailable':
-      return `HoH ${state.version} is available from GitHub Releases. Your current installation has extra files and requires a manual update.`;
+      return `Atelier ${state.version} is available from GitHub Releases. Your current installation has extra files and requires a manual update.`;
+    case 'macosPreviewAvailable':
+      return `Atelier ${state.version.split('-')[0]} is available as a macOS Preview. Open the release to install it manually.`;
     case 'downloading':
-      return `Downloading HoH ${state.version}…`;
+      return `Downloading Atelier ${state.version}…`;
     case 'installing':
-      return `Installing HoH ${state.version}…`;
+      return `Installing Atelier ${state.version}…`;
     case 'restarting':
-      return `Restarting in HoH ${state.version}…`;
+      return `Restarting in Atelier ${state.version}…`;
     case 'error':
       return state.message;
   }
@@ -48,10 +50,11 @@ export function SidebarUpdateButton() {
   if (!isTauri()) return null;
 
   const busy = updateInProgress(state);
+  const macosPreview = state.kind === 'macosPreviewAvailable' ? state.version : undefined;
 
   function openReleases() {
     setLinkFailed(false);
-    void invoke('open_update_releases')
+    void openUpdateReleases()
       .catch(() => setLinkFailed(true));
   }
 
@@ -68,7 +71,7 @@ export function SidebarUpdateButton() {
               className="hoh-side__action"
               aria-label="Update"
               tooltip="Update"
-              isActive={state.kind === 'available' || state.kind === 'manualUpdateAvailable'}
+              isActive={state.kind === 'available' || state.kind === 'manualUpdateAvailable' || state.kind === 'macosPreviewAvailable'}
             >
               <RefreshCwIcon
                 aria-hidden
@@ -81,20 +84,25 @@ export function SidebarUpdateButton() {
         />
         <DialogPopup finalFocus={trigger}>
           <DialogHeader>
-            <DialogTitle>Update HoH</DialogTitle>
+            <DialogTitle>Update Atelier</DialogTitle>
             <DialogDescription aria-live="polite">{updateMessage(state)}</DialogDescription>
             {linkFailed ? <p className="text-sm" role="alert">Could not open GitHub in your browser.</p> : null}
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={openReleases}>
-              GitHub Releases <ArrowUpRightIcon aria-hidden />
+            <Button type="button" variant={macosPreview ? 'default' : 'outline'} onClick={openReleases}>
+              {macosPreview ? 'Open macOS Preview' : 'GitHub Releases'} <ArrowUpRightIcon aria-hidden />
             </Button>
             {state.kind === 'available' ? (
               <Button type="button" onClick={() => void installUpdate()}>
                 Install and restart
               </Button>
             ) : state.kind === 'unsupportedInstall' ? null : (
-              <Button type="button" disabled={busy} onClick={() => void checkForUpdate()}>
+              <Button
+                type="button"
+                variant={macosPreview ? 'outline' : 'default'}
+                disabled={busy}
+                onClick={() => void checkForUpdate()}
+              >
                 Check for updates
               </Button>
             )}

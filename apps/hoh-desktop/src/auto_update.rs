@@ -151,7 +151,8 @@ fn open_regular_file(path: &Path) -> io::Result<File> {
 fn read_install_metadata(path: &Path) -> io::Result<String> {
     let file = open_regular_file(path)?;
     let mut value = String::new();
-    file.take(MAX_METADATA_SIZE + 1).read_to_string(&mut value)?;
+    file.take(MAX_METADATA_SIZE + 1)
+        .read_to_string(&mut value)?;
     if value.len() as u64 > MAX_METADATA_SIZE {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
@@ -194,6 +195,7 @@ pub enum UpdateOutcome {
     NoCompatiblePackage(Version),
     Available(Version),
     ManualUpdateAvailable(Version),
+    MacosPreviewAvailable(Version),
     Restarting(Version),
 }
 
@@ -212,6 +214,38 @@ fn available_version(release: &Release, installed: &Version) -> Result<Option<Ve
     let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
         .map_err(|_| "The latest GitHub release tag must be a semantic version, such as v0.2.0.")?;
     Ok((version.pre.is_empty() && version.cmp_precedence(installed).is_gt()).then_some(version))
+}
+
+fn is_macos_preview(version: &Version) -> bool {
+    let label = version.pre.as_str();
+    version.build.is_empty()
+        && (label == "macos-preview"
+            || label
+                .strip_prefix("macos-preview.")
+                .is_some_and(|revision| {
+                    !revision.is_empty() && revision.bytes().all(|byte| byte.is_ascii_digit())
+                }))
+}
+
+fn select_macos_preview(
+    releases: &[Release],
+    package: Package,
+    installed: &Version,
+) -> Option<Version> {
+    let installed_version = (installed.major, installed.minor, installed.patch);
+    releases
+        .iter()
+        .filter(|release| release.prerelease && !release.draft)
+        .filter_map(|release| {
+            let asset = release.asset(package)?;
+            if asset.size == 0 || asset.size > MAX_ASSET_SIZE || asset.checksum().is_err() {
+                return None;
+            }
+            let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            let app_version = (version.major, version.minor, version.patch);
+            (is_macos_preview(&version) && app_version > installed_version).then_some(version)
+        })
+        .max_by(Version::cmp_precedence)
 }
 
 enum Response {
@@ -423,12 +457,12 @@ fn latest_release(
     api: &str,
     destination: &Path,
     cancelled: impl Fn() -> bool + Copy,
-) -> Result<Option<(Release, Option<String>)>, StagingError> {
+) -> Result<(Option<Release>, Option<String>), StagingError> {
     let url = format!("{api}/releases/latest");
     let mut token = None;
     let mut status = fetch(&url, destination, None, Response::Metadata, cancelled)?;
     if status == 404 && fetch(api, destination, None, Response::Metadata, cancelled)? == 200 {
-        return Ok(None);
+        return Ok((None, None));
     }
     if matches!(status, 401 | 403 | 404) {
         token = github_token(cancelled);
@@ -455,7 +489,7 @@ fn latest_release(
             cancelled,
         )? == 200
     {
-        return Ok(None);
+        return Ok((None, token));
     }
     if matches!(status, 401 | 404) {
         return Err("GitHub Releases is unavailable. For a private repository, run gh auth login and use an account with access.".into());
@@ -467,7 +501,27 @@ fn latest_release(
         fs::read(destination).map_err(|error| format!("Could not read the release ({error})."))?;
     let release = serde_json::from_slice(&json)
         .map_err(|_| "GitHub returned unreadable release metadata.")?;
-    Ok(Some((release, token)))
+    Ok((Some(release), token))
+}
+
+fn latest_macos_preview(
+    api: &str,
+    destination: &Path,
+    token: Option<&str>,
+    package: Package,
+    installed: &Version,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<Version>, StagingError> {
+    let url = format!("{api}/releases?per_page=30");
+    let status = fetch(&url, destination, token, Response::Metadata, cancelled)?;
+    if status != 200 {
+        return Err(format!("GitHub could not check for macOS Previews (HTTP {status}).").into());
+    }
+    let json = fs::read(destination)
+        .map_err(|error| format!("Could not read the macOS Previews ({error})."))?;
+    let releases: Vec<Release> = serde_json::from_slice(&json)
+        .map_err(|_| "GitHub returned unreadable macOS Preview metadata.")?;
+    Ok(select_macos_preview(&releases, package, installed))
 }
 
 impl Asset {
@@ -655,17 +709,37 @@ fn update(
     let repo = release_repository()?;
     let api = format!("https://api.github.com/repos/{repo}");
     let release = latest_release(&api, &metadata.path().join("release.json"), cancelled);
-    let (release, metadata) = retain_if_shutdown_unconfirmed(release, metadata)?;
-    drop(metadata);
-    let Some((release, token)) = release else {
-        return Ok(UpdateOutcome::NoRelease);
+    let ((release, token), metadata) = retain_if_shutdown_unconfirmed(release, metadata)?;
+    let preview_or = |fallback| {
+        if package.extension != "zip" {
+            return Ok(fallback);
+        }
+        let preview = latest_macos_preview(
+            &api,
+            &metadata.path().join("previews.json"),
+            token.as_deref(),
+            package,
+            installed_version,
+            cancelled,
+        );
+        let (preview, _) = retain_if_shutdown_unconfirmed(preview, metadata)?;
+        Ok(preview.map_or(fallback, UpdateOutcome::MacosPreviewAvailable))
     };
+    let Some(release) = release else {
+        return preview_or(UpdateOutcome::NoRelease);
+    };
+    let asset = release.asset(package);
     let Some(version) = available_version(&release, installed_version)? else {
-        return Ok(UpdateOutcome::UpToDate);
+        return if asset.is_some() {
+            Ok(UpdateOutcome::UpToDate)
+        } else {
+            preview_or(UpdateOutcome::UpToDate)
+        };
     };
-    let Some(asset) = release.asset(package) else {
-        return Ok(UpdateOutcome::NoCompatiblePackage(version));
+    let Some(asset) = asset else {
+        return preview_or(UpdateOutcome::NoCompatiblePackage(version));
     };
+    drop(preview_or);
     #[cfg(target_os = "linux")]
     let inspection_error = |error| format!("Could not inspect the HoH installation ({error}).");
     #[cfg(target_os = "linux")]
@@ -793,12 +867,21 @@ pub fn desktop_ui_ready(window: tauri::WebviewWindow, legacy: bool, view: u32, r
 }
 
 #[tauri::command]
-pub fn open_update_releases(window: tauri::WebviewWindow) -> Result<(), String> {
+pub fn open_update_releases(
+    window: tauri::WebviewWindow,
+    macos_preview: Option<Version>,
+) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Releases are available in the main window.".into());
     }
     let repo = release_repository()?;
-    let url = format!("https://github.com/{repo}/releases");
+    let url = match macos_preview {
+        Some(version) if is_macos_preview(&version) => {
+            format!("https://github.com/{repo}/releases/tag/v{version}")
+        }
+        Some(_) => return Err("Invalid macOS Preview version.".into()),
+        None => format!("https://github.com/{repo}/releases"),
+    };
     crate::opener::open(OsStr::new(&url))
 }
 
@@ -870,6 +953,55 @@ mod tests {
             release.tag_name = tag.into();
             assert_eq!(available_version(&release, &installed).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn selects_the_newest_usable_macos_preview_for_manual_installation() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let preview = |tag: &str| Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: true,
+            assets: vec![Asset {
+                id: 1,
+                name: mac.asset_name(),
+                state: "uploaded".into(),
+                size: 256,
+                digest: Some(format!("sha256:{}", "a".repeat(64))),
+            }],
+        };
+        let mut draft = preview("v0.2.0-macos-preview");
+        draft.draft = true;
+        let mut wrong_platform = preview("v0.2.1-macos-preview");
+        wrong_platform.assets[0].name = "HoH-linux-x86_64.tar.zst".into();
+        let mut incomplete = preview("v0.2.2-macos-preview");
+        incomplete.assets[0].state = "starter".into();
+        let mut unchecked = preview("v0.2.3-macos-preview");
+        unchecked.assets[0].digest = None;
+        let mut stable = preview("v0.2.4-macos-preview");
+        stable.prerelease = false;
+        let releases = [
+            preview("v0.1.1-macos-preview.2"),
+            preview("v0.1.1-macos-preview"),
+            draft,
+            wrong_platform,
+            incomplete,
+            unchecked,
+            stable,
+            preview("v0.2.5-beta.1"),
+            preview("v0.2.6-macos-preview.extra"),
+            preview("v0.2.7-macos-preview+rebuilt"),
+        ];
+        let found = select_macos_preview(&releases, mac, &Version::new(0, 1, 0)).unwrap();
+        assert_eq!(found, Version::parse("0.1.1-macos-preview.2").unwrap());
+        assert_eq!(
+            serde_json::to_value(UpdateOutcome::MacosPreviewAvailable(found)).unwrap(),
+            serde_json::json!({"kind": "macosPreviewAvailable", "version": "0.1.1-macos-preview.2"}),
+        );
+        assert_eq!(
+            select_macos_preview(&releases, mac, &Version::new(0, 1, 1)),
+            None
+        );
     }
 
     #[test]
