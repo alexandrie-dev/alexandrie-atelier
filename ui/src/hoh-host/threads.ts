@@ -55,7 +55,7 @@ function readGoal(value: unknown): Goal | null {
   const usage = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   return { objective, status, tokensUsed: usage(data.tokensUsed), tokenBudget: usage(data.tokenBudget), timeUsedSeconds: usage(data.timeUsedSeconds) };
 }
-interface Run { id: string; ordinal: number; model: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number }
+interface Run { id: string; ordinal: number; model: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
 /** A picture of a message as T3 lists it (`ChatImageAttachment`): its bytes went to the engine, not into the thread. */
 export interface ShownAttachment { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number }
@@ -158,7 +158,7 @@ export interface HomeEntry {
   steps: { done: number; total: number };
   /** Home-only action: a completed executor turn still needs the person's sign-off. */
   canComplete?: boolean;
-  /** The last turn has no durable ending because the window or engine disappeared, rather than the person pressing Stop. */
+  /** The window or engine went away during the turn. */
   interrupted?: boolean;
   /** The person explicitly stopped this turn; Home keeps it visible without presenting it as a crash. */
   stopped?: boolean;
@@ -764,7 +764,9 @@ export class ThreadModel {
     const run = journalRun === undefined ? latest : journalRun;
     const stopAt = run && this.stopTimes[String(run.ordinal)];
     const stopRequested = this.stopRequested;
-    const userStopped = stopRequested || (reason === 'aborted' && record(cause).kind === 'user');
+    const abortCause = reason === 'aborted' ? record(cause).kind : undefined;
+    const userStopped = stopRequested || abortCause === 'user';
+    const interruptedOnShutdown = abortCause === 'disposed' && !userStopped;
     if (userStopped && run && typeof stopAt === 'number' && Number.isFinite(stopAt)) {
       at = Math.max(run.engineStartedAt ?? run.startedAt ?? run.requestedAt, Math.min(at, stopAt));
     }
@@ -772,8 +774,8 @@ export class ThreadModel {
     if (stopRequested) this.stopRequested = false;
     const open = run?.status === 'running' || run?.status === 'waiting';
     const correctingGuess = (run?.status === 'interrupted' || run?.status === 'completed') && this.settledByGuess
-      && (status === 'completed' || journalRun === run);
-    const closing = !!run && (journalRun === run || open || correctingGuess || (reason === 'aborted' && record(cause).kind === 'user'));
+      && (status === 'completed' || journalRun === run || interruptedOnShutdown);
+    const closing = !!run && (journalRun === run || open || correctingGuess || abortCause === 'user');
     if (correctingGuess && run) {
       const notice = this.item('item-interrupted-' + run.id);
       if (notice) this.removeItem(notice);
@@ -787,6 +789,7 @@ export class ThreadModel {
         if (item) Object.assign(item, { startedAt: iso(run.engineStartedAt), completedAt: iso(run.engineStartedAt), updatedAt: iso(run.engineStartedAt) });
       }
       run.status = status; run.completedAt = at;
+      run.interruptedOnShutdown = interruptedOnShutdown;
     }
     this.updateUsage(rawUsage, at, run);
     // T3 uses the final answer's update time for earlier runs. Advance it to the
@@ -1503,7 +1506,8 @@ export class ThreadModel {
     const waitingItem = pending && this.items.find(item => item.requestId === pending.id);
     const open = run.status === 'queued' || run.status === 'running' || run.status === 'waiting';
     const question = pending?.kind === 'secret' ? text(waitingItem?.label) : text(waitingItem?.questions?.[0]?.question);
-    const interrupted = run === this.currentRun() && run.status === 'interrupted' && this.settledByGuess;
+    const interrupted = run.status === 'interrupted'
+      && (run.interruptedOnShutdown || (run === this.currentRun() && this.settledByGuess));
     const stopped = this.isKimiJournal() && run.status === 'interrupted' && !!this.item('item-stop-' + run.id);
     return {
       id: this.id, title: this.titleText(), projectId: this.projectId, providerInstanceId: this.instanceId(),

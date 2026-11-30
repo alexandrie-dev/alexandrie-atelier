@@ -4118,6 +4118,24 @@ test('after a restart the chat comes back from the engine\'s history; an unfinis
   await thread.until(value => value.kind === 'snapshot' && value.projection.runs.length === 3);
 });
 
+test('Home restores a turn interrupted by window shutdown before the chat is opened', async (t) => {
+  const engine = new FakeEngine();
+  const id = 'chat-window-shutdown';
+  engine.seed(id, 'Interrupted on exit', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep working' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'disposed' } } }],
+  ]);
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'thread.updated'
+    && value.thread.id === id && value.thread.status === 'interrupted');
+  const entry = host.home.entries().find(candidate => candidate.id === id);
+  assert.deepEqual([entry?.state, entry?.interrupted, entry?.canComplete], ['waiting', true, true]);
+  assert.equal(engine.requests.some(request => request.method === 'session/resume'), false);
+});
+
 test('engine lost mid-turn: the running turn ends as stopped', async () => {
   const items = new Map();
   const storage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value) };
