@@ -1,6 +1,6 @@
 {
   "productName": "HoH",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "identifier": "local.hoh.desktop",
   "build": {
     "frontendDist": "../../ui/dist",

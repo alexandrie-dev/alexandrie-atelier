@@ -26,7 +26,7 @@ use std::{
 };
 use tauri::{Manager, ipc::Channel};
 
-const DEFAULT_RELEASE_REPOSITORY: &str = "alexandrie-dev/harness-over-harness";
+const DEFAULT_RELEASE_REPOSITORY: &str = "alexandrie-dev/alexandrie-atelier";
 const MAX_ASSET_SIZE: u64 = 512 * 1024 * 1024;
 const MAX_METADATA_SIZE: u64 = 4096;
 const INVALID_PACKAGE: &str =

@@ -54,6 +54,11 @@ Codex запускает `codex-code-mode-host` из своей установк
 
 ## Релизы и обновления
 
+Если вы установили HoH 0.0.1 до переезда репозитория, закройте приложение и
+один раз установите новый архив из [релизов Alexandrie Atelier](https://github.com/alexandrie-dev/alexandrie-atelier/releases).
+Старая сборка ищет обновления по прежнему адресу. Новая установка использует
+тот же каталог данных `local.hoh.desktop`, где хранятся чаты и настройки.
+
 HoH проверяет последний стабильный выпуск в GitHub Releases при запуске и
 каждые шесть часов, пока приложение открыто. Если есть более новая версия
 для ОС и архитектуры, HoH покажет уведомление. Кнопка **Update** рядом с
@@ -81,9 +86,11 @@ HoH держит одно окно на пользователя. Повторн
 macOS. Папка, содержащая установку, должна быть доступна пользователю на запись.
 Для архивов Linux нужны системные `curl` и `zstd` (`sudo apt install curl zstd`).
 
-Выпуск собирается локально. Установите новую версию в
-[`tauri.conf.json`](apps/hoh-desktop/tauri.conf.json) и соберите интерфейс из той
-же ревизии. На Linux после подготовки зависимостей используйте:
+Выпуск собирается локально. Обновите версию в
+[`tauri.conf.json`](apps/hoh-desktop/tauri.conf.json),
+[`Cargo.toml`](apps/hoh-desktop/Cargo.toml) и
+[`Cargo.lock`](apps/hoh-desktop/Cargo.lock) окна. Соберите интерфейс, движок и
+окно из той же ревизии. На Linux после подготовки зависимостей используйте:
 
 ```bash
 bash ui/scripts/build.sh
@@ -101,11 +108,11 @@ python3 scripts/build-desktop.py --release --build-dir target/release-macos
 файлы сертификатом Developer ID Application и пройдите
 [нотаризацию Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
-Создайте GitHub Release с тегом этой версии (первый выпуск — `v0.0.1`) и прикрепите
+Создайте GitHub Release с тегом этой версии, например `v0.1.0`, и прикрепите
 собранные файлы с их исходными именами: `HoH-linux-x86_64.tar.zst`,
 `HoH-linux-aarch64.tar.zst` или `HoH-macos-arm64.zip`. Опубликуйте выпуск как
 `Latest` после загрузки всех готовых архивов. По умолчанию сборка читает релизы
-`alexandrie-dev/harness-over-harness`. Для отдельного репозитория с артефактами
+`alexandrie-dev/alexandrie-atelier`. Для отдельного репозитория с артефактами
 задайте `HOH_RELEASE_REPOSITORY=owner/repo` при сборке окна.
 
 ## Запуск
