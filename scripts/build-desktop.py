@@ -65,6 +65,7 @@ def main():
     parser.add_argument("--target", help="Rust target triple, defaulting to the host")
     parser.add_argument("--rcodesign", help="rcodesign binary for optional cross-packaging")
     parser.add_argument("--release", action="store_true", help="produce a GitHub Release archive")
+    parser.add_argument("--preview-tag", help="GitHub release tag for a macOS Preview")
     args = parser.parse_args()
     if not (ROOT / "ui/dist/index.html").is_file():
         parser.error("build ui/dist first or copy it from the same source revision")
@@ -76,6 +77,8 @@ def main():
     ):
         parser.error("supported targets are Linux x64/arm64 and macOS arm64")
     macos = target == "aarch64-apple-darwin"
+    if args.preview_tag and not macos:
+        parser.error("--preview-tag is only supported for macOS")
     root = args.build_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     bundle_name = f"HoH-linux-{target.split('-', 1)[0]}"
@@ -95,9 +98,10 @@ def main():
     ) / "hoh-desktop"
     if macos:
         signer = ["--rcodesign", args.rcodesign] if args.rcodesign else []
+        preview = ["--preview-tag", args.preview_tag] if args.preview_tag else []
         subprocess.run(
             [sys.executable, str(ROOT / "scripts/package-macos.py"),
-             str(desktop), str(engine), str(artifact), *signer],
+             str(desktop), str(engine), str(artifact), *signer, *preview],
             check=True,
         )
     elif args.release:

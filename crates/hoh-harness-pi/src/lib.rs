@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 
 use session::PiSession;
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod nvm;
+
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INSTALL: &str = "Pi CLI (pi) was not found on PATH. Install @earendil-works/pi-coding-agent.";
 const FULL_ACCESS: &str = "Pi Agent requires Full access. Choose Full access in the composer.";
@@ -78,9 +81,11 @@ impl PiHarness {
     }
 
     async fn version(&self) -> HarnessResult<String> {
-        let mut command = tokio::process::Command::new(&self.executable);
+        let (program, env) = self.launch();
+        let mut command = tokio::process::Command::new(program);
         command
             .arg("--version")
+            .envs(env)
             .stdin(Stdio::null())
             .kill_on_drop(true);
         for (name, _) in std::env::vars_os() {
@@ -119,8 +124,10 @@ impl PiHarness {
     }
 
     fn spec(&self, cwd: &Path) -> ProcessSpec {
+        let (program, env) = self.launch();
         ProcessSpec {
-            program: self.executable.clone(),
+            program,
+            env,
             args: [
                 "--mode",
                 "rpc",
@@ -136,6 +143,28 @@ impl PiHarness {
             // Pi otherwise reads sessionDir from the project before checking folder trust.
             ..Default::default()
         }
+    }
+
+    fn launch(&self) -> (PathBuf, Vec<(String, String)>) {
+        #[cfg(target_os = "macos")]
+        if let Some((program, path)) = self.nvm_launch() {
+            return (program, vec![("PATH".into(), path)]);
+        }
+        (self.executable.clone(), Vec::new())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn nvm_launch(&self) -> Option<(PathBuf, String)> {
+        if self.executable != Path::new("pi") {
+            return None;
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let nvm_dir = std::env::var_os("NVM_DIR")
+            .map(PathBuf::from)
+            .filter(|directory| directory.is_absolute())
+            .or_else(|| home.map(|home| home.join(".nvm")))?;
+        nvm::launch(&path, &nvm_dir)
     }
 
     async fn workspace_commands(&self, cwd: &Path) -> HarnessResult<HarnessCommands> {

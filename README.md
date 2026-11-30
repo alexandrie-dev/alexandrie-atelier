@@ -72,7 +72,7 @@ SHA-256 из GitHub, заменяет окно вместе с движком и
 При сбое Atelier восстанавливает предыдущую версию.
 
 На Apple Silicon, если в последнем стабильном выпуске отсутствует пакет для Mac,
-Atelier ищет macOS Preview с более новой версией приложения. Кнопка
+Atelier ищет macOS Preview с более новой версией приложения или ревизией Preview. Кнопка
 **Open macOS Preview** открывает страницу выпуска для ручной установки.
 
 После прерванного обновления следующий запуск также восстанавливает прежнюю
@@ -114,6 +114,11 @@ python3 scripts/build-desktop.py --release --build-dir target/release-linux
 python3 scripts/build-desktop.py --release --build-dir target/release-macos
 ```
 
+Для macOS Preview добавьте `--preview-tag` с полным тегом GitHub Release,
+например `--preview-tag v0.1.1-macos-preview.3`. Упаковщик запишет ревизию
+в подписанный пакет, чтобы Atelier мог обнаруживать последующие ревизии
+той же версии приложения.
+
 Для публичного выпуска macOS подпишите `Atelier.app` и вложенные исполняемые
 файлы сертификатом Developer ID Application и пройдите
 [нотаризацию Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
@@ -153,6 +158,9 @@ python3 scripts/build-desktop.py --release --build-dir target/release-macos
 npm install -g @earendil-works/pi-coding-agent@1.6
 pi
 ```
+
+При запуске из Finder Atelier также ищет Pi среди установок Node в `~/.nvm`
+и использует Node из того же каталога.
 
 В новом чате выберите модель **Pi Agent** и режим **Full access** в меню
 разрешений. Для этого харнеса HoH поддерживает Pi CLI 1.6.1 и новее в серии 1.6.

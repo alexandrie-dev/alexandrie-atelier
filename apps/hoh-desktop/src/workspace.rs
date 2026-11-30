@@ -29,12 +29,14 @@ pub fn usable_default_on_macos(documents: &Path, home: &Path) -> std::io::Result
     use std::os::unix::fs::DirBuilderExt;
 
     let preferred = default_folder(documents);
-    if std::fs::create_dir_all(&preferred).is_ok() && preferred.is_dir() {
+    if std::fs::create_dir_all(&preferred).is_ok()
+        && std::fs::symlink_metadata(&preferred).is_ok_and(|metadata| metadata.is_dir())
+    {
         return Ok(preferred);
     }
 
-    let fallback = default_folder(home);
-    match std::fs::DirBuilder::new().mode(0o700).create(&fallback) {
+    let create = |fallback: PathBuf| match std::fs::DirBuilder::new().mode(0o700).create(&fallback)
+    {
         Ok(()) => Ok(fallback),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             if std::fs::symlink_metadata(&fallback)?.is_dir() {
@@ -44,7 +46,21 @@ pub fn usable_default_on_macos(documents: &Path, home: &Path) -> std::io::Result
             }
         }
         Err(error) => Err(error),
-    }
+    };
+    create(default_folder(home)).or_else(|_| create(home.join("Atelier Projects")))
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub fn startup_folders_on_macos(
+    config_dir: &Path,
+    documents: &Path,
+    home: &Path,
+) -> std::io::Result<(PathBuf, PathBuf)> {
+    let chosen = load(config_dir);
+    let default =
+        usable_default_on_macos(documents, home).or_else(|error| chosen.clone().ok_or(error))?;
+    let session = chosen.unwrap_or_else(|| default.clone());
+    Ok((default, session))
 }
 
 /// The folder the person chose, as an absolute path. The first-run default label stands for the
@@ -143,7 +159,11 @@ mod tests {
         let protected = home.join("Library");
         std::fs::create_dir(&protected).unwrap();
         std::os::unix::fs::symlink(&protected, &fallback).unwrap();
-        assert!(usable_default_on_macos(&documents, &home).is_err());
+        assert_eq!(
+            usable_default_on_macos(&documents, &home).unwrap(),
+            home.join("Atelier Projects")
+        );
+        assert_eq!(std::fs::read_link(&fallback).unwrap(), protected);
 
         std::fs::remove_file(&fallback).unwrap();
         assert_eq!(
@@ -155,6 +175,30 @@ mod tests {
             fallback
         );
         assert!(std::fs::symlink_metadata(&fallback).unwrap().is_dir());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_starts_in_the_saved_folder_if_its_defaults_are_unavailable() {
+        let home = scratch("macos-saved");
+        let documents = home.join("Documents");
+        for path in [
+            &documents,
+            &home.join("HoH"),
+            &home.join("Atelier Projects"),
+        ] {
+            std::fs::File::create(path).unwrap();
+        }
+        let config = home.join("config");
+        let chosen = home.join("project");
+        std::fs::create_dir(&chosen).unwrap();
+        save(&config, &chosen).unwrap();
+
+        assert_eq!(
+            startup_folders_on_macos(&config, &documents, &home).unwrap(),
+            (chosen.clone(), chosen)
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 

@@ -269,11 +269,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => app.path().home_dir()?.join("Documents"),
     };
     #[cfg(target_os = "macos")]
-    let default_folder = workspace::usable_default_on_macos(&documents, &app.path().home_dir()?)?;
+    let (default_folder, session_folder) =
+        workspace::startup_folders_on_macos(&config_dir, &documents, &app.path().home_dir()?)?;
     #[cfg(not(target_os = "macos"))]
     let default_folder = workspace::usable_default(&documents, &config_dir)?;
     // The sandbox of the session is rooted in this folder: the one chosen on the first run, else
     // the app's own folder in Documents. Never the home folder.
+    #[cfg(not(target_os = "macos"))]
     let session_folder = workspace::startup_folder(&config_dir, &default_folder)?;
     let path = config_dir.join("engine.json");
     let mut config = if path.exists() {

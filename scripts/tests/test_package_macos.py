@@ -6,7 +6,9 @@ from pathlib import Path
 
 
 PACKAGE_SCRIPT = Path(__file__).resolve().parents[1] / "package-macos.py"
-deployment_target = runpy.run_path(str(PACKAGE_SCRIPT))["deployment_target"]
+package = runpy.run_path(str(PACKAGE_SCRIPT))
+deployment_target = package["deployment_target"]
+preview_version = package["preview_version"]
 
 
 def dylib_load(command, path):
@@ -42,6 +44,20 @@ class DeploymentTargetTest(unittest.TestCase):
             with self.subTest(command=command):
                 with self.assertRaisesRegex(ValueError, "duplicate linked dylib"):
                     self.inspect(dylib_load(0xC, path), dylib_load(command, path))
+
+
+class PreviewVersionTest(unittest.TestCase):
+    def test_requires_the_packaged_base_version_and_a_numeric_revision(self):
+        for suffix in ["", ".0", ".2", ".10"]:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    preview_version(f"v0.1.1-macos-preview{suffix}", "0.1.1"),
+                    f"0.1.1-macos-preview{suffix}",
+                )
+        for tag in ["v0.1.0-macos-preview.2", "v0.1.1", "v0.1.1-macos-preview.02",
+                    "v0.1.1-macos-preview.extra", "v0.1.1-macos-preview.2+rebuild"]:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                preview_version(tag, "0.1.1")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ use tauri::{Manager, ipc::Channel};
 const DEFAULT_RELEASE_REPOSITORY: &str = "alexandrie-dev/alexandrie-atelier";
 const MAX_ASSET_SIZE: u64 = 512 * 1024 * 1024;
 const MAX_METADATA_SIZE: u64 = 4096;
+const MACOS_PREVIEW_MARKER: &str = "Contents/Resources/.hoh-preview";
 const INVALID_PACKAGE: &str =
     "The package does not contain a complete HoH installation for this release.";
 
@@ -232,7 +233,6 @@ fn select_macos_preview(
     package: Package,
     installed: &Version,
 ) -> Option<Version> {
-    let installed_version = (installed.major, installed.minor, installed.patch);
     releases
         .iter()
         .filter(|release| release.prerelease && !release.draft)
@@ -242,10 +242,18 @@ fn select_macos_preview(
                 return None;
             }
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
-            let app_version = (version.major, version.minor, version.patch);
-            (is_macos_preview(&version) && app_version > installed_version).then_some(version)
+            (is_macos_preview(&version) && version.cmp_precedence(installed).is_gt())
+                .then_some(version)
         })
         .max_by(Version::cmp_precedence)
+}
+
+fn installed_macos_preview(bundle: &Path, base: &Version) -> Option<Version> {
+    let marker = read_install_metadata(&bundle.join(MACOS_PREVIEW_MARKER)).ok()?;
+    let version = Version::parse(marker.trim()).ok()?;
+    (is_macos_preview(&version)
+        && (version.major, version.minor, version.patch) == (base.major, base.minor, base.patch))
+        .then_some(version)
 }
 
 enum Response {
@@ -749,6 +757,12 @@ fn update(
     if !installation.can_update() {
         return Ok(UpdateOutcome::UnsupportedInstall);
     }
+    let preview = if package.extension == "zip" {
+        installed_macos_preview(installed, installed_version)
+    } else {
+        None
+    };
+    let installed_version = preview.as_ref().unwrap_or(installed_version);
     let cancelled = || installation.cancelled();
     let metadata = tempfile::tempdir()
         .map_err(|error| format!("Could not prepare the update check ({error})."))?;
@@ -1041,13 +1055,41 @@ mod tests {
         let found = select_macos_preview(&releases, mac, &Version::new(0, 1, 0)).unwrap();
         assert_eq!(found, Version::parse("0.1.1-macos-preview.2").unwrap());
         assert_eq!(
-            serde_json::to_value(UpdateOutcome::MacosPreviewAvailable(found)).unwrap(),
+            serde_json::to_value(UpdateOutcome::MacosPreviewAvailable(found.clone())).unwrap(),
             serde_json::json!({"kind": "macosPreviewAvailable", "version": "0.1.1-macos-preview.2"}),
         );
         assert_eq!(
             select_macos_preview(&releases, mac, &Version::new(0, 1, 1)),
             None
         );
+        let installed = Version::parse("0.1.1-macos-preview").unwrap();
+        assert_eq!(
+            select_macos_preview(&releases, mac, &installed),
+            Some(found)
+        );
+    }
+
+    #[test]
+    fn installed_preview_revision_comes_from_the_bundle_with_matching_base_version() {
+        let bundle = tempfile::tempdir().unwrap();
+        let marker = bundle.path().join(MACOS_PREVIEW_MARKER);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        let base = Version::new(0, 1, 1);
+        assert_eq!(installed_macos_preview(bundle.path(), &base), None);
+        fs::write(&marker, "0.1.1-macos-preview.2\n").unwrap();
+        assert_eq!(
+            installed_macos_preview(bundle.path(), &base),
+            Some(Version::parse("0.1.1-macos-preview.2").unwrap())
+        );
+        for invalid in [
+            "0.1.0-macos-preview.2",
+            "0.1.1-beta",
+            "0.1.1",
+            "0.1.1-macos-preview.02",
+        ] {
+            fs::write(&marker, invalid).unwrap();
+            assert_eq!(installed_macos_preview(bundle.path(), &base), None);
+        }
     }
 
     #[test]

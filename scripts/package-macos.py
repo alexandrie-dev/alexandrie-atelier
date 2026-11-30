@@ -4,6 +4,7 @@
 import argparse
 import json
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -55,12 +56,20 @@ def deployment_target(binary):
     return version >> 16, (version >> 8) & 255, version & 255
 
 
+def preview_version(tag, base):
+    prefix = f"v{base}-macos-preview"
+    if tag == prefix or re.fullmatch(re.escape(prefix) + r"\.(0|[1-9][0-9]*)", tag):
+        return tag[1:]
+    raise ValueError(f"preview tag must be {prefix} with an optional numeric revision")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
     parser.add_argument("engine", type=Path)
     parser.add_argument("archive", type=Path, help="output .zip")
     parser.add_argument("--rcodesign", help="path to rcodesign for signing on Linux")
+    parser.add_argument("--preview-tag", help="GitHub release tag for a macOS Preview")
     args = parser.parse_args()
     if args.archive.suffix != ".zip" or args.archive.exists():
         parser.error("archive must be a new .zip file")
@@ -74,6 +83,10 @@ def main():
     repo = Path(__file__).resolve().parent.parent
     desktop = repo / "apps/hoh-desktop"
     config = json.loads((desktop / "tauri.conf.json").read_text())
+    try:
+        preview = preview_version(args.preview_tag, config["version"]) if args.preview_tag else None
+    except ValueError as error:
+        parser.error(str(error))
     product = config["productName"]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -87,6 +100,8 @@ def main():
         resources = contents / "Resources"
         resources.mkdir()
         (resources / ".hoh-release").write_text(config["version"] + "\n", encoding="utf-8")
+        if preview is not None:
+            (resources / ".hoh-preview").write_text(preview + "\n", encoding="utf-8")
         icons = []
         for code, dimension in [(b"ic08", 256), (b"ic09", 512)]:
             png = (desktop / f"icons/{dimension}x{dimension}.png").read_bytes()
