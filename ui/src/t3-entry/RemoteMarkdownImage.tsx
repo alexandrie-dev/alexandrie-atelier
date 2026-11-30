@@ -64,6 +64,7 @@ export function RemoteMarkdownImage({
         className="rounded-md border px-2 py-1 hover:bg-muted focus-visible:outline-2"
         disabled={loading}
         onClick={(event) => {
+          if (!event.nativeEvent.isTrusted) return;
           event.preventDefault();
           event.stopPropagation();
           void load();
