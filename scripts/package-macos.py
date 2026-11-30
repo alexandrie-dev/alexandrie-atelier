@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the built arm64 desktop and its companion engine into HoH.app."""
+"""Package the built arm64 desktop and its companion engine into Atelier.app."""
 
 import argparse
 import json
@@ -12,20 +12,47 @@ import tempfile
 from pathlib import Path
 
 
+DYLIB_LOAD_COMMANDS = {
+    0xC,  # LC_LOAD_DYLIB
+    0x80000018,  # LC_LOAD_WEAK_DYLIB
+    0x8000001F,  # LC_REEXPORT_DYLIB
+    0x80000023,  # LC_LOAD_UPWARD_DYLIB
+}
+
+
 def deployment_target(binary):
+    version = None
+    dylibs = set()
     with binary.open("rb") as stream:
-        magic, cpu, _, kind, commands, *_ = struct.unpack("<8I", stream.read(32))
+        magic, cpu, _, kind, commands, size, *_ = struct.unpack("<8I", stream.read(32))
         if (magic, cpu, kind) != (0xFEEDFACF, 0x0100000C, 2):
             raise ValueError(f"{binary} is not a macOS arm64 executable")
+        commands_end = stream.tell() + size
         for _ in range(commands):
             command, length = struct.unpack("<2I", stream.read(8))
+            if length < 8 or stream.tell() + length - 8 > commands_end:
+                raise ValueError(f"{binary} has an invalid Mach-O load command size")
             data = stream.read(length - 8)
             if command == 0x32:  # LC_BUILD_VERSION
                 platform, version = struct.unpack_from("<2I", data)
                 if platform != 1:
                     raise ValueError(f"{binary} is not built for macOS")
-                return version >> 16, (version >> 8) & 255, version & 255
-    raise ValueError(f"No macOS deployment target recorded in {binary}")
+            elif command in DYLIB_LOAD_COMMANDS:
+                (offset,) = struct.unpack_from("<I", data)
+                name, separator, _ = data[offset - 8:].partition(b"\0")
+                if not (24 <= offset < length and name and separator):
+                    raise ValueError(f"{binary} has an invalid Mach-O dylib load command")
+                # Recent dyld rejects repeated install names, including mixed strong/weak loads.
+                if name in dylibs:
+                    raise ValueError(
+                        f"{binary} has a duplicate linked dylib {name.decode(errors='replace')}"
+                    )
+                dylibs.add(name)
+        if stream.tell() != commands_end:
+            raise ValueError(f"{binary} has an invalid Mach-O load command table")
+    if version is None:
+        raise ValueError(f"No macOS deployment target recorded in {binary}")
+    return version >> 16, (version >> 8) & 255, version & 255
 
 
 def main():
@@ -40,13 +67,18 @@ def main():
     signer = args.rcodesign or shutil.which("rcodesign")
     if sys.platform != "darwin" and not signer:
         parser.error("install rcodesign or pass --rcodesign to sign the app bundle")
-    deployment = max(deployment_target(args.desktop), deployment_target(args.engine))
+    try:
+        deployment = max(deployment_target(args.desktop), deployment_target(args.engine))
+    except (ValueError, struct.error) as error:
+        parser.error(str(error))
     repo = Path(__file__).resolve().parent.parent
     desktop = repo / "apps/hoh-desktop"
     config = json.loads((desktop / "tauri.conf.json").read_text())
+    product = config["productName"]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        contents = root / "HoH.app/Contents"
+        app = root / f"{product}.app"
+        contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         for input_file, name in [(args.desktop, "hoh-desktop"), (args.engine, "hoh")]:
             installed = contents / "MacOS" / name
@@ -60,7 +92,8 @@ def main():
             png = (desktop / f"icons/{dimension}x{dimension}.png").read_bytes()
             icons.append(struct.pack(">4sI", code, len(png) + 8) + png)
         icon = b"".join(icons)
-        (resources / "HoH.icns").write_bytes(struct.pack(">4sI", b"icns", len(icon) + 8) + icon)
+        icon_name = f"{product}.icns"
+        (resources / icon_name).write_bytes(struct.pack(">4sI", b"icns", len(icon) + 8) + icon)
         tracked = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "NOTICE", "LICENSE", "ui", "crates", "plugins"],
             cwd=repo,
@@ -75,17 +108,17 @@ def main():
         with (contents / "Info.plist").open("wb") as plist:
             plistlib.dump({
                 "CFBundleExecutable": "hoh-desktop",
-                "CFBundleIconFile": "HoH.icns",
+                "CFBundleIconFile": icon_name,
                 "CFBundleIdentifier": config["identifier"],
-                "CFBundleName": config["productName"],
+                "CFBundleName": product,
+                "CFBundleDisplayName": product,
                 "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": config["version"],
                 "CFBundleVersion": config["version"],
                 "LSMinimumSystemVersion": ".".join(map(str, deployment)),
                 "NSHighResolutionCapable": True,
-                "NSMicrophoneUsageDescription": "HoH uses the microphone when you start dictation.",
+                "NSMicrophoneUsageDescription": f"{product} uses the microphone when you start dictation.",
             }, plist)
-        app = contents.parent
         if signer:
             subprocess.run([signer, "sign", "--config-file", "/dev/null", str(app)], check=True)
         else:
@@ -93,7 +126,7 @@ def main():
                 subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
             subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         args.archive.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["zip", "-q", "-r", str(args.archive.resolve()), "HoH.app"], cwd=root, check=True)
+        subprocess.run(["zip", "-q", "-r", str(args.archive.resolve()), app.name], cwd=root, check=True)
 
 
 if __name__ == "__main__":
