@@ -14,15 +14,14 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
 };
 
-export function createBrowserPcmCapture(
-  input: {
-    readonly getMicrophoneId: () => string | Promise<string>;
-    readonly onLevel: (level: number) => void;
-    readonly onDurationLimit: () => void;
-    readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
-  },
-  prepare: (options: VoiceTranscriptionOptions) => Promise<PreparedBrowserTranscription>,
-) {
+type BrowserPcmRecorderInput = {
+  readonly getMicrophoneId: () => string | Promise<string>;
+  readonly onLevel: (level: number) => void;
+  readonly onDurationLimit: () => void;
+  readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
+};
+
+export function createBrowserPcmRecorder(input: BrowserPcmRecorderInput) {
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
   let chunks: Float32Array<ArrayBuffer>[] = [];
@@ -43,7 +42,7 @@ export function createBrowserPcmCapture(
     worklet = undefined;
     stream?.getTracks().forEach((track) => track.stop());
     stream = undefined;
-    void audioContext?.close();
+    void audioContext?.close().catch(() => undefined);
     audioContext = undefined;
     stopped?.resolve();
     stopped = undefined;
@@ -169,17 +168,30 @@ export function createBrowserPcmCapture(
 
   return {
     recorder,
+    configureRecording: (captureSignal: AbortSignal, onPcm?: (pcm: Float32Array) => void) => {
+      captureSignal.throwIfAborted();
+      signal = captureSignal;
+      feed = onPcm;
+    },
     cancelRecording: cleanupCapture,
     deleteRecording: (uri: string) => {
       URL.revokeObjectURL(uri);
       if (recordingUri === uri) recordingUri = null;
     },
+  };
+}
+
+export function createBrowserPcmCapture(
+  input: BrowserPcmRecorderInput,
+  prepare: (options: VoiceTranscriptionOptions) => Promise<PreparedBrowserTranscription>,
+) {
+  const { configureRecording, ...capture } = createBrowserPcmRecorder(input);
+  return {
+    ...capture,
     transcriber: {
       prepare: async (options: VoiceTranscriptionOptions) => {
         const prepared = await prepare(options);
-        options.signal.throwIfAborted();
-        signal = options.signal;
-        feed = prepared.streaming?.feed;
+        configureRecording(options.signal, prepared.streaming?.feed);
         return prepared;
       },
     },

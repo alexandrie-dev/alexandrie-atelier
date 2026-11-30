@@ -25,7 +25,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
       if (data === "start") this.recording = true;
       if (data === "stop") {
         this.recording = false;
-        if (!this.meterOnly && !this.flushed) this.append(this.resampler.flush());
+        if (!this.meterOnly && !this.flushed && this.samples > 0) this.append(this.resampler.flush());
         this.flushed = true;
         if (this.length) this.publish();
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin

@@ -6,8 +6,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { requestMicrophone } from "../../speech/requestMicrophone";
-import workletUrl from "../../speech/pcmWorklet.ts?worker&url";
+import { createBrowserPcmRecorder } from "../../speech/browserPcmCapture";
 import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -19,13 +18,8 @@ const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 type Capture = {
-  stream?: MediaStream;
-  recorder?: MediaRecorder;
-  context?: AudioContext;
-  worklet?: AudioWorkletNode;
-  timer?: ReturnType<typeof setTimeout>;
-  elapsedTimer?: ReturnType<typeof setInterval>;
-  startedAt?: number;
+  cancel: () => void;
+  stop: () => Promise<void>;
 };
 
 /**
@@ -45,39 +39,24 @@ export function MicrophoneTest({
   const gt = useGT();
   const messages = useMessages();
   const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "ready">("idle");
-  const [recording, setRecording] = useState<{ url: string; duration: number } | null>(null);
+  const [recording, setRecording] = useState<AudioBuffer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const capture = useRef<Capture | null>(null);
-  const recordingUrl = useRef<string | null>(null);
 
   const releaseCapture = useStableCallback(() => {
     const current = capture.current;
     if (!current) return;
     capture.current = null;
-    clearTimeout(current.timer);
-    clearInterval(current.elapsedTimer);
-    current.worklet?.disconnect();
-    current.worklet?.port.close();
-    if (current.recorder && current.recorder.state !== "inactive") current.recorder.stop();
-    current.stream?.getTracks().forEach((track) => track.stop());
-    void current.context?.close().catch(() => undefined);
+    current.cancel();
   });
   const discard = () => {
-    if (recordingUrl.current) URL.revokeObjectURL(recordingUrl.current);
-    recordingUrl.current = null;
     setRecording(null);
     setPhase("idle");
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the microphone and the recording's object URL on unmount
-  useEffect(
-    () => () => {
-      releaseCapture();
-      if (recordingUrl.current) URL.revokeObjectURL(recordingUrl.current);
-    },
-    [releaseCapture],
-  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the microphone on unmount
+  useEffect(() => releaseCapture, [releaseCapture]);
 
   const start = async () => {
     releaseCapture();
@@ -88,7 +67,6 @@ export function MicrophoneTest({
     setPhase("starting");
     if (
       !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined" ||
       typeof AudioWorkletNode === "undefined"
     ) {
       setError(
@@ -97,91 +75,74 @@ export function MicrophoneTest({
       setPhase("idle");
       return;
     }
-    const current: Capture = {};
+    const abort = new AbortController();
+    const { signal } = abort;
+    const chunks: Float32Array[] = [];
+    let elapsedTimer: ReturnType<typeof setInterval> | undefined;
+    let stopping = false;
+    const fail = (message: string) => {
+      if (signal.aborted) return;
+      releaseCapture();
+      setError(message);
+      setPhase("idle");
+    };
+    const pcm = createBrowserPcmRecorder({
+      getMicrophoneId: () => microphoneId,
+      onLevel: (value) => {
+        if (!signal.aborted) setLevel(value);
+      },
+      onDurationLimit: () => void current.stop(),
+      onError: fail,
+    });
+    const current: Capture = {
+      cancel: () => {
+        abort.abort();
+        clearInterval(elapsedTimer);
+        pcm.cancelRecording();
+      },
+      stop: async () => {
+        if (stopping || signal.aborted) return;
+        stopping = true;
+        clearInterval(elapsedTimer);
+        try {
+          await pcm.recorder.stop();
+          if (signal.aborted) return;
+          const length = chunks.reduce((total, chunk) => total + chunk.length, 0);
+          if (!length) {
+            fail(gt("No audio was recorded. Try again."));
+            return;
+          }
+          // The shared worklet returns 16 kHz mono PCM. Playback needs no media container.
+          const buffer = new AudioBuffer({ length, numberOfChannels: 1, sampleRate: 16_000 });
+          const samples = buffer.getChannelData(0);
+          let offset = 0;
+          for (const chunk of chunks) {
+            samples.set(chunk, offset);
+            offset += chunk.length;
+          }
+          releaseCapture();
+          setRecording(buffer);
+          setPhase("ready");
+        } catch {
+          fail(gt("Could not record microphone audio. Try again."));
+        }
+      },
+    };
     capture.current = current;
     try {
-      const stream = await requestMicrophone(microphoneId);
-      if (capture.current !== current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      current.stream = stream;
+      pcm.configureRecording(signal, (chunk) => chunks.push(chunk));
+      await pcm.recorder.prepareToRecordAsync();
+      if (signal.aborted) return;
       onMicrophoneAccess();
-      const recorder = new MediaRecorder(stream);
-      current.recorder = recorder;
-      const chunks: Blob[] = [];
-      recorder.addEventListener("dataavailable", ({ data }) => {
-        if (capture.current === current && data.size) chunks.push(data);
-      });
-      recorder.addEventListener("stop", () => {
-        if (capture.current !== current) return;
-        const blob = new Blob(chunks, { type: recorder.mimeType });
-        const duration =
-          current.startedAt === undefined ? 0 : (performance.now() - current.startedAt) / 1_000;
-        releaseCapture();
-        setLevel(0);
-        if (!blob.size) {
-          setError(gt("No audio was recorded. Try again."));
-          setPhase("idle");
-          return;
-        }
-        recordingUrl.current = URL.createObjectURL(blob);
-        setRecording({ url: recordingUrl.current, duration });
-        setPhase("ready");
-      });
-      const onRecordingError = () => {
-        if (capture.current !== current) return;
-        releaseCapture();
-        setLevel(0);
-        setError(gt("Could not record microphone audio. Try again."));
-        setPhase("idle");
-      };
-      recorder.addEventListener("error", onRecordingError);
-      for (const track of stream.getAudioTracks()) {
-        track.addEventListener(
-          "ended",
-          () => {
-            if (capture.current !== current) return;
-            setError(gt("The microphone disconnected."));
-            if (recorder.state !== "inactive") recorder.stop();
-          },
-          { once: true },
-        );
-      }
-      const context = new AudioContext();
-      current.context = context;
-      await context.audioWorklet.addModule(workletUrl);
-      if (capture.current !== current) return;
-      const worklet = new AudioWorkletNode(context, "t3-pcm-capture", {
-        channelCount: 1,
-        processorOptions: { meterOnly: true },
-      });
-      current.worklet = worklet;
-      worklet.port.onmessage = ({ data }: MessageEvent<number | "stopped">) => {
-        if (capture.current === current && typeof data === "number") setLevel(data);
-      };
-      worklet.onprocessorerror = onRecordingError;
-      context.createMediaStreamSource(stream).connect(worklet);
-      worklet.connect(context.destination);
-      await context.resume();
-      if (capture.current !== current) return;
       const startedAt = performance.now();
-      current.startedAt = startedAt;
-      current.elapsedTimer = setInterval(() => {
+      pcm.recorder.record({ forDuration: LOOPBACK_SECONDS });
+      elapsedTimer = setInterval(() => {
         setElapsed(Math.min(LOOPBACK_SECONDS, Math.floor((performance.now() - startedAt) / 1_000)));
       }, 100);
-      recorder.start();
-      worklet.port.postMessage("start", []);
       setPhase("recording");
-      current.timer = setTimeout(() => {
-        if (recorder.state !== "inactive") recorder.stop();
-      }, LOOPBACK_SECONDS * 1_000);
     } catch (cause) {
-      if (capture.current !== current) return;
-      releaseCapture();
-      setPhase("idle");
       const name = typeof cause === "object" && cause !== null && "name" in cause && cause.name;
-      setError(
+      fail(
         name === "NotAllowedError"
           ? messages(MICROPHONE_PERMISSION_ERROR)
           : name === "NotFoundError"
@@ -205,10 +166,7 @@ export function MicrophoneTest({
         variant="outline"
         aria-label={gt("Stop recording")}
         disabled={phase !== "recording"}
-        onClick={() => {
-          const recorder = capture.current?.recorder;
-          if (recorder && recorder.state !== "inactive") recorder.stop();
-        }}
+        onClick={() => void capture.current?.stop()}
       >
         <SquareIcon />
         <T>Stop</T>
@@ -248,7 +206,7 @@ export function MicrophoneTest({
       />
     </>
   ) : phase === "ready" && recording ? (
-    <MicrophonePlayback key={recording.url} src={recording.url} duration={recording.duration} />
+    <MicrophonePlayback buffer={recording} />
   ) : null;
 
   return (
@@ -280,47 +238,102 @@ export function MicrophoneTest({
   );
 }
 
-function MicrophonePlayback({ src, duration }: { src: string; duration: number }) {
+function MicrophonePlayback({ buffer }: { buffer: AudioBuffer }) {
   const gt = useGT();
-  const audio = useRef<HTMLAudioElement>(null);
+  const context = useRef<AudioContext | null>(null);
+  const playback = useRef<{
+    source: AudioBufferSourceNode;
+    startTime: number;
+    offset: number;
+  } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const [failed, setFailed] = useState(false);
-  const progress = duration > 0 ? Math.min(position / duration, 1) * 100 : 0;
+  const duration = buffer.duration;
+  const progress = Math.min(position / duration, 1) * 100;
 
-  const togglePlayback = async () => {
-    const player = audio.current;
-    if (!player) return;
-    if (!player.paused) {
-      player.pause();
-      return;
-    }
+  const stopPlayback = useStableCallback(() => {
+    const current = playback.current;
+    if (!current) return;
+    playback.current = null;
+    current.source.onended = null;
+    current.source.stop();
+    current.source.disconnect();
+  });
+  const readPosition = useStableCallback(() => {
+    const current = playback.current;
+    const audio = context.current;
+    return current && audio
+      ? Math.min(current.offset + audio.currentTime - current.startTime, duration)
+      : undefined;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the audio graph on discard or unmount
+  useEffect(
+    () => () => {
+      stopPlayback();
+      void context.current?.close().catch(() => undefined);
+      context.current = null;
+    },
+    [stopPlayback],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- playback time follows the Web Audio clock
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setInterval(() => {
+      const next = readPosition();
+      if (next !== undefined) setPosition(next);
+    }, 50);
+    return () => clearInterval(timer);
+  }, [playing, readPosition]);
+
+  const play = (offset: number) => {
+    stopPlayback();
+    setPosition(offset);
     setFailed(false);
-    if (player.ended) player.currentTime = 0;
     try {
-      await player.play();
+      const audio = (context.current ??= new AudioContext());
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      source.onended = () => {
+        if (playback.current?.source !== source) return;
+        playback.current = null;
+        source.disconnect();
+        setPosition(duration);
+        setPlaying(false);
+      };
+      const startTime = audio.currentTime;
+      source.start(startTime, offset);
+      playback.current = { source, startTime, offset };
+      setPlaying(true);
+      void audio.resume().catch(() => {
+        if (playback.current?.source !== source) return;
+        stopPlayback();
+        setFailed(true);
+        setPlaying(false);
+      });
     } catch {
       setFailed(true);
+      setPlaying(false);
+    }
+  };
+  const togglePlayback = () => {
+    if (playback.current) {
+      setPosition(readPosition() ?? position);
+      stopPlayback();
+      setPlaying(false);
+    } else {
+      play(position < duration ? position : 0);
     }
   };
 
   return (
     <>
-      <audio
-        ref={audio}
-        src={src}
-        preload="metadata"
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-        onTimeUpdate={() => setPosition(audio.current?.currentTime ?? 0)}
-        onError={() => setFailed(true)}
-      />
       <Button
         size="icon-sm-pill"
         variant="outline"
         aria-label={playing ? gt("Pause recording") : gt("Play recording")}
-        onClick={() => void togglePlayback()}
+        onClick={togglePlayback}
       >
         {playing ? <PauseIcon /> : <PlayIcon />}
       </Button>
@@ -339,11 +352,10 @@ function MicrophonePlayback({ src, duration }: { src: string; duration: number }
           style={{
             background: `linear-gradient(to right, var(--primary) ${progress}%, var(--muted) ${progress}%)`,
           }}
-          disabled={duration <= 0}
           onChange={(event) => {
             const next = Number(event.target.value);
-            if (audio.current) audio.current.currentTime = next;
-            setPosition(next);
+            if (playback.current) play(next);
+            else setPosition(next);
           }}
           className="h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-muted accent-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary"
         />

@@ -38,11 +38,14 @@
     "web/components/chat/runtimeModeConfig.ts",
     "web/components/chat/turnDetailAnnouncement.ts",
     "web/components/chat/useComposerSend.ts",
+    "web/components/settings/MicrophoneTest.tsx",
     "web/components/settings/ThemeSettings.tsx",
     "web/components/settings/settingsSearch.ts",
     "web/components/sidebar/SidebarChrome.tsx",
     "web/components/sidebar/SidebarProjectFolderHeader.tsx",
     "web/routeTree.gen.ts",
+    "web/speech/browserPcmCapture.ts",
+    "web/speech/pcmWorklet.ts",
     "web/terminalUiStateStore.ts"
   ],
   "stubs": [
