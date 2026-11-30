@@ -317,7 +317,7 @@ Tailwind прежней оболочки её не сканирует (`@source 
 | `web/components/chat/V2ItemInspector.tsx` | правка (`ui/src/t3/base-patches/web/components/chat/V2ItemInspector.tsx.patch`) | вывод Agent и Task через штатный Markdown/code renderer T3; длинный итог растёт в прокручиваемой ленте |
 | `web/components/settings/ThemeSettings.tsx` | правка (`ui/src/t3/base-patches/web/components/settings/ThemeSettings.tsx.patch`) | выключатель: импорт тем VS Code / Open VSX — кнопки «Add theme» нет, диалог импорта не открывается |
 | `gt.config.json` | правка (`ui/src/t3/base-patches/gt.config.json.patch`) | языки интерфейса: английский и русский (остальные переводы не переносятся); gt.config.json T3 читает web/i18n/locales.ts |
-| `web/branding.ts` | правка (`ui/src/t3/base-patches/web/branding.ts.patch`) | имя продукта: HoH вместо «T3 Code» (заголовок окна, о программе); у T3 его меняет только desktopBridge, которого у окна нет |
+| `web/branding.ts` | правка (`ui/src/t3/base-patches/web/branding.ts.patch`) | имя продукта: Atelier вместо «T3 Code» (заголовок окна, о программе); у T3 его меняет только desktopBridge, которого у окна нет |
 | `web/components/chat/turnDetailAnnouncement.ts` | правка (`ui/src/t3/base-patches/web/components/chat/turnDetailAnnouncement.ts.patch`) | имя продукта: подпись автора ответа для экранного чтеца — APP_BASE_NAME (HoH) вместо «T3 Code» |
 | `web/components/ChatView.logic.ts` | правка (`ui/src/t3/base-patches/web/components/ChatView.logic.ts.patch`) | термин нового разговора: видимый заголовок черновика — New chat вместо New thread |
 | `web/components/chat/DraftHeroHeadline.tsx` | правка (`ui/src/t3/base-patches/web/components/chat/DraftHeroHeadline.tsx.patch`) | стабильная пустая главная: проект HoH с постоянным id всегда показывает продуктовый вопрос без подписи scratch-проекта |
@@ -347,7 +347,7 @@ Tailwind прежней оболочки её не сканирует (`@source 
 | `web/components/settings/ArchivedThreadsPanel.tsx` | правка (`ui/src/t3/base-patches/web/components/settings/ArchivedThreadsPanel.tsx.patch`) | в архиве удаление обозначено Coming Soon до поддержки движком |
 
 Имя продукта: `APP_BASE_NAME` (`web/branding.ts`) T3 берёт из `window.desktopBridge.getAppBranding()`, иначе «T3 Code»; окно
-`desktopBridge` не задаёт (режим браузера, `ui/src/hoh-host/README.md`), поэтому имя HoH — правкой `web/branding.ts`. В текстах T3 имя «T3 Code» встречается и буквально: в коде `web` — 136 строк, в русском переводе `web/i18n/translations/ru.json` — 144; большая часть — в скрытых частях. Замена в видимых текстах — э4 (через перевод, без правки файлов кода).
+`desktopBridge` не задаёт (режим браузера, `ui/src/hoh-host/README.md`), поэтому имя Atelier задаётся правкой `web/branding.ts`. В текстах T3 имя «T3 Code» встречается и буквально: в коде `web` — 136 строк, в русском переводе `web/i18n/translations/ru.json` — 144; большая часть — в скрытых частях. Замена в видимых текстах — э4 (через перевод, без правки файлов кода).
 
 ### Скрытые части: чем выключены
 

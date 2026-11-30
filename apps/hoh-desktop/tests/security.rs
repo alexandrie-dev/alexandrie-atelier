@@ -241,7 +241,8 @@ fn the_window_opens_the_t3_client_unless_the_previous_shell_is_asked_for() {
     let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     let window = &conf["app"]["windows"][0];
     assert_eq!(window["url"], "index.html");
-    assert_eq!(window["title"], "HoH");
+    assert_eq!(conf["productName"], "Atelier");
+    assert_eq!(window["title"], conf["productName"]);
 }
 
 /// The window never opens a second page: the main window's WebKit `create` handler always answers `None`, and the

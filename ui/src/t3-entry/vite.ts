@@ -410,7 +410,7 @@ export function sidebarChrome(code: string): string {
   const update = resolve(import.meta.dirname, 'hoh-screens/SidebarUpdateButton.tsx');
   return anchorPatch('SidebarChrome.tsx', code, [
     ['  SidebarTrigger,\n', ''],
-    ['aria-label={gt("T3 Code home")}', 'aria-label={gt("HoH home")}'],
+    ['aria-label={gt("T3 Code home")}', 'aria-label={gt("Atelier home")}'],
     ['"relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3"', '"hoh-sidebar-header relative flex shrink-0 items-center"'],
     ['        isElectron && "drag-region",\n      )}\n    >', '        isElectron && "drag-region",\n      )}\n      data-hoh-sidebar-header=""\n      data-tauri-drag-region="deep"\n    >'],
     [`      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">

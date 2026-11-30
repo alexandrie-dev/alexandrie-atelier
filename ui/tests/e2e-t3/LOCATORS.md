@@ -12,7 +12,7 @@ plugin, and this task forbids installing anything.
 
 | Surface | Locator |
 | --- | --- |
-| first run | landmark `Welcome`, heading `Welcome to HoH`, button `Start` |
+| first run | landmark `Welcome`, heading `Welcome to Atelier`, button `Start` |
 | post-Welcome choice | button `Start without a project` |
 | sidebar | landmark `Threads`; buttons `New chat`, `Learning`, `Widgets` |
 | empty home | heading matching `Good (morning|afternoon|evening)` |
@@ -43,5 +43,5 @@ therefore source-audited contracts and map to the runtime semantics above:
 
 Visual-only claims—Alexandrie pseudo-elements, card arrangement and overlap at
 800×550—are backed by PNGs and manual inspection recorded in `REPORT.md`.
-PNGs capture the Xvfb root framebuffer and crop it to the AT-SPI `HoH` frame;
-capturing WebKitGTK's individual X11 surface can return a blank backing store.
+PNGs capture the Xvfb root framebuffer and crop it to the AT-SPI `Atelier` frame.
+Capturing WebKitGTK's individual X11 surface can return a blank backing store.

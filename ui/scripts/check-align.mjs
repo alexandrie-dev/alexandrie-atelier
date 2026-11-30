@@ -236,7 +236,7 @@ const scenarios = [
       await page.getByRole('button', { name: 'Start without a project', exact: true }).waitFor();
       await setSidebar(page, sidebar);
       assert.equal(await page.locator('#hoh-notch').count(), 0, 'the top notch must be absent');
-      const logo = page.getByRole('link', { name: 'HoH home' });
+      const logo = page.getByRole('link', { name: 'Atelier home' });
       await logo.locator('img').waitFor({ state: 'visible' });
       if (sidebar === 'expanded') {
         assert.equal(await logo.innerText(), 'Alexandrie');
@@ -315,7 +315,7 @@ const scenarios = [
       await readyBusy(page, engine, false);
       await setSidebar(page, 'expanded');
       const newChat = page.getByRole('button', { name: /^New chat/ }).first();
-      const home = page.getByRole('link', { name: 'HoH home' });
+      const home = page.getByRole('link', { name: 'Atelier home' });
       const emptyChat = page.getByText('Send a message to start the conversation.', { exact: true });
       const card = page.locator('.hoh-card').first();
       for (let attempt = 0; attempt < 2; attempt++) {

@@ -22,6 +22,9 @@ from typing import Any, Callable, Iterable
 
 
 REPO = Path(__file__).resolve().parents[3]
+PRODUCT_NAME = json.loads(
+    (REPO / "apps/hoh-desktop/tauri.conf.json").read_text(encoding="utf-8")
+)["productName"]
 OWNED_DISPLAYS = range(100, 110)
 KNOWN_SIDEBAR = {
     "New chat",
@@ -311,13 +314,13 @@ class Harness:
 
     def window_id(self) -> str:
         output = subprocess.run(
-            ["xdotool", "search", "--onlyvisible", "--name", "^HoH$"],
+            ["xdotool", "search", "--onlyvisible", "--name", f"^{re.escape(PRODUCT_NAME)}$"],
             check=True,
             capture_output=True,
             text=True,
         ).stdout.splitlines()
         if not output:
-            raise AssertionError("No visible HoH X11 window")
+            raise AssertionError(f"No visible {PRODUCT_NAME} X11 window")
         app_pid = self.safe(self.app.get_process_id, 0) if self.app is not None else 0
         candidates: list[tuple[int, str]] = []
         for window in output:
@@ -345,14 +348,14 @@ class Harness:
                 (window for area, window in candidates if area == largest),
                 key=int,
             )
-        raise AssertionError(f"No visible HoH X11 window belongs to current app PID {app_pid}: {output}")
+        raise AssertionError(f"No visible {PRODUCT_NAME} X11 window belongs to current app PID {app_pid}: {output}")
 
     def shot(self, label: str) -> Path:
         path = self.shots / f"{label}.png"
-        frame = self.require("current frame", role="frame", name="HoH")
+        frame = self.require("current frame", role="frame", name=PRODUCT_NAME)
         extent = self.extent(frame)
         if extent is None:
-            raise AssertionError("HoH frame has no screen extent")
+            raise AssertionError(f"{PRODUCT_NAME} frame has no screen extent")
         x, y, width, height = extent
         subprocess.run(
             ["import", "-display", self.args.display, "-window", "root", str(path)],
@@ -408,14 +411,14 @@ class Harness:
             stdout=self.demo_stream,
             stderr=subprocess.STDOUT,
         )
-        wait_until(lambda: self._discover_app(), 60, "HoH accessibility application", 0.5)
+        wait_until(lambda: self._discover_app(), 60, f"{PRODUCT_NAME} accessibility application", 0.5)
         wait_until(lambda: self.find(role="document web") is not None, 30, "loaded WebKit document")
         subprocess.run(
             ["xdotool", "windowsize", "--sync", self.window_id(), "1440", "900"],
             check=True,
         )
         wait_until(
-            lambda: (self.extent(self.require("current frame", role="frame", name="HoH")) or (0, 0, 0, 0))[2:]
+            lambda: (self.extent(self.require("current frame", role="frame", name=PRODUCT_NAME)) or (0, 0, 0, 0))[2:]
             == (1440, 900),
             15,
             "1440x900 AT-SPI frame geometry",
@@ -580,7 +583,7 @@ class Harness:
 
         def first_run() -> dict[str, Any]:
             wait_until(lambda: self.find(role="landmark", name="Welcome"), 40, "Welcome landmark")
-            self.require("Welcome heading", role="heading", name="Welcome to HoH")
+            self.require("Welcome heading", role="heading", name=f"Welcome to {PRODUCT_NAME}")
             welcome = self.shot("01-welcome")
             welcome_dump = self.dump("01-welcome")
             self.press("Start", role="push button", name="Start")
@@ -838,7 +841,7 @@ class Harness:
             window = self.window_id()
             subprocess.run(["xdotool", "windowsize", "--sync", window, "800", "550"], check=True)
             wait_until(
-                lambda: self.extent(self.require("current frame", role="frame", name="HoH")) == (0, 0, 800, 550),
+                lambda: self.extent(self.require("current frame", role="frame", name=PRODUCT_NAME)) == (0, 0, 800, 550),
                 15,
                 "800x550 AT-SPI frame geometry",
             )
