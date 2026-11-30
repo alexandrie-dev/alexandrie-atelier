@@ -458,12 +458,12 @@ fn handle_event(
                 destroy_window(handle, &label);
             }
             if let Some(window) = handle.get_webview_window("main") {
-                // The window's name is HoH (founder 22.11 19:16); while the engine is not ready the title says why.
+                let name = &handle.package_info().name;
                 let title = if is_ready {
-                    "HoH".to_owned()
+                    name.clone()
                 } else {
                     format!(
-                        "HoH — {}",
+                        "{name} — {}",
                         status["message"].as_str().unwrap_or("Подключаю Помощника…")
                     )
                 };
@@ -571,7 +571,7 @@ fn open_window(
         &label,
         tauri::WebviewUrl::App("approval.html".into()),
     )
-    .title("HoH — Confirmation")
+    .title(format!("{} — Confirmation", handle.package_info().name))
     .center()
     .inner_size(640.0, 620.0)
     .min_inner_size(520.0, 520.0)
