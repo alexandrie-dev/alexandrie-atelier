@@ -5,7 +5,7 @@
 import { EXECUTOR_INSTANCES, runtimeModeOf, type HohAccessMode, type HohExecutor, type T3InteractionMode } from './config.ts';
 import type { EngineQuestion } from './engine.ts';
 import { providerFailure } from './errors.ts';
-import { isAttachmentBootstrapTitle, selectTitleMessages, shortGeneratedTitle, type ChatTitleMessage } from './chat-title.ts';
+import { isAttachmentBootstrapTitle, selectTitleMessages, shortGeneratedTitle, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import { isSecretaryThreadId, readSecretaryPromptPrefix } from './secretary-chat.ts';
 import { readThreadOrganization, type ThreadOrganization } from './thread-metadata.ts';
 import type { SearchableMessage, SearchableTurnItem } from './thread-search.ts';
@@ -66,7 +66,7 @@ interface JournalTurn {
   kimiRequestedModel?: string;
   outcome?: { seq: number; reason: string };
 }
-interface MessageJournal { seq: number; turn: JournalTurn | null }
+interface MessageJournal { seq: number; turn: JournalTurn | null; hasImage?: boolean }
 interface Request {
   id: string; kind: string; status: 'pending' | 'resolved' | 'expired' | 'cancelled';
   createdAt: number; resolvedAt: number | null; decision?: string; answers?: Record<string, unknown>;
@@ -933,7 +933,10 @@ export class ThreadModel {
         const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null);
         if (run) {
           const message = this.messagesById.get(run.userMessageId);
-          if (message) this.messageJournal.set(message, { seq, turn });
+          if (message) {
+            const hasImage = Array.isArray(data.content) && data.content.some(block => block?.type === 'image');
+            this.messageJournal.set(message, { seq, turn, hasImage });
+          }
           turn?.runs.push(run);
           if (kimiJournal && turn) this.linkLiveItems(run, String(turn.id), true);
           const model = turn?.kimiRequestedModel ?? this.kimiJournalModel;
@@ -1281,7 +1284,12 @@ export class ThreadModel {
       return status !== 'interrupted' && status !== 'failed';
     });
     const journalSeq = (message: Message) => this.messageJournal.get(message)?.seq ?? Number.MAX_SAFE_INTEGER;
-    return selectTitleMessages(messages.sort((left, right) => journalSeq(left) - journalSeq(right)), completionSeq !== undefined);
+    const excerpts = messages.sort((left, right) => journalSeq(left) - journalSeq(right)).map((message): ChatTitleMessage => {
+      const journal = this.messageJournal.get(message);
+      const imageOnly = journal?.hasImage && (!journal.turn || journal.turn.outcome?.reason === 'completed') && !titleSource(message.text);
+      return imageOnly ? { role: message.role, text: message.text, imageOnly: true } : message;
+    });
+    return selectTitleMessages(excerpts, completionSeq !== undefined);
   }
   editableUserMessage(id: string) {
     const source = this.editableMessages.get(id);

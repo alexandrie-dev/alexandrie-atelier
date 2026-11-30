@@ -1395,6 +1395,49 @@ test('sparkle reports a native title failure and keeps the saved title', async t
   assert(!engine.requests.some(request => request.method === 'session/prompt'));
 });
 
+test('a photo without a caption gets a title from its completed reply', async t => {
+  for (const automatic of [true, false]) {
+    await t.test(automatic ? 'automatic' : 'manual with an unavailable title route', async t => {
+      const engine = new FakeEngine();
+      const threadId = 'photo-only-title';
+      const title = 'Login Redirect Loop';
+      const reply = `### ${title}\n\nThe screenshot shows a redirect after login that returns to the same page.`;
+      const content = [{ type: 'image', attachment: { sha256: 'test' } }];
+      if (!automatic) content.push({ type: 'text', text: '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]' });
+      const events = [
+        ['turn/start', { turn: 1 }],
+        ['user/message', { id: 'photo', source: { kind: 'user' }, content }],
+        ['assistant/message', { turn: 1, message: { id: 'reply', content: [{ type: 'text', text: reply }] } }],
+        ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+      ];
+      const request = engine.request.bind(engine);
+      const prompts = [];
+      engine.request = async (method, params) => {
+        if (method !== 'hoh/executor/title/generate') return request(method, params);
+        prompts.push(titleExcerpts(params.prompt));
+        if (!automatic) throw { code: 'chat-title-route-unavailable' };
+        return { title };
+      };
+      const { host, client } = connect(engine);
+      t.after(() => { host.stop(); client.close(); });
+      if (automatic) {
+        await client.call('orchestration.launchThread', {
+          commandId: 'new-photo-chat', threadId, projectId: 'hoh-project', generateTitle: true,
+          modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required',
+        });
+        for (const [type, data] of events) engine.emitEvent(threadId, type, data);
+        await tick(0);
+      } else {
+        Object.assign(engine.seed(threadId, 'New chat', events), { executor: 'codex', model: 'gpt-6-sol' });
+        assert.equal(await host.chatTitles.rename(threadId), title);
+      }
+      assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: automatic ? 'automatic' : 'manual', title });
+      assert.deepEqual(prompts, [[{ role: 'user', text: '', imageOnly: true }, { role: 'assistant', text: reply }]]);
+      assert(!engine.requests.some(request => request.method === 'session/prompt'));
+    });
+  }
+});
+
 test('sparkle can name a vague prompt with a screenshot after its turn completes', async t => {
   for (const ending of ['completed', 'aborted', 'engine lost', 'manual rename']) {
     await t.test(ending, async t => {

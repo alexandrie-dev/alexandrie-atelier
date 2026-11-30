@@ -26,7 +26,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { ChatTitleContextUnavailable, MAX_NEW_TITLE_WORDS, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
+import { ChatTitleContextUnavailable, isPhotoOnlyTitleContext, MAX_NEW_TITLE_WORDS, photoChatFallbackTitle, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -3516,6 +3516,8 @@ export class HohHost {
     thread: ThreadModel, messages: readonly ChatTitleMessage[], cancellationId: string, baseline?: string,
   ): Promise<string | null> {
     if (!messages.length) return null;
+    const photoOnly = isPhotoOnlyTitleContext(messages);
+    if (photoOnly && !messages.some(message => message.role === 'assistant')) return null;
     const response = await this.engine.request('hoh/executor/title/generate', {
       executor: thread.builtin ? 'builtin' : thread.executor,
       sessionId: thread.id,
@@ -3523,6 +3525,7 @@ export class HohHost {
       cancellationId,
     }).catch(error => {
       if (hostFailure(error).code === 'chat-title-route-unavailable') {
+        if (photoOnly) return { title: '' };
         throw new Error('Could not verify the harness title route. Try again after a chat turn or rename it manually.');
       }
       throw error;
@@ -3555,7 +3558,7 @@ export class HohHost {
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
         throw new Error('This chat title can be edited manually.');
       }
-      const messages = context ?? thread.titleContext();
+      let messages = context ?? thread.titleContext();
       const turn = automatic ? null : thread.activeTitleTurn();
       if (!messages.length && !turn) throw new ChatTitleContextUnavailable();
       if (!automatic) {
@@ -3585,8 +3588,13 @@ export class HohHost {
         if (this.titleRequests.get(thread.id) !== request) return thread.titleText();
         if (!current()) throw new Error('The title request was superseded.');
         if (turn.outcome?.reason === 'completed') {
-          title = await this.requestGeneratedTitle(thread, thread.titleContext(turn.outcome.seq), cancellationId, baseline);
+          messages = thread.titleContext(turn.outcome.seq);
+          title = await this.requestGeneratedTitle(thread, messages, cancellationId, baseline);
         }
+      }
+      if (title === null && isPhotoOnlyTitleContext(messages)) {
+        const hasSavedTitle = thread.savedChatTitleKind === 'manual' || thread.savedChatTitleKind === 'automatic';
+        title = hasSavedTitle ? baseline : photoChatFallbackTitle(messages);
       }
       if (title === null) throw new ChatTitleContextUnavailable();
       if (automatic) await this.ensureSessionResumed(thread.id);
