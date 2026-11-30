@@ -920,6 +920,14 @@ function markdownVisualizeReferences(code: string): string {
   ], `import { remarkVisualizeReference, VISUALIZE_REFERENCE_START } from ${JSON.stringify(references)};\n`);
 }
 
+function markdownMacExternalLinks(code: string): string {
+  const externalLinks = resolve(UI, 'src/t3-entry/external-links.ts');
+  return anchorPatch('ChatMarkdown.tsx', code, [[
+    '              if (isElectron && event.altKey) {',
+    '              if ((isMacDesktop() && event.nativeEvent.isTrusted) || (isElectron && event.altKey)) {',
+  ]], `import { isMacDesktop } from ${JSON.stringify(externalLinks)};\n`);
+}
+
 /** From a clean profile, New chat invokes the same scratch action as Home. */
 export function chatRouteCommands(code: string): string {
   return anchorPatch('chatRouteCommands.ts', code, [
@@ -1172,7 +1180,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return { code: chatSettings(code), map: null };
       if (id === resolve(T3_WEB, 'components/ComposerPromptEditorTiptap.tsx')) return { code: editorPaste(code), map: null };
       if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
-        return { code: markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code))), map: null };
+        return { code: markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code)))), map: null };
       }
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };
       if (id === resolve(T3_BASE, 'shared/markdownPipeline.ts')) return { code: markdownHtmlMarker(code), map: null };

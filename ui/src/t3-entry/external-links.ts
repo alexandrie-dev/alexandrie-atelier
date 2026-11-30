@@ -1,5 +1,4 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { toastManager } from '~/components/ui/toast';
 
 export function isMacDesktop() {
   return isTauri() && navigator.platform.startsWith('Mac');
@@ -20,9 +19,7 @@ export function installMacExternalLinks() {
       : null;
     if (!link || link.hasAttribute('download') || !/^https?:$/.test(link.protocol)) return;
     event.preventDefault();
-    void openExternalLink(link.href).catch(() => {
-      toastManager.add({ type: 'error', title: 'Could not open link' });
-    });
+    void openExternalLink(link.href).catch(() => console.warn('Could not open external link.'));
   };
   document.addEventListener('click', open);
   document.addEventListener('auxclick', open);
