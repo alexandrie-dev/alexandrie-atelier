@@ -106,12 +106,12 @@ pub async fn project_git(
     if window.label() != "main" {
         return Err("Git is available in the main window only.".into());
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = state;
         no_repository(query, &cwd)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let engine = state.engine.clone();
         let private = state.chat_secret_directory().to_owned();
@@ -123,7 +123,7 @@ pub async fn project_git(
                     "Git preview is unavailable in a folder containing HoH private data.".into(),
                 );
             }
-            let directory = crate::image_asset::open_project_directory(&root, identity)?;
+            let directory = crate::project_files::open_project_directory(&root, identity)?;
             local::query(directory, &root, query)
         })
         .await
@@ -131,5 +131,5 @@ pub async fn project_git(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;

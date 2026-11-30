@@ -17,7 +17,7 @@ use std::{
     ptr::NonNull,
 };
 
-pub(super) fn open_project_directory(
+pub(crate) fn open_project_directory(
     path: &Path,
     expected: ProjectRootIdentity,
 ) -> Result<File, String> {
@@ -62,7 +62,7 @@ fn entry_stat(parent: &File, name: &CStr) -> io::Result<libc::stat> {
     Ok(unsafe { metadata.assume_init() })
 }
 
-pub(super) fn open_project_entry(root: &File, relative: &Path) -> io::Result<File> {
+pub(crate) fn open_project_entry(root: &File, relative: &Path) -> io::Result<File> {
     let mut directory = root.try_clone()?;
     if relative == Path::new(".") {
         return Ok(directory);

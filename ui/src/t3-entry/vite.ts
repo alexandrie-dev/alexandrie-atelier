@@ -874,6 +874,52 @@ function markdownHtmlMarker(code: string): string {
   ]);
 }
 
+function markdownRemoteImage(code: string): string {
+  const remoteImage = resolve(UI, 'src/t3-entry/RemoteMarkdownImage.tsx');
+  return anchorPatch('ChatMarkdown.tsx', code, [[
+    '      if (kind === "video") {\n        return (\n          <ChatMarkdownVideo',
+    `      if (kind === "image" && isTauri() && /^https?:/i.test(mediaSrc)) {
+        return (
+          <HohRemoteMarkdownImage
+            key={mediaSrc}
+            url={mediaSrc}
+            alt={altText}
+            renderImage={(src) => (
+              <ChatMarkdownImage
+                src={src}
+                alt={altText}
+                copyMarkdown={copyMarkdown}
+                standalone={standalone}
+                className={className}
+                style={authoredSizeStyle}
+                imageProps={imageProps}
+                actionsSource={{ ...actionsSource, src }}
+                originalUrl={originalUrl}
+                onImageExpand={imageExpand}
+              />
+            )}
+          />
+        );
+      }
+      if (kind === "video") {
+        return (
+          <ChatMarkdownVideo`,
+  ]], `import { RemoteMarkdownImage as HohRemoteMarkdownImage } from ${JSON.stringify(remoteImage)};\n`);
+}
+
+function markdownVisualizeReferences(code: string): string {
+  const references = resolve(UI, 'src/t3-entry/preview/visualize-reference.ts');
+  return anchorPatch('ChatMarkdown.tsx', code, [
+    ['const INSIGHT_REMARK_PLUGINS:', 'const VISUALIZE_REMARK_PLUGINS: PluggableList = [remarkVisualizeReference];\nconst INSIGHT_REMARK_PLUGINS:'],
+    ['  const blocks = streamingBlocks ?? [text];', `  const visualPlugins = renderInsights && !inline && !props.isStreaming && isTauri() &&
+    text.includes(VISUALIZE_REFERENCE_START)
+    ? withExtraPlugins(remarkPlugins, VISUALIZE_REMARK_PLUGINS)
+    : remarkPlugins;
+  const blocks = streamingBlocks ?? [text];`],
+    ['            remarkPlugins={remarkPlugins}', '            remarkPlugins={visualPlugins}'],
+  ], `import { remarkVisualizeReference, VISUALIZE_REFERENCE_START } from ${JSON.stringify(references)};\n`);
+}
+
 /** From a clean profile, New chat invokes the same scratch action as Home. */
 export function chatRouteCommands(code: string): string {
   return anchorPatch('chatRouteCommands.ts', code, [
@@ -1038,6 +1084,16 @@ function hohT3(): Plugin {
         ]]),
         map: null,
       };
+      if (id === resolve(T3_WEB, 'localApi.ts')) {
+        const externalLinks = resolve(UI, 'src/t3-entry/external-links.ts');
+        return {
+          code: anchorPatch('localApi.ts', code, [[
+            '        window.open(url, "_blank", "noopener,noreferrer");',
+            '        if (isMacDesktop()) return openExternalLink(url);\n        window.open(url, "_blank", "noopener,noreferrer");',
+          ]], `import { isMacDesktop, openExternalLink } from ${JSON.stringify(externalLinks)};\n`),
+          map: null,
+        };
+      }
       if (id === resolve(T3_WEB, 'keybindings.ts')) return {
         code: anchorPatch('keybindings.ts', code, [[
           '    isWeb: !isElectron,\n    isDesktop: isElectron,',
@@ -1115,7 +1171,9 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/ChatComposer.tsx')) return { code: composerSecret(composerWhisper(composerPaste(fullAccessComposer(code)))), map: null };
       if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return { code: chatSettings(code), map: null };
       if (id === resolve(T3_WEB, 'components/ComposerPromptEditorTiptap.tsx')) return { code: editorPaste(code), map: null };
-      if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) return { code: markdownHtml(code), map: null };
+      if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
+        return { code: markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code))), map: null };
+      }
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };
       if (id === resolve(T3_BASE, 'shared/markdownPipeline.ts')) return { code: markdownHtmlMarker(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.index.tsx')) return { code: chatIndexHome(code), map: null };

@@ -1,10 +1,11 @@
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::File,
     hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
     os::fd::AsRawFd,
+    os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -73,7 +74,6 @@ pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Val
 struct Repository {
     directory: File,
     root: PathBuf,
-    dir: PathBuf,
     git: PathBuf,
     deadline: Instant,
     disabled_filters: Vec<String>,
@@ -119,20 +119,17 @@ struct Preview<'a> {
 
 impl Repository {
     fn discover(directory: File, root: &Path) -> Result<Option<Self>, String> {
-        let dir = PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            directory.as_raw_fd()
-        ));
-        let dot_git = dir.join(".git");
         // Requiring a private metadata directory also prevents nested projects, symlinked
         // .git directories and Git's external gitdir pointer from widening the selected root.
-        match fs::symlink_metadata(&dot_git) {
-            Ok(metadata) if metadata.is_dir() => {}
+        let dot_git = match crate::project_files::open_project_entry(&directory, Path::new(".git"))
+        {
+            Ok(file) if file.metadata().is_ok_and(|metadata| metadata.is_dir()) => file,
             Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) => {
+                return Ok(None);
+            }
             Err(_) => return Err("The Git metadata directory cannot be inspected.".into()),
-        }
+        };
         for path in [
             "objects",
             "refs",
@@ -142,7 +139,9 @@ impl Repository {
             "objects/info/alternates",
             "objects/info/http-alternates",
         ] {
-            match fs::symlink_metadata(dot_git.join(path)) {
+            let metadata = crate::project_files::open_project_entry(&dot_git, Path::new(path))
+                .and_then(|entry| entry.metadata());
+            match metadata {
                 Ok(metadata)
                     if metadata.is_dir()
                         && matches!(path, "objects" | "refs" | "objects/info" | "objects/pack") => {
@@ -161,7 +160,6 @@ impl Repository {
         let mut repo = Self {
             directory,
             root: root.to_owned(),
-            dir,
             git,
             deadline: Instant::now() + Duration::from_secs(8),
             disabled_filters: Vec::new(),
@@ -219,8 +217,18 @@ impl Repository {
             return Err("Git did not finish in time.".into());
         }
         let mut command = Command::new(&self.git);
+        let directory = self.directory.as_raw_fd();
+        // SAFETY: The descriptor outlives spawn. fchdir is async-signal-safe and pins Git to
+        // the directory checked by the caller even if a pathname is replaced before launch.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fchdir(directory) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         command
-            .current_dir(&self.dir)
             .args(["--no-pager", "--no-optional-locks", "--literal-pathspecs"])
             .args([
                 "-c",
@@ -768,7 +776,11 @@ impl Repository {
             files.hash(&mut hasher);
             patch.hash(&mut hasher);
             for file in &files {
-                if let Ok(metadata) = fs::symlink_metadata(self.dir.join(&file.path)) {
+                if let Ok(metadata) = check_path(&file.path).and_then(|path| {
+                    crate::project_files::open_project_entry(&self.directory, path)
+                        .and_then(|entry| entry.metadata())
+                        .map_err(|error| error.to_string())
+                }) {
                     metadata.modified().ok().hash(&mut hasher);
                     metadata.len().hash(&mut hasher);
                 }
@@ -938,6 +950,7 @@ fn new_file_patch(path: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Checkout(PathBuf);

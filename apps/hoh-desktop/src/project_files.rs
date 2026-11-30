@@ -49,10 +49,14 @@ pub struct EditorPosition {
 
 #[cfg(any(target_os = "linux", all(target_os = "macos", feature = "desktop")))]
 pub(crate) use unix::PrivateDirectory;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use unix::open_project_entry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use unix::open_project_file;
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
-pub(crate) use unix::{available_editors, list, open_editor, project_root, read_text};
+pub(crate) use unix::{
+    available_editors, list, open_editor, open_project_directory, project_root, read_text,
+};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -60,14 +64,16 @@ mod macos;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     #[cfg(target_os = "macos")]
-    use super::macos::{
-        descriptor_path, open_project_directory, open_project_entry, visit_directory,
-    };
+    use super::macos::{descriptor_path, visit_directory};
+    #[cfg(target_os = "macos")]
+    pub(crate) use super::macos::{open_project_directory, open_project_entry};
     use super::{EditorPosition, FileError, ProjectEntries, ProjectEntry, ProjectText};
     use crate::engine::Engine;
     use crate::image_asset::ProjectRootIdentity;
     #[cfg(target_os = "linux")]
-    use crate::image_asset::{descriptor_path, open_project_directory, open_project_entry};
+    use crate::image_asset::descriptor_path;
+    #[cfg(target_os = "linux")]
+    pub(crate) use crate::image_asset::{open_project_directory, open_project_entry};
     use hoh_protocol::WorkspaceResolveResult;
     use serde_json::json;
     use std::ffi::OsString;
@@ -348,7 +354,6 @@ mod unix {
     }
 
     /// Open a regular file below an already authorized project descriptor.
-    #[cfg(target_os = "linux")]
     pub(crate) fn open_project_file(directory: &File, relative: &Path) -> io::Result<File> {
         if relative.as_os_str().is_empty()
             || !relative
@@ -449,7 +454,7 @@ mod unix {
         Path,
         Goto,
         LineColumn,
-        Folder,
+        FileManager,
     }
 
     struct Editor {
@@ -507,9 +512,9 @@ mod unix {
         Editor::simple("rustrover", &["rustrover"], Launch::LineColumn),
         Editor::simple("webstorm", &["webstorm"], Launch::LineColumn),
         #[cfg(target_os = "linux")]
-        Editor::simple("file-manager", &["xdg-open"], Launch::Folder),
+        Editor::simple("file-manager", &["xdg-open"], Launch::FileManager),
         #[cfg(target_os = "macos")]
-        Editor::simple("file-manager", &["/usr/bin/open"], Launch::Folder),
+        Editor::simple("file-manager", &["/usr/bin/open"], Launch::FileManager),
     ];
 
     fn executable(commands: &[&str]) -> Option<PathBuf> {
@@ -576,8 +581,8 @@ mod unix {
     ) -> Vec<OsString> {
         let mut args: Vec<OsString> = editor.base_args.iter().map(OsString::from).collect();
         let arg = target.as_os_str().to_owned();
-        if matches!(editor.launch, Launch::Folder) {
-            args.push(if is_folder {
+        if matches!(editor.launch, Launch::FileManager) {
+            args.push(if is_folder || cfg!(target_os = "macos") {
                 arg
             } else {
                 target.parent().unwrap_or(root).as_os_str().to_owned()
@@ -625,7 +630,7 @@ mod unix {
                     }
                     args.push(arg);
                 }
-                Launch::Folder => unreachable!("the file manager only opens folders"),
+                Launch::FileManager => unreachable!("file manager arguments were handled above"),
             }
         } else {
             args.push(arg);
@@ -919,6 +924,20 @@ mod unix {
             assert_eq!(
                 editor_args(vs_code, root, &root.join("legal:2026"), true, None),
                 ["--new-window", "/tmp/work area/legal:2026"]
+            );
+            let file_manager = EDITORS
+                .iter()
+                .find(|editor| editor.id == "file-manager")
+                .unwrap();
+            let file = root.join("quarterly report.pdf");
+            let expected = if cfg!(target_os = "macos") {
+                &file
+            } else {
+                root
+            };
+            assert_eq!(
+                editor_args(file_manager, root, &file, false, None),
+                [expected.as_os_str().to_owned()]
             );
         }
     }

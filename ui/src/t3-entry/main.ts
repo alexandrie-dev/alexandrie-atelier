@@ -14,6 +14,7 @@ import './grid/tokens.css';
 import './grid/frame.css';
 import { installGridCheck } from './grid/check';
 import { configureMacProjectPicker } from './macos-project-picker';
+import { installMacExternalLinks } from './external-links';
 import { installWhisperClient } from './whisper/client';
 
 declare global {
@@ -40,6 +41,7 @@ installHohHost({
   ...(testEngine ? { onRequest: (method: string, payload: unknown) => window.__HOH_T3_TEST_REQUESTS__?.push({ method, payload }) } : {}),
 });
 startUpdateChecks();
+installMacExternalLinks();
 // Элементы, которые T3 рисует без условия (features.ts, HIDDEN_SELECTORS), скрываются стилем входа.
 const hidden = document.createElement('style');
 hidden.textContent = HIDDEN_SELECTORS.map((selector) => `${selector} { display: none !important; }`).join('\n');
