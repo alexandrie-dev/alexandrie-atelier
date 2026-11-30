@@ -26,7 +26,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
+import { MAX_NEW_TITLE_WORDS, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -3510,7 +3510,7 @@ export class HohHost {
         }
         throw error;
       });
-      const title = shortGeneratedTitle(response?.title);
+      const title = shortGeneratedTitle(response?.title, MAX_NEW_TITLE_WORDS);
       if (!title) throw new Error('The harness did not return a valid chat title.');
       if (automatic) await this.ensureSessionResumed(thread.id);
       if (!current() || (automatic && (!this.autoTitlesEnabled || !thread.automaticTitlePending || !this.canApplyAutomaticTitle(thread)))) {

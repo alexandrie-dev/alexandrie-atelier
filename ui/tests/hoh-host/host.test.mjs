@@ -1503,7 +1503,7 @@ test('a Codex draft names the affected feature and trigger from a completed turn
       { role: 'assistant', text: answer },
     ]);
     const stream = await client.stream('orchestration.subscribeThread', { threadId });
-    const title = 'Пропажа картинок в старых сообщениях после очистки /tmp';
+    const title = 'Пропажа картинок после очистки';
     finishTitle({ title });
     await stream.until(value => value.projection?.thread.title === title);
     assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'automatic', title });
@@ -1536,7 +1536,7 @@ test('regenerating a vague title retains the early diagnosis across later workfl
     ['turn/end', { turn: 2, reason: { kind: 'completed' } }],
   ]);
   const request = engine.request.bind(engine);
-  const title = 'Пропажа картинок в старых сообщениях после очистки /tmp';
+  const title = 'Пропажа картинок после очистки';
   engine.request = (method, params) => {
     if (method !== 'hoh/executor/title/generate') return request(method, params);
     const excerpts = titleExcerpts(params.prompt);
@@ -1830,6 +1830,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
     ['named-object', 'Делаю плагин «OpenSearch»', 'Плагин OpenSearch', 'Плагин OpenSearch'],
     ['named-dotnet', 'Update project ".NET"', 'Update .NET', 'Update .NET'],
     ['named-cpp', 'Fix module "C++"', 'C++ Module', 'C++ Module'],
+    ['macos-release', 'Сборка приложения для macOS и релиз на GitHub', 'Релиз macOS на GitHub', 'Релиз macOS на GitHub'],
     ['named-article', 'Update project "The Who"', 'The Who', 'The Who'],
     ['several-named-objects', 'Compare module "Alpha" and module "Beta"', 'Module Comparison', 'Module Comparison'],
     ['title-connectors', 'Добавь уведомления о платежах Stripe', 'Уведомления о платежах', 'Уведомления о платежах'],
@@ -1850,7 +1851,7 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   await launch('english-noun-phrase', 'Review login redirect behavior');
   const longEnglishTitle = assert.rejects(settings.rename('english-noun-phrase'), /valid chat title/);
   await tick(5);
-  titleRequests.at(-1).resolve({ title: 'Investigate broken login redirect after resetting the team password twice' });
+  titleRequests.at(-1).resolve({ title: 'Login Redirect After Password Reset' });
   await longEnglishTitle;
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
