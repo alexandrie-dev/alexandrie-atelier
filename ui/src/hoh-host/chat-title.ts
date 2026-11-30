@@ -16,6 +16,9 @@ const FRENCH_CONNECTOR = /^(?:à|au|aux|avec|chez|dans|de|des|du|en|et|la|le|les
 const UNSPACED_WORD_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Khmer}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Thai}]/u;
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
 const NON_PROSE = /```|https?:\/\//i;
+const TITLE_CREDENTIAL = /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|bearer\s+[A-Za-z0-9._~-]{12,})\b/i;
+const TITLE_CREDENTIAL_LABEL = /(?:^|[^\p{L}\p{N}])(?:api[ _-]?(?:key|token)|(?:access|auth|refresh)[ _-]?token|pass(?:word|phrase)|client[ _-]?secret|пароль|токен)\s*(?:[:=]|\bis\b)\s*\S/iu;
+const BOILERPLATE_HEADING = /^(?:what changed|changes made|work summary|что (?:изменилось|сделано)|итоги работы|результат работы)$/iu;
 
 const RU_REPLY = /^(?:(?:ну|да|нет|ок(?:ей)?|ага|угу|хорошо|отлично|пожалуйста) )*(?:привет|здравствуйте|спасибо|да|нет|ок(?:ей)?|ага|угу|хорошо|отлично|понятно|ясно|конечно|согласен|готово|сделано|погнали|давай(?:те)?(?: (?:дальше|продолжим))?|(?:давай(?:те)? )?(?:так (?:и )?)?(?:делай|сделай|начинай|продолжай)(?:те)?(?: (?:это|дальше|так|уже))?|(?:выполнение|продолжение|подтверждение) (?:работы|задачи)|новый чат)(?: пожалуйста)?$/iu;
 const EN_REPLY = /^(?:(?:yes|no|okay|ok|sure|great|please) )*(?:hi|hello|hey|thanks|thank you|yes|no|okay|ok|sure|great|done|go ahead|go on|keep going|go for it|got it|sounds good|sure thing|of course|all right|alright|continue|proceed|do(?: (?:it|this|that))?|let['’]s (?:go|do it|continue)|task (?:continuation|execution)|new (?:chat|thread))(?: please)?$/iu;
@@ -130,15 +133,46 @@ export function isPhotoOnlyTitleContext(messages: readonly ChatTitleMessage[]): 
     && !messages.some(message => message.role === 'user' && hasTitleSubject(message.text));
 }
 
-export function photoChatFallbackTitle(messages: readonly ChatTitleMessage[]): string {
+function replyTitleHeading(messages: readonly ChatTitleMessage[]): string {
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     const firstLine = message.text.split('\n', 1)[0].trim();
     const heading = /^#{1,6}\s+(.+?)(?:\s+#+)?$/.exec(firstLine)?.[1] ?? /^\*\*(.+)\*\*$/.exec(firstLine)?.[1];
+    if (!heading || BOILERPLATE_HEADING.test(heading) || hasTitleCredential(heading)) continue;
     const title = shortGeneratedTitle(heading, MAX_NEW_TITLE_WORDS);
     if (title) return title;
   }
-  return globalThis.document?.documentElement.lang === 'ru' ? 'Чат с изображением' : 'Image chat';
+  return '';
+}
+
+function hasTitleCredential(text: string): boolean {
+  return TITLE_CREDENTIAL.test(text) || TITLE_CREDENTIAL_LABEL.test(text);
+}
+
+export function localChatTitle(messages: readonly ChatTitleMessage[]): string {
+  for (const message of messages) {
+    if (message.role !== 'user' || hasTitleCredential(message.text)) continue;
+    const prose = message.text.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/https?:\/\/\S+/gi, ' ');
+    for (const clause of prose.split(/\n|[.!?…;]+(?:\s|$)/u)) {
+      if (!hasTitleSubject(clause)) continue;
+      const subject = clause.trim().replace(INTRODUCTION, '');
+      const words = subject.match(TITLE_WORD) ?? [];
+      for (const excerpt of [words.slice(0, MAX_NEW_TITLE_WORDS), words.slice(-MAX_NEW_TITLE_WORDS)]) {
+        const content = (word: string) => !CONNECTOR.test(word) && !FRENCH_CONNECTOR.test(word);
+        const start = excerpt.findIndex(content);
+        const end = excerpt.findLastIndex(content);
+        const candidate = excerpt.slice(start, end + 1).join(' ')
+          .replace(/^\p{Ll}(?=\p{Ll}*(?: |$))/u, letter => letter.toUpperCase());
+        const title = shortGeneratedTitle(candidate, MAX_NEW_TITLE_WORDS);
+        if (title) return title;
+      }
+    }
+  }
+  return replyTitleHeading(messages);
+}
+
+export function photoChatFallbackTitle(messages: readonly ChatTitleMessage[]): string {
+  return replyTitleHeading(messages) || (globalThis.document?.documentElement.lang === 'ru' ? 'Чат с изображением' : 'Image chat');
 }
 
 export function titleGenerationPrompt(messages: readonly ChatTitleMessage[], currentTitle?: string): string {

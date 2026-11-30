@@ -66,6 +66,102 @@ fn harness_with_executable(
 }
 
 #[tokio::test]
+async fn codex_title_uses_the_native_binary_of_an_npm_installation() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (platform, target) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("linux-x64", "x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => ("linux-arm64", "aarch64-unknown-linux-musl"),
+        ("macos", "x86_64") => ("darwin-x64", "x86_64-apple-darwin"),
+        ("macos", "aarch64") => ("darwin-arm64", "aarch64-apple-darwin"),
+        _ => return,
+    };
+    let temp = TempDir::new().unwrap();
+    let scope = temp.path().join("lib/node_modules/@openai");
+    let package = scope.join("codex");
+    let platform_package = scope.join(format!("codex-{platform}"));
+    let vendor = platform_package.join("vendor").join(target);
+    fs::create_dir_all(package.join("bin")).unwrap();
+    fs::create_dir_all(vendor.join("bin")).unwrap();
+    let platform_version = format!("0.172.0-{platform}");
+    fs::write(
+        package.join("package.json"),
+        serde_json::json!({
+            "name": "@openai/codex",
+            "version": "0.172.0",
+            "bin": {"codex": "bin/codex.js"},
+            "optionalDependencies": {
+                (format!("@openai/codex-{platform}")): format!("npm:@openai/codex@{platform_version}")
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        platform_package.join("package.json"),
+        serde_json::json!({"name": "@openai/codex", "version": platform_version}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("codex-package.json"),
+        serde_json::json!({
+            "layoutVersion": 1, "version": "0.172.0", "target": target,
+            "variant": "codex", "entrypoint": "bin/codex"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::copy(stub(), vendor.join("bin/codex")).unwrap();
+    symlink("codex", vendor.join("bin/codex-code-mode-host")).unwrap();
+    let wrapper = package.join("bin/codex.js");
+    // Stand in for npm's script, which can start a normal chat but is not a native title launcher.
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nexec \"${0%/*}/codex-native\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let launcher = temp.path().join("bin/codex");
+    fs::create_dir(launcher.parent().unwrap()).unwrap();
+    symlink(
+        vendor.join("bin/codex"),
+        launcher.with_file_name("codex-native"),
+    )
+    .unwrap();
+    symlink(wrapper, &launcher).unwrap();
+    let (harness, _) = harness_with_executable(&temp, "title-npm", launcher);
+    let mut params = start_params(&temp, None);
+    params.cwd = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let started = harness.start_or_resume(params).await.unwrap();
+    let fingerprint = started
+        .session
+        .title_route_fingerprint("gpt-stub".into())
+        .await
+        .expect("the npm package can name a chat");
+    assert_eq!(
+        started
+            .session
+            .generate_title(title_request(&temp))
+            .await
+            .unwrap(),
+        "Доступ к кабинету CEO"
+    );
+    started.session.terminate(Duration::ZERO).await;
+    let mut request = title_request(&temp);
+    request.binding = TitleRouteBinding::Verify(fingerprint);
+    assert_eq!(
+        harness.generate_title(request).await.unwrap(),
+        "Доступ к кабинету CEO"
+    );
+}
+
+#[tokio::test]
 async fn codex_title_rejects_a_launcher_that_can_replace_codex_home() {
     use std::os::unix::fs::PermissionsExt;
 

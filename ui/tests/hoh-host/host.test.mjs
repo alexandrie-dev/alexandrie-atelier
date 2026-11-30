@@ -1393,26 +1393,80 @@ test('the first send publishes a title before the prompt receipt and Claude refi
   named.host.stop();
 });
 
-test('sparkle reports a native title failure and keeps the saved title', async t => {
-  const engine = new FakeEngine();
-  const threadId = 'cold-codex-title';
-  Object.assign(engine.seed(threadId, 'Saved chat', [
-    ['user/message', { id: 'saved', source: { kind: 'user' }, content: [{ type: 'text', text: 'Fix login redirect' }] }],
-  ]), { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
-  const request = engine.request.bind(engine);
-  engine.request = (method, params) => method === 'hoh/executor/title/generate'
-    ? Promise.reject({ code: 'chat-title-route-unavailable' })
-    : request(method, params);
-  const values = new Map();
-  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
-  const { host, client } = connect(engine, { storage });
-  t.after(() => { host.stop(); client.close(); });
-  await host.start();
-  await assert.rejects(host.chatTitles.rename(threadId), /Could not verify the harness title route/);
-  assert.deepEqual(engine.requests.find(request => request.method === 'session/resume').params,
-    { sessionId: threadId, preserveModel: true });
-  assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, 'Saved chat');
-  assert(!engine.requests.some(request => request.method === 'session/prompt'));
+test('sparkle uses the saved conversation when the Codex title route is unavailable', async t => {
+  const scenarios = [
+    { name: 'keeps a journaled title', journalTitle: { kind: 'manual', title: 'Saved chat' }, title: 'Saved chat' },
+    { name: 'keeps a local-only manual title', local: true, title: 'My login notes' },
+    { name: 'keeps a local manual title over a pending title', local: true, journalTitle: { kind: 'pending', title: 'New chat' }, title: 'My login notes' },
+    { name: 'prefers the user task to a boilerplate reply heading', title: 'Fix the login redirect' },
+    { name: 'keeps the subject when the first four words are generic', message: 'Fix the recurring error in checkout.', title: 'Recurring error in checkout' },
+    { name: 'skips credential text instead of saving it in a title', message: 'API token: ghp_abcdefghijklmnopqrstuvwxyz012345', title: null },
+    { name: 'stops immediately for an active turn without usable text', message: 'https://example.test/issue/42', active: true, title: null },
+  ];
+  for (const { name, journalTitle, local, title, active, message = 'Hi! Please fix the login redirect after sign-in.' } of scenarios) {
+    await t.test(name, async t => {
+      const engine = new FakeEngine();
+      const threadId = 'cold-codex-title';
+      const heading = '## What changed';
+      const session = engine.seed(threadId, journalTitle?.title ?? 'New chat', [
+        ['turn/start', { turn: 1 }],
+        ['user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: message }] }],
+        ...(active ? [] : [
+          ['assistant/message', { turn: 1, message: { id: 'reply', content: [{ type: 'text', text: heading }] } }],
+          ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+        ]),
+      ]);
+      Object.assign(session, { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
+      const request = engine.request.bind(engine);
+      if (journalTitle) {
+        engine.open.add(threadId);
+        await request('session/chat-title/set', { sessionId: threadId, chatTitle: journalTitle });
+        engine.open.delete(threadId);
+      }
+      let hasWriteLease = !local;
+      let generatedTitle;
+      const prompts = [];
+      engine.request = async (method, params) => {
+        if (method === 'session/chat-title/set' && !hasWriteLease) throw { code: 'session-write-lease-unavailable' };
+        if (method !== 'hoh/executor/title/generate') return request(method, params);
+        prompts.push(titleExcerpts(params.prompt));
+        if (!generatedTitle) throw { code: 'chat-title-route-unavailable' };
+        return { title: generatedTitle };
+      };
+      const values = new Map();
+      const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+      const { host, client } = connect(engine, { storage });
+      t.after(() => { host.stop(); client.close(); });
+      if (local) {
+        await client.call('orchestration.dispatchCommand', {
+          type: 'thread.metadata.update', commandId: 'manual-name', threadId, title,
+        });
+        assert.deepEqual(session.chatTitle, journalTitle);
+        assert.equal((await client.call('orchestration.getThreadFamily', { threadId })).threads[0].title, title);
+        hasWriteLease = true;
+      }
+      if (title === null) {
+        await assert.rejects(host.chatTitles.rename(threadId), /not enough context/);
+        assert.equal(prompts.length, 1);
+        assert.equal(session.chatTitle, undefined);
+        assert(!engine.requests.some(request => ['session/prompt', 'session/chat-title/set'].includes(request.method)));
+        return;
+      }
+      assert.equal(await host.chatTitles.rename(threadId), title);
+      assert(prompts[0].some(message => message.role === 'assistant' && message.text === heading));
+      assert.deepEqual(engine.requests.find(request => request.method === 'session/resume').params,
+        { sessionId: threadId, preserveModel: true });
+      assert.deepEqual(session.chatTitle, local ? journalTitle : { kind: 'manual', title });
+      assert.equal((await client.call('orchestration.getThreadProjection', { threadId })).thread.title, title);
+      assert.equal(engine.requests.filter(request => request.method === 'session/chat-title/set').length, local && !journalTitle ? 0 : 1);
+      if (local) {
+        generatedTitle = 'Sign-in Redirect';
+        assert.equal(await host.chatTitles.rename(threadId), generatedTitle);
+        assert.deepEqual(session.chatTitle, { kind: 'manual', title: generatedTitle });
+      }
+      assert(!engine.requests.some(request => request.method === 'session/prompt'));
+    });
+  }
 });
 
 test('a photo without a caption gets a title from its completed reply', async t => {

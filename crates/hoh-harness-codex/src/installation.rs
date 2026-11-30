@@ -1,18 +1,21 @@
 //! Find an installed Codex CLI together with its local Code Mode host.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, Metadata};
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use hoh_external_harness::{HarnessFailure, HarnessResult, code};
+use rustix::fs::{Mode, OFlags, open};
+use serde_json::Value;
 
 use crate::{CodexConfig, version};
 
 const HOST: &str = "codex-code-mode-host";
 const STANDALONE_BIN: &str = "packages/standalone/current/bin";
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 impl CodexConfig {
     pub(crate) async fn with_installation(mut self) -> HarnessResult<Self> {
@@ -39,7 +42,10 @@ impl CodexConfig {
                 continue;
             }
             let launcher = directory.join("codex");
-            if !is_executable(&launcher) {
+            if !tokio::fs::metadata(&launcher)
+                .await
+                .is_ok_and(|metadata| is_executable_file(&metadata))
+            {
                 continue;
             }
             if let Some(program) = launch_path(&self, &launcher).await {
@@ -76,19 +82,146 @@ fn missing_host() -> HarnessFailure {
 }
 
 async fn launch_path(config: &CodexConfig, launcher: &Path) -> Option<PathBuf> {
-    let Some(native) = native_codex(launcher) else {
-        // npm and other wrappers locate and launch their own native package.
-        return Some(launcher.to_owned());
+    let launcher = launcher.to_owned();
+    let (program, needs_host_probe) =
+        tokio::task::spawn_blocking(move || resolve_launcher(launcher))
+            .await
+            .ok()?;
+    (!needs_host_probe || !requires_code_mode_host(config, &program).await).then_some(program)
+}
+
+fn resolve_launcher(launcher: PathBuf) -> (PathBuf, bool) {
+    let Some(native) = native_codex(&launcher).or_else(|| npm_native_codex(&launcher)) else {
+        // Keep custom wrappers for chat. Title generation requires a native executable.
+        return (launcher, false);
     };
     if is_executable(&host_program(&native)) {
-        return Some(native);
+        return (native, false);
     }
     // macOS may report the path through which the CLI was launched.
     if cfg!(target_os = "macos") && is_executable(&launcher.with_file_name(HOST)) {
-        return Some(launcher.to_owned());
+        return (launcher, false);
     }
     // Older CLIs can speak app-server without an external Code Mode process.
-    (!requires_code_mode_host(config, &native).await).then_some(native)
+    (native, true)
+}
+
+fn npm_native_codex(launcher: &Path) -> Option<PathBuf> {
+    let (platform, target) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("linux-x64", "x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => ("linux-arm64", "aarch64-unknown-linux-musl"),
+        ("macos", "x86_64") => ("darwin-x64", "x86_64-apple-darwin"),
+        ("macos", "aarch64") => ("darwin-arm64", "aarch64-apple-darwin"),
+        _ => return None,
+    };
+    let entry = launcher.canonicalize().ok()?;
+    if !entry.ends_with("@openai/codex/bin/codex.js") {
+        return None;
+    }
+    let root = entry.parent()?.parent()?;
+    let package = read_manifest(&root.join("package.json"))?;
+    if package["name"] != "@openai/codex" || package["bin"]["codex"] != "bin/codex.js" {
+        return None;
+    }
+    let version = package["version"].as_str()?;
+    // npm can install an optional dependency under the package itself or hoist it beside it.
+    let scopes = [root.join("node_modules/@openai"), root.parent()?.to_owned()];
+    let (platform, target, platform_root) = match npm_platform_root(&scopes, platform).ok()? {
+        Some(platform_root) => (platform, target, platform_root),
+        None if cfg!(all(target_os = "macos", target_arch = "aarch64")) => (
+            "darwin-x64",
+            "x86_64-apple-darwin",
+            npm_platform_root(&scopes, "darwin-x64").ok()??,
+        ),
+        None => return None,
+    };
+    let platform_version = format!("{version}-{platform}");
+    let dependency = format!("npm:@openai/codex@{platform_version}");
+    if package["optionalDependencies"][format!("@openai/codex-{platform}")] != dependency {
+        return None;
+    }
+    let platform_package = read_manifest(&platform_root.join("package.json"))?;
+    if platform_package["name"] != "@openai/codex"
+        || platform_package["version"] != platform_version
+    {
+        return None;
+    }
+    let vendor = platform_root.join("vendor").join(target);
+    let layout = read_manifest(&vendor.join("codex-package.json"))?;
+    if layout["layoutVersion"] != 1
+        || layout["version"] != version
+        || layout["variant"] != "codex"
+        || layout["target"] != target
+        || layout["entrypoint"] != "bin/codex"
+    {
+        return None;
+    }
+    // Launch the same binary for chat, route verification, and the isolated title command.
+    let program = native_codex(&vendor.join("bin/codex"))?;
+    let (mut file, _) = open_regular_file(&program)?;
+    let mut header = [0; 20];
+    file.read_exact(&mut header).ok()?;
+    npm_binary_matches_target(&header, target).then_some(program)
+}
+
+fn npm_binary_matches_target(header: &[u8; 20], target: &str) -> bool {
+    // The npm variants ship one architecture per target. ELF e_machine starts at byte 18.
+    match target {
+        "x86_64-unknown-linux-musl" => {
+            header.starts_with(b"\x7fELF\x02\x01") && header[18..20] == [62, 0]
+        }
+        "aarch64-unknown-linux-musl" => {
+            header.starts_with(b"\x7fELF\x02\x01") && header[18..20] == [183, 0]
+        }
+        // Thin 64-bit, little-endian Mach-O, followed by the encoded CPU type.
+        "x86_64-apple-darwin" => header.starts_with(b"\xcf\xfa\xed\xfe\x07\0\0\x01"),
+        "aarch64-apple-darwin" => header.starts_with(b"\xcf\xfa\xed\xfe\x0c\0\0\x01"),
+        _ => false,
+    }
+}
+
+fn npm_platform_root(scopes: &[PathBuf], platform: &str) -> Result<Option<PathBuf>, ()> {
+    let name = format!("codex-{platform}");
+    let mut found = None;
+    for scope in scopes {
+        let candidate = scope.join(&name);
+        match candidate.symlink_metadata() {
+            Ok(_) if found.is_none() => found = Some(candidate),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            _ => return Err(()),
+        }
+    }
+    Ok(found)
+}
+
+fn read_manifest(path: &Path) -> Option<Value> {
+    let (file, metadata) = open_regular_file(path)?;
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn open_regular_file(path: &Path) -> Option<(File, Metadata)> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let descriptor = open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(descriptor);
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata))
 }
 
 async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
@@ -123,8 +256,11 @@ async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|metadata| is_executable_file(&metadata))
+}
+
+fn is_executable_file(metadata: &Metadata) -> bool {
+    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
 }
 
 fn native_codex(launcher: &Path) -> Option<PathBuf> {
@@ -147,14 +283,11 @@ fn native_codex(launcher: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn is_native_executable(program: &Path) -> bool {
-    if !is_executable(program) {
+    let Some((mut file, metadata)) = open_regular_file(program) else {
         return false;
-    }
+    };
     let mut magic = [0; 4];
-    if File::open(program)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_err()
-    {
+    if !is_executable_file(&metadata) || file.read_exact(&mut magic).is_err() {
         return false;
     }
     // ELF, Mach-O (either byte order and width), and universal macOS binaries.
@@ -194,4 +327,24 @@ fn host_program(program: &Path) -> PathBuf {
         }
     }
     executable_dir.join(HOST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::npm_binary_matches_target;
+
+    #[test]
+    fn npm_payload_has_to_match_its_declared_platform_and_cpu() {
+        let mut elf = [0; 20];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[18] = 62;
+        let mut macho = [0; 20];
+        macho[..8].copy_from_slice(b"\xcf\xfa\xed\xfe\x07\0\0\x01");
+        assert!(npm_binary_matches_target(&elf, "x86_64-unknown-linux-musl"));
+        assert!(!npm_binary_matches_target(&elf, "x86_64-apple-darwin"));
+        assert!(npm_binary_matches_target(&macho, "x86_64-apple-darwin"));
+        assert!(!npm_binary_matches_target(&macho, "aarch64-apple-darwin"));
+        macho[4] = 12;
+        assert!(npm_binary_matches_target(&macho, "aarch64-apple-darwin"));
+    }
 }
