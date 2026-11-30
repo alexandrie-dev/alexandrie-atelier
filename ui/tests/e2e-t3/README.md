@@ -38,12 +38,12 @@ does not infer visual overlap from pixels.
 ## Native clipboard regression
 
 Run this test with the Linux desktop and engine binaries under test. It puts
-`text/html` and `image/png` on the same GTK clipboard, sends Ctrl+V to a fresh
-chat and asserts that the composer shows one PNG attachment. It uses an isolated
-Xvfb session and a local Codex stub. No prompt is sent.
+`text/html` and `image/png` on the same GTK clipboard and checks that Ctrl+V
+adds one PNG attachment in both the US and Russian keyboard layouts. It uses
+an isolated Xvfb session and a local Codex stub. No prompt is sent.
 
-In addition to the tools above, install a C compiler, `pkg-config` and GTK 3
-development headers. Build the stub with
+In addition to the tools above, install `setxkbmap`, a C compiler, `pkg-config`
+and GTK 3 development headers. Build the stub with
 `cargo build --locked --offline -p hoh-harness-codex --features stub --bin codex-stub`.
 
 ```sh

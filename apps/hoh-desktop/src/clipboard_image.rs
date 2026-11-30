@@ -1,12 +1,15 @@
-//! GTK supplies an image when a real paste reaches WebKit with no clipboard formats.
+//! GTK supplies clipboard images that WebKitGTK omits from its paste event.
 use gtk::{gdk, glib::Propagation, prelude::*};
 use serde::Serialize;
 use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+use webkit2gtk::WebViewExt;
 
 const MAX_BYTES: i32 = 10 * 1024 * 1024;
+// The XKB code for KeyV on Linux (evdev KEY_V + 8), also used by WebKitGTK.
+const XKB_KEYCODE_V: u16 = 55;
 
 #[derive(Clone, Default)]
 pub struct ImagePasteGesture(Arc<Mutex<Option<Instant>>>);
@@ -14,21 +17,32 @@ pub struct ImagePasteGesture(Arc<Mutex<Option<Instant>>>);
 impl ImagePasteGesture {
     pub fn install(&self, view: &webkit2gtk::WebView) {
         let gesture = self.clone();
-        view.connect_key_press_event(move |_, event| {
+        view.connect_key_press_event(move |view, event| {
             use gdk::{ModifierType, keys::constants as key};
-            let modifiers = event.state()
-                & (ModifierType::CONTROL_MASK
-                    | ModifierType::SHIFT_MASK
-                    | ModifierType::MOD1_MASK
-                    | ModifierType::SUPER_MASK
-                    | ModifierType::META_MASK);
-            if modifiers == ModifierType::CONTROL_MASK
-                && event.keyval() == key::v
-                && let Ok(mut ticket) = gesture.0.lock()
-            {
+            let modifiers = event.state() & gtk::accelerator_get_default_mod_mask();
+            if modifiers != ModifierType::CONTROL_MASK {
+                return Propagation::Proceed;
+            }
+            let keyval = event.keyval().to_lower();
+            let latin_v = keyval == key::v;
+            // Honor Latin layouts that place V on a different key.
+            let layout_fallback = event.hardware_keycode() == XKB_KEYCODE_V
+                && keyval
+                    .to_unicode()
+                    .is_some_and(|character| !character.is_ascii());
+            if !latin_v && !layout_fallback {
+                return Propagation::Proceed;
+            }
+            if let Ok(mut ticket) = gesture.0.lock() {
                 *ticket = Some(Instant::now());
             }
-            Propagation::Proceed
+            if latin_v {
+                return Propagation::Proceed;
+            }
+            // WebKitGTK may deliver Ctrl+м as a keydown without performing a paste.
+            // Execute its paste command once, so the composer receives a trusted event.
+            view.execute_editing_command("Paste");
+            Propagation::Stop
         });
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Ctrl+V when WebKitGTK receives HTML alongside a system clipboard PNG."""
+"""Check native Ctrl+V with a mixed HTML and PNG clipboard on Linux."""
 
 import argparse
 import base64
@@ -44,11 +44,6 @@ def run_window(args):
                 lambda: harness.find(role="entry", pattern=r"^Message"), 20, "chat composer"
             )
             x, y, width, height = harness.extent(editor)
-            subprocess.run(
-                ["xdotool", "windowfocus", "--sync", harness.window_id(), "mousemove",
-                 str(x + min(width // 2, 20)), str(y + min(height // 2, 15)), "click", "1"],
-                check=True,
-            )
 
             clipboard = subprocess.Popen(
                 [str(qa / "clipboard-owner"), str(image)], stdout=subprocess.PIPE, text=True
@@ -58,14 +53,25 @@ def run_window(args):
             if not readable or clipboard.stdout.readline().strip() != "clipboard-ready":
                 raise RuntimeError("GTK did not take ownership of the mixed clipboard")
             attachment = {"role": "push button", "name": "Remove clipboard.png"}
-            assert not harness.find_all(**attachment), "the new draft already has a clipboard image"
-            harness.xkey("ctrl+v")
-            wait_until(
-                lambda: len(harness.find_all(**attachment)) == 1,
-                10,
-                "one PNG attachment from the mixed HTML and PNG clipboard",
-            )
-            print("PASS: native Ctrl+V attached the PNG from the mixed clipboard")
+            # In the Russian XKB layout the V key produces Cyrillic_em. Sending
+            # "v" there with xdotool would temporarily add a Latin keysym.
+            for layout, key in [("us", "v"), ("ru", "Cyrillic_em")]:
+                subprocess.run(["setxkbmap", "-layout", layout], check=True)
+                subprocess.run(
+                    ["xdotool", "windowfocus", "--sync", harness.window_id(), "mousemove",
+                     str(x + min(width // 2, 20)), str(y + min(height // 2, 15)), "click", "1"],
+                    check=True,
+                )
+                assert not harness.find_all(**attachment), "the draft already has a clipboard image"
+                harness.xkey(f"ctrl+{key}")
+                wait_until(
+                    lambda: len(harness.find_all(**attachment)) == 1,
+                    10,
+                    f"one PNG attachment from the mixed clipboard with the {layout} layout",
+                )
+                print(f"PASS: native Ctrl+V attached the PNG with the {layout} layout", flush=True)
+                harness.press("remove pasted image", **attachment)
+                wait_until(lambda: not harness.find_all(**attachment), 5, "pasted image removed")
         finally:
             try:
                 if harness.app is not None:
