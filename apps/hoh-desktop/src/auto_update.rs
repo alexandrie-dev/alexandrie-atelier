@@ -71,12 +71,17 @@ impl Package {
     }
 
     fn staged_in(self, unpacked: &Path) -> io::Result<PathBuf> {
-        let relative = if self.extension == "zip" {
-            PathBuf::from(self.install_dir)
+        if self.extension == "zip" {
+            match package_directory(unpacked, Path::new("Atelier.app")) {
+                // Older archives use the same name as the internal rollback directory.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    package_directory(unpacked, Path::new(self.install_dir))
+                }
+                result => result,
+            }
         } else {
-            Path::new(self.name).join(self.install_dir)
-        };
-        package_directory(unpacked, &relative)
+            package_directory(unpacked, &Path::new(self.name).join(self.install_dir))
+        }
     }
 
     fn installed_at(self, executable: &Path) -> Option<&Path> {
@@ -563,8 +568,9 @@ fn validate_bundle(
     validate_bundle_layout(bundle, package, version).map_err(|_| INVALID_PACKAGE)?;
     #[cfg(target_os = "macos")]
     {
-        let error =
-            |error| format!("macOS could not verify the signature of the new HoH.app ({error}).");
+        let error = |error| {
+            format!("macOS could not verify the signature of the new app bundle ({error}).")
+        };
         let mut child = Command::new("/usr/bin/codesign")
             .process_group(0)
             .args(["--verify", "--deep", "--strict"])
@@ -591,7 +597,7 @@ fn validate_bundle(
                     }
                 })?;
         if !status.success() {
-            return Err("macOS could not verify the signature of the new HoH.app.".into());
+            return Err("macOS could not verify the signature of the new app bundle.".into());
         }
     }
     Ok(())
@@ -974,7 +980,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let unpacked = directory.path().join("unpacked");
         let package = package_for("macos", "aarch64").unwrap();
-        let bundle = unpacked.join(package.install_dir);
+        let bundle = unpacked.join("Atelier.app");
         let version = Version::new(0, 0, 1);
         write_bundle_layout(&bundle, package);
         assert_eq!(package.staged_in(&unpacked).unwrap(), bundle);
@@ -994,6 +1000,15 @@ mod tests {
             fs::remove_file(&path).unwrap();
             fs::rename(&outside, &path).unwrap();
         }
+
+        let legacy = unpacked.join(package.install_dir);
+        fs::rename(&bundle, &legacy).unwrap();
+        assert_eq!(package.staged_in(&unpacked).unwrap(), legacy);
+        symlink(&legacy, &bundle).unwrap();
+        assert_eq!(
+            package.staged_in(&unpacked).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
