@@ -168,6 +168,11 @@ test('an image-only chat keeps its image label across a restart until a text pro
   const { host, client } = connect(engine, { storage });
   t.after(() => host.stop());
   const threadId = 'image-title';
+  const admitted = Promise.withResolvers();
+  const unsubscribe = await engine.subscribe(({ method, params }) => {
+    if (method === 'session.event' && params.sessionId === threadId && params.event.type === 'user/message') admitted.resolve();
+  });
+  t.after(unsubscribe);
   const { attachments } = await client.call('assets.persistChatAttachments', { threadId, messageId: 'image', attachments: [upload()] });
   const launched = await client.call('orchestration.launchThread', {
     commandId: 'image-title-launch', threadId, projectId: 'hoh-project', title: 'Attached image', generateTitle: true,
@@ -177,7 +182,12 @@ test('an image-only chat keeps its image label across a restart until a text pro
   assert.equal(launched.projection.thread.title, 'Attached image');
   assert.equal(sent(engine, 'hoh/executor/title/generate').length, 0);
   assert.equal(sent(engine, 'session/prompt').at(-1).params.contentBlocks.at(-1).text, ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
-  await assert.rejects(host.chatTitles.rename(threadId), /Send a message/);
+  await admitted.promise;
+  const rename = assert.rejects(host.chatTitles.rename(threadId), /not enough context/);
+  await client.call('orchestration.getThreadProjection', { threadId });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await rename;
+  assert.equal(sent(engine, 'hoh/executor/title/generate').length, 0);
   host.stop();
 
   const restartedEngine = new FakeEngine({ store: engine.store });

@@ -880,8 +880,9 @@ async fn generate_title(config: ClaudeConfig, prompt: String) -> HarnessResult<S
         .get("structured_output")
         .and_then(|value| value.get("title"))
         .and_then(Value::as_str)
+        .filter(|title| title.is_empty() || !title.trim().is_empty())
         .map(str::trim)
-        .filter(|title| !title.is_empty() && title.len() <= 256)
+        .filter(|title| title.len() <= 256)
         .ok_or_else(|| HarnessFailure::new(code::PROTOCOL, "Claude returned an invalid title"))?;
     Ok(title.to_owned())
 }

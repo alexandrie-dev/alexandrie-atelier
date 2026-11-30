@@ -385,6 +385,9 @@ async fn one_shot(spec: &ProcessSpec, prompt: &str) -> HarnessResult<String> {
         ));
     }
     let title = response.ok_or_else(invalid_output)?;
+    if title.is_empty() {
+        return Ok(title);
+    }
     let title = title.trim();
     if title.is_empty() || title.len() > 256 || title.chars().any(char::is_control) {
         return Err(invalid_output());

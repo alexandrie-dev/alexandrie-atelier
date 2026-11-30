@@ -26,6 +26,12 @@ export interface ChatTitleMessage {
   readonly text: string;
 }
 
+export class ChatTitleContextUnavailable extends Error {
+  constructor() {
+    super('There is not enough context to name this chat yet.');
+  }
+}
+
 export function supportsHarnessTitle(executor: string | null | undefined): boolean {
   return executor !== 'kimi' && executor !== 'pi';
 }

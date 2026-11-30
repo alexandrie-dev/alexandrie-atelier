@@ -151,10 +151,10 @@ fn main() {
             send(json!({"type":"turn.failed","error":{"message":"Unauthorized"}}));
             return;
         }
-        let output = if scenario == "title-invalid-output" {
-            json!({"title":"Valid-looking title", "extra":true})
-        } else {
-            json!({"title":"Доступ к кабинету CEO"})
+        let output = match scenario.as_str() {
+            "title-invalid-output" => json!({"title":"Valid-looking title", "extra":true}),
+            "title-no-subject" => json!({"title":""}),
+            _ => json!({"title":"Доступ к кабинету CEO"}),
         };
         send(
             json!({"type":"item.completed","item":{"type":"agent_message","text":output.to_string()}}),
@@ -394,7 +394,9 @@ fn main() {
                 } else {
                     json!([])
                 };
-                send(json!({"id":id,"result":{"thread":{"id":returned,"turns":turns},"modelProvider":"openai"}}));
+                send(
+                    json!({"id":id,"result":{"thread":{"id":returned,"turns":turns},"modelProvider":"openai"}}),
+                );
                 if goal["status"] == "active" {
                     send(json!({"method":"turn/started","params":{"threadId":thread,
                         "turn":{"id":"resumed-orphan","status":"inProgress"}}}));

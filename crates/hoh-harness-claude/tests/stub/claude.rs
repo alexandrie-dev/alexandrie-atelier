@@ -85,10 +85,12 @@ fn main() {
                 cwd.to_string_lossy().as_bytes(),
             );
         }
-        println!(
-            "{}",
-            json!({ "structured_output": { "title": "Context Window Indicator" } })
-        );
+        let title = if prompt == "no recognizable subject" {
+            ""
+        } else {
+            "Context Window Indicator"
+        };
+        println!("{}", json!({ "structured_output": { "title": title } }));
         return;
     }
     let value_of = |flag: &str| {

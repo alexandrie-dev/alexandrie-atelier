@@ -5,6 +5,8 @@ import { useId, useState, useSyncExternalStore } from 'react';
 import { Button } from '~/components/ui/button';
 import { Switch } from '~/components/ui/switch';
 import { toastManager } from '~/components/ui/toast';
+import { ChatTitleContextUnavailable } from '../../hoh-host/chat-title.ts';
+import { englishError, hostFailure } from '../../hoh-host/errors.ts';
 
 interface ChatTitles {
   getEnabled(): boolean;
@@ -86,10 +88,18 @@ export function RenameChatTitleButton({ threadId, title, className }: { threadId
     try {
       await titles.rename(threadId);
     } catch (error) {
+      if (error instanceof ChatTitleContextUnavailable) {
+        toastManager.add({
+          type: 'info',
+          title: russian ? 'Пока мало контекста для названия чата' : 'Not enough context for a chat title yet',
+          description: russian ? 'Уточните тему в сообщении или введите название вручную.' : 'Describe the topic in a message or enter a title manually.',
+        });
+        return;
+      }
       toastManager.add({
         type: 'error',
         title: russian ? 'Не удалось подобрать название чата' : 'Could not generate a chat title',
-        description: error instanceof Error ? error.message : undefined,
+        description: (russian ? hostFailure(error).message : englishError(error)) || undefined,
       });
     } finally {
       setPending(false);

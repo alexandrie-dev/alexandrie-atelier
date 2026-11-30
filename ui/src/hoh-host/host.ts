@@ -26,7 +26,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { MAX_NEW_TITLE_WORDS, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
+import { ChatTitleContextUnavailable, MAX_NEW_TITLE_WORDS, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -247,6 +247,13 @@ interface ChatTitleEvent {
   seq?: number;
 }
 
+interface ChatTitleRequest {
+  automatic: boolean;
+  cancellationId: string;
+  result: Promise<string>;
+  wake?: () => void;
+}
+
 interface JournalRead {
   readonly generation: number;
   afterSeq: number | undefined;
@@ -382,7 +389,7 @@ export class HohHost {
   private readonly titleSettingListeners = new Set<() => void>();
   private automaticTitleCancellationId?: string;
   private automaticTitleCancellation?: Promise<void>;
-  private readonly titleRequests = new Map<string, { automatic: boolean; cancellationId: string; result: Promise<string> }>();
+  private readonly titleRequests = new Map<string, ChatTitleRequest>();
   private workspaceRoot: string;
   private workspaceKnown = false;
   private availableEditors: Awaited<ReturnType<NonNullable<HohEngine['availableProjectEditors']>>> = [];
@@ -2233,6 +2240,7 @@ export class HohHost {
           if (acceptEngineTitle) this.save();
           if (!replaying && !thread.loaded && !this.peeked.has(thread.id)) this.schedulePeekToday();
           this.changed(thread.id);
+          if (eventType === 'turn/end') this.titleRequests.get(thread.id)?.wake?.();
           if (!replaying && thread.latestTitleCompletionSeq !== previousTitleCompletion) {
             this.maybeGenerateAutomaticTitle(thread);
           }
@@ -2302,6 +2310,7 @@ export class HohHost {
     this.engineReconnecting = true;
     this.accessGeneration++;
     this.accessProcessGeneration++;
+    for (const request of this.titleRequests.values()) request.wake?.();
     this.resumedSessions.clear();
     this.resumingSessions.clear();
     this.loading.clear();
@@ -3406,6 +3415,7 @@ export class HohHost {
   private discardTitleRequest(threadId: string, cancelAutomatic = false) {
     const request = this.titleRequests.get(threadId);
     this.titleRequests.delete(threadId);
+    request?.wake?.();
     if (request && (!request.automatic || cancelAutomatic)) {
       const cancellation = this.cancelExecutorTitle(request.cancellationId);
       void cancellation.catch(() => {});
@@ -3459,6 +3469,27 @@ export class HohHost {
     return this.generateTitle(thread, false);
   }
 
+  private async requestGeneratedTitle(
+    thread: ThreadModel, messages: readonly ChatTitleMessage[], cancellationId: string, baseline?: string,
+  ): Promise<string | null> {
+    if (!messages.length) return null;
+    const response = await this.engine.request('hoh/executor/title/generate', {
+      executor: thread.builtin ? 'builtin' : thread.executor,
+      sessionId: thread.id,
+      prompt: titleGenerationPrompt(messages, baseline),
+      cancellationId,
+    }).catch(error => {
+      if (hostFailure(error).code === 'chat-title-route-unavailable') {
+        throw new Error('Could not verify the harness title route. Try again after a chat turn or rename it manually.');
+      }
+      throw error;
+    });
+    if (response?.title === '') return null;
+    const title = shortGeneratedTitle(response?.title, MAX_NEW_TITLE_WORDS);
+    if (!title) throw new Error('The harness did not return a valid chat title.');
+    return title;
+  }
+
   private generateTitle(thread: ThreadModel, automatic: boolean, context?: readonly ChatTitleMessage[]): Promise<string> {
     const pending = this.titleRequests.get(thread.id);
     if (pending && (automatic || !pending.automatic)) return pending.result;
@@ -3478,11 +3509,12 @@ export class HohHost {
       if (!automatic) await this.loaded(thread.id, true);
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
-      const messages = context ?? thread.titleContext();
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
         throw new Error('This chat title can be edited manually.');
       }
-      if (!messages.length) throw new Error('Send a message describing the work before generating a title.');
+      const messages = context ?? thread.titleContext();
+      const turn = automatic ? null : thread.activeTitleTurn();
+      if (!messages.length && !turn) throw new ChatTitleContextUnavailable();
       if (!automatic) {
         await this.ensureSessionResumed(thread.id, true);
         if (!current()) throw new Error('The title request was superseded.');
@@ -3500,19 +3532,20 @@ export class HohHost {
       }
       const baseline = thread.titleText();
       const expectedSeq = !automatic && thread.savedChatTitleSeq >= 0 ? thread.savedChatTitleSeq : undefined;
-      const response = await this.engine.request('hoh/executor/title/generate', {
-        executor: thread.builtin ? 'builtin' : thread.executor,
-        sessionId: thread.id,
-        prompt: titleGenerationPrompt(messages, automatic ? undefined : baseline),
-        cancellationId,
-      }).catch(error => {
-        if (hostFailure(error).code === 'chat-title-route-unavailable') {
-          throw new Error('Could not verify the harness title route. Try again after a chat turn or rename it manually.');
+      let title = await this.requestGeneratedTitle(thread, messages, cancellationId, automatic ? undefined : baseline);
+      if (title === null && turn) {
+        // A screenshot can carry the subject of the user's request. The completed reply supplies it as text.
+        if (current() && !turn.outcome && thread.activeTitleTurn() === turn) {
+          await new Promise<void>(resolve => { request.wake = resolve; });
+          delete request.wake;
         }
-        throw error;
-      });
-      const title = shortGeneratedTitle(response?.title, MAX_NEW_TITLE_WORDS);
-      if (!title) throw new Error('The harness did not return a valid chat title.');
+        if (this.titleRequests.get(thread.id) !== request) return thread.titleText();
+        if (!current()) throw new Error('The title request was superseded.');
+        if (turn.outcome?.reason === 'completed') {
+          title = await this.requestGeneratedTitle(thread, thread.titleContext(turn.outcome.seq), cancellationId, baseline);
+        }
+      }
+      if (title === null) throw new ChatTitleContextUnavailable();
       if (automatic) await this.ensureSessionResumed(thread.id);
       if (!current() || (automatic && (!this.autoTitlesEnabled || !thread.automaticTitlePending || !this.canApplyAutomaticTitle(thread)))) {
         throw new Error('The title request was superseded.');
@@ -3543,7 +3576,7 @@ export class HohHost {
       this.flush();
       if (retry) this.maybeGenerateAutomaticTitle(thread);
     });
-    const request = { automatic, cancellationId, result };
+    const request: ChatTitleRequest = { automatic, cancellationId, result };
     this.titleRequests.set(thread.id, request);
     return result;
   }

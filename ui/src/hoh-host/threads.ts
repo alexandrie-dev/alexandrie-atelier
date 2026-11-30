@@ -1264,6 +1264,9 @@ export class ThreadModel {
   latestRunCompletion() { return this.currentRun()?.completedAt ?? null; }
   latestUserActivity() { return this.messages.findLast(message => message.role === 'user')?.createdAt ?? this.createdAt; }
   userMessageCount() { return this.userMessages; }
+  activeTitleTurn(): Readonly<Pick<JournalTurn, 'outcome'>> | null {
+    return this.activeRunId() ? this.journalTurn : null;
+  }
   titleContext(completionSeq?: number): ChatTitleMessage[] {
     const messages = this.messages.filter((message): message is Message & ChatTitleMessage => {
       if (message.streaming || message.interrupted) return false;

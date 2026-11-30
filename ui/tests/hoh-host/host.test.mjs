@@ -1395,6 +1395,73 @@ test('sparkle reports a native title failure and keeps the saved title', async t
   assert(!engine.requests.some(request => request.method === 'session/prompt'));
 });
 
+test('sparkle can name a vague prompt with a screenshot after its turn completes', async t => {
+  for (const ending of ['completed', 'aborted', 'engine lost', 'manual rename']) {
+    await t.test(ending, async t => {
+      const engine = new FakeEngine();
+      const id = 'screenshot-title';
+      const opening = 'Нужно уметь обрабатывать такое';
+      const answer = 'Atelier отклоняет режим доступа Codex, запрещённый политикой.';
+      Object.assign(engine.seed(id, 'New chat', []), { executor: 'codex', model: 'gpt-6-sol' });
+      const request = engine.request.bind(engine);
+      const firstAttempt = Promise.withResolvers();
+      const prompts = [];
+      engine.request = (method, params) => {
+        if (method !== 'hoh/executor/title/generate') return request(method, params);
+        prompts.push(titleExcerpts(params.prompt));
+        if (prompts.length > 1) return Promise.resolve({ title: 'Ограничения доступа Codex' });
+        firstAttempt.resolve();
+        return Promise.resolve({ title: '' });
+      };
+      const { host, client } = connect(engine);
+      t.after(() => { host.stop(); client.close(); });
+      await client.call('orchestration.getThreadProjection', { threadId: id });
+      engine.emitEvent(id, 'turn/start', { turn: 1 });
+      engine.emitEvent(id, 'user/message', { id: 'screenshot', source: { kind: 'user' }, content: [
+        { type: 'image', attachment: { sha256: 'test' } }, { type: 'text', text: opening },
+      ] });
+      engine.emitEvent(id, 'assistant/message', { turn: 1, message: {
+        id: 'diagnosis', content: [{ type: 'text', text: answer }],
+      } });
+      const rename = host.chatTitles.rename(id);
+      void rename.catch(() => {});
+      await firstAttempt.promise;
+      await client.call('orchestration.getThreadProjection', { threadId: id });
+      assert.deepEqual(prompts, [[{ role: 'user', text: opening }]]);
+      assert.equal(engine.store.get(id).chatTitle, undefined);
+
+      if (ending === 'manual rename') {
+        await client.call('orchestration.dispatchCommand', {
+          type: 'thread.metadata.update', commandId: 'manual-name', threadId: id, title: 'Моё название',
+        });
+        engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+        await rename;
+        assert.equal(engine.store.get(id).chatTitle.title, 'Моё название');
+        assert.equal(prompts.length, 1);
+      } else if (ending === 'engine lost') {
+        engine.setStatus('restarting');
+        await assert.rejects(rename, /superseded/);
+        assert.equal(prompts.length, 1);
+      } else {
+        engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: ending } });
+        if (ending === 'completed') {
+          const title = await rename;
+          assert.equal(title, 'Ограничения доступа Codex');
+          assert.deepEqual(engine.store.get(id).chatTitle, { kind: 'manual', title });
+          assert.deepEqual(prompts[1], [
+            { role: 'user', text: opening }, { role: 'assistant', text: answer },
+          ]);
+          assert.equal(prompts.length, 2);
+        } else {
+          await assert.rejects(rename, /enough context/);
+          assert.equal(engine.store.get(id).chatTitle, undefined);
+          assert.equal(prompts.length, 1);
+        }
+      }
+    });
+  }
+});
+
 test('title regeneration uses the saved route and revision before reconnect inventory arrives', async t => {
   const engine = new FakeEngine();
   const id = 'regenerate-after-restart';

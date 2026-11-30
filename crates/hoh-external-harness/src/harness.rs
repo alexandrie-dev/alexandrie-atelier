@@ -216,6 +216,7 @@ pub trait ExternalHarness: Send + Sync + 'static {
     }
 
     /// One isolated, no-tools title request. The default harness does not provide it.
+    /// An empty result means the model found no recognizable subject.
     fn generate_title(&self, _request: TitleRequest) -> BoxFuture<'static, HarnessResult<String>> {
         Box::pin(std::future::ready(Err(HarnessFailure::new(
             code::HARNESS,
@@ -249,6 +250,8 @@ pub trait HarnessSession: Send + Sync + 'static {
     fn title_route_fingerprint(&self, _model: String) -> BoxFuture<'static, Option<[u8; 32]>> {
         Box::pin(std::future::ready(None))
     }
+
+    /// Return an empty string if the model found no recognizable subject.
     fn generate_title(&self, _request: TitleRequest) -> BoxFuture<'static, HarnessResult<String>> {
         Box::pin(std::future::ready(Err(HarnessFailure::new(
             code::POLICY_UNAVAILABLE,

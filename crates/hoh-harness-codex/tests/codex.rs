@@ -631,7 +631,7 @@ async fn codex_title_requires_a_matching_workspace_identity() {
 }
 
 #[tokio::test]
-async fn codex_title_refuses_custom_routes_and_non_schema_responses() {
+async fn codex_title_rejects_custom_routes_and_accepts_only_schema_responses() {
     let temp = TempDir::new().unwrap();
     for scenario in [
         "title-custom-config",
@@ -657,17 +657,24 @@ async fn codex_title_refuses_custom_routes_and_non_schema_responses() {
                 .any(|entry| entry["stubEvent"] == "title-exec")
         );
     }
-    let (harness, _) = harness(&temp, "title-invalid-output");
-    let started = harness
-        .start_or_resume(start_params(&temp, None))
-        .await
-        .unwrap();
-    let error = started
-        .session
-        .generate_title(title_request(&temp))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, hoh_external_harness::code::PROTOCOL);
+    for (scenario, expected) in [
+        (
+            "title-invalid-output",
+            Err(hoh_external_harness::code::PROTOCOL),
+        ),
+        ("title-no-subject", Ok("")),
+    ] {
+        let (harness, _) = harness(&temp, scenario);
+        let started = harness
+            .start_or_resume(start_params(&temp, None))
+            .await
+            .unwrap();
+        let result = started.session.generate_title(title_request(&temp)).await;
+        assert_eq!(
+            result.as_deref().map_err(|error| error.code.as_str()),
+            expected
+        );
+    }
 }
 
 #[tokio::test]

@@ -315,6 +315,15 @@ async fn title_generation_is_a_short_isolated_no_tools_call_outside_the_project(
         !Path::new(&cwd).exists(),
         "the temporary title directory is removed"
     );
+    let empty = env
+        .harness()
+        .generate_title(TitleRequest {
+            prompt: "no recognizable subject".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
 }
 
 fn prompt(session: &Arc<dyn HarnessSession>, turn: &str, text: &str) {
