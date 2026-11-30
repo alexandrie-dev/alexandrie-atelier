@@ -1,5 +1,6 @@
 import { stripImageContextReferences } from './composer.ts';
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, isAttachmentOnlyBootstrapPrompt } from '../t3/base/shared/composerContextReferences.ts';
+import { truncate } from '../t3/base/shared/String.ts';
 
 const MAX_TITLE_LENGTH = 80;
 const MAX_TITLE_WORDS = 9;
@@ -47,6 +48,10 @@ export function titleSource(prompt: string, limit = MAX_PROMPT_LENGTH): string {
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ')
     .trim();
   return isAttachmentOnlyBootstrapPrompt(source) ? '' : boundExcerpt(source, limit);
+}
+
+export function openingChatTitle(prompt: unknown): string {
+  return typeof prompt === 'string' ? truncate(titleSource(prompt).replace(/\s+/gu, ' '), MAX_TITLE_LENGTH - 3) : '';
 }
 
 function boundExcerpt(text: string, limit: number): string {

@@ -1267,6 +1267,7 @@ export class ThreadModel {
   latestRunCompletion() { return this.currentRun()?.completedAt ?? null; }
   latestUserActivity() { return this.messages.findLast(message => message.role === 'user')?.createdAt ?? this.createdAt; }
   userMessageCount() { return this.userMessages; }
+  hasAcceptedPrompt() { return this.echoed.size > 0; }
   activeTitleTurn(): Readonly<Pick<JournalTurn, 'outcome'>> | null {
     return this.activeRunId() ? this.journalTurn : null;
   }

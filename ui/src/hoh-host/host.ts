@@ -26,7 +26,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { ChatTitleContextUnavailable, isPhotoOnlyTitleContext, MAX_NEW_TITLE_WORDS, photoChatFallbackTitle, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
+import { ChatTitleContextUnavailable, isPhotoOnlyTitleContext, MAX_NEW_TITLE_WORDS, openingChatTitle, photoChatFallbackTitle, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -3124,9 +3124,14 @@ export class HohHost {
       this.sentPreviewIds.add(image.id);
     }
     const userText = stripAttachedImageReferences(text, images.map(image => image.id), context);
-    const openingTitle = edit ? undefined : this.persistOpeningChatTitle(thread);
     const titleInput = !edit && thread.automaticTitlePending && this.canApplyEngineTitle(thread)
       ? titleSource(userText) : '';
+    const firstPrompt = !thread.hasAcceptedPrompt();
+    if (titleInput && this.autoTitlesEnabled && !thread.savedChatTitleKind && firstPrompt
+      && /^(?:new chat|new thread)?$/i.test(thread.title.trim())) {
+      thread.title = openingChatTitle(titleInput);
+    }
+    const openingTitle = edit ? undefined : this.persistOpeningChatTitle(thread);
     const commandFolder = folderPath(thread.cwd) || (thread.projectId === HOH_PROJECT_ID ? this.workspaceRoot : '');
     const prompt = (edit?.authoringPrefix ?? this.secretaryContexts.get(thread.id)?.prefix ?? '') + skillsAsCommands(
       userText,
@@ -3226,7 +3231,7 @@ export class HohHost {
       if (!saved) void this.persistOpeningChatTitle(thread);
     });
     if (!thread.automaticTitlePending || !supportsHarnessTitle(thread.executor)) return;
-    if (titleInput && !this.autoTitlesEnabled && !this.titleRequests.has(thread.id) && this.canApplyAutomaticTitle(thread)) {
+    if (firstPrompt && titleInput && !this.autoTitlesEnabled && !this.titleRequests.has(thread.id) && this.canApplyAutomaticTitle(thread)) {
       const title = thread.title.trim();
       if (title && !/^(?:new chat|new thread)$/i.test(title) && !(thread.sideChat && title === SIDE_CHAT_PLACEHOLDER)) {
         void this.persistChatTitle(thread, { kind: 'automatic', title }).catch(() => {});
@@ -4096,11 +4101,10 @@ export class HohHost {
       const launchProject = existing ? this.validateLaunchProject(existing, input.projectId) : null;
       const message = input.initialMessage;
       const automaticTitle = input.generateTitle === true ? supportsHarnessTitle(requestedExecutor) : undefined;
-      const hasImage = Array.isArray(message?.attachments) && message.attachments.some((attachment: any) => attachment?.type === 'image');
-      const imageOnly = hasImage && typeof message.text === 'string' && !titleSource(message.text);
-      let title = automaticTitle && this.autoTitlesEnabled && !imageOnly ? undefined : input.title;
-      if (automaticTitle && !this.autoTitlesEnabled && (typeof title !== 'string' || !title.trim()) && typeof message?.text === 'string') {
-        title = titleSource(message.text).split('\n', 1)[0].slice(0, 80);
+      let title = input.title;
+      if (automaticTitle && typeof message?.text === 'string') {
+        if (this.autoTitlesEnabled) title = openingChatTitle(title) || openingChatTitle(message.text) || undefined;
+        else if (typeof title !== 'string' || !title.trim()) title = titleSource(message.text).split('\n', 1)[0].slice(0, 80);
       }
       const thread = existing ?? await this.createThread(threadId, title, input.modelSelection?.model, input.runtimeMode, input.projectId, input.modelSelection?.instanceId, interactionMode, automaticTitle);
       if (existing) await this.selectLaunchProject(existing, launchProject);
