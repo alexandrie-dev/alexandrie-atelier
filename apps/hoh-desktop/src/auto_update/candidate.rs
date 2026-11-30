@@ -36,6 +36,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::{ENGINE_BOOTSTRAP, await_engine_stop, run_bootstrap};
+
 pub(super) const ENGINE_GUARD: &str = "--hoh-update-engine-guard";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_STABILITY: Duration = Duration::from_secs(1);
@@ -43,14 +48,11 @@ const PROBE_POLL: Duration = Duration::from_millis(50);
 const PROBE_INITIALIZE: &str = "update-probe-initialize";
 const STATUS_PID_SIZE: usize = size_of::<libc::pid_t>();
 const BOOT_ID_SIZE: usize = 36;
-#[cfg(target_os = "linux")]
 const START_TIME_OFFSET: u64 = (STATUS_PID_SIZE + BOOT_ID_SIZE) as u64;
 #[cfg(target_os = "linux")]
 const NAMESPACE_OFFSET: u64 = START_TIME_OFFSET + size_of::<u64>() as u64;
 const GUARD_CHECK: u8 = 1;
 const GUARD_CHECK_TIMEOUT: Duration = Duration::from_millis(250);
-#[cfg(target_os = "macos")]
-const ENGINE_UNCONFIRMED: libc::pid_t = -1;
 
 pub(super) struct CandidateEngine {
     pub config: ProcessConfig,
@@ -105,40 +107,42 @@ pub(super) fn run_guard(mut args: impl Iterator<Item = OsString>) -> io::Result<
     let status = File::from(take_fd(args.next().as_deref())?);
     require_engine_stopped(&status)?;
     let executable = args.next().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut command = Command::new(executable);
-    command.args(args).process_group(0);
     #[cfg(target_os = "linux")]
-    unsafe {
-        let guard_pid = libc::getpid();
-        let status = status.try_clone()?;
-        command.pre_exec(move || {
-            if libc::prctl(
-                libc::PR_SET_PDEATHSIG,
-                libc::SIGKILL as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-            ) < 0
-            {
-                return Err(io::Error::last_os_error());
+    let mut engine = {
+        let mut command = Command::new(executable);
+        command.args(args).process_group(0);
+        unsafe {
+            let guard_pid = libc::getpid();
+            let status = status.try_clone()?;
+            command.pre_exec(move || {
+                if libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    libc::SIGKILL as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                ) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != guard_pid {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let started = read_process_start_time(c"/proc/self/stat")?;
+                status.write_all_at(&started.to_ne_bytes(), START_TIME_OFFSET)?;
+                record_engine_status(&status, libc::getpid())
+            });
+        }
+        match command.spawn() {
+            Ok(engine) => engine,
+            Err(error) => {
+                eprintln!("Could not start the HoH update engine: {error}");
+                return record_engine_status(&status, 0);
             }
-            if libc::getppid() != guard_pid {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            let started = read_process_start_time(c"/proc/self/stat")?;
-            status.write_all_at(&started.to_ne_bytes(), START_TIME_OFFSET)?;
-            record_engine_status(&status, libc::getpid())
-        });
-    }
-    #[cfg(target_os = "macos")]
-    record_engine_status(&status, ENGINE_UNCONFIRMED)?;
-    let mut engine = match command.spawn() {
-        Ok(engine) => engine,
-        Err(error) => {
-            eprintln!("Could not start the HoH update engine: {error}");
-            return record_engine_status(&status, 0);
         }
     };
+    #[cfg(target_os = "macos")]
+    let mut engine = macos::spawn_engine(&status, executable, args)?;
     unsafe {
         libc::close(libc::STDIN_FILENO);
         libc::close(libc::STDOUT_FILENO);
@@ -256,11 +260,6 @@ fn unconfirmed_engine_exit() -> io::Error {
     io::Error::other("could not confirm that the updated HoH engine stopped")
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn await_engine_stop(status: &File, _deadline: Instant) -> io::Result<()> {
-    require_engine_stopped(status)
-}
-
 #[cfg(target_os = "linux")]
 pub(super) fn await_engine_stop(status: &File, deadline: Instant) -> io::Result<()> {
     let pid = engine_status(status)?;
@@ -355,7 +354,8 @@ fn poll_process_exit(fd: &OwnedFd, deadline: Instant) -> io::Result<bool> {
     };
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let result = unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as libc::c_int) };
+        let result =
+            unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as libc::c_int) };
         if result >= 0 {
             return Ok(descriptor.revents & (libc::POLLIN | libc::POLLHUP) != 0);
         }

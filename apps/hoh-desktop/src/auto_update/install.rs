@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use super::candidate::{ENGINE_BOOTSTRAP, run_bootstrap};
 use super::{
     Package,
     candidate::{
@@ -150,6 +152,12 @@ impl Installation {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next();
         let mode = mode.as_deref().and_then(OsStr::to_str);
+        #[cfg(target_os = "macos")]
+        if mode == Some(ENGINE_BOOTSTRAP) {
+            run_bootstrap(args)
+                .map_err(|error| format!("Could not launch the HoH update engine ({error})."))?;
+            return Ok(None);
+        }
         if mode == Some(ENGINE_GUARD) {
             run_guard(args).map_err(|error| format!("Could not guard the HoH engine ({error})."))?;
             return Ok(None);
