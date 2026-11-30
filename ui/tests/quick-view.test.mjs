@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 
 const source = await readFile(new URL('../src/t3-entry/hoh-screens/quick-view-store.ts', import.meta.url), 'utf8');
+const sequenceSource = await readFile(new URL('../src/t3-entry/hoh-screens/review-sequence.ts', import.meta.url), 'utf8');
 const dialogSource = await readFile(new URL('../src/t3-entry/hoh-screens/QuickViewDialog.tsx', import.meta.url), 'utf8');
 const styles = await readFile(new URL('../src/t3-entry/hoh-screens/quick-view.css', import.meta.url), 'utf8');
 
@@ -80,6 +81,32 @@ test('opening the full conversation closes quick view before routing to the sele
   assert.deepEqual(routes, [['thread-full', null]]);
   store.openFullFromQuickView(id => routes.push([id, null]));
   assert.equal(routes.length, 1);
+});
+
+test('the review sequence returns focus to Play after advancing', () => {
+  const store = loadStore();
+  const play = { focusCalls: 0, focus() { this.focusCalls += 1; } };
+  const dialogButton = { focusCalls: 0, focus() { this.focusCalls += 1; } };
+  const queue = [{ threadId: 'first', key: 'first-1' }, { threadId: 'next', key: 'next-1' }];
+  const imports = {
+    './quick-view-store': store,
+    './home-review-queue': { currentReviewQueue: () => queue, subscribeReviewQueue: () => () => {} },
+    react: {},
+  };
+  const output = ts.transpileModule(sequenceSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const sequence = {};
+  Function('exports', 'require', output)(sequence, (name) => imports[name]);
+
+  sequence.startReviewSequence(play);
+  store.setActiveElement(dialogButton);
+  sequence.skipReviewSequence();
+  assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
+  store.closeQuickView();
+  store.flushMicrotasks();
+  assert.equal(play.focusCalls, 1);
+  assert.equal(dialogButton.focusCalls, 0);
 });
 
 test('quick view keeps T3 DialogPopup and ChatView while exposing state and frame variants', () => {

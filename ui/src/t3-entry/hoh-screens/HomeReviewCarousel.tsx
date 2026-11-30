@@ -31,6 +31,10 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
   const count = waiting.length;
   const active = waiting[index];
   const step = (offset: number) => waiting[(index + count + offset) % count];
+  const play = (trigger: HTMLButtonElement) => {
+    const home = trigger.closest<HTMLElement>('[data-hoh-home-body]');
+    startReviewSequence({ focus: () => (trigger.isConnected ? trigger : home)?.focus() });
+  };
   const togglePin = async (entry: T, pinned: boolean) => {
     setPinning(entry.id);
     try { await pin(entry, pinned); } finally { setPinning(undefined); }
@@ -73,7 +77,7 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
             <h2 id={heading}>{title} <span className="hoh-review__count">{count}</span></h2>
             <div className="hoh-review__header-actions">
               <Button variant="ghost" size="icon-xs" aria-label="Play review queue"
-                onClick={(event) => startReviewSequence(event.currentTarget)}><PlayIcon aria-hidden /></Button>
+                onClick={(event) => play(event.currentTarget)}><PlayIcon aria-hidden /></Button>
               <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>See all tasks <ChevronRightIcon aria-hidden /></Button>
             </div>
           </header>

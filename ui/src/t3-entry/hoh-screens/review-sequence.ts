@@ -12,6 +12,7 @@ interface Run {
   current: ReviewQueueItem;
   opened: Set<string>;
   skipped: Set<string>;
+  returnFocus: QuickViewFocusTarget;
   opening: boolean;
   unsubscribe: () => void;
 }
@@ -42,12 +43,12 @@ function stop(run: Run): void {
   publish(INACTIVE);
 }
 
-function openItem(run: Run, item: ReviewQueueItem, returnFocus?: QuickViewFocusTarget): void {
+function openItem(run: Run, item: ReviewQueueItem): void {
   run.current = item;
   run.opened.add(item.key);
   run.opening = true;
   try {
-    openQuickView(item.threadId, returnFocus);
+    openQuickView(item.threadId, run.returnFocus);
   } finally {
     run.opening = false;
   }
@@ -77,12 +78,12 @@ function refresh(run: Run): void {
   if (!currentReviewQueue().some(item => item.key === run.current.key)) advance(run);
 }
 
-export function startReviewSequence(returnFocus?: QuickViewFocusTarget): void {
+export function startReviewSequence(returnFocus: QuickViewFocusTarget): void {
   const first = currentReviewQueue()[0];
   if (!first) return;
   if (active) stop(active);
   const run: Run = {
-    current: first, opened: new Set(), skipped: new Set(), opening: true,
+    current: first, opened: new Set(), skipped: new Set(), returnFocus, opening: true,
     unsubscribe: () => {},
   };
   active = run;
@@ -95,7 +96,7 @@ export function startReviewSequence(returnFocus?: QuickViewFocusTarget): void {
     stopWatchingQueue();
     stopWatchingQuickView();
   };
-  openItem(run, first, returnFocus);
+  openItem(run, first);
 }
 
 export function skipReviewSequence(): void {

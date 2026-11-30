@@ -232,7 +232,7 @@ test('agent cards have a separate accessible open target and an explicit human c
 test('agent cards open the shared quick-view host while Mark done keeps its direct action', () => {
   assert.match(homeSource, /import \{ openQuickView, QuickViewDialog \} from '\.\/QuickViewDialog'/);
   assert.match(homeSource, /open: openQuickView/);
-  assert.match(homeSource, /<QuickViewDialog \/>/);
+  assert.match(homeSource, /<QuickViewDialog reviewActions=\{Boolean\(carousel\)\} \/>/);
   assert.doesNotMatch(homeSource, /open:\s*\(threadId\).*navigate/);
   assert.match(homeSource, /view\.host\.complete\(entry\.id, entry\.turnOrdinal\)/);
 });

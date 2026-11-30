@@ -100,7 +100,7 @@ export function MarkReviewDone({ entry, complete, className }: {
 }
 
 /** One modal host for every Home card; the conversation itself remains T3's ChatView. */
-export function QuickViewDialog() {
+export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
   const { threadId } = useSyncExternalStore(quickViewStore.subscribe, quickViewStore.getSnapshot);
   const threadRef = threadId === null ? null : scopeThreadRef(ENVIRONMENT_ID, threadId);
   const thread = useQuietThreadShell(threadRef);
@@ -143,10 +143,10 @@ export function QuickViewDialog() {
                 </DialogDescription>
               </span>
               <div className="hoh-quick-view__actions">
-                {home && entry?.state === 'waiting' && entry.canComplete && !entry.request ? (
+                {reviewActions && home && entry?.state === 'waiting' && entry.canComplete && !entry.request ? (
                   <MarkReviewDone key={`${entry.id}:${entry.turnOrdinal}`} entry={entry} complete={home.complete} />
                 ) : null}
-                {sequence.threadId === threadId ? (
+                {reviewActions && sequence.threadId === threadId ? (
                   <Button type="button" variant="ghost" size="sm" onClick={skipReviewSequence}>
                     <ArrowRightIcon aria-hidden /> Next
                   </Button>

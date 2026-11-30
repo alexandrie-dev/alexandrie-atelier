@@ -764,7 +764,7 @@ export function HomeBody() {
   return (
     <div className="hoh-home" data-hoh-home-body="" data-hoh-home-review={carousel ? '' : undefined} data-busy={busy || undefined} tabIndex={-1}>
       {grouped ? <GroupedCards {...lists} /> : <Cards {...lists} />}
-      <QuickViewDialog />
+      <QuickViewDialog reviewActions={Boolean(carousel)} />
     </div>
   );
 }
