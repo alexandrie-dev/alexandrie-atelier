@@ -377,6 +377,53 @@ async fn persistent_stdio_dispatch_preserves_utf8_split_across_reads_and_stops_c
 }
 
 #[tokio::test]
+async fn fragmented_jsonl_dispatches_each_complete_notice_before_cleanly_rejecting_eof() {
+    use std::sync::Arc;
+
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    for chunk_size in [1, 7, 1024] {
+        let (transport, mut input, mut output) = open_stdio(&ctx);
+        let (sent, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        transport.on_notification(Arc::new(move |method, params| {
+            sent.send((method, params)).unwrap();
+        }));
+        let pending = transport.request("waiting-for-peer", json!({}), None);
+        assert_eq!(line(&mut output).await["method"], "waiting-for-peer");
+        let long = format!("{}最終🙂", " ".repeat(1007));
+        let first = json!({"jsonrpc":"2.0","method":"first","params":{"text":"hé🙂"}});
+        let second = json!({"jsonrpc":"2.0","method":"second","params":{"text":long}});
+        let trailing = json!({"jsonrpc":"2.0","method":"unterminated","params":{"hidden":true}});
+        let frames = format!("\n \t\r\n{first}\r\n\n{second}\n{trailing}");
+        for bytes in frames.as_bytes().chunks(chunk_size) {
+            input.write_all(bytes).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        drop(input);
+
+        let error = tokio::time::timeout(Duration::from_secs(3), pending)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("JSON-RPC input closed"));
+        let mut delivered = Vec::new();
+        while let Ok(notice) = notices.try_recv() {
+            delivered.push(notice);
+        }
+        assert_eq!(
+            delivered,
+            [
+                ("first".into(), json!({"text":"hé🙂"})),
+                ("second".into(), json!({"text":long})),
+            ],
+            "notification order changed with {chunk_size}-byte input chunks",
+        );
+        transport.close();
+    }
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_preaborted_host_call_never_reaches_stdio_or_poisons_later_dispatch() {
     let kernel = Kernel::start();
     let ctx = kernel.root();

@@ -264,6 +264,44 @@ mod tests {
     }
 
     #[test]
+    fn new_preview_handlers_resolve_shared_documents_without_refreshing_eviction_order() {
+        let previews = HtmlPreviews::default();
+        let store = |cache: &HtmlPreviews, text: &str| {
+            Url::parse(&cache.store(text.into()).unwrap()).unwrap()
+        };
+        let oldest = store(&previews, "oldest");
+        let retained = store(&previews, "retained");
+        for _ in 2..LIMIT {
+            store(&previews, "another document");
+        }
+
+        let replacement_handler = previews.clone();
+        let oldest_token = token(&oldest).unwrap();
+        let retained_token = token(&retained).unwrap();
+        assert_eq!(
+            replacement_handler.get(oldest_token),
+            Some(b"oldest".to_vec())
+        );
+        let mut fragment = retained.clone();
+        fragment.set_fragment(Some("details"));
+        assert_eq!(token(&fragment), Some(retained_token));
+        assert_eq!(
+            replacement_handler.get(retained_token),
+            Some(b"retained".to_vec())
+        );
+
+        let newest = store(&replacement_handler, "newest");
+        for handler in [&previews, &replacement_handler] {
+            assert_eq!(handler.get(oldest_token), None);
+            assert_eq!(handler.get(retained_token), Some(b"retained".to_vec()));
+            assert_eq!(
+                handler.get(token(&newest).unwrap()),
+                Some(b"newest".to_vec())
+            );
+        }
+    }
+
+    #[test]
     fn previews_load_only_as_subframes_and_cannot_leave_their_document() {
         let app = Url::parse("tauri://localhost/").unwrap();
         let preview = Url::parse(&format!("{SCHEME}://localhost/{}", "0".repeat(48))).unwrap();

@@ -527,3 +527,91 @@ async fn normalizes_a_non_error_cancellation_and_replaces_an_aborted_shared_tran
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_failed_image_preview_retries_without_replacing_a_same_size_siblings_cache() {
+    let home = tempfile::tempdir().unwrap();
+    let (kernel, service) = local(&home);
+    let failing = save(&service, 64, 32).await;
+    let sibling = service
+        .save_image(&input(noisy(64, 32, ImageFormat::Png, None).await))
+        .await
+        .unwrap();
+    assert_ne!(failing.attachment_id, sibling.attachment_id);
+
+    let failed_calls = Arc::new(AtomicUsize::new(0));
+    let sibling_calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (failures, siblings, entered, gate) = (
+        failed_calls.clone(),
+        sibling_calls.clone(),
+        started.clone(),
+        release.clone(),
+    );
+    let root = service.root.clone();
+    let failed_id = failing.attachment_id.clone();
+    *service.read_hook.lock().unwrap() = Some(Arc::new(move |reference, signal| {
+        let root = root.clone();
+        let entered = entered.clone();
+        let gate = gate.clone();
+        let fail = if reference.attachment_id == failed_id {
+            failures.fetch_add(1, Ordering::SeqCst) == 0
+        } else {
+            siblings.fetch_add(1, Ordering::SeqCst);
+            false
+        };
+        Box::pin(async move {
+            if fail {
+                entered.notify_one();
+                gate.notified().await;
+                return Err(std::io::Error::other("first image read failed").into());
+            }
+            read_image_file(&root, &reference, Some(&signal)).await
+        })
+    }));
+
+    let policy = target(22, 11, 1 << 20);
+    let failed = service.read_image_request(&failing, &policy, None);
+    let healthy = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        started.notified().await;
+        service
+            .read_image_request(&sibling, &policy, None)
+            .await
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    release.notify_one();
+    assert_eq!(
+        failed.await.unwrap_err().to_string(),
+        "first image read failed"
+    );
+
+    let recovered = service
+        .read_image_request(&failing, &policy, None)
+        .await
+        .unwrap();
+    assert_eq!((recovered.width, recovered.height), (22, 11));
+    assert_eq!((healthy.width, healthy.height), (22, 11));
+    assert_ne!(recovered.variant_id, healthy.variant_id);
+    assert_ne!(recovered.data, healthy.data);
+    assert_eq!(failed_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(sibling_calls.load(Ordering::SeqCst), 1);
+    for (reference, expected) in [(failing, recovered), (sibling, healthy)] {
+        assert_eq!(
+            service
+                .read_image_request(&reference, &policy, None)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            tokio::fs::read(cache_path(&home, &expected.variant_id))
+                .await
+                .unwrap(),
+            expected.data
+        );
+    }
+    kernel.shutdown().await;
+}
