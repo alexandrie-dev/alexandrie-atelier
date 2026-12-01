@@ -404,3 +404,89 @@ async fn persisted_event_cursor_survives_other_writer_but_rejects_its_own_new_re
         kernel.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn trash_removes_a_previously_indexed_session_without_removing_sibling_hits() {
+    let history = tempfile::tempdir().unwrap();
+    let derived = tempfile::tempdir().unwrap();
+    let index = derived.path().join("trash.db");
+    let (kernel, ctx) = open(history.path(), &index, "none").await;
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    for (id, text) in [("deleted", "needle discarded"), ("kept", "needle retained")] {
+        let handle = store
+            .create(&SessionHeader::new(SessionId::from(id), 10), None)
+            .await
+            .unwrap();
+        handle.append(&[event(0, id, text)], None).await.unwrap();
+        handle.close().await.unwrap();
+    }
+    let search = ctx.get::<SessionQuery>().unwrap();
+    assert_eq!(sessions(&search, "needle").await, ["deleted", "kept"]);
+    let kept_hits = events(&search, "kept", "needle").await;
+    assert_eq!(kept_hits, [(0, "needle retained".to_owned())]);
+    store.trash(&SessionId::from("deleted")).await.unwrap();
+    assert_eq!(sessions(&search, "needle").await, ["kept"]);
+    assert_eq!(events(&search, "kept", "needle").await, kept_hits);
+    let error = search
+        .search_events(
+            SessionEventSearchRequest {
+                session_id: "deleted".into(),
+                query: "needle".into(),
+                filters: vec![],
+                limit: None,
+                cursor: None,
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        hoh_error::HarnessError::of(error.as_ref()).unwrap().code(),
+        "SESSION_QUERY_SESSION_NOT_FOUND"
+    );
+    kernel.shutdown().await;
+
+    let (kernel, ctx) = open(history.path(), &index, "none").await;
+    let search = ctx.get::<SessionQuery>().unwrap();
+    assert_eq!(sessions(&search, "needle").await, ["kept"]);
+    assert_eq!(events(&search, "kept", "needle").await, kept_hits);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn search_hit_sequence_addresses_its_saved_event_and_adjacent_records() {
+    let history = tempfile::tempdir().unwrap();
+    let derived = tempfile::tempdir().unwrap();
+    let (kernel, ctx) = open(history.path(), &derived.path().join("window.db"), "zstd").await;
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    let id = SessionId::from("history-window");
+    let writer = store
+        .create(&SessionHeader::new(id.clone(), 10), None)
+        .await
+        .unwrap();
+    let records = [
+        event(0, "first", "first"),
+        event(1, "before", "before"),
+        event(2, "match", "résumé needle"),
+        event(3, "after", "after"),
+        event(4, "last", "last"),
+    ];
+    writer.append(&records, None).await.unwrap();
+    writer.close().await.unwrap();
+
+    let search = ctx.get::<SessionQuery>().unwrap();
+    let hits = events(&search, id.as_str(), "RESUME").await;
+    assert_eq!(hits, [(2, "résumé needle".to_owned())]);
+    let offset = hits[0].0;
+    let handle = store.open(&id, SessionAccess::Read, None).await.unwrap();
+    let before = handle.read(Some(offset - 1), Some(1), None).await.unwrap();
+    let from_match = handle.read(Some(offset), Some(2), None).await.unwrap();
+    let reconstructed = before.events.iter().chain(from_match.events.iter());
+    for (actual, expected) in reconstructed.zip(&records[1..4]) {
+        assert_eq!(actual.seq(), expected.seq());
+        assert_eq!(actual.data(), expected.data());
+    }
+    assert_eq!(before.events.len() + from_match.events.len(), 3);
+    handle.close().await.unwrap();
+    kernel.shutdown().await;
+}

@@ -27,6 +27,14 @@ def update(event, **kwargs):
 
 root = Path(sys.argv[0]).parent
 executable = Path(sys.argv[0]).name
+
+def hold_reply(ready, release):
+    import time
+    (root / ready).touch()
+    deadline = time.monotonic() + 5
+    while not (root / release).is_file() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert (root / release).is_file()
 if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
     if not executable.startswith("with-api"):
         sys.exit(1)
@@ -90,6 +98,8 @@ if slow_account_api or executable in ["legacy-managed", "legacy-managed-default"
     catalog["configOptions"][0]["options"][1]["value"] = "kimi-code/pro"
 if executable == "legacy-managed-default":
     catalog["configOptions"][0]["currentValue"] = "kimi-code/pro"
+if (root / "opaque-model").exists():
+    catalog["configOptions"][0]["options"][1]["value"] = " Model/2:preview "
 if executable == "with-api-custom":
     catalog["configOptions"][0]["options"][0]["value"] = "kimi-code/pro"
     catalog["configOptions"][0]["currentValue"] = "kimi-code/pro"
@@ -106,6 +116,13 @@ for line in sys.stdin:
         send(id=request["id"], error=json.loads((root / "reject-setup.json").read_text()))
         continue
     if method == "initialize":
+        failure = root / "exit-during-initialize"
+        if failure.exists():
+            if failure.read_text() == "signal":
+                import os
+                import signal
+                os.kill(os.getpid(), signal.SIGTERM)
+            sys.exit(7)
         assert params["protocolVersion"] == 1
         assert params["clientCapabilities"] == {}
         result = {"protocolVersion":1,"agentInfo":{"version":"2.7.2" if executable.startswith("with-api") or executable == "api-crash" else "2.5.3"}, "agentCapabilities":{
@@ -129,6 +146,11 @@ for line in sys.stdin:
             send(id=request["id"], error={"code":-32602, "message":"Unknown sessionId: " + params["sessionId"]})
             continue
         update("agent_message_chunk", content={"type":"text", "text":"history replay"})
+        if (root / "delay-resume").exists():
+            send(method="test/replay-barrier", id="replay-barrier")
+            barrier = json.loads(sys.stdin.readline())
+            assert barrier["id"] == "replay-barrier" and barrier["error"]["code"] == -32601
+            hold_reply("replay-seen", "release-resume")
         result = catalog
     elif method == "session/set_config_option":
         selected = next(item for item in catalog["configOptions"] if item["id"] == params["configId"])
@@ -183,12 +205,18 @@ for line in sys.stdin:
         update("agent_message_chunk", content={"type":"text","text":"hello"})
         update("tool_call", toolCallId="tool-1", title="Shell", kind="execute",
                status="pending", rawInput={"command":"pwd"})
-        update("tool_call_update", toolCallId="tool-1", status="completed",
-               content=[{"type":"content","content":{"type":"text","text":"project"}}])
+        if text in ["status-completed", "status-failed"]:
+            update("tool_call_update", toolCallId="tool-1", status=text.removeprefix("status-"))
+        else:
+            update("tool_call_update", toolCallId="tool-1", status="completed",
+                   content=[{"type":"content","content":{"type":"text","text":"project"}}])
         result = {"stopReason":"end_turn"}
     elif method == "session/cancel":
         assert "id" not in request and params["sessionId"] == session
         assert pending is not None
+        if (root / "delay-cancel").exists():
+            update("agent_message_chunk", content={"type":"text","text":"late cancelled output"})
+            hold_reply("cancel-seen", "release-cancel")
         send(id=pending, result={"stopReason":"cancelled"})
         pending = None
         continue
@@ -1179,3 +1207,171 @@ kimi_stop_case!(
     "unknown",
     "protocol"
 );
+
+async fn wait_for_fixture_marker(path: &Path) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !path.is_file() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn t3_cancelled_prompt_filters_late_updates_and_blocks_new_work_until_settled() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("delay-cancel"), "").unwrap();
+    let mut started = stub(root, "kimi")
+        .start_with_access(params(root), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "waiting")
+    );
+    started.session.interrupt().await.unwrap();
+    wait_for_fixture_marker(&root.join("cancel-seen")).await;
+    assert!(started.session.prompt(prompt("premature")).await.is_err());
+    std::fs::write(root.join("release-cancel"), "").unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnAborted { turn_id } if turn_id == "wait")
+    );
+    started.session.prompt(prompt("next")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "next")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::ReasoningDelta { text, .. } if text == "thinking")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "hello")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_resumed_session_waits_for_the_reply_and_excludes_replayed_text() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for marker in ["delay-resume", "history"] {
+        std::fs::write(root.join(marker), "").unwrap();
+    }
+    let kimi = stub(root, "kimi");
+    let mut options = params(root);
+    options.resume = Some(ID.into());
+    let startup = tokio::spawn(kimi.start_with_access(options, AccessMode::Full));
+    wait_for_fixture_marker(&root.join("replay-seen")).await;
+    assert!(!startup.is_finished());
+    std::fs::write(root.join("release-resume"), "").unwrap();
+    let mut started = startup.await.unwrap().unwrap();
+    assert!(started.result.resumed);
+    started.session.prompt(prompt("next")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "next")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::ReasoningDelta { text, .. } if text == "thinking")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "hello")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_status_only_tool_update_completes_the_existing_item() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "kimi")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    for (input, expected) in [
+        ("status-completed", ItemOutcome::Completed),
+        ("status-failed", ItemOutcome::Failed),
+    ] {
+        started.session.prompt(prompt(input)).await.unwrap();
+        assert!(matches!(
+            next(&mut started).await,
+            HarnessEvent::TurnStarted { .. }
+        ));
+        assert!(matches!(
+            next(&mut started).await,
+            HarnessEvent::ReasoningDelta { .. }
+        ));
+        assert!(matches!(
+            next(&mut started).await,
+            HarnessEvent::TextDelta { .. }
+        ));
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::ItemStarted { item_id, .. } if item_id == "tool-1")
+        );
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::ItemCompleted { item_id, outcome, output: None, .. } if item_id == "tool-1" && outcome == expected)
+        );
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnCompleted { turn_id } if turn_id == input)
+        );
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_advertised_opaque_config_value_is_sent_verbatim() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let id = " Model/2:preview ";
+    std::fs::write(root.join("opaque-model"), "").unwrap();
+    let mut options = params(root);
+    options.model = Some(id.into());
+    let mut started = stub(root, "kimi")
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    let frames = std::fs::read_to_string(root.join("acp-methods.jsonl")).unwrap();
+    assert!(frames.lines().any(|line| {
+        let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+        frame["method"] == "session/set_config_option"
+            && frame["params"]["configId"] == "model"
+            && frame["params"]["value"] == id
+    }));
+    started.session.prompt(prompt("configured")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "configured")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_exit_during_initialize_fails_startup_and_allows_a_fresh_attempt() {
+    for termination in ["exit-code", "signal"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let failure = root.join("exit-during-initialize");
+        std::fs::write(&failure, termination).unwrap();
+        let kimi = stub(root, "kimi");
+        let error = kimi
+            .start_with_access(params(root), AccessMode::Full)
+            .await
+            .err()
+            .expect("initialize should fail after process exit");
+        assert_eq!(error.code, code::CLOSED, "{termination}");
+        assert!(!root.join("created").exists());
+
+        std::fs::remove_file(failure).unwrap();
+        let mut started = kimi
+            .start_with_access(params(root), AccessMode::Full)
+            .await
+            .unwrap();
+        started.session.prompt(prompt("recovered")).await.unwrap();
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "recovered")
+        );
+        started.session.terminate(Duration::from_secs(1)).await;
+    }
+}

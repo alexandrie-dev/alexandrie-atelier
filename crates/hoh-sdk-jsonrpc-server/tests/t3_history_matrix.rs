@@ -256,3 +256,169 @@ async fn cold_list_refreshes_only_the_renamed_session_while_writer_remains_open(
     reader.close().await;
     writer.close().await;
 }
+
+#[tokio::test]
+async fn trashed_session_cannot_be_resumed_after_reopening_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = Env::persistent(root.path()).await;
+    let mut params = writer.params();
+    params.cwd = root.path().to_str().unwrap().into();
+    writer.server.initialize(params).await.unwrap();
+    for id in ["removed", "kept"] {
+        writer.prompt(id, "seed").await;
+        writer.wait(id).await;
+    }
+    writer
+        .server
+        .handle_request("session/delete", json!({"sessionId":"removed"}))
+        .await
+        .unwrap();
+    writer.close().await;
+
+    let reader = Env::persistent(root.path()).await;
+    reader.initialize().await;
+    assert!(
+        reader
+            .server
+            .handle_request("session/resume", json!({"sessionId":"removed"}))
+            .await
+            .is_err()
+    );
+    reader
+        .server
+        .handle_request("session/resume", json!({"sessionId":"kept"}))
+        .await
+        .unwrap();
+    let duplicate = reader
+        .server
+        .handle_request("session/resume", json!({"sessionId":"kept"}))
+        .await
+        .unwrap_err();
+    assert!(
+        duplicate
+            .to_string()
+            .contains("SDK session is already open or opening: kept")
+    );
+    let list = reader
+        .server
+        .handle_request("session/list", json!({}))
+        .await
+        .unwrap();
+    let sessions = list["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], "kept");
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn side_chat_keeps_its_copied_history_after_source_trash_and_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = Env::persistent(root.path()).await;
+    writer
+        .ctx
+        .get::<hoh_llm::Llm>()
+        .unwrap()
+        .register_adapter(&writer.ctx, vec!["codex".into()], writer.model.clone())
+        .unwrap();
+    let mut params = writer.params();
+    params.provider = "codex".into();
+    writer.server.initialize(params).await.unwrap();
+    writer.prompt("source", "copied source text").await;
+    writer.wait("source").await;
+    writer.open("source").await;
+    let fork = writer
+        .server
+        .handle_request(
+            "session/fork-side-chat",
+            json!({"sessionId":"source","targetSessionId":"side"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fork["sessionId"], "side");
+    writer.prompt("source", "later source text").await;
+    writer.wait("source").await;
+    writer.prompt("side", "own side text").await;
+    writer.wait("side").await;
+    let before = writer
+        .server
+        .handle_request("session/events", json!({"sessionId":"side","limit":1000}))
+        .await
+        .unwrap();
+    assert!(before.to_string().contains("copied source text"));
+    assert!(before.to_string().contains("own side text"));
+    assert!(!before.to_string().contains("later source text"));
+    writer
+        .server
+        .handle_request("session/delete", json!({"sessionId":"source"}))
+        .await
+        .unwrap();
+    writer.close().await;
+
+    let reader = Env::persistent(root.path()).await;
+    reader.initialize().await;
+    let after = reader
+        .server
+        .handle_request("session/events", json!({"sessionId":"side","limit":1000}))
+        .await
+        .unwrap();
+    assert!(
+        after["events"]
+            .as_array()
+            .unwrap()
+            .starts_with(before["events"].as_array().unwrap())
+    );
+    let list = reader
+        .server
+        .handle_request("session/list", json!({"sessionId":"side"}))
+        .await
+        .unwrap();
+    assert_eq!(list["sessions"][0]["sideChat"]["parentSessionId"], "source");
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_completed_turn_preserves_its_history_and_accepts_new_input() {
+    let h = Env::new().await;
+    h.initialize().await;
+    h.prompt("finished", "first completed turn").await;
+    h.wait("finished").await;
+    let history = || {
+        h.server.handle_request(
+            "session/events",
+            json!({"sessionId":"finished","limit":1000}),
+        )
+    };
+    let before = history().await.unwrap();
+    let end = before["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "turn/end")
+        .unwrap();
+    assert_eq!(end["data"]["reason"]["kind"], "completed");
+    for _ in 0..2 {
+        assert_eq!(
+            h.server
+                .handle_request("session/cancel", json!({"sessionId":"finished"}))
+                .await
+                .unwrap(),
+            json!({})
+        );
+        assert_eq!(history().await.unwrap(), before);
+    }
+    h.prompt("finished", "subsequent input").await;
+    h.wait("finished").await;
+    let after = history().await.unwrap();
+    assert!(
+        after["events"]
+            .as_array()
+            .unwrap()
+            .starts_with(before["events"].as_array().unwrap())
+    );
+    assert!(after.to_string().contains("subsequent input"));
+    assert_eq!(lock(&h.model.requests).len(), 2);
+    h.close().await;
+}

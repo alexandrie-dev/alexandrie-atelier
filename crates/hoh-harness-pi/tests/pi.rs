@@ -62,13 +62,24 @@ for line in sys.stdin:
     data = None
     if method == "get_state":
         data = {"sessionId": session_id, "messageCount": int(resume and saved.exists()), "model": model, "thinkingLevel": "high"}
+        if (root / "unknown-active-model").exists():
+            del data["model"]
     elif method == "get_available_models":
         data = {"models": [model]}
+        if (root / "model-matrix").exists():
+            data["models"].extend([dict(model, provider="other"), dict(model, id="second")])
     elif method == "get_available_thinking_levels":
         data = {"levels": ["off", "high"]}
     elif method == "get_commands":
         assert saved is None and "--no-tools" in args
         assert pathlib.Path("workspace-marker").is_file()
+        marker = pathlib.Path("workspace-marker").read_text()
+        if marker == "reject":
+            emit({"id":request["id"], "type":"response", "command":method, "success":False, "error":"Unable to discover commands"})
+            continue
+        if marker == "malformed":
+            emit({"id":request["id"], "type":"response", "command":method, "success":True, "data":{"commands":{}}})
+            continue
         data = {"commands": [
             {"name": "summary", "source": "extension"},
             {"name": "summary", "source": "prompt", "description": "Summarize the release"},
@@ -76,6 +87,9 @@ for line in sys.stdin:
             {"name": "skill:ship", "source": "skill"},
             {"name": "run-extension", "source": "extension"},
         ]}
+        if marker.startswith("catalog:"):
+            name = marker.removeprefix("catalog:")
+            data = {"commands": [{"name":name, "source":"prompt"}, {"name":"skill:" + name, "source":"skill"}]}
     elif method == "set_model":
         (root / "selected-model.json").write_text(json.dumps({"provider":request["provider"], "modelId":request["modelId"]}))
         assert request["provider"] in {"mock", "another"}
@@ -86,6 +100,8 @@ for line in sys.stdin:
         assert request["level"] == "high"
     elif method == "prompt":
         assert request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
+        if request["message"] == "exit-before-ack":
+            sys.exit(7)
         if request["message"] in ["reject", "reject-secret"]:
             detail = "Request rejected" if request["message"] == "reject" else "invalid key sk-ant-api03-SECRETSECRETSECRETSECRET1234567890"
             emit({"id":request["id"], "type":"response", "command":"prompt", "success":False, "error":detail})
@@ -99,6 +115,15 @@ for line in sys.stdin:
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
         saved.touch()
+        if request["message"] == "nested-tool":
+            emit({"type":"tool_execution_start", "toolCallId":"parent", "toolName":"parent", "args":{}})
+            emit({"type":"tool_execution_start", "toolCallId":"child", "parentToolCallId":"parent", "toolName":"bash", "args":{"command":"pwd"}})
+            for item, parent, output in [("child", "parent", "child"), ("parent", None, "parent"), ("child", "parent", "child more")]:
+                emit({"type":"tool_execution_update", "toolCallId":item, "parentToolCallId":parent, "partialResult":{"content":[{"type":"text","text":output}]}})
+            for item, parent, result in [("child", "parent", "child more"), ("parent", None, "parent")]:
+                emit({"type":"tool_execution_end", "toolCallId":item, "parentToolCallId":parent, "result":{"content":[{"type":"text","text":result}]}, "isError":False})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
         if request["message"] == "outcome-aborted":
             emit({"type":"agent_settled", "aborted":True})
             continue
@@ -649,4 +674,191 @@ async fn t3_pi_user_message_error_does_not_fail_assistant_turn() {
 #[tokio::test]
 async fn t3_pi_failed_tool_is_not_an_automatic_turn_failure() {
     t3_check_pi_settlement("tool-error", "completed").await;
+}
+
+fn workspace(root: &Path, dirname: &str, marker: &str) -> std::path::PathBuf {
+    let path = root.join(dirname);
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("workspace-marker"), marker).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn t3_workspace_discovery_keeps_parallel_catalogs_isolated() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let first = workspace(dir.path(), "first", "catalog:release");
+    let second = workspace(dir.path(), "second", "catalog:review");
+    let (release, review, machine) =
+        tokio::join!(pi.commands(first), pi.commands(second), pi.discover());
+    for (catalog, expected) in [(release, "release"), (review, "review")] {
+        let catalog = catalog.unwrap();
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].name, expected);
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, expected);
+    }
+    assert_eq!(machine.unwrap().models[0].id, "mock/model");
+    assert!(!dir.path().join("sessions").exists());
+}
+
+#[tokio::test]
+async fn t3_workspace_discovery_errors_leave_the_next_probe_usable() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    for (marker, code) in [("reject", code::HARNESS), ("malformed", code::PROTOCOL)] {
+        let broken = workspace(dir.path(), marker, marker);
+        assert_eq!(pi.commands(broken).await.unwrap_err().code, code);
+    }
+    let fresh = workspace(dir.path(), "valid", "catalog:review");
+    let catalog = pi.commands(fresh).await.unwrap();
+    assert_eq!(catalog.commands[0].name, "review");
+    assert_eq!(catalog.skills[0].name, "review");
+}
+
+#[tokio::test]
+async fn t3_thinking_default_belongs_only_to_the_exact_active_model() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    std::fs::write(dir.path().join("model-matrix"), "").unwrap();
+    for known in [true, false] {
+        if !known {
+            std::fs::write(dir.path().join("unknown-active-model"), "").unwrap();
+        }
+        let models = pi.discover().await.unwrap().models;
+        assert_eq!(models.len(), 3);
+        for (model, expected) in models
+            .iter()
+            .zip(["mock/model", "other/model", "mock/second"])
+        {
+            assert_eq!(model.id, expected);
+            let active = known && expected == "mock/model";
+            assert_eq!(model.is_default, active);
+            assert_eq!(model.default_effort.as_deref(), active.then_some("high"));
+            let levels: Vec<_> = model
+                .effort_levels
+                .iter()
+                .map(|effort| effort.id.as_str())
+                .collect();
+            assert_eq!(levels, if active { &["off", "high"][..] } else { &[] });
+        }
+    }
+}
+
+fn pi_prompt(text: &str) -> PromptParams {
+    PromptParams {
+        text: text.into(),
+        turn_id: text.into(),
+        images: vec![PromptImage {
+            media_type: "image/png".into(),
+            data: "aW1n".into(),
+            name: None,
+        }],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn t3_nested_tools_keep_parent_identity_and_independent_incremental_output() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(pi_prompt("nested-tool"))
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            HarnessEvent::TurnStarted { .. } => {}
+            HarnessEvent::ItemStarted {
+                item_id,
+                parent_item_id,
+                ..
+            } => {
+                items.push((item_id, parent_item_id, "start", String::new()));
+            }
+            HarnessEvent::ItemOutput {
+                item_id,
+                parent_item_id,
+                text,
+            } => {
+                items.push((item_id, parent_item_id, "delta", text));
+            }
+            HarnessEvent::ItemCompleted {
+                item_id,
+                parent_item_id,
+                output,
+                ..
+            } => {
+                items.push((item_id, parent_item_id, "end", output.unwrap()));
+            }
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "nested-tool");
+                break;
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(items.len() <= 7);
+    }
+    let view: Vec<_> = items
+        .iter()
+        .map(|(id, parent, phase, text)| (id.as_str(), parent.as_deref(), *phase, text.as_str()))
+        .collect();
+    assert_eq!(
+        view,
+        [
+            ("parent", None, "start", ""),
+            ("child", Some("parent"), "start", ""),
+            ("child", Some("parent"), "delta", "child"),
+            ("parent", None, "delta", "parent"),
+            ("child", Some("parent"), "delta", " more"),
+            ("child", Some("parent"), "end", "child more"),
+            ("parent", None, "end", "parent"),
+        ]
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_native_exit_before_prompt_ack_releases_the_waiter_and_retires_the_session() {
+    use hoh_external_harness::EndReason;
+
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        started.session.prompt(pi_prompt("exit-before-ack")),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.code, code::CLOSED);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await.unwrap().unwrap(),
+        HarnessEvent::TurnStarted { turn_id } if turn_id == "exit-before-ack"
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        HarnessEvent::SessionEnded {
+            reason: EndReason::StreamClosed,
+            ..
+        }
+    ));
+    assert!(started.session.prompt(pi_prompt("too-late")).await.is_err());
+    started.session.terminate(Duration::from_secs(1)).await;
 }

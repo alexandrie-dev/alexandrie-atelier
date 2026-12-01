@@ -194,6 +194,110 @@ fn a_cooperative_engine_finishes_shutdown_and_is_reaped_without_a_restart() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn exercise_exit_with_a_pending_request(restart: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace");
+    let script = r#"
+        echo "start $$" >> "$TRACE"
+        read -r line
+        id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]*)".*/\1/')
+        printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}}\n' "$id"
+        while read -r line; do
+            case "$line" in
+                *'"method":"session/wait"'*)
+                    echo "held $$" >> "$TRACE"
+                    printf '{"jsonrpc":"2.0","id":"held","method":"fixture/waiting","params":{"pid":%s}}\n' "$$"
+                    ;;
+                *'"method":"shutdown"'*) echo "stop $$" >> "$TRACE"; exit 0 ;;
+            esac
+        done
+    "#;
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: "/bin/bash".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![("TRACE".into(), trace.to_str().unwrap().into())],
+            stderr_file: None,
+            cwd: dir.path().to_owned(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":dir.path(),"provider":"mock","model":"mock","capabilities":{"approvals":"host"},
+               "hoh":{"protocolVersion":1,"approvalKey":"42".repeat(32)}}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let until = Instant::now() + Duration::from_secs(15);
+    let event = || {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap()
+    };
+    while !matches!(event(), HostEvent::Status(v) if v["state"] == "ready") {}
+
+    let active = engine.clone();
+    let (result, pending) = mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        result
+            .send(active.request("session/wait", json!({"sessionId":"held"})))
+            .unwrap();
+    });
+    let original_pid = loop {
+        if let HostEvent::Request { method, params, .. } = event()
+            && method == "fixture/waiting"
+        {
+            break i32::try_from(params["pid"].as_i64().unwrap()).unwrap();
+        }
+    };
+    assert!(matches!(pending.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    if restart {
+        engine.restart_in(dir.path()).unwrap();
+        while !matches!(event(), HostEvent::Status(v) if v["state"] == "ready") {}
+    } else {
+        engine.stop();
+    }
+
+    assert_eq!(
+        pending
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap_err(),
+        hoh_desktop::errors::CONNECTION_INTERRUPTED
+    );
+    caller.join().unwrap();
+    let contents = std::fs::read_to_string(&trace).unwrap();
+    let events: Vec<_> = contents.lines().collect();
+    assert_eq!(events[0], format!("start {original_pid}"));
+    assert_eq!(events[1], format!("held {original_pid}"));
+    assert_eq!(events[2], format!("stop {original_pid}"));
+    assert!(!alive(original_pid));
+    if restart {
+        assert_eq!(events.len(), 4);
+        let next: i32 = events[3].strip_prefix("start ").unwrap().parse().unwrap();
+        assert_ne!(next, original_pid);
+        assert!(alive(next));
+        engine.stop();
+        assert!(!alive(next));
+        assert_eq!(
+            std::fs::read_to_string(trace).unwrap(),
+            format!("{contents}stop {next}\n")
+        );
+    } else {
+        assert_eq!(events.len(), 3);
+    }
+}
+
+#[test]
+fn t3_stop_waits_for_the_engine_to_exit_with_a_pending_request() {
+    exercise_exit_with_a_pending_request(false);
+}
+
+#[test]
+fn t3_engine_restart_reaps_the_old_child_and_does_not_repeat_its_held_request() {
+    exercise_exit_with_a_pending_request(true);
+}
+
 // T3 apps/desktop/src/backend/DesktopBackendManager.test.ts reports backend startup failures.
 // A real process launch failure here must reach the window as a safe, actionable status.
 #[test]

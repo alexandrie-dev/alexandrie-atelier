@@ -132,7 +132,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/ProviderOrchestrationAdapterInfrastructure.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `provider/ProviderRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
 | `provider/TurnTokenUsage.test.ts` | Direct for cumulative usage deduplication, late prior-turn notifications and retry after malformed updates in `hoh-session-stats/tests/recorded_streams.rs`. |
-| `provider/acp/AcpJsonRpcConnection.test.ts` | `hoh-harness-kimi/tests/kimi.rs` — Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume. |
+| `provider/acp/AcpJsonRpcConnection.test.ts` | `hoh-harness-kimi/tests/kimi.rs` covers new and resume setup, exact model and effort settings, malformed-frame retirement, replay before load acknowledgement, cancellation and the next valid turn, startup exit, and independent process stop. |
 | `provider/acp/AcpSessionRuntime.processTree.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityAcpSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityChildWork.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
@@ -234,7 +234,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/SteeringCompletion.integration.test.ts` | Direct for followup admission, ordered exactly-once history after reconnect, and another session proceeding independently in `hoh-sdk-jsonrpc-server/tests/t3_queued_input.rs`. Atelier queues next-turn prompts. |
 | `orchestration-v2/SubagentProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ThreadDeletion.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadFind.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadFind.test.ts` | `hoh-session-query-sqlite/tests/t3_persistence_rebuild.rs` verifies removal of deleted sessions from search without removing siblings, and uses the search hit sequence to recover the surrounding history. |
 | `orchestration-v2/ThreadFork.execution.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadForkService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadIssueService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -245,7 +245,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ThreadPullRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadSearch.test.ts` | Direct for native scoped SQL paging, rank, replacement and live changes in `hoh-session-query-sqlite/tests/sqlite.rs`. Window-host wire tests cover Unicode quotes, visible labels, best-match ranking and suppression of partial replies in `ui/tests/hoh-host/t3-thread-search.test.mjs`. |
 | `orchestration-v2/ThreadSettlementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadStop.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadStop.test.ts` | `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs` verifies that a late cancel preserves the completed turn and the next turn. The ledger records additional cases and their API differences. |
 | `orchestration-v2/ThreadStream.test.ts` | Direct for history replay across live and cold reads in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs` and reader reconnect in `tests/window.rs`. |
 | `orchestration-v2/ThreadTitleRegenerationService.test.ts` | Direct for title kind precedence, idempotent retry, superseded regeneration and durable title state in `hoh-sdk-jsonrpc-server/tests/t3_title_metadata.rs`. Atelier uses title kinds and sequence preconditions. |
 | `orchestration-v2/ThreadTransportPerformance.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -317,7 +317,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `app/DesktopAppActivation.test.ts` | Indirect — message and request isolation across engine transport generations in `apps/hoh-desktop/tests/bridge.rs`. The activation socket is specific to T3. |
-| `backend/DesktopBackendManager.test.ts` | Direct for startup permission diagnostics in `apps/hoh-desktop/tests/lifecycle.rs`. |
+| `backend/DesktopBackendManager.test.ts` | `apps/hoh-desktop/tests/lifecycle.rs` verifies startup permission diagnostics, stopping with a pending request, and replacing a live engine while settling its requests without replay. |
 | `electron/ElectronShell.test.ts` | Direct for opener admission in `apps/hoh-desktop/tests/opener.rs`, applying Atelier’s HTTP-only policy to T3’s custom schemes. |
 
 ## Server settings
