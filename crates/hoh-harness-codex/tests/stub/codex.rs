@@ -219,7 +219,7 @@ fn main() {
                 let version = if scenario == "title-changing-version"
                     && Path::new("changed-version").exists()
                 {
-                    "0.167.0"
+                    "0.172.0"
                 } else {
                     banner.strip_prefix("codex-cli ").unwrap_or(&banner)
                 };
@@ -227,6 +227,9 @@ fn main() {
                     Value::Null
                 } else {
                     let mut result = json!({"serverInfo":{"name":"codex-stub","version":version}});
+                    if scenario == "title-no-version" {
+                        result.as_object_mut().unwrap().remove("serverInfo");
+                    }
                     if let Some(home) = std::env::var_os("CODEX_HOME") {
                         let home = if scenario == "title-wrong-private-home" {
                             shared_home()

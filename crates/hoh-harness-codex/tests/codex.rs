@@ -800,6 +800,14 @@ async fn codex_title_rejects_a_snapshot_for_a_different_account() {
 
 #[tokio::test]
 async fn codex_title_matches_the_saved_route_after_the_native_session_closes() {
+    use std::os::unix::fs::MetadataExt;
+
+    #[derive(serde::Serialize)]
+    struct LegacyLauncher {
+        path: PathBuf,
+        identity: (u64, u64, u64, i64, i64, i64, i64),
+    }
+
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "title-default");
     let started = harness
@@ -818,12 +826,41 @@ async fn codex_title_matches_the_saved_route_after_the_native_session_closes() {
         .unwrap();
     drop(started);
 
-    let mut cold_request = title_request(&temp);
-    cold_request.binding = TitleRouteBinding::Verify(fingerprint);
-    assert_eq!(
-        harness.generate_title(cold_request).await.unwrap(),
-        "Доступ к кабинету CEO"
-    );
+    let path = stub().canonicalize().unwrap();
+    let metadata = path.metadata().unwrap();
+    let legacy_fingerprint = hoh_external_harness::title_route_digest(&(
+        "codex-title-v2",
+        "0.166.0",
+        "file",
+        serde_json::json!({
+            "account": {"type": "chatgpt", "email": "original@example.test", "planType": "pro"},
+            "workspaceRouting": null
+        }),
+        false,
+        temp.path().canonicalize().unwrap(),
+        "gpt-stub",
+        LegacyLauncher {
+            path,
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        },
+    ))
+    .unwrap();
+    for saved in [fingerprint, legacy_fingerprint] {
+        let mut cold_request = title_request(&temp);
+        cold_request.binding = TitleRouteBinding::Verify(saved);
+        assert_eq!(
+            harness.generate_title(cold_request).await.unwrap(),
+            "Доступ к кабинету CEO"
+        );
+    }
     let mut mismatched = title_request(&temp);
     mismatched.binding = TitleRouteBinding::Verify([0; 32]);
     assert_eq!(
@@ -835,7 +872,7 @@ async fn codex_title_matches_the_saved_route_after_the_native_session_closes() {
             .iter()
             .filter(|entry| entry["stubEvent"] == "title-exec")
             .count(),
-        2
+        3
     );
 }
 
@@ -964,26 +1001,44 @@ async fn codex_title_requires_the_current_account_to_match_the_live_thread() {
 }
 
 #[tokio::test]
-async fn codex_title_requires_the_probe_version_to_match_the_live_server() {
-    let temp = TempDir::new().unwrap();
-    let (harness, log) = harness(&temp, "title-changing-version");
-    let started = harness
-        .start_or_resume(start_params(&temp, None))
-        .await
-        .unwrap();
-    fs::write(temp.path().join("changed-version"), "").unwrap();
+async fn codex_title_uses_the_verified_route_with_changed_or_missing_version_metadata() {
+    for scenario in ["title-changing-version", "title-no-version"] {
+        let temp = TempDir::new().unwrap();
+        let (harness, log) = harness(&temp, scenario);
+        let started = harness
+            .start_or_resume(start_params(&temp, None))
+            .await
+            .unwrap();
+        let fingerprint = started
+            .session
+            .title_route_fingerprint("gpt-stub".into())
+            .await
+            .unwrap();
+        fs::write(temp.path().join("changed-version"), "").unwrap();
 
-    let error = started
-        .session
-        .generate_title(title_request(&temp))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, hoh_external_harness::code::POLICY_UNAVAILABLE);
-    assert!(
-        !lines(&log)
-            .iter()
-            .any(|entry| entry["stubEvent"] == "title-exec")
-    );
+        assert_eq!(
+            started
+                .session
+                .generate_title(title_request(&temp))
+                .await
+                .unwrap(),
+            "Доступ к кабинету CEO"
+        );
+        drop(started);
+        let mut cold_request = title_request(&temp);
+        cold_request.binding = TitleRouteBinding::Verify(fingerprint);
+        assert_eq!(
+            harness.generate_title(cold_request).await.unwrap(),
+            "Доступ к кабинету CEO"
+        );
+        assert_eq!(
+            lines(&log)
+                .iter()
+                .filter(|entry| entry["stubEvent"] == "title-exec")
+                .count(),
+            2
+        );
+    }
 }
 
 fn lines(path: &Path) -> Vec<Value> {

@@ -149,28 +149,6 @@ function hasTitleCredential(text: string): boolean {
   return TITLE_CREDENTIAL.test(text) || TITLE_CREDENTIAL_LABEL.test(text);
 }
 
-export function localChatTitle(messages: readonly ChatTitleMessage[]): string {
-  for (const message of messages) {
-    if (message.role !== 'user' || hasTitleCredential(message.text)) continue;
-    const prose = message.text.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/https?:\/\/\S+/gi, ' ');
-    for (const clause of prose.split(/\n|[.!?…;]+(?:\s|$)/u)) {
-      if (!hasTitleSubject(clause)) continue;
-      const subject = clause.trim().replace(INTRODUCTION, '');
-      const words = subject.match(TITLE_WORD) ?? [];
-      for (const excerpt of [words.slice(0, MAX_NEW_TITLE_WORDS), words.slice(-MAX_NEW_TITLE_WORDS)]) {
-        const content = (word: string) => !CONNECTOR.test(word) && !FRENCH_CONNECTOR.test(word);
-        const start = excerpt.findIndex(content);
-        const end = excerpt.findLastIndex(content);
-        const candidate = excerpt.slice(start, end + 1).join(' ')
-          .replace(/^\p{Ll}(?=\p{Ll}*(?: |$))/u, letter => letter.toUpperCase());
-        const title = shortGeneratedTitle(candidate, MAX_NEW_TITLE_WORDS);
-        if (title) return title;
-      }
-    }
-  }
-  return replyTitleHeading(messages);
-}
-
 export function photoChatFallbackTitle(messages: readonly ChatTitleMessage[]): string {
   return replyTitleHeading(messages) || (globalThis.document?.documentElement.lang === 'ru' ? 'Чат с изображением' : 'Image chat');
 }

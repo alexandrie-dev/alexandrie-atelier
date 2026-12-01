@@ -395,9 +395,7 @@ impl CodexSession {
             effort,
         )
         .await?;
-        let title_version = crate::version::from_initialize(&initialization)
-            .filter(|_| title::supports_environment(&config));
-        let title_config = if title_version.is_some() {
+        let title_config = if title_launcher.is_some() && title::supports_environment(&config) {
             tokio::time::timeout(title::PROBE_TIMEOUT, session.read_config())
                 .await
                 .ok()
@@ -409,19 +407,14 @@ impl CodexSession {
         let mode = Requirements::from_response(requirements.as_ref())?.resolve(access)?;
         session.inner.mode.set(mode).expect("new Codex session");
         let mut params = session.thread_policy();
-        let title_route = if let Some((version, title_config)) = title_version.zip(title_config)
-            && let Some(requirements) = &requirements
+        let title_route = if let (Some(launcher), Some(title_config), Some(requirements)) =
+            (title_launcher, title_config, &requirements)
         {
             let auth_store = title::verified_auth_store(&title_config, requirements).ok();
             auth_store.and_then(|auth_store| {
+                let route = TitleRoute::new(config, launcher, &initialization, auth_store)?;
                 title::pin_route(&mut params["config"], auth_store);
-                TitleRoute::new(
-                    config,
-                    title_launcher?,
-                    &initialization,
-                    version,
-                    auth_store,
-                )
+                Some(route)
             })
         } else {
             None
@@ -561,15 +554,13 @@ impl CodexSession {
         cwd: String,
         trusted: bool,
         expected_home: &std::path::Path,
-    ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, String), HarnessFailure> {
+    ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, Value), HarnessFailure> {
         let (session, events, initialization) =
             Self::open(supervisor, 1, request_timeout, cwd, trusted, None, None).await?;
         if !title::matches_home(&initialization, expected_home) {
             return Err(title::unavailable());
         }
-        let version =
-            crate::version::from_initialize(&initialization).ok_or_else(title::unavailable)?;
-        Ok((session, events, version))
+        Ok((session, events, initialization))
     }
 
     pub(crate) async fn probe_title_config(
@@ -578,13 +569,13 @@ impl CodexSession {
         cwd: String,
         trusted: bool,
         expected_home: &std::path::Path,
-    ) -> Result<(String, &'static str), HarnessFailure> {
-        let (session, _events, version) =
+    ) -> Result<(&'static str, Option<String>), HarnessFailure> {
+        let (session, _events, initialization) =
             Self::open_title_probe(supervisor, request_timeout, cwd, trusted, expected_home)
                 .await?;
         let result = session.read_title_auth_store().await;
         session.terminate_now(Duration::from_millis(200)).await;
-        Ok((version, result?))
+        Ok((result?, crate::version::from_initialize(&initialization)))
     }
 
     pub(crate) async fn probe_title_account(
@@ -592,14 +583,14 @@ impl CodexSession {
         request_timeout: Duration,
         cwd: String,
         expected_home: &std::path::Path,
-    ) -> Result<(String, Value), HarnessFailure> {
-        let (session, _events, version) =
+    ) -> Result<Value, HarnessFailure> {
+        let (session, _events, _) =
             Self::open_title_probe(supervisor, request_timeout, cwd, false, expected_home).await?;
         let result = session
             .read_title_account(title::ACCOUNT_PROBE_TIMEOUT)
             .await;
         session.terminate_now(Duration::from_millis(200)).await;
-        Ok((version, result?))
+        result
     }
 
     pub(crate) async fn read_rate_limits(

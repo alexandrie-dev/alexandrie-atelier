@@ -96,10 +96,16 @@ export function RenameChatTitleButton({ threadId, title, className }: { threadId
         });
         return;
       }
+      const failure = hostFailure(error);
+      const description = russian
+        ? failure.code === 'chat-title-route-unavailable'
+          ? 'Atelier не удалось подтвердить настройки ИИ для этого чата.'
+          : failure.message
+        : englishError(error);
       toastManager.add({
         type: 'error',
         title: russian ? 'Не удалось подобрать название чата' : 'Could not generate a chat title',
-        description: (russian ? hostFailure(error).message : englishError(error)) || undefined,
+        description: description || undefined,
       });
     } finally {
       setPending(false);

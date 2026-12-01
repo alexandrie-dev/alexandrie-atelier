@@ -407,7 +407,6 @@ pub(crate) fn supports_environment(config: &CodexConfig) -> bool {
 
 fn route_digest(
     launcher: &TitleLauncher,
-    version: &str,
     auth_store: &str,
     account: &Value,
     trusted: bool,
@@ -415,8 +414,7 @@ fn route_digest(
     model: &str,
 ) -> Option<[u8; 32]> {
     title_route_digest(&(
-        "codex-title-v2",
-        version,
+        "codex-title-v3",
         auth_store,
         account,
         trusted,
@@ -429,7 +427,6 @@ fn route_digest(
 pub(crate) struct TitleRoute {
     config: CodexConfig,
     launcher: TitleLauncher,
-    version: String,
     auth_store: &'static str,
 }
 
@@ -438,7 +435,6 @@ impl TitleRoute {
         config: CodexConfig,
         launcher: TitleLauncher,
         initialization: &Value,
-        version: String,
         auth_store: &'static str,
     ) -> Option<Self> {
         let home = codex_home(&config)?;
@@ -450,7 +446,6 @@ impl TitleRoute {
         Some(Self {
             config,
             launcher,
-            version,
             auth_store,
         })
     }
@@ -466,7 +461,6 @@ impl TitleRoute {
         let (cwd, trusted) = live.title_workspace();
         route_digest(
             &self.launcher,
-            &self.version,
             self.auth_store,
             &account,
             trusted,
@@ -543,7 +537,7 @@ async fn generate(
             })
             .await?;
         let probe_timeout = config.request_timeout.min(PROBE_TIMEOUT);
-        let (version, auth_store) = CodexSession::probe_title_config(
+        let (auth_store, legacy_version) = CodexSession::probe_title_config(
             probe,
             probe_timeout,
             cwd.to_owned(),
@@ -553,9 +547,7 @@ async fn generate(
         .await
         .map_err(|_| unavailable())?;
         if let Some((route, session)) = live
-            && (version != route.version
-                || auth_store != route.auth_store
-                || trusted != session.title_workspace().1)
+            && (auth_store != route.auth_store || trusted != session.title_workspace().1)
         {
             return Err(unavailable());
         }
@@ -584,7 +576,7 @@ async fn generate(
             .map(|name| (*name).into())
             .collect();
         let probe = Supervisor::spawn(&probe, config.limits, None).map_err(|_| unavailable())?;
-        let (isolated_version, account) = CodexSession::probe_title_account(
+        let account = CodexSession::probe_title_account(
             probe,
             probe_timeout,
             work.to_str().ok_or_else(unavailable)?.to_owned(),
@@ -592,17 +584,30 @@ async fn generate(
         )
         .await
         .map_err(|_| unavailable())?;
-        if isolated_version != version {
-            return Err(unavailable());
-        }
         if let Some((_, session)) = live
             && session.title_account().await.map_err(|_| unavailable())? != account
         {
             return Err(unavailable());
         }
-        request.binding.check(route_digest(
-            &launcher, &version, auth_store, &account, trusted, cwd, model,
-        ))?;
+        if let TitleRouteBinding::Verify(expected) = request.binding {
+            let current = route_digest(&launcher, auth_store, &account, trusted, cwd, model);
+            if current != Some(expected) {
+                // Journals written by Preview 2 included the app-server version in this digest.
+                let legacy = legacy_version.and_then(|version| {
+                    title_route_digest(&(
+                        "codex-title-v2",
+                        version,
+                        auth_store,
+                        &account,
+                        trusted,
+                        cwd,
+                        model,
+                        &launcher,
+                    ))
+                });
+                TitleRouteBinding::Verify(expected).check(legacy)?;
+            }
+        }
         let schema = work.join("title-schema.json");
         tokio::fs::write(&schema, TITLE_SCHEMA)
             .await
