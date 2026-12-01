@@ -1366,6 +1366,62 @@ mod unix {
         }
 
         #[test]
+        fn project_reads_accept_nested_absolute_paths_but_refuse_a_shared_prefix_sibling() {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("repo");
+            let sibling = fixture.0.join("repo-other");
+            for (folder, contents) in [(&root, "selected"), (&sibling, "sibling")] {
+                fs::create_dir_all(folder.join("src")).unwrap();
+                fs::write(folder.join("src/notes.txt"), contents).unwrap();
+            }
+            let private = PrivateDirectory::default();
+            let identity = Fixture::identity(&root);
+            let absolute = root.join("src/notes.txt");
+            for path in ["src/notes.txt", absolute.to_str().unwrap()] {
+                let read = read_text(&root, identity, path, false, &private).unwrap();
+                assert_eq!(read.relative_path, "src/notes.txt");
+                assert_eq!(read.contents, "selected");
+            }
+            let outside = sibling.join("src/notes.txt");
+            assert_eq!(
+                read_text(&root, identity, outside.to_str().unwrap(), false, &private)
+                    .unwrap_err()
+                    .failure,
+                "workspace_path_outside_root"
+            );
+            assert_eq!(
+                read_text(
+                    &sibling,
+                    Fixture::identity(&sibling),
+                    "src/notes.txt",
+                    false,
+                    &private
+                )
+                .unwrap()
+                .contents,
+                "sibling"
+            );
+        }
+
+        #[test]
+        fn project_path_limit_rejects_an_overlong_path_before_optional_read() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let path = "é".repeat(MAX_PATH_BYTES / 2);
+            let bounded = relative_path(root, &path, &private).unwrap();
+            assert_eq!(bounded.to_str().unwrap(), path);
+            let oversized = format!("{path}a");
+            assert_eq!(
+                read_text(root, identity, &oversized, true, &private)
+                    .unwrap_err()
+                    .failure,
+                "workspace_path_outside_root"
+            );
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

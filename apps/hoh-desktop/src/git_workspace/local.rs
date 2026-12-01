@@ -1827,6 +1827,95 @@ mod tests {
     }
 
     #[test]
+    fn selected_patch_keeps_link_deletion_when_it_is_replaced_by_a_regular_file() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let file = checkout.0.join("tracked.txt");
+        fs::remove_file(&file).unwrap();
+        fs::write(checkout.0.join("destination.txt"), "TARGET CONTENTS").unwrap();
+        std::os::unix::fs::symlink("destination.txt", &file).unwrap();
+        checkout.git(&["add", "--", "tracked.txt"]);
+        checkout.git(&["commit", "-m", "Store symlink"]);
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, "replacement\n").unwrap();
+        let index = fs::read(checkout.0.join(".git/index")).unwrap();
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview",
+                "file":{"sourceKind":"working-tree","path":"tracked.txt"}
+            }))
+            .unwrap();
+        let source = &preview["sources"][0];
+        let patch = source["diff"].as_str().unwrap();
+        assert_eq!(source["files"].as_array().unwrap().len(), 1);
+        assert_eq!(source["files"][0]["path"], "tracked.txt");
+        assert!(patch.contains("deleted file mode 120000"), "{patch}");
+        assert!(patch.contains("new file mode 100644"), "{patch}");
+        assert!(
+            patch.contains("-destination.txt") && patch.contains("+replacement"),
+            "{patch}"
+        );
+        assert!(!patch.contains("TARGET CONTENTS"), "{patch}");
+        assert_eq!(fs::read(checkout.0.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            checkout.git(&["show", "HEAD:tracked.txt"]),
+            "destination.txt"
+        );
+    }
+
+    #[test]
+    fn commit_file_contents_include_unchanged_lines_beyond_the_selected_patch() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let path = "tracked.txt";
+        let file = checkout.0.join(path);
+        let before: String = (0..40).map(|line| format!("line {line:02}\n")).collect();
+        fs::write(&file, &before).unwrap();
+        checkout.git(&["commit", "-am", "Full file"]);
+        let base = checkout.git(&["rev-parse", "HEAD"]);
+        let after = before.replace("line 20", "changed line 20");
+        fs::write(&file, &after).unwrap();
+        checkout.git(&["commit", "-am", "One middle line"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+        let patch = checkout
+            .read(json!({
+                "action":"diffPreview","commitSha":head.trim(),
+                "file":{"sourceKind":"commit","path":path}
+            }))
+            .unwrap();
+        let diff = patch["sources"][0]["diff"].as_str().unwrap();
+        assert!(diff.contains("+changed line 20"), "{diff}");
+        assert!(
+            !diff.contains("line 00") && !diff.contains("line 39"),
+            "{diff}"
+        );
+        fs::write(&file, "later working tree\n").unwrap();
+        checkout.git(&["commit", "-am", "Advance HEAD"]);
+        let contents = checkout
+            .read(json!({
+                "action":"diffFileContents","sourceKind":"commit","changeType":"change",
+                "baseRef":base.trim(),"headRef":head.trim(),"oldPath":path,"newPath":path
+            }))
+            .unwrap();
+        assert_eq!(contents, json!({"oldContents":before,"newContents":after}));
+    }
+
+    #[test]
+    fn tracked_file_changes_update_status_without_changing_refs() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["branch", "review"]);
+        let refs = || checkout.read(json!({"action":"listRefs"})).unwrap();
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        let first = refs();
+        assert_eq!(first["totalCount"], 2);
+        assert_eq!(status()["hasWorkingTreeChanges"], false);
+        fs::write(checkout.0.join("tracked.txt"), "modified\n").unwrap();
+        assert_eq!(status()["hasWorkingTreeChanges"], true);
+        assert_eq!(refs(), first);
+    }
+
+    #[test]
     fn live_status_and_refs_follow_reattachment_to_a_renamed_branch() {
         let checkout = Checkout::new();
         checkout.init();

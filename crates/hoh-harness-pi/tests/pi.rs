@@ -41,6 +41,9 @@ def emit(record):
 
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
+if (root / "trace-argv").exists():
+    with (root / "argv.jsonl").open("a") as out:
+        print(json.dumps({"args":args,"cwd":str(pathlib.Path.cwd())}), file=out)
 if args == ["--version"]:
     if (root / "slow-version").exists():
         import time
@@ -1144,4 +1147,81 @@ async fn machine_discovery_times_out_a_slow_version_before_model_listing() {
     assert_eq!(status, VersionStatus::Supported);
     assert_eq!(found.models[0].id, "mock/model");
     assert!(dir.path().join("model-list-called").is_file());
+}
+
+#[tokio::test]
+async fn machine_workspace_and_chat_routes_keep_their_own_pi_arguments() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let pi = stub(&root);
+    std::fs::write(root.join("trace-argv"), "").unwrap();
+    std::fs::write(root.join("workspace-marker"), "probe").unwrap();
+
+    assert!(!pi.discover().await.unwrap().models.is_empty());
+    assert!(!pi.commands(root.clone()).await.unwrap().skills.is_empty());
+    let started = pi
+        .start_with_access(params(&root), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.terminate(Duration::from_secs(1)).await;
+
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(root.join("argv.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 6);
+    let common = [
+        "--mode",
+        "rpc",
+        "--no-approve",
+        "--no-extensions",
+        "--no-mcp",
+        "--offline",
+    ];
+    for (record, tail) in [
+        (
+            &records[1],
+            &[
+                "--no-session",
+                "--no-tools",
+                "--no-skills",
+                "--no-prompt-templates",
+            ][..],
+        ),
+        (&records[3], &["--no-session", "--no-tools"][..]),
+        (
+            &records[5],
+            &["--session-dir", root.join("sessions").to_str().unwrap()][..],
+        ),
+    ] {
+        let args: Vec<_> = record["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        assert_eq!(args, [common.as_slice(), tail].concat());
+    }
+    for index in [0, 2, 4] {
+        assert_eq!(records[index]["args"], serde_json::json!(["--version"]));
+    }
+    assert_eq!(records[3]["cwd"], root.to_str().unwrap());
+    assert_eq!(records[5]["cwd"], root.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn rejected_pi_policy_does_not_even_launch_the_version_probe() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let pi = stub(root);
+    std::fs::write(root.join("trace-argv"), "").unwrap();
+    let error = pi
+        .start_with_access(params(root), AccessMode::Confirm)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::POLICY_UNAVAILABLE);
+    assert!(!root.join("argv.jsonl").exists());
+    assert!(!root.join("sessions").exists());
 }

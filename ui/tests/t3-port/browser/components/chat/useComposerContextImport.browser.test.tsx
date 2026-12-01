@@ -1,6 +1,6 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/chat/useComposerContextImport.browser.test.tsx (MIT).
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import {
   type ComposerContextRecord,
   ComposerContextId,
@@ -15,6 +15,7 @@ import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
 import { pendingDraftWork } from "~/components/chat/pendingDraftWork";
 import { useComposerContextImport } from "~/components/chat/useComposerContextImport";
+import { toastManager } from "~/components/ui/toast";
 
 vi.mock("~/state/use-atom-query-runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/use-atom-query-runner")>()),
@@ -32,18 +33,19 @@ vi.mock("~/state/session", async (importOriginal) => ({
 type ImportInput = Parameters<typeof useComposerContextImport>[0];
 type Importer = ReturnType<typeof useComposerContextImport>;
 
-function Harness({ input, ready }: { input: ImportInput; ready: (value: Importer) => void }) {
+function Harness({ input, ready, onUnmount }: {
+  input: ImportInput;
+  ready: (value: Importer) => void;
+  onUnmount?: () => void;
+}) {
   const importer = useComposerContextImport(input);
   useEffect(() => ready(importer));
+  useLayoutEffect(() => onUnmount, [onUnmount]);
   return null;
 }
 
 function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((fulfill) => {
-    resolve = fulfill;
-  });
-  return { promise, resolve };
+  return Promise.withResolvers<T>();
 }
 
 it.each([
@@ -58,10 +60,20 @@ it.each([
   { kind: "image", edit: "question" },
   { kind: "image", edit: "annotation" },
   { kind: "image", edit: "delete-annotation" },
+  { kind: "file", edit: "download-failure" },
+  { kind: "image", edit: "download-error" },
+  { kind: "file", edit: "switch-after-failure" },
+  { kind: "image", edit: "switch-after-error" },
+  { kind: "file", edit: "unmount-after-failure" },
+  { kind: "image", edit: "unmount" },
 ] as const)("settles a delayed $kind import after $edit", async ({ kind, edit }) => {
   const target = DraftId.make(`clipboard-${kind}-${edit}`);
   const store = useComposerDraftStore.getState();
-  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const sibling = DraftId.make(`${target}-sibling`);
+  using _draft = { [Symbol.dispose]: () => {
+    store.clearComposerContent(target);
+    store.clearComposerContent(sibling);
+  } };
   const sourceEnvironmentId = EnvironmentId.make("clipboard-source");
   rememberCopiedComposerAttachments(
     sourceEnvironmentId,
@@ -76,6 +88,8 @@ it.each([
   const downloaded = deferred<Response>();
   const requested = deferred<void>();
   const settled = deferred<void>();
+  let openTarget = target;
+  let mounted = true;
   const input = {
     environmentId: EnvironmentId.make("clipboard-target"),
     linkedEnvironments: new Map(),
@@ -84,7 +98,7 @@ it.each([
     composerDraftTarget: target,
     attachmentDraftTarget: target,
     attachmentTargetKey: target,
-    attachmentTargetKeyRef: { current: target },
+    isCurrentAttachmentTarget: (key: string) => mounted && openTarget === key,
     questionAttachmentTarget: edit === "question" ? target : null,
     pendingUserInputs: [],
     composerContextRecords: new Map(),
@@ -96,9 +110,10 @@ it.each([
       store.addFiles(target, files, { appendReference: edit !== "question" }),
   } satisfies ImportInput & { promptRef: { current: string } };
   let importer!: Importer;
-  await using _screen = await render(
+  await using screen = await render(
     <Harness
       input={input}
+      onUnmount={() => { mounted = false; }}
       ready={(value) => {
         importer = value;
       }}
@@ -152,6 +167,13 @@ it.each([
     screenshotContextId: contextId,
   } satisfies ComposerContextRecord;
   const annotated = edit === "annotation" || edit === "delete-annotation";
+  const rejects = edit === "download-error" || edit === "switch-after-error";
+  const downloadFails = rejects || edit === "download-failure" || edit === "switch-after-failure"
+    || edit === "unmount-after-failure";
+  const changesDraft = edit === "switch" || edit === "switch-after-failure" || edit === "switch-after-error";
+  const unmounts = edit === "unmount" || edit === "unmount-after-failure";
+  const leavesDraft = changesDraft || unmounts;
+  using toast = vi.spyOn(toastManager, "add");
   let pastedPrompt = "";
   await act(async () => {
     const remapped = importer.importContextRecords(
@@ -175,7 +197,8 @@ it.each([
       edit !== "retain" &&
       edit !== "cached" &&
       edit !== "question" &&
-      edit !== "switch"
+      !leavesDraft &&
+      !downloadFails
     ) {
       promptRef.current = "Keep this edit";
       store.setPrompt(target, promptRef.current);
@@ -184,15 +207,32 @@ it.each([
       promptRef.current = pastedPrompt;
       store.setPrompt(target, pastedPrompt);
     }
-    if (edit === "switch") input.attachmentTargetKeyRef.current = DraftId.make("other-draft");
+    if (leavesDraft) store.setPrompt(sibling, "Independent draft");
+    if (changesDraft) openTarget = sibling;
   });
+  if (unmounts) await screen.unmount();
   await act(async () => {
-    downloaded.resolve(new Response("notes", { headers: { "Content-Type": attachment.mimeType } }));
+    if (rejects) downloaded.reject(new TypeError("Fixture network failure"));
+    else if (downloadFails) downloaded.resolve(new Response(null, { status: 404 }));
+    else downloaded.resolve(new Response("notes", { headers: { "Content-Type": attachment.mimeType } }));
     await settled.promise;
   });
   expect(pendingDraftWork.has(target)).toBe(false);
   const draft = store.getComposerDraft(target)!;
   expect(draft.prompt).toBe(promptRef.current);
+  if (leavesDraft) {
+    const otherDraft = store.getComposerDraft(sibling)!;
+    expect(otherDraft.prompt).toBe("Independent draft");
+    expect(otherDraft.images).toEqual([]);
+    expect(otherDraft.files).toEqual([]);
+  }
+  if (downloadFails && !leavesDraft) {
+    expect(toast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "error",
+      description: expect.stringContaining("Downloading it from the source failed."),
+    }));
+  }
+  if (downloadFails && leavesDraft) expect(toast).not.toHaveBeenCalled();
   const attachments = kind === "file" ? draft.files : draft.images;
   if (kind === "image" && edit === "retain")
     expect(draft.images[0]?.source).toEqual(
@@ -240,7 +280,7 @@ it.each(["same", "other-environment"] as const)(
           composerDraftTarget: target,
           attachmentDraftTarget: target,
           attachmentTargetKey: target,
-          attachmentTargetKeyRef: { current: target },
+          isCurrentAttachmentTarget: (key) => key === target,
           questionAttachmentTarget: null,
           pendingUserInputs: [],
           composerContextRecords: new Map([[first.contextId, { kind: "thread", record: first }]]),

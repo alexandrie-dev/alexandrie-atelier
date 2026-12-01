@@ -85,7 +85,7 @@ export function useComposerContextImport(input: {
   readonly composerDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly attachmentDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly attachmentTargetKey: string;
-  readonly attachmentTargetKeyRef: RefObject<string>;
+  readonly isCurrentAttachmentTarget: (key: string) => boolean;
   readonly questionAttachmentTarget: DraftId | null;
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
   readonly composerContextRecords: ComposerDraftContextRecords;
@@ -103,7 +103,7 @@ export function useComposerContextImport(input: {
     composerDraftTarget,
     attachmentDraftTarget,
     attachmentTargetKey,
-    attachmentTargetKeyRef,
+    isCurrentAttachmentTarget,
     questionAttachmentTarget,
     pendingUserInputs,
     composerContextRecords,
@@ -162,6 +162,7 @@ export function useComposerContextImport(input: {
     importTargetKey: string,
   ) => {
     const fail = (reason: string) => {
+      if (!isCurrentAttachmentTarget(importTargetKey)) return;
       toastManager.add({
         type: "error",
         title: m(msg("Couldn't bring {name} into this message", { name: record.name })),
@@ -216,7 +217,7 @@ export function useComposerContextImport(input: {
     }
     // The draft these bytes belong to may have been sent or switched away from while they
     // downloaded. Dropping them here keeps them out of whatever draft is open now.
-    if (attachmentTargetKeyRef.current !== importTargetKey) return;
+    if (!isCurrentAttachmentTarget(importTargetKey)) return;
     const replacesFileMarker =
       record.kind === "file" &&
       composerFilesRef.current.some(

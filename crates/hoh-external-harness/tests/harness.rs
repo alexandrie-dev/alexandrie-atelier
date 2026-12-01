@@ -5235,3 +5235,103 @@ async fn supervisor_can_start_a_new_child_after_an_unavailable_program() {
             .success()
     );
 }
+
+#[tokio::test]
+async fn registered_instances_of_the_same_native_adapter_keep_discovery_and_starts_isolated() {
+    let primary = dirs();
+    let secondary = dirs();
+    let env = env_full(&primary, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--discover-state".into(), "ok".into()]);
+    })
+    .await;
+    let secondary_config = StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec![
+            "--state".into(),
+            secondary.state.to_str().unwrap().into(),
+            "--discover-state".into(),
+            "unknown-version".into(),
+        ],
+        ..ProcessSpec::default()
+    });
+    let _registration = env
+        .harnesses
+        .register(
+            &env.ctx,
+            "second-stub",
+            Arc::new(StdioHarness::new(secondary_config)),
+        )
+        .unwrap();
+    let (a_found, b_found) = tokio::join!(
+        env.harnesses.discover(HARNESS),
+        env.harnesses.discover("second-stub")
+    );
+    assert_eq!(a_found.unwrap().version.as_deref(), Some("2.1.0"));
+    assert_eq!(b_found.unwrap().version.as_deref(), Some("9.9.9-dev"));
+
+    let a = env.create("owned-primary").await;
+    let b = env
+        .create_with(
+            "owned-secondary",
+            AgentOptions {
+                provider: Some(Live::Value("second-stub".into())),
+                model: Some(Live::Value("stub-large".into())),
+                ..AgentOptions::default()
+            },
+        )
+        .await;
+    tokio::join!(turn(&a, "one"), turn(&b, "two"));
+    assert_eq!(counter(&primary, "starts"), 1);
+    assert_eq!(counter(&secondary, "starts"), 1);
+    assert_eq!(started_with(&primary)["sessionId"], "owned-primary");
+    assert_eq!(started_with(&secondary)["sessionId"], "owned-secondary");
+    assert_eq!(started_with(&primary)["model"], "stub-small");
+    assert_eq!(started_with(&secondary)["model"], "stub-large");
+    assert_eq!(last_turn_end(&a)["kind"], "completed");
+    assert_eq!(last_turn_end(&b)["kind"], "completed");
+    env.close().await;
+}
+
+#[tokio::test]
+async fn stopping_a_held_native_start_discards_queued_work_before_a_later_fresh_start() {
+    let dirs = dirs();
+    let hold = dirs.state.join("hold-start");
+    std::fs::write(&hold, "").unwrap();
+    let env = env_full(&dirs, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "5000".into()]);
+    })
+    .await;
+    let agent = env.create("stop-before-ready").await;
+    say(&agent, "start");
+    let slow = dirs.state.join("slow");
+    until_file(&slow).await;
+    let first_pid: u32 = std::fs::read_to_string(slow).unwrap().parse().unwrap();
+    say(&agent, "queued");
+    agent
+        .cancel(AgentCancelCause::User, CancelOptions::default())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .unwrap();
+    assert!(until_dead(first_pid).await);
+    assert_eq!(counter(&dirs, "starts"), 0);
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    std::fs::write(dirs.state.join("release-start"), "").unwrap();
+    turn(&agent, "later").await;
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(last_answer(&agent), "Hello from native-1 turn 1");
+    assert_eq!(
+        events(&agent)
+            .iter()
+            .filter(|(kind, data)| kind == "turn/end" && data["reason"]["kind"] == "completed")
+            .count(),
+        1
+    );
+    env.close().await;
+}

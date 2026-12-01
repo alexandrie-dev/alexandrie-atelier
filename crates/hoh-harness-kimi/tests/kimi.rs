@@ -253,6 +253,21 @@ for line in sys.stdin:
             time.sleep(0.03)
             sys.stdout.buffer.write(frame[boundary:])
             sys.stdout.buffer.flush()
+        if text in ["agent-id-zero", "agent-id-string", "agent-permission"]:
+            opaque_id = "provider:opaque request" if text == "agent-id-string" else 0
+            rpc_method = "session/request_permission" if text == "agent-permission" else "test/unknown"
+            send(method=rpc_method, id=opaque_id, params={})
+            reply = json.loads(sys.stdin.readline())
+            expected = {"jsonrpc":"2.0", "id":opaque_id}
+            if text == "agent-permission":
+                expected["result"] = {"outcome":{"outcome":"cancelled"}}
+            else:
+                expected["error"] = {"code":-32601, "message":"Method not supported by HoH"}
+            assert reply == expected and type(reply["id"]) is type(opaque_id)
+        if text == "malformed-known-text":
+            update("agent_message_chunk", content={"type":"text","text":17})
+            update("agent_message_chunk", content={"type":"text"})
+            update("agent_message_chunk", content={"type":"text","nested":{"text":"wrong location"}})
         if text == "unknown-update":
             update("future_message_chunk", content={"type":"text","text":"future event"})
             update("agent_message_chunk", content={"type":"future-content","text":"future payload"})
@@ -2051,4 +2066,27 @@ async fn degraded_discovery_keeps_models_and_replaces_the_default_after_recovery
         ]
     );
     assert!(!root.join("created").exists());
+}
+
+#[tokio::test]
+async fn zero_valued_agent_request_id_is_returned_without_changing_type() {
+    assert_eq!(read_native_turn_text("agent-id-zero").await, ["hello"]);
+}
+
+#[tokio::test]
+async fn opaque_agent_request_id_is_returned_verbatim() {
+    assert_eq!(read_native_turn_text("agent-id-string").await, ["hello"]);
+}
+
+#[tokio::test]
+async fn unattended_agent_permission_cancels_the_exact_request_and_keeps_streaming() {
+    assert_eq!(read_native_turn_text("agent-permission").await, ["hello"]);
+}
+
+#[tokio::test]
+async fn malformed_known_acp_text_does_not_replace_a_later_valid_delta() {
+    assert_eq!(
+        read_native_turn_text("malformed-known-text").await,
+        ["hello"]
+    );
 }

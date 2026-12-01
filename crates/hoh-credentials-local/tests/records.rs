@@ -813,3 +813,34 @@ async fn a_failed_file_commit_does_not_publish_a_new_credential_and_can_retry() 
     );
     reopened.shutdown().await;
 }
+
+#[tokio::test]
+async fn replacing_one_provider_grant_preserves_neighboring_opaque_unicode_and_bytes() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let primary = codex();
+    let sibling = other_owner();
+    let old = grant(json!({"text":" leading\tline\n末尾 ", "bytes":[0,255,128,1]}));
+    let untouched = grant(json!({"text":" side\t👋 ", "bytes":[1,128,255,0]}));
+    let next = grant(json!({"text":" leading\tline\r\n末尾 ", "bytes":[255,0,1,128]}));
+
+    let writer = boot(config(&path)).await;
+    put(&writer, &primary, old.clone()).await.unwrap();
+    put(&writer, &sibling, untouched.clone()).await.unwrap();
+    let credentials = writer.credentials();
+    assert_eq!(credentials.read_record(&primary).await.unwrap(), Some(old));
+    put(&writer, &primary, next.clone()).await.unwrap();
+    writer.shutdown().await;
+
+    let reader = boot(config(&path)).await;
+    let credentials = reader.credentials();
+    assert_eq!(credentials.read_record(&primary).await.unwrap(), Some(next));
+    assert_eq!(
+        credentials.read_record(&sibling).await.unwrap(),
+        Some(untouched)
+    );
+    let metadata = serde_json::to_string(&credentials.list_records().await.unwrap()).unwrap();
+    assert!(!metadata.contains("末尾"));
+    assert!(!metadata.contains("👋"));
+    reader.shutdown().await;
+}
