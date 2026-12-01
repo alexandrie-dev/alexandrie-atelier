@@ -196,12 +196,12 @@ it("unwraps one text attachment without turning off the word wrap setting", asyn
       file={file}
     />,
   );
+  const wrappedSource = () => screen.container.querySelector("pre")?.dataset.wordWrap;
+  await vi.waitFor(() => expect(wrappedSource()).toBe("true"), { timeout: 10_000 });
   await screen.getByRole("button", { name: "Disable word wrap" }).click();
   await expect.element(screen.getByRole("button", { name: "Enable word wrap" })).toBeVisible();
   expect(getClientSettings().wordWrap).toBe(true);
-  await vi.waitFor(() =>
-    expect(screen.container.querySelector("pre")?.dataset.wordWrap).toBe("false"),
-  );
+  await vi.waitFor(() => expect(wrappedSource()).toBe("false"));
 });
 
 it.each([

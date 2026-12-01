@@ -340,6 +340,44 @@ fn compares_text_with_context_counts_and_missing_final_newline_semantics() {
 }
 
 #[test]
+fn comparison_keeps_trailing_whitespace_and_blank_context_with_each_eof_combination() {
+    for old_end in ["", "\n"] {
+        for new_end in ["", "\n"] {
+            let before = format!("context\n\nold \t{old_end}");
+            let after = format!("context\n\nnew\t {new_end}");
+            let result = compare_text(Some(&before), Some(&after), 100);
+            assert!(!result.coarse);
+            assert_eq!((result.added, result.deleted), (1, 1));
+            assert_eq!(
+                result.hunks,
+                [WorkspaceDiffHunk {
+                    old_start: 1,
+                    old_lines: 3,
+                    new_start: 1,
+                    new_lines: 3,
+                    lines: [" context", " ", "-old \t", "+new\t "]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                }],
+                "old ending {old_end:?}, new ending {new_end:?}"
+            );
+        }
+    }
+
+    let result = compare_text(
+        Some("context\nold \t\n\n"),
+        Some("context\nnew\t \n\n"),
+        100,
+    );
+    assert_eq!(result.hunks.len(), 1);
+    assert_eq!(
+        result.hunks[0].lines,
+        [" context", "-old \t", "+new\t ", " "],
+    );
+}
+
+#[test]
 fn splits_far_changes_and_degrades_expensive_comparison_to_whole_file() {
     let stable = (0..20).map(|i| format!("line {i}")).collect::<Vec<_>>();
     let mut changed = stable.clone();

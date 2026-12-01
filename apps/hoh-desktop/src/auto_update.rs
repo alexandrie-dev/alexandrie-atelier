@@ -545,6 +545,11 @@ fn latest_release(
     {
         return Ok((None, token));
     }
+    let release = read_latest_release_response(status, destination)?;
+    Ok((Some(release), token))
+}
+
+fn read_latest_release_response(status: u16, destination: &Path) -> Result<Release, StagingError> {
     if matches!(status, 401 | 404) {
         return Err("GitHub Releases is unavailable. For a private repository, run gh auth login and use an account with access.".into());
     }
@@ -553,9 +558,7 @@ fn latest_release(
     }
     let json =
         fs::read(destination).map_err(|error| format!("Could not read the release ({error})."))?;
-    let release = serde_json::from_slice(&json)
-        .map_err(|_| "GitHub returned unreadable release metadata.")?;
-    Ok((Some(release), token))
+    serde_json::from_slice(&json).map_err(|_| "GitHub returned unreadable release metadata.".into())
 }
 
 fn latest_macos_preview(
@@ -1049,6 +1052,41 @@ mod tests {
             available_version(&release("1.2.4", false, false), &installed).unwrap(),
             Some(Version::new(1, 2, 4))
         );
+    }
+
+    #[test]
+    fn latest_release_refuses_non_success_statuses_even_with_release_metadata() {
+        let stage = tempfile::tempdir().unwrap();
+        let path = stage.path().join("release.json");
+        let release = br#"{"tag_name":"v1.2.4","draft":false,"prerelease":false,"assets":[]}"#;
+        fs::write(&path, release).unwrap();
+        for (status, diagnostic) in [
+            (401, "GitHub Releases is unavailable"),
+            (403, "HTTP 403"),
+            (404, "GitHub Releases is unavailable"),
+            (429, "HTTP 429"),
+            (500, "HTTP 500"),
+        ] {
+            let Err(error) = read_latest_release_response(status, &path) else {
+                panic!("HTTP {status} was accepted as release metadata");
+            };
+            let StagingError::Failed(message) = error else {
+                panic!("HTTP {status} did not return a regular update error");
+            };
+            assert!(message.contains(diagnostic), "HTTP {status}: {message}");
+            assert_eq!(fs::read(&path).unwrap(), release);
+        }
+
+        fs::write(&path, br#"{"message":"API rate limit exceeded"}"#).unwrap();
+        let Err(StagingError::Failed(error)) = read_latest_release_response(200, &path) else {
+            panic!("an error envelope was accepted as release metadata");
+        };
+        assert_eq!(error, "GitHub returned unreadable release metadata.");
+        fs::write(&path, release).unwrap();
+        let Ok(recovered) = read_latest_release_response(200, &path) else {
+            panic!("valid release metadata was rejected on retry");
+        };
+        assert_eq!(recovered.tag_name, "v1.2.4");
     }
 
     #[test]

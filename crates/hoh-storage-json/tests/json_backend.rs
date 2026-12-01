@@ -1243,3 +1243,54 @@ async fn malformed_project_record_does_not_block_sibling_update_or_later_repair(
     );
     backend.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn migrated_records_keep_scoped_deletions_and_newer_edits_without_rewriting_the_legacy_source()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("recs.json");
+    let legacy = js_json_stringify(&json!({
+        "unit":{"name":"recs","version":3},
+        "global":null,
+        "tables":{"t":{"removed":{"title":"Old draft"},"kept":{"title":"Saved draft"}}}
+    }));
+    fs::write(&source, &legacy).await.unwrap();
+    let mut desc = descriptor(true);
+    desc.version = 4;
+    desc.compatible_versions = Some(vec![3]);
+    let backend = JsonStorageBackend::new(root.path().to_str().unwrap());
+    let migrated = backend.open(desc.clone()).await.unwrap();
+    assert_eq!(
+        snapshot(&migrated).await,
+        json!({
+            "tables":{"t":{"removed":{"title":"Old draft"},"kept":{"title":"Saved draft"}}},
+            "global":null
+        })
+    );
+    migrated.delete_record("t", "removed").await.unwrap();
+    migrated
+        .put_record("t", "kept", json!({"title":"Edited after migration"}))
+        .await
+        .unwrap();
+    migrated.close().await.unwrap();
+    backend.close().await.unwrap();
+
+    let backend = JsonStorageBackend::new(root.path().to_str().unwrap());
+    let reopened = backend.open(desc).await.unwrap();
+    assert_eq!(
+        snapshot(&reopened).await,
+        json!({
+            "tables":{"t":{"kept":{"title":"Edited after migration"}}},
+            "global":null
+        })
+    );
+    assert_eq!(names(root.path().join("recs/t")).await, ["kept.json"]);
+    assert_eq!(
+        read(record(&root, "kept")).await,
+        json!({
+            "version":4,"record":{"title":"Edited after migration"}
+        })
+    );
+    assert_eq!(fs::read_to_string(source).await.unwrap(), legacy);
+    backend.close().await.unwrap();
+}
