@@ -141,3 +141,29 @@ fn compare_names(left: &str, right: &str) -> Ordering {
         .cmp(&right.to_lowercase())
         .then_with(|| left.cmp(right))
 }
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_browse_failures_name_the_requested_parent_without_os_details() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("notes.txt"), "file, not a folder").unwrap();
+        for (query, parent) in [
+            ("./missing/", "missing"),
+            ("./missing/typed", "missing"),
+            ("./notes.txt/", "notes.txt"),
+        ] {
+            let error = list_folders(query, home.path().to_str(), home.path()).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "Unable to read folder '{}'.",
+                    home.path().join(parent).display()
+                ),
+                "{query}"
+            );
+        }
+    }
+}

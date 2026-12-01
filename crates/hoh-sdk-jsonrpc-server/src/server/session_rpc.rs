@@ -503,9 +503,12 @@ impl HarnessSdkJsonRpcServer {
                 let edited_message = edited_message.clone();
                 Box::pin(async move {
                     // Enqueue precedes turn/start, so the copied prefix can still contain
-                    // the pending input that the child will replace.
+                    // pending source input. An edit replaces one ID. A side chat starts
+                    // independently and must not run pending input from the parent.
                     if let Some(message_id) = edited_message {
                         agent.inbox().remove(&message_id)?;
+                    } else {
+                        agent.inbox().clear()?;
                     }
                     agent
                         .session()

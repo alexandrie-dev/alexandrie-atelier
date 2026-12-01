@@ -950,12 +950,38 @@ fn parse_numstat(output: &str) -> BTreeMap<String, ChangedFile> {
 
 fn new_file_patch(path: &str, text: &str) -> String {
     fn patch_path(prefix: char, path: &str) -> String {
+        use std::fmt::Write as _;
+
         let full = format!("{prefix}/{path}");
-        if full.contains(['\n', '\r', '\t', '"']) {
-            format!("{full:?}") // Git's quoted-path escapes for line separators and double quotes.
-        } else {
-            full
+        if !full
+            .chars()
+            .any(|character| character.is_ascii_control() || matches!(character, '"' | '\\'))
+        {
+            return full;
         }
+
+        let mut quoted = String::with_capacity(full.len() + 2);
+        quoted.push('"');
+        for character in full.chars() {
+            match character {
+                '\x07' => quoted.push_str("\\a"),
+                '\x08' => quoted.push_str("\\b"),
+                '\t' => quoted.push_str("\\t"),
+                '\n' => quoted.push_str("\\n"),
+                '\x0b' => quoted.push_str("\\v"),
+                '\x0c' => quoted.push_str("\\f"),
+                '\r' => quoted.push_str("\\r"),
+                '"' => quoted.push_str("\\\""),
+                '\\' => quoted.push_str("\\\\"),
+                character if character.is_ascii_control() => {
+                    write!(quoted, "\\{:03o}", character as u32)
+                        .expect("formatting into a String cannot fail");
+                }
+                character => quoted.push(character),
+            }
+        }
+        quoted.push('"');
+        quoted
     }
     let a = patch_path('a', path);
     let b = patch_path('b', path);
@@ -2188,5 +2214,152 @@ mod tests {
         assert_eq!(default["name"], "origin/main");
         assert_eq!(default["isRemote"], true);
         assert_eq!(default["current"], false);
+    }
+
+    #[test]
+    fn refs_show_the_first_committed_branch_after_empty_and_unborn_reads() {
+        let checkout = Checkout::new();
+        let refs = || checkout.read(json!({"action":"listRefs"})).unwrap();
+        assert_eq!(refs()["isRepo"], false);
+        assert_eq!(refs()["refs"], json!([]));
+        checkout.git(&["init", "--template=", "-b", "staging"]);
+        let unborn = refs();
+        assert_eq!(unborn["isRepo"], true);
+        assert_eq!(unborn["refs"], json!([]));
+        checkout.git(&["commit", "--allow-empty", "-m", "First"]);
+        let initialized = refs();
+        assert_eq!(initialized["totalCount"], 1);
+        assert_eq!(initialized["refs"][0]["name"], "staging");
+        assert_eq!(initialized["refs"][0]["current"], true);
+    }
+
+    #[test]
+    fn whitespace_toggle_keeps_wrapper_edits_without_reindentation_noise() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let path = checkout.0.join("tracked.txt");
+        fs::write(&path, "section\n  title\n  body\nend\n").unwrap();
+        checkout.git(&["commit", "-am", "Section"]);
+        fs::write(
+            &path,
+            "section\n  wrapper\n    title\n    body\n  end wrapper\nend\n",
+        )
+        .unwrap();
+
+        for (ignore, additions, deletions) in [(false, 4, 2), (true, 2, 0)] {
+            let preview = checkout
+                .read(json!({
+                    "action":"diffPreview","sourceKind":"working-tree","ignoreWhitespace":ignore
+                }))
+                .unwrap();
+            let source = &preview["sources"][0];
+            assert_eq!(source["files"][0]["additions"], additions);
+            assert_eq!(source["files"][0]["deletions"], deletions);
+            let patch = source["diff"].as_str().unwrap();
+            assert!(patch.contains("+  wrapper"));
+            assert!(patch.contains("+  end wrapper"));
+            assert_eq!(patch.contains("-  title"), !ignore);
+            assert_eq!(patch.contains("+    title"), !ignore);
+        }
+    }
+
+    #[test]
+    fn status_and_preview_observe_edits_while_the_real_index_lock_is_held() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let tracked = checkout.0.join("tracked.txt");
+        fs::write(&tracked, "staged\n").unwrap();
+        checkout.git(&["add", "tracked.txt"]);
+        let index = checkout.0.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        let lock = checkout.0.join(".git/index.lock");
+        fs::write(&lock, "another Git process owns this").unwrap();
+        fs::write(tracked, "latest\n").unwrap();
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasWorkingTreeChanges"], true);
+        assert_eq!(
+            status["workingTree"]["files"][0],
+            json!({
+                "path":"tracked.txt","insertions":1,"deletions":1
+            })
+        );
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree"
+            }))
+            .unwrap();
+        assert!(
+            preview["sources"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .contains("+latest")
+        );
+        assert_eq!(fs::read(index).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(lock).unwrap(),
+            "another Git process owns this"
+        );
+    }
+
+    #[test]
+    fn emitted_new_file_patches_apply_at_the_original_native_filenames() {
+        let original = Checkout::new();
+        original.init();
+        let target = Checkout::new();
+        target.init();
+        let nested = "café";
+        fs::create_dir(original.0.join(nested)).unwrap();
+        let names = [
+            "plain.txt",
+            "with space.txt",
+            "café/résumé.ts",
+            "🚀.txt",
+            "tab\tfile.txt",
+            "line\nfile.txt",
+            "carriage\rfile.txt",
+            "quo\"te.txt",
+            "\u{feff}tab\tfile.txt",
+            "ring\x07.txt",
+            "unit\x1f.txt",
+            "del\x7f.txt",
+        ];
+        for name in names {
+            fs::write(original.0.join(name), "fixture text\n").unwrap();
+        }
+        let unsupported = r"back\slash.txt";
+        fs::write(original.0.join(unsupported), "fixture text\n").unwrap();
+        assert!(
+            original
+                .read(json!({
+                    "action":"diffPreview",
+                    "file":{"path":unsupported,"previousPath":null,"sourceKind":"working-tree"}
+                }))
+                .is_err()
+        );
+        let preview = original
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree"
+            }))
+            .unwrap();
+        let source = &preview["sources"][0];
+        let files = source["files"].as_array().unwrap();
+        assert_eq!(files.len(), names.len());
+        let patch = source["diff"].as_str().unwrap();
+        for header in ["ring\\a.txt", "unit\\037.txt", "del\\177.txt"] {
+            assert!(patch.contains(header), "missing escaped path {header:?}");
+        }
+        let patch_file = target.0.join(".git/test-review.patch");
+        fs::write(&patch_file, patch).unwrap();
+        target.git(&["apply", "--check", ".git/test-review.patch"]);
+        target.git(&["apply", ".git/test-review.patch"]);
+        for name in names {
+            assert!(files.iter().any(|file| file["path"] == name), "{name:?}");
+            assert_eq!(
+                fs::read_to_string(target.0.join(name)).unwrap(),
+                "fixture text\n",
+                "{name:?}"
+            );
+        }
     }
 }

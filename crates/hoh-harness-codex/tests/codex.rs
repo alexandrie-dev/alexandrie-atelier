@@ -25,6 +25,11 @@ fn harness_with_executable(
     scenario: &str,
     executable: PathBuf,
 ) -> (CodexHarness, PathBuf) {
+    let (config, log) = stub_config(temp, scenario, executable);
+    (CodexHarness::new(config), log)
+}
+
+fn stub_config(temp: &TempDir, scenario: &str, executable: PathBuf) -> (CodexConfig, PathBuf) {
     let log = temp.path().join(format!("{scenario}.jsonl"));
     let release = log.with_extension("release");
     let home = temp.path().join(format!("{scenario}-home"));
@@ -62,7 +67,7 @@ fn harness_with_executable(
             .extra_env
             .push(("CODEX_API_KEY".into(), "stub-override".into()));
     }
-    (CodexHarness::new(config), log)
+    (config, log)
 }
 
 #[tokio::test]
@@ -4144,4 +4149,200 @@ async fn t3_codex_question_answer_preserves_the_native_question_id_verbatim() {
         answers,
         [json!({"id":100,"result":{"answers":{" choice ":{"answers":["A"]}}}})]
     );
+}
+
+fn discovery_fixture(temp: &TempDir, value: &Value, deadline: Duration) -> (CodexHarness, PathBuf) {
+    let (mut config, log) = stub_config(temp, "discovery-fixture", stub());
+    config.request_timeout = deadline;
+    write_discovery_fixture(&log, value);
+    (CodexHarness::new(config), log)
+}
+
+fn write_discovery_fixture(log: &Path, value: &Value) {
+    fs::write(
+        log.with_extension("catalog"),
+        serde_json::to_vec(value).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn check_discovery_account(requires: bool, expected: AuthState) {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":null,"requiresOpenaiAuth":requires},
+            "pages":{"":{"data":[]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let found = harness.discover().await.unwrap();
+    assert!(found.installed);
+    assert_eq!(found.auth, expected);
+    assert_eq!(found.detail.is_some(), requires);
+    let account = lines(&log)
+        .into_iter()
+        .find(|line| line["method"] == "account/read")
+        .unwrap();
+    assert_eq!(account["params"]["refreshToken"], false);
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_reports_missing_required_sign_in() {
+    check_discovery_account(true, AuthState::Unauthenticated).await;
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_keeps_optional_auth_unknown_without_login_hint() {
+    check_discovery_account(false, AuthState::Unknown).await;
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_follows_model_pages_without_rewriting_reported_ids() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true},
+            "pages":{
+                "":{"data":[
+                    {"id":"legacy-id","model":"provider/gpt-a","displayName":"Catalog A","isDefault":true,
+                        "defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"}]},
+                    {"model":"hidden","hidden":true},
+                    {"model":" "}
+                ],"nextCursor":"page-2"},
+                "page-2":{"models":[{"id":"fallback-id"}, {"model":7}, {}],"nextCursor":null}
+            }
+        }),
+        Duration::from_secs(3),
+    );
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["provider/gpt-a", "fallback-id"]);
+    assert_eq!(found.models[0].display_name.as_deref(), Some("Catalog A"));
+    assert!(found.models[0].is_default);
+    assert!(!found.models[1].is_default);
+    assert_eq!(found.models[0].default_effort.as_deref(), Some("high"));
+    assert_eq!(
+        found.models[0].effort_levels[0].description.as_deref(),
+        Some("High")
+    );
+    let wire = lines(&log);
+    let cursors: Vec<_> = wire
+        .iter()
+        .filter(|line| line["method"] == "model/list")
+        .map(|line| line["params"]["cursor"].clone())
+        .collect();
+    assert_eq!(cursors, [Value::Null, json!("page-2")]);
+    assert!(
+        !wire
+            .iter()
+            .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_uses_the_configured_budget_for_slow_model_results() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = discovery_fixture(
+        &temp,
+        &json!({
+            "firstPageDelayMs":80,
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"slow but valid"}]}}
+        }),
+        Duration::from_secs(2),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[0].id, "slow but valid");
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_times_out_then_retries_on_a_fresh_process() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "firstPageDelayMs":5000,
+            "pages":{"":{"data":[]}}
+        }),
+        Duration::from_millis(400),
+    );
+    let failed = tokio::time::timeout(Duration::from_secs(3), harness.discover())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(failed.installed);
+    assert!(failed.models.is_empty());
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("model/list"))
+    );
+    let first = lines(&log);
+    assert!(first.iter().any(|line| line["method"] == "model/list"));
+    assert!(!first.iter().any(|line| line["method"] == "account/read"));
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"recovered"}]}}
+        }),
+    );
+    let recovered = harness.discover().await.unwrap();
+    assert_eq!(recovered.models[0].id, "recovered");
+    assert_eq!(recovered.auth, AuthState::Authenticated);
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_does_not_launch_a_version_fallback_when_executable_is_absent() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) =
+        harness_with_executable(&temp, "missing-binary", temp.path().join("missing"));
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert!(!found.installed);
+    assert_eq!(status, VersionStatus::Unknown);
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.version.is_none());
+    assert!(found.models.is_empty());
+    assert!(!log.exists());
+}
+
+#[tokio::test]
+async fn t3_codex_workspace_skill_catalogs_are_scoped_without_creating_threads() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "workspace-catalogs");
+    for name in ["repo-a", "repo-b"] {
+        let cwd = temp.path().join(name);
+        fs::create_dir(&cwd).unwrap();
+        fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd).await.unwrap();
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, name);
+    }
+    let wire = lines(&log);
+    let calls: Vec<_> = wire
+        .iter()
+        .filter(|line| line["method"] == "skills/list")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0]["params"]["cwds"], calls[1]["params"]["cwds"]);
+    assert!(
+        !wire
+            .iter()
+            .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
+    assert_eq!(harness.discover().await.unwrap().models[0].id, "gpt-stub");
 }

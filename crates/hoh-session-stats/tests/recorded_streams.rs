@@ -656,3 +656,186 @@ fn malformed_codex_usage_updates_leave_projection_unchanged_and_allow_retry() {
         Some(3)
     );
 }
+
+#[test]
+fn codex_counter_reset_in_any_required_bucket_keeps_previous_requests() {
+    // Regress each cumulative component independently while the other counters grow.
+    for total in [
+        (20, 50, 25, 12),
+        (120, 5, 25, 12),
+        (120, 50, 3, 12),
+        (120, 50, 25, 2),
+    ] {
+        let mut stats = SessionStats::new();
+        stats.apply_codex_notification(
+            &json!({"method":"turn/started","params":{"turn":{"id":"reset"}}}),
+        );
+        stats.apply_codex_notification(&codex_notification(
+            "reset",
+            (100, 40, 20, 10),
+            (10, 4, 2, 1),
+        ));
+        let after_reset = codex_notification("reset", total, (7, 3, 2, 1));
+        assert_eq!(stats.apply_codex_notification(&after_reset), 1);
+        assert_eq!(stats.apply_codex_notification(&after_reset), 0);
+        let (input, cache, output, reasoning) = total;
+        stats.apply_codex_notification(&codex_notification(
+            "reset",
+            (input + 2, cache + 1, output + 3, reasoning + 1),
+            (2, 1, 3, 1),
+        ));
+        stats.apply_codex_notification(
+            &json!({"method":"turn/completed","params":{"turn":{"id":"reset"}}}),
+        );
+        assert_eq!(
+            stats.snapshot().tokens.turn,
+            Some(TokenUsage {
+                input_tokens: Some(19),
+                cache_read_tokens: Some(8),
+                cache_write_tokens: None,
+                output_tokens: Some(7),
+                reasoning_tokens: Some(3),
+            }),
+            "cumulative totals after reset: {total:?}",
+        );
+    }
+}
+
+#[test]
+fn codex_identical_cumulative_totals_ignore_a_changed_last_sample() {
+    let mut stats = SessionStats::new();
+    stats.apply_codex_notification(
+        &json!({"method":"turn/started","params":{"turn":{"id":"turn"}}}),
+    );
+    let total = (100, 40, 20, 10);
+    stats.apply_codex_notification(&codex_notification("turn", total, (10, 4, 2, 1)));
+    assert_eq!(
+        stats.apply_codex_notification(&codex_notification("turn", total, (20, 8, 4, 2))),
+        0,
+    );
+    stats.apply_codex_notification(
+        &json!({"method":"turn/completed","params":{"turn":{"id":"turn"}}}),
+    );
+    let turn = stats.snapshot().tokens.turn.as_ref().unwrap();
+    assert_eq!(turn.input_tokens, Some(10));
+    assert_eq!(turn.cache_read_tokens, Some(4));
+    assert_eq!(turn.output_tokens, Some(2));
+    assert_eq!(turn.reasoning_tokens, Some(1));
+}
+
+#[test]
+fn claude_interleaved_process_ledgers_keep_costs_and_counts_independent() {
+    let mut stats = SessionStats::new();
+    let result =
+        |id: &str, process: &str, main: u64, ledger: u64, cost: f64| StatsEvent::ClaudeResult {
+            id: id.to_owned(),
+            ledger_id: Some(process.to_owned()),
+            usage: usage(main, main),
+            model_usage: Some(usage(ledger, ledger)),
+            total_cost_usd: Some(cost),
+            duration_ms: Some(10),
+        };
+    for event in [
+        result("a1", "first", 3, 100, 1.0),
+        result("b1", "second", 5, 500, 4.0),
+        result("a2", "first", 7, 130, 1.25),
+        result("b2", "second", 11, 560, 4.5),
+        result("a3", "first", 13, 9, 0.125),
+    ] {
+        assert!(stats.apply(event.clone()));
+        assert!(!stats.apply(event));
+    }
+    let snapshot = stats.snapshot();
+    assert_eq!(snapshot.tokens.conversation, Some(usage(39, 39)));
+    assert_eq!(snapshot.tokens.provider_total, Some(usage(699, 699)));
+    assert_eq!(snapshot.cost_usd, Some(5.875));
+    assert_eq!(snapshot.runtime_ms, Some(50));
+    assert_eq!(snapshot.turn_count, Some(5));
+}
+
+#[test]
+fn claude_absent_or_malformed_result_values_do_not_erase_a_measured_run() {
+    let mut stats = SessionStats::new();
+    for (id, usage, cost) in [
+        ("undefined", Value::Null, json!(-1)),
+        ("empty", json!({}), json!("unpriced")),
+        (
+            "invalid",
+            json!({"input_tokens": -8, "output_tokens": "3"}),
+            json!(false),
+        ),
+    ] {
+        stats.apply_claude_stream_value(&json!({
+            "type": "result", "uuid": id, "session_id": "shared",
+            "usage": usage, "total_cost_usd": cost,
+        }));
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot.tokens.turn, None, "{id}");
+        assert_eq!(snapshot.tokens.conversation, None, "{id}");
+        assert_eq!(snapshot.cost_usd, None, "{id}");
+    }
+    stats.apply_claude_stream_value(&json!({
+        "type": "result", "uuid": "measured", "session_id": "shared",
+        "usage": {"input_tokens": 9, "output_tokens": 3},
+        "total_cost_usd": 0.25,
+    }));
+    stats.apply_claude_stream_value(&json!({
+        "type": "result", "uuid": "unknown", "session_id": "shared",
+        "usage": null, "total_cost_usd": -1,
+    }));
+    let snapshot = stats.snapshot();
+    assert_eq!(snapshot.tokens.turn.as_ref().unwrap().input_tokens, Some(9));
+    assert_eq!(
+        snapshot.tokens.conversation.as_ref().unwrap().output_tokens,
+        Some(3)
+    );
+    assert_eq!(snapshot.cost_usd, Some(0.25));
+}
+
+#[test]
+fn usage_like_objects_in_tool_output_do_not_change_either_provider_counter() {
+    let codex_report = codex_notification("real", (20, 6, 4, 1), (12, 4, 3, 1));
+    let claude_result = json!({
+        "type": "result", "uuid": "result", "session_id": "native",
+        "usage": {"input_tokens": 12, "output_tokens": 3},
+        "total_cost_usd": 0.25,
+    });
+    let mut codex = SessionStats::new();
+    codex.apply_codex_notification(
+        &json!({"method":"turn/started","params":{"turn":{"id":"real"}}}),
+    );
+    let before = codex.snapshot().clone();
+    assert_eq!(
+        codex.apply_codex_notification(&json!({
+            "method": "item/completed",
+            "params": {"item": {"type": "commandExecution", "aggregatedOutput": codex_report.to_string(),
+                "metadata": codex_report}},
+        })),
+        0,
+    );
+    assert_eq!(codex.snapshot(), &before);
+    assert_eq!(codex.apply_codex_notification(&codex_report), 1);
+
+    let mut claude = SessionStats::new();
+    claude.apply_claude_stream_value(&json!({
+        "type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "private-tool",
+            "content": [{"type": "text", "text": claude_result.to_string()}],
+            "metadata": claude_result,
+        }]},
+    }));
+    assert_eq!(claude.snapshot().tokens.conversation, None);
+    assert_eq!(claude.snapshot().cost_usd, None);
+    assert!(claude.apply_claude_stream_value(&claude_result) > 0);
+    assert_eq!(
+        claude
+            .snapshot()
+            .tokens
+            .conversation
+            .as_ref()
+            .unwrap()
+            .input_tokens,
+        Some(12),
+    );
+    assert_eq!(claude.snapshot().cost_usd, Some(0.25));
+}

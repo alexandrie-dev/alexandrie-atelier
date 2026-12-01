@@ -206,6 +206,11 @@ fn main() {
     }
     let mut supervised_cwd = None;
     let mut live_thread = false;
+    let discovery = (scenario == "discovery-fixture").then(|| {
+        let path =
+            PathBuf::from(std::env::var_os("CODEX_STUB_LOG").unwrap()).with_extension("catalog");
+        serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
+    });
     for line in BufReader::new(stdin.lock()).lines() {
         let line = line.unwrap();
         let message: Value = serde_json::from_str(&line).unwrap();
@@ -240,10 +245,23 @@ fn main() {
                 send(json!({"id":id,"result":result}));
             }
             Some("initialized") => {}
+            Some("model/list") if let Some(discovery) = &discovery => {
+                let cursor = message["params"]["cursor"].as_str().unwrap_or("");
+                if let Some(delay) = discovery["firstPageDelayMs"]
+                    .as_u64()
+                    .filter(|_| cursor.is_empty())
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                send(json!({"id":id,"result":discovery["pages"][cursor]}));
+            }
             Some("model/list") => send(json!({"id":id,"result":{"data":[
                 {"id":"gpt-stub","model":"gpt-stub","displayName":"GPT Stub","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"},{"reasoningEffort":"high","description":"Deep"}]},
                 {"id":"hidden","model":"hidden","displayName":"Hidden","hidden":true,"isDefault":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[]}
             ],"nextCursor":null}})),
+            Some("account/read") if let Some(discovery) = &discovery => {
+                send(json!({"id":id,"result":discovery["account"]}));
+            }
             Some("account/read") => {
                 if scenario.starts_with("title-") && !live_thread {
                     assert_ne!(title_home(), shared_home());
@@ -295,6 +313,14 @@ fn main() {
                         },
                     },
                 }}));
+            }
+            Some("skills/list") if scenario == "workspace-catalogs" => {
+                let cwd = message["params"]["cwds"][0].as_str().unwrap();
+                let skill = std::fs::read_to_string(Path::new(cwd).join("catalog-name")).unwrap();
+                send(json!({"id":id,"result":{"data":[
+                    {"cwd":"/unrequested","skills":[{"name":"unrequested","enabled":true}]},
+                    {"cwd":cwd,"skills":[{"name":skill,"enabled":true}]}
+                ]}}));
             }
             Some("skills/list") => {
                 let cwd = message["params"]["cwds"][0].as_str().unwrap();

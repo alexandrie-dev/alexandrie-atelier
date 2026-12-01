@@ -2032,3 +2032,201 @@ async fn t3_snapshot_omits_unborn_nested_repositories_but_keeps_other_files() {
     assert_eq!(std::fs::read_to_string(private).unwrap(), "private\n");
     fixture.kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn nested_snapshot_caller_keeps_git_root_and_repository_relative_diff_paths() {
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let nested = root.join("packages/app");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&root, &["config", "diff.relative", "true"]);
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(&nested).await;
+    assert_eq!(workspace.root, root);
+    assert_eq!(workspace.git_dir, root.join(".git"));
+    let before = fixture.capture(&workspace).await;
+    std::fs::write(nested.join("kept.txt"), "nested edit\n").unwrap();
+    std::fs::write(root.join("root.txt"), "root edit\n").unwrap();
+    let after = fixture.capture(&workspace).await;
+    let entries = diff_trees(
+        &fixture.runner,
+        &workspace,
+        &before,
+        &after,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, ["packages/app/kept.txt", "root.txt"]);
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn snapshot_discovery_reports_malformed_git_config_before_creating_scratch() {
+    let repo = repository();
+    std::fs::write(repo.path().join(".git/config"), "[malformed\n").unwrap();
+    let fixture = SnapshotFixture::new().await;
+    let outcome = locate_git_workspace(
+        &fixture.runner,
+        repo.path(),
+        || async { panic!("no scratch should be allocated after a malformed repository probe") },
+        fixture.controller.signal(),
+    )
+    .await;
+    let Err(error) = outcome else {
+        panic!("malformed Git config was accepted as an ordinary repository probe");
+    };
+    assert!(error.to_string().contains("git rev-parse"), "{error}");
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn snapshot_ranges_keep_binary_rename_and_unusual_paths_without_mutating_the_real_index() {
+    let repo = repository();
+    let root = repo.path();
+    std::fs::write(root.join("removed.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.join("moved.txt"), "unchanged while moving\n").unwrap();
+    std::fs::write(root.join("image.bin"), b"\0before").unwrap();
+    git(
+        root,
+        &["add", "--", "removed.txt", "moved.txt", "image.bin"],
+    );
+    let index = root.join(".git/index");
+    let original = std::fs::read(&index).unwrap();
+    let staged = git(root, &["ls-files", "--stage"]);
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let baseline = fixture.capture(&workspace).await;
+    let renamed = "renamed\tcafé\nname.txt";
+    let added = "new\t名.txt";
+    std::fs::rename(root.join("moved.txt"), root.join(renamed)).unwrap();
+    std::fs::remove_file(root.join("removed.txt")).unwrap();
+    std::fs::write(root.join("image.bin"), b"\0after").unwrap();
+    std::fs::write(root.join(added), "first\nsecond\n").unwrap();
+    std::fs::write(root.join("empty.txt"), "").unwrap();
+    let first = fixture.capture(&workspace).await;
+    std::fs::write(root.join(added), "first\nsecond\nthird\n").unwrap();
+    let second = fixture.capture(&workspace).await;
+
+    let first_changes = diff_trees(
+        &fixture.runner,
+        &workspace,
+        &baseline,
+        &first,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first_changes.len(), 5);
+    for (path, old, counts, binary) in [
+        (renamed, Some("moved.txt"), (0, 0), false),
+        (added, None, (2, 0), false),
+        ("empty.txt", None, (0, 0), false),
+        ("image.bin", None, (0, 0), true),
+        ("removed.txt", None, (0, 2), false),
+    ] {
+        let entry = first_changes
+            .iter()
+            .find(|entry| entry.path == path)
+            .expect(path);
+        assert_eq!(entry.old_path.as_deref(), old);
+        assert_eq!((entry.added, entry.deleted), counts);
+        assert_eq!(entry.binary, binary);
+    }
+    let second_changes = diff_trees(
+        &fixture.runner,
+        &workspace,
+        &first,
+        &second,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second_changes.len(), 1);
+    assert_eq!(second_changes[0].path, added);
+    assert_eq!((second_changes[0].added, second_changes[0].deleted), (1, 0));
+    assert_eq!(std::fs::read(index).unwrap(), original);
+    assert_eq!(git(root, &["ls-files", "--stage"]), staged);
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn blob_read_returns_an_exact_utf8_fit_but_rejects_split_scalar_at_byte_cap() {
+    let repo = repository();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(repo.path()).await;
+    for scalar in ["€", "😀"] {
+        let content = format!("fixture{scalar}");
+        std::fs::write(repo.path().join("unicode.txt"), &content).unwrap();
+        let tree = fixture.capture(&workspace).await;
+        let signal = fixture.controller.signal();
+        let blob = tree_blob(
+            &fixture.runner,
+            &workspace,
+            &tree,
+            "unicode.txt",
+            signal.clone(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(blob.size, content.len() as u64);
+        assert_eq!(
+            blob_text(
+                &fixture.runner,
+                &workspace,
+                &blob.oid,
+                blob.size,
+                signal.clone()
+            )
+            .await
+            .unwrap(),
+            content
+        );
+        let limit = blob.size - 1;
+        let error = blob_text(&fixture.runner, &workspace, &blob.oid, limit, signal)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("exceeds {limit} bytes")),
+            "{error}"
+        );
+    }
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_snapshot_preserves_a_locked_version_four_user_index() {
+    let repo = repository();
+    let root = repo.path();
+    std::fs::write(root.join("a.txt"), "staged edit\n").unwrap();
+    git(root, &["add", "a.txt"]);
+    git(root, &["update-index", "--index-version=4"]);
+    let index = root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    assert_eq!(&before[4..8], &4_u32.to_be_bytes());
+    let lock = root.join(".git/index.lock");
+    std::fs::write(&lock, "another Git process owns this").unwrap();
+    std::fs::write(root.join("a.txt"), "latest edit\n").unwrap();
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let snapshot = fixture.capture(&workspace).await;
+    fixture
+        .assert_files(&workspace, &snapshot, &[("a.txt", Some("latest edit\n"))])
+        .await;
+    assert_no_private_indexes(&workspace);
+    assert_eq!(std::fs::read(index).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(lock).unwrap(),
+        "another Git process owns this"
+    );
+    fixture.kernel.shutdown().await;
+}

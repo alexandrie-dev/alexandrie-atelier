@@ -401,3 +401,139 @@ async fn an_edit_fork_keeps_unrelated_queued_input_and_does_not_repeat_it_after_
     );
     reader.close().await;
 }
+
+#[tokio::test]
+async fn side_chat_pages_continue_from_the_exact_seed_marker_live_and_cold() {
+    let root = tempfile::tempdir().unwrap();
+    let h = Env::persistent(root.path()).await;
+    initialize(&h, h.dir.path()).await;
+    exchange(&h, "source", "inherited input").await;
+    let child = side(&h, "source", "child").await.unwrap();
+    let cut = child["seedEndSeq"].as_u64().unwrap();
+    exchange(&h, "source", "only in parent").await;
+    exchange(&h, "child", "only in child").await;
+    let live = history(&h, "child").await;
+    let check = async |h: &Env| {
+        let first = h
+            .server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId":"child","limit":1,"afterSeq":cut - 1
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["events"][0]["type"], "session/end-seed");
+        assert_eq!(first["events"][0]["data"]["inherited"], true);
+        assert_eq!(first["nextSeq"], cut);
+        let suffix = h
+            .server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId":"child","limit":1000,"afterSeq":cut
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(texts(&suffix), ["only in child"]);
+        assert_eq!(suffix["events"][0]["seq"], cut + 1);
+        assert_eq!(
+            texts(&history(h, "child").await),
+            ["inherited input", "only in child"]
+        );
+        assert_eq!(
+            texts(&history(h, "source").await),
+            ["inherited input", "only in parent"]
+        );
+    };
+    check(&h).await;
+    h.close().await;
+
+    let reader = Env::persistent(root.path()).await;
+    reader.initialize().await;
+    check(&reader).await;
+    assert!(
+        history(&reader, "child").await["events"]
+            .as_array()
+            .unwrap()
+            .starts_with(live["events"].as_array().unwrap())
+    );
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn a_side_chat_opened_during_the_first_parent_turn_runs_only_its_own_input() {
+    let h = Env::new().await;
+    initialize(&h, h.dir.path()).await;
+    h.open("source").await;
+    let release = pause_exchange(&h, "source", "parent first input").await;
+    side(&h, "source", "child").await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        exchange(&h, "child", "child first input"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(texts(&history(&h, "child").await), ["child first input"]);
+    assert_eq!(lock(&h.model.requests).len(), 2);
+
+    release.add_permits(1);
+    h.wait("source").await;
+    assert_eq!(texts(&history(&h, "source").await), ["parent first input"]);
+    assert_eq!(texts(&history(&h, "child").await), ["child first input"]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_side_chat_keeps_completed_parent_history_without_claiming_later_parent_work() {
+    let h = Env::new().await;
+    initialize(&h, h.dir.path()).await;
+    let first = pause_exchange(&h, "source", "completed before fork").await;
+    let second = Arc::new(tokio::sync::Semaphore::new(0));
+    *lock(&h.model.gate) = Some(second.clone());
+    h.prompt("source", "active at fork").await;
+    let queued = h.prompt("source", "queued at fork").await;
+    first.add_permits(1);
+    let deadline = std::time::Duration::from_secs(3);
+    tokio::time::timeout(deadline, h.model.entered.notified())
+        .await
+        .unwrap();
+    side(&h, "source", "child").await.unwrap();
+    assert_eq!(
+        texts(&history(&h, "child").await),
+        ["completed before fork"]
+    );
+    let pending = h.agent("source").inbox().next_turn();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].id.as_ref(),
+        queued["messageId"].as_str().unwrap()
+    );
+    assert!(h.agent("child").inbox().next_turn().is_empty());
+
+    tokio::time::timeout(deadline, exchange(&h, "child", "only child input"))
+        .await
+        .unwrap();
+    assert_eq!(
+        texts(&history(&h, "child").await),
+        ["completed before fork", "only child input"]
+    );
+    assert_eq!(h.agent("source").inbox().next_turn().len(), 1);
+    second.add_permits(1);
+    tokio::time::timeout(deadline, h.wait("source"))
+        .await
+        .unwrap();
+    assert_eq!(
+        texts(&history(&h, "source").await),
+        ["completed before fork", "active at fork", "queued at fork"]
+    );
+    assert_eq!(
+        texts(&history(&h, "child").await),
+        ["completed before fork", "only child input"]
+    );
+    assert_eq!(lock(&h.model.requests).len(), 4);
+    h.close().await;
+}

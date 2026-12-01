@@ -6247,3 +6247,45 @@ test('a live engine turn counter that differs from the UI run ordinal keeps its 
   t.applyStreamFrame({type:'chunk',attemptId:'stream',index:0,chunk:{type:'text-delta',text:'partial'}},1003);
   assert.equal(t.projection().turnItems.find(item=>item.type==='assistant_message').runId,t.projection().runs[0].id);
 });
+
+for (const failure of ['duplicate sequence', 'wrong next cursor']) {
+  test(`an invalid history page with a ${failure} leaves the cursor and timeline unchanged`, async () => {
+    const id = 'invalid-page';
+    const engine = new FakeEngine();
+    const message = (id, text) => ({
+      id, source: { kind: 'user' }, content: [{ type: 'text', text }],
+    });
+    const session = engine.seed(id, 'Stable history', [
+      ['user/message', message('stable', 'Saved prefix')],
+    ]);
+    while (session.events.length < 1000) engine.persist(id, 'padding', {});
+    const valid = engine.persist(id, 'user/message', message('valid', 'Accepted suffix'));
+    const original = engine.request.bind(engine);
+    const cursors = [];
+    let invalid = true;
+    engine.request = async (method, params) => {
+      if (method !== 'session/events' || params.sessionId !== id) return original(method, params);
+      cursors.push(params.afterSeq);
+      if (invalid && params.afterSeq !== undefined) {
+        invalid = false;
+        const phantom = { ...valid, data: message('phantom', 'Must not appear') };
+        return failure === 'duplicate sequence'
+          ? { events: [phantom, phantom], nextSeq: phantom.seq }
+          : { events: [phantom], nextSeq: phantom.seq + 1 };
+      }
+      return original(method, params);
+    };
+    const { host, client } = connectColdHistory(engine, id, { loadRetries: 0 });
+    try {
+      await assert.rejects(client.call('orchestration.getThreadProjection', { threadId: id }));
+      assert.deepEqual(cursors, [undefined, 999]);
+
+      const current = await client.call('orchestration.getThreadProjection', { threadId: id });
+      assert.deepEqual(cursors, [undefined, 999, 999]);
+      assert.deepEqual(current.messages.map(message => message.text), ['Saved prefix', 'Accepted suffix']);
+    } finally {
+      host.stop();
+      client.close();
+    }
+  });
+}

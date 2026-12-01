@@ -366,3 +366,113 @@ async fn backfills_missing_parent_catalog_from_descriptor_versions_one_to_three(
         }
     }
 }
+
+#[tokio::test]
+async fn a_legacy_reader_keeps_the_same_prefix_across_publication_by_a_writer() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let f = Fixture::new(compression).await;
+        let id = "shared-migration".into();
+        let header = json!({"version":3,"id":"shared-migration","createdAt":10,"isSeeded":false,"delegationDepth":0});
+        let rows = [
+            event("turn/start", 0, json!({"turn":1})),
+            event("step/start", 1, json!({"turn":1,"step":1})),
+            event("step/end", 2, json!({"turn":1,"step":1})),
+            event(
+                "turn/end",
+                3,
+                json!({"turn":1,"reason":{"kind":"completed"}}),
+            ),
+        ];
+        let (source, bytes) = f.store_raw(&header, &rows).await;
+        let reader = f
+            .backend
+            .open(&id, SessionAccess::Read, None)
+            .await
+            .unwrap();
+        let original = read(reader.as_ref()).await;
+        assert!(!original.is_empty());
+        let prefix = reader.read(Some(0), Some(2), None).await.unwrap();
+        assert_eq!(values(&prefix.events), original[..2]);
+        assert!(
+            !tokio::fs::try_exists(f.path("shared-migration"))
+                .await
+                .unwrap()
+        );
+
+        let writer = f
+            .backend
+            .open(&id, SessionAccess::Write, None)
+            .await
+            .unwrap();
+        assert_eq!(read(writer.as_ref()).await, original);
+        let suffix = reader.read(Some(2), None, None).await.unwrap();
+        assert_eq!(values(&suffix.events), original[2..]);
+        assert_eq!(tokio::fs::read(source).await.unwrap(), bytes);
+        writer.close().await.unwrap();
+        assert!(
+            tokio::fs::try_exists(f.path("shared-migration"))
+                .await
+                .unwrap()
+        );
+
+        let current = f
+            .backend
+            .open(&id, SessionAccess::Read, None)
+            .await
+            .unwrap();
+        assert_eq!(read(current.as_ref()).await, original);
+        assert_eq!(read(reader.as_ref()).await, original);
+        reader.close().await.unwrap();
+        current.close().await.unwrap();
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_legacy_header_leaves_an_independent_migration_and_its_source_intact() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let f = Fixture::new(compression).await;
+        let bad = "bad-migration".into();
+        let good = "good-migration".into();
+        let (bad_source, bad_bytes) = f.store_raw(
+            &json!({"version":3,"id":"bad-migration","createdAt":"invalid","isSeeded":false,"delegationDepth":0}),
+            &[],
+        ).await;
+        let (good_source, good_bytes) = f.store_raw(
+            &json!({"version":3,"id":"good-migration","createdAt":10,"isSeeded":false,"delegationDepth":0}),
+            &[
+                event("turn/start", 0, json!({"turn":1})),
+                event("turn/end", 1, json!({"turn":1,"reason":{"kind":"completed"}})),
+            ],
+        ).await;
+        let (bad_open, healthy) = tokio::join!(
+            f.backend.open(&bad, SessionAccess::Write, None),
+            f.backend.open(&good, SessionAccess::Write, None),
+        );
+        assert!(bad_open.is_err());
+        assert!(
+            !tokio::fs::try_exists(f.path("bad-migration"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(tokio::fs::read(bad_source).await.unwrap(), bad_bytes);
+        let writer = healthy.unwrap();
+        let events = read(writer.as_ref()).await;
+        assert!(events.iter().any(|event| event["type"] == "turn/end"));
+        writer.close().await.unwrap();
+        assert_eq!(tokio::fs::read(good_source).await.unwrap(), good_bytes);
+        assert!(
+            tokio::fs::try_exists(f.path("good-migration"))
+                .await
+                .unwrap()
+        );
+        let reader = f
+            .backend
+            .open(&good, SessionAccess::Read, None)
+            .await
+            .unwrap();
+        assert_eq!(read(reader.as_ref()).await, events);
+        reader.close().await.unwrap();
+        f.finish().await;
+    }
+}

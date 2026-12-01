@@ -850,3 +850,131 @@ async fn t3_failed_restore_hook_releases_the_session_for_a_history_preserving_re
     assert_eq!(lock(&h.model.requests).len(), 1);
     h.close().await;
 }
+
+#[tokio::test]
+async fn two_prompts_share_one_gated_restore_and_each_enters_its_history_once() {
+    let root = tempfile::tempdir().unwrap();
+    let initial = seeded(root.path(), "shared").await;
+    let h = Env::persistent(root.path()).await;
+    h.initialize().await;
+    let (entered, release, count) = gate(&h);
+    let server = h.server.clone();
+    let restored = tokio::spawn(async move {
+        server
+            .resume(SessionResumeParams {
+                session_id: "shared".into(),
+                preserve_model: None,
+            })
+            .await
+    });
+    let deadline = std::time::Duration::from_secs(3);
+    tokio::time::timeout(deadline, entered.notified())
+        .await
+        .unwrap();
+    let (a, b) = {
+        use std::{future::poll_fn, task::Poll};
+        let one = h.prompt("shared", "joined one");
+        let two = h.prompt("shared", "joined two");
+        tokio::pin!(one, two);
+        poll_fn(|cx| {
+            assert!(one.as_mut().poll(cx).is_pending());
+            assert!(two.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(lock(&h.model.requests).is_empty());
+        release.add_permits(1);
+        tokio::time::timeout(deadline, async { tokio::join!(one, two) })
+            .await
+            .unwrap()
+    };
+    tokio::time::timeout(deadline, restored)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(deadline, h.wait("shared"))
+        .await
+        .unwrap();
+
+    let events = h.agent("shared").session().snapshot_events(None, None);
+    assert!(events.starts_with(&initial));
+    for (receipt, text) in [(a, "joined one"), (b, "joined two")] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| {
+                    event.event_type() == "user/message"
+                        && event.data()["id"] == receipt["messageId"]
+                        && event.data()["content"][0]["text"] == text
+                })
+                .count(),
+            1
+        );
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(lock(&h.model.requests).len(), 2);
+    drop(events);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn one_failed_restore_does_not_hold_an_independent_session_or_lose_the_failed_history() {
+    let root = tempfile::tempdir().unwrap();
+    let retry_seed = seeded(root.path(), "retry").await;
+    let healthy_seed = seeded(root.path(), "healthy").await;
+    let h = Env::persistent(root.path()).await;
+    h.initialize().await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let failures = attempts.clone();
+    h.ctx
+        .on_serial::<AgentCreated, (), _>(move |event| {
+            let failures = failures.clone();
+            async move {
+                if event.source == SessionStartSource::Resume
+                    && event.agent.session().id().as_str() == "retry"
+                    && failures.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    return Err("synthetic retryable restore failure".into());
+                }
+                Ok(None)
+            }
+        })
+        .unwrap();
+    let (failed, healthy) = tokio::join!(resume(&h, "retry"), resume(&h, "healthy"));
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("synthetic retryable restore failure")
+    );
+    healthy.unwrap();
+    assert!(
+        h.agent("healthy")
+            .session()
+            .snapshot_events(None, None)
+            .starts_with(&healthy_seed)
+    );
+    h.prompt("healthy", "healthy followup").await;
+    h.wait("healthy").await;
+
+    resume(&h, "retry").await.unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let agent = h.agent("retry");
+    assert!(
+        agent
+            .session()
+            .snapshot_events(None, None)
+            .starts_with(&retry_seed)
+    );
+    h.prompt("retry", "retry followup").await;
+    h.wait("retry").await;
+    assert!(
+        !agent.session().snapshot_events(None, None).iter().any(|e| {
+            e.event_type() == "user/message" && e.data()["content"][0]["text"] == "healthy followup"
+        })
+    );
+    assert_eq!(lock(&h.model.requests).len(), 2);
+    h.close().await;
+}

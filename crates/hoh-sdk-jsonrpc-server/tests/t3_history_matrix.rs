@@ -481,3 +481,139 @@ async fn cancelling_one_active_session_leaves_the_other_turn_and_its_history_int
     assert_eq!(lock(&h.model.requests).len(), 2);
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_full_journal_page_can_continue_after_both_sessions_append() {
+    use hoh_session_persistence::SessionPersistenceService;
+
+    let root = tempfile::tempdir().unwrap();
+    let writer = Env::persistent(root.path()).await;
+    writer.initialize().await;
+    for (id, text) in [("focus", "Initial focus"), ("neighbor", "Initial neighbor")] {
+        writer.prompt(id, text).await;
+        writer.wait(id).await;
+    }
+    let store = writer.ctx.get::<SessionPersistenceService>().unwrap();
+    store.flush().await.unwrap();
+    let reader = Env::persistent(root.path()).await;
+    reader.initialize().await;
+    let prefix = reader
+        .server
+        .handle_request("session/events", json!({"sessionId":"focus","limit":3}))
+        .await
+        .unwrap();
+    let mut collected = prefix["events"].as_array().unwrap().clone();
+    assert_eq!(collected.len(), 3);
+    let mut cursor = prefix["nextSeq"].as_i64().unwrap();
+    assert_eq!(collected[2]["seq"], cursor);
+
+    for (id, text) in [("neighbor", "New neighbor"), ("focus", "New focus")] {
+        writer.prompt(id, text).await;
+        writer.wait(id).await;
+    }
+    store.flush().await.unwrap();
+    for _ in 0..64 {
+        let page = reader
+            .server
+            .handle_request(
+                "session/events",
+                json!({"sessionId":"focus","limit":3,"afterSeq":cursor}),
+            )
+            .await
+            .unwrap();
+        let events = page["events"].as_array().unwrap();
+        if events.is_empty() {
+            assert_eq!(page["nextSeq"], cursor);
+            break;
+        }
+        let next = page["nextSeq"].as_i64().unwrap();
+        assert_eq!(events[0]["seq"], cursor + 1);
+        assert!(next > cursor);
+        cursor = next;
+        collected.extend(events.iter().cloned());
+    }
+    let complete = writer
+        .server
+        .handle_request("session/events", json!({"sessionId":"focus","limit":1000}))
+        .await
+        .unwrap();
+    assert_eq!(json!(collected), complete["events"]);
+    assert_eq!(json!(cursor), complete["nextSeq"]);
+    let user_text: Vec<_> = collected
+        .iter()
+        .filter(|event| {
+            event["type"] == "user/message" && event["data"]["source"]["kind"] == "user"
+        })
+        .map(|event| event["data"]["content"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(user_text, ["Initial focus", "New focus"]);
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn listing_equal_timestamps_breaks_ties_by_id_without_opening_saved_sessions() {
+    use hoh_session::{SessionEvent, SessionHeader, SessionId};
+    use hoh_session_persistence::SessionPersistenceService;
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().unwrap();
+    let writer = Env::persistent(root.path()).await;
+    writer.initialize().await;
+    let store = writer.ctx.get::<SessionPersistenceService>().unwrap();
+    for (id, time) in [("zeta", 10), ("solo", 20), ("alpha", 10), ("middle", 10)] {
+        let handle = store
+            .create(&SessionHeader::new(SessionId::from(id), time), None)
+            .await
+            .unwrap();
+        handle.append(&[Arc::new(SessionEvent::from_value(json!({
+            "type":"user/message","seq":0,"time":time,"surfaceOp":"append",
+            "data":{"id":id,"role":"user","content":[{"type":"text","text":id}],"source":{"kind":"user"}}
+        })))], None).await.unwrap();
+        handle.close().await.unwrap();
+    }
+    writer.close().await;
+
+    let reader = Env::persistent(root.path()).await;
+    reader.initialize().await;
+    for _ in 0..2 {
+        let result = reader
+            .server
+            .handle_request("session/list", json!({}))
+            .await
+            .unwrap();
+        let listing: Vec<_> = result["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap(),
+                    row["updatedAt"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listing,
+            [("solo", 20), ("alpha", 10), ("middle", 10), ("zeta", 10)]
+        );
+    }
+    let scoped = reader
+        .server
+        .handle_request("session/list", json!({"sessionId":"middle"}))
+        .await
+        .unwrap();
+    assert_eq!(scoped["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["sessions"][0]["id"], "middle");
+    assert!(
+        reader
+            .ctx
+            .get::<hoh_agent::Agents>()
+            .unwrap()
+            .list()
+            .is_empty()
+    );
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+}

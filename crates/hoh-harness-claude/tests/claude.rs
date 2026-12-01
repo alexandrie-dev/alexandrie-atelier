@@ -3661,3 +3661,161 @@ async fn t3_claude_session_close_releases_its_owned_descendant() {
         "descendant connection survived session closure"
     );
 }
+
+fn discovery_fixture(value: &serde_json::Value) -> Env {
+    let mut env = Env::new();
+    env.mode = Some("discovery-fixture");
+    std::fs::write(
+        env.dir.path().join("discovery.json"),
+        serde_json::to_vec(value).unwrap(),
+    )
+    .unwrap();
+    env
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_keeps_opaque_catalog_ids_on_the_native_launch_wire() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"models":[
+        {"value":"default","displayName":"Duplicate default pointer"},
+        {"value":"custom/gateway.region:v5","displayName":"Gateway build"},
+        {"value":"  "},
+        {"value":7}
+    ]}));
+    let harness = env.harness();
+    let found = harness.discover().await.unwrap();
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "custom/gateway.region:v5"]);
+    assert_eq!(
+        found.models[1].display_name.as_deref(),
+        Some("Gateway build")
+    );
+    assert!(found.models[0].is_default);
+    assert!(!found.models[1].is_default);
+    let mut input = params(env.dir.path(), None, HarnessPolicy::default());
+    input.model = Some(found.models[1].id.clone().into());
+    let started = harness.start_or_resume(input).await.unwrap();
+    let args = env.args();
+    let model = args.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(args[model + 1], "custom/gateway.region:v5");
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_uses_aliases_when_no_native_model_is_usable() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"models":[{"value":""},{"value":"default"},{}]}));
+    let found = env.harness().discover().await.unwrap();
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "opus", "sonnet", "haiku"]);
+    assert_eq!(
+        found.models.iter().filter(|model| model.is_default).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_accepts_an_api_key_account_without_a_token_source() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({
+        "account":{"apiKeySource":"environment","tokenSource":"none","apiProvider":"firstParty"}
+    }));
+    assert_eq!(
+        env.harness().discover().await.unwrap().auth,
+        AuthState::Authenticated
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_accepts_a_native_account_with_unreported_fields() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"account":{}}));
+    assert_eq!(
+        env.harness().discover().await.unwrap().auth,
+        AuthState::Authenticated
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_keeps_auth_unknown_when_the_account_is_missing() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"account":null}));
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.detail.is_none());
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_waits_for_a_slow_initialize_within_its_budget() {
+    use serde_json::json;
+
+    let mut env = discovery_fixture(&json!({"delayMs":80, "models":[{"value":"gateway-model"}]}));
+    env.init_timeout = Duration::from_secs(2);
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[1].id, "gateway-model");
+    assert!(found.failure.is_none());
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[tokio::test]
+async fn t3_claude_machine_probe_runs_outside_project_and_preserves_config_directory() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let trace: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(env.dir.path().join("probe.jsonl"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    assert_eq!(trace["cwd"].as_str(), cwd.to_str());
+    assert_eq!(trace["configDir"], "/synthetic/Claude config");
+}
+
+#[tokio::test]
+async fn t3_claude_workspace_catalogs_keep_commands_and_skills_under_the_requested_directory() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    for name in ["repo-a", "repo-b"] {
+        let cwd = env.dir.path().join(name);
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd).await.unwrap();
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].name, name);
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, format!("{name}-skill"));
+    }
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.models[1].id, "sonnet");
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[tokio::test]
+async fn t3_claude_probe_of_a_removed_workspace_fails_and_allows_next_probe() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    let removed = env.dir.path().join("removed");
+    std::fs::create_dir(&removed).unwrap();
+    std::fs::remove_dir(&removed).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(3), harness.commands(removed.clone()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, code::IO);
+    assert!(error.message.contains(removed.to_str().unwrap()));
+    assert!(!env.dir.path().join("probe.jsonl").exists());
+
+    let present = env.dir.path().join("present");
+    std::fs::create_dir(&present).unwrap();
+    std::fs::write(present.join("catalog-name"), "present").unwrap();
+    let catalog = harness.commands(present).await.unwrap();
+    assert_eq!(catalog.commands[0].name, "present");
+}

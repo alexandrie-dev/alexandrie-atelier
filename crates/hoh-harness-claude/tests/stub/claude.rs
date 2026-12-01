@@ -222,6 +222,11 @@ impl Stub {
                         if self.project_sources {
                             skills.push(json!({ "name": "project-skill", "description": "From .claude/skills" }));
                         }
+                        if env("STUB_MODE").as_deref() == Some("discovery-fixture")
+                            && let Ok(name) = std::fs::read_to_string("catalog-name")
+                        {
+                            skills = vec![json!({"name":format!("{name}-skill")})];
+                        }
                         self.ok(&id, json!({ "skills": skills }));
                     }
                     _ => {}
@@ -288,19 +293,50 @@ impl Stub {
                 if self.project_sources {
                     commands.push(json!({ "name": "project-command", "description": "From .claude/commands" }));
                 }
-                self.ok(
-                    id,
-                    json!({
-                        "commands": commands,
-                        "output_style": "default",
-                        "models": [
-                            { "value": "default", "displayName": "Default", "description": "x" },
-                            { "value": "sonnet", "displayName": "Sonnet", "description": "x" },
-                            { "value": "opus", "displayName": "Opus", "description": "x" }
-                        ],
-                        "account": account,
-                    }),
-                );
+                let mut response = json!({
+                    "commands": commands,
+                    "output_style": "default",
+                    "models": [
+                        { "value": "default", "displayName": "Default", "description": "x" },
+                        { "value": "sonnet", "displayName": "Sonnet", "description": "x" },
+                        { "value": "opus", "displayName": "Opus", "description": "x" }
+                    ],
+                    "account": account,
+                });
+                if mode == Some("discovery-fixture") {
+                    let state = PathBuf::from(env("STUB_STATE").unwrap());
+                    let fixture: Value = serde_json::from_slice(
+                        &std::fs::read(state.join("discovery.json")).unwrap(),
+                    )
+                    .unwrap();
+                    if let Some(delay) = fixture["delayMs"].as_u64() {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    if let Some(models) = fixture.get("models") {
+                        response["models"] = models.clone();
+                    }
+                    if let Some(account) = fixture.get("account") {
+                        response["account"] = account.clone();
+                    }
+                    if let Ok(name) = std::fs::read_to_string("catalog-name") {
+                        response["commands"] = json!([{"name":name}]);
+                    }
+                    let mut probe_log = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(state.join("probe.jsonl"))
+                        .unwrap();
+                    writeln!(
+                        probe_log,
+                        "{}",
+                        json!({
+                            "cwd": std::env::current_dir().unwrap(),
+                            "configDir": env("CLAUDE_CONFIG_DIR"),
+                        })
+                    )
+                    .unwrap();
+                }
+                self.ok(id, response);
             }
         }
     }
