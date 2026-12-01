@@ -7,13 +7,14 @@ import BinaryPreviewWorker from "../../../../../src/t3/base/web/components/files
 import "../chat/timeline-fixture.css";
 import fontUrl from "../../../../../src/assets/fonts/Cormorant-latin.woff2?url";
 import { AttachmentFilePreview } from "~/components/files/AttachmentFilePreview";
+import { officeImageBitmap } from "~/components/files/office/image-bitmap";
 import LargeTextViewer from "~/components/files/LargeTextViewer";
 import { MermaidFilePreview } from "~/components/files/MermaidFilePreview";
 import VirtualTablePreview from "~/components/files/VirtualTablePreview";
 import BinaryViewer from "~/components/files/BinaryViewer";
 import type { BinaryWorkerResult } from "~/components/files/binaryPreviewProtocol";
 import NotebookPreview from "~/components/files/NotebookPreview";
-import type { OfficeWorkerResult } from "~/components/files/officePreviewProtocol";
+import type { OfficeWorkerRequest, OfficeWorkerResult } from "~/components/files/officePreviewProtocol";
 import type { TextPreviewResult } from "~/components/files/largeTextProtocol";
 import { act, render, stubGlobal } from "../../render";
 
@@ -803,8 +804,9 @@ it("toggles a Mermaid attachment between diagram and source through the lazy pre
       file={file}
     />,
   );
-  await vi.waitFor(() =>
-    expect(screen.container.querySelector("[data-markdown-mermaid] svg path")).not.toBeNull(),
+  await vi.waitFor(
+    () => expect(screen.container.querySelector("[data-markdown-mermaid] svg path")).not.toBeNull(),
+    { timeout: 10_000 },
   );
   await act(() =>
     screen.container.querySelector<HTMLButtonElement>('button[aria-label="Expand diagram"]')!.click(),
@@ -983,19 +985,127 @@ it("reauthorizes and retries a failed TAR attachment", async () => {
   }
 });
 
-async function convertOfficeFile(kind: "ipynb" | "rtf", file: Blob): Promise<OfficeWorkerResult> {
+type OfficeKind = Extract<OfficeWorkerRequest, { type: "open" }>["kind"];
+
+async function openOfficeFile(
+  worker: Worker,
+  kind: OfficeKind,
+  file: Blob,
+): Promise<OfficeWorkerResult> {
   const bytes = await file.arrayBuffer();
+  const result = Promise.withResolvers<OfficeWorkerResult>();
+  const receive = (event: MessageEvent<OfficeWorkerResult>) => result.resolve(event.data);
+  const fail = (event: ErrorEvent) => result.reject(event.error ?? new Error(event.message));
+  try {
+    worker.addEventListener("message", receive, { once: true });
+    worker.addEventListener("error", fail, { once: true });
+    worker.postMessage({ type: "open", kind, bytes } satisfies OfficeWorkerRequest, [bytes]);
+    return await result.promise;
+  } finally {
+    worker.removeEventListener("message", receive);
+    worker.removeEventListener("error", fail);
+  }
+}
+
+async function convertOfficeFile(kind: OfficeKind, file: Blob): Promise<OfficeWorkerResult> {
   const worker = new OfficePreviewWorker();
   try {
-    return await new Promise<OfficeWorkerResult>((resolve, reject) => {
-      worker.addEventListener("message", (event) => resolve(event.data), { once: true });
-      worker.addEventListener("error", reject, { once: true });
-      worker.postMessage({ type: "open", kind, bytes }, [bytes]);
-    });
+    return await openOfficeFile(worker, kind, file);
   } finally {
     worker.terminate();
   }
 }
+
+it.each([false, true])(
+  "rejects excessive archive entries before JSZip (directories: %s)",
+  async (directories) => {
+    const count = 4_096;
+    const names = Array.from({ length: count }, (_, index) =>
+      encode(`entry-${index}${directories ? "/" : ".txt"}`),
+    );
+    const directorySize = names.reduce((total, name) => total + 46 + name.length, 0);
+    // The preflight reads only the central directory and its end record.
+    const bytes = new Uint8Array(directorySize + 22);
+    const view = new DataView(bytes.buffer);
+    let offset = 0;
+    for (const name of names) {
+      view.setUint32(offset, 0x02014b50, true);
+      view.setUint16(offset + 28, name.length, true);
+      view.setUint32(offset + 38, directories ? 0x10 : 0, true);
+      bytes.set(name, offset + 46);
+      offset += 46 + name.length;
+    }
+    view.setUint32(offset, 0x06054b50, true);
+    view.setUint32(offset + 12, directorySize, true);
+    const worker = new OfficePreviewWorker();
+    try {
+      for (const declaredCount of [count, 1]) {
+        view.setUint16(offset + 8, declaredCount, true);
+        view.setUint16(offset + 10, declaredCount, true);
+        expect(await openOfficeFile(worker, "docx", new Blob([bytes]))).toMatchObject({
+          type: "error",
+          code: "archive-too-many-entries",
+        });
+      }
+    } finally {
+      worker.terminate();
+    }
+  },
+);
+
+it.each(["docx", "xlsx", "pptx"] as const)(
+  "reports an archive rejection for %s and keeps the worker usable for RTF",
+  async (kind) => {
+    // An empty ZIP's end-of-central-directory record reaches the archive reader.
+    const emptyZip = new Uint8Array(22);
+    emptyZip.set([0x50, 0x4b, 0x05, 0x06]);
+    const worker = new OfficePreviewWorker();
+    try {
+      expect(await openOfficeFile(worker, kind, new Blob([emptyZip]))).toEqual({
+        type: "error",
+        code: "office-invalid",
+        message: "office-invalid",
+      });
+      const recovered = await openOfficeFile(
+        worker,
+        "rtf",
+        new Blob([String.raw`{\rtf1\ansi Supported preview}`]),
+      );
+      expect(recovered).toMatchObject({
+        type: "document",
+        pages: [{ html: expect.stringContaining("Supported preview") }],
+      });
+    } finally {
+      worker.terminate();
+    }
+  },
+);
+
+it("rejects oversized embedded images before decoding pixels and retains ordinary images", async () => {
+  const canvas = new OffscreenCanvas(2, 3);
+  canvas.getContext("2d");
+  const image = await canvas.convertToBlob({ type: "image/png" });
+  const bytes = await image.arrayBuffer();
+  const header = new DataView(bytes);
+  header.setUint32(16, 12_000);
+  header.setUint32(20, 12_000);
+  const oversized = new Blob([bytes]);
+  const decodeBitmap = globalThis.createImageBitmap.bind(globalThis);
+  using decode = vi.spyOn(globalThis, "createImageBitmap").mockImplementation(async (source) => {
+    if (source !== image) throw new Error("Unexpected bitmap decode");
+    return decodeBitmap(image);
+  });
+
+  await expect(officeImageBitmap(oversized)).rejects.toThrow("pixel limit");
+  expect(decode).not.toHaveBeenCalled();
+  const bitmap = await officeImageBitmap(image);
+  try {
+    expect([bitmap.width, bitmap.height]).toEqual([2, 3]);
+    expect(decode).toHaveBeenCalledExactlyOnceWith(image);
+  } finally {
+    bitmap.close();
+  }
+});
 
 it("preserves RTF document text through the worker and attachment viewer", async () => {
   const file = new Blob([

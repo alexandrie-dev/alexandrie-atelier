@@ -215,6 +215,46 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn folder_completion_rechecks_entry_type_without_losing_sibling_matches() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        let selected = project.join("guide");
+        let sibling = project.join("guide-notes");
+        let archived = home.path().join("archived-guide");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(selected.join("draft.txt"), "preserve draft").unwrap();
+
+        let completion = || list_folders("./gui", project.to_str(), home.path()).unwrap();
+        let original = completion();
+        assert_eq!(
+            original
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["guide", "guide-notes"],
+        );
+        let sibling_only = &original.entries[1..];
+        std::fs::rename(&selected, &archived).unwrap();
+
+        std::os::unix::fs::symlink(&archived, &selected).unwrap();
+        assert_eq!(completion().entries, sibling_only);
+        std::fs::remove_file(&selected).unwrap();
+        std::fs::write(&selected, "ordinary replacement").unwrap();
+        assert_eq!(completion().entries, sibling_only);
+        std::fs::remove_file(&selected).unwrap();
+
+        std::fs::rename(&archived, &selected).unwrap();
+        assert_eq!(completion(), original);
+        assert_eq!(
+            std::fs::read_to_string(selected.join("draft.txt")).unwrap(),
+            "preserve draft",
+        );
+    }
+
     #[test]
     fn folder_browse_failures_name_the_requested_parent_without_os_details() {
         let home = tempfile::tempdir().unwrap();

@@ -219,6 +219,17 @@ fn main() {
         let id = message.get("id").cloned();
         match method {
             Some("initialize") => {
+                if scenario == "initialize-stderr-pressure" {
+                    let mut stderr = std::io::stderr().lock();
+                    for _ in 0..128 {
+                        stderr.write_all(&[b'd'; 4096]).unwrap();
+                    }
+                    stderr.flush().unwrap();
+                }
+                if scenario == "initialize-exit" {
+                    eprintln!("synthetic startup dependency unavailable");
+                    std::process::exit(17);
+                }
                 let banner = std::env::var("CODEX_STUB_VERSION")
                     .unwrap_or_else(|_| "codex-cli 0.166.0".into());
                 let version = if scenario == "title-changing-version"

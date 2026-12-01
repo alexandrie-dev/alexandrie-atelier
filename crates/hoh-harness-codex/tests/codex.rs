@@ -1234,6 +1234,51 @@ async fn discovery_uses_app_server_models_and_account() {
 }
 
 #[tokio::test]
+async fn initialize_drains_large_stderr_before_discovery_can_continue() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "initialize-stderr-pressure");
+    let (found, status) = harness.discover_with_status().await.unwrap();
+
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[0].id, "gpt-stub");
+    let wire = lines(&log);
+    let methods: Vec<_> = wire
+        .iter()
+        .filter_map(|entry| entry["method"].as_str())
+        .collect();
+    assert!(methods.starts_with(&["initialize", "initialized"]));
+    assert!(methods.contains(&"model/list"));
+    assert!(methods.contains(&"account/read"));
+}
+
+#[tokio::test]
+async fn initialize_reports_stderr_and_exit_status_before_thread_start() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "initialize-exit");
+    let error = harness
+        .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+        .await
+        .err()
+        .expect("an exited server cannot start a thread");
+
+    assert_eq!(error.code, code::CLOSED);
+    assert!(error.message.contains("exit code 17"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("synthetic startup dependency unavailable"),
+        "{error}"
+    );
+    let wire = lines(&log);
+    let methods: Vec<_> = wire
+        .iter()
+        .filter_map(|entry| entry["method"].as_str())
+        .collect();
+    assert_eq!(methods, ["initialize"]);
+}
+
+#[tokio::test]
 async fn folder_trust_is_explicit_in_thread_start_and_retained_for_turn() {
     for trusted in [false, true] {
         let temp = TempDir::new().unwrap();
