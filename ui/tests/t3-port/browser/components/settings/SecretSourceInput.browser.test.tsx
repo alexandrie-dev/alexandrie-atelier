@@ -95,3 +95,65 @@ describe("SecretSourceInput", () => {
     });
   });
 });
+
+it("discards a rejected draft when returning to the committed provider", async () => {
+  const onSecretChange = vi.fn();
+  const onValidityChange = vi.fn();
+  const savedReference = { provider: personal, reference: "op://Fixture/Service/credential" };
+  await using screen = await render(
+    <SecretSourceInput
+      aria-label="API key"
+      value={savedReference}
+      sources={sources}
+      onCommit={() => {}}
+      onSecretChange={onSecretChange}
+      onValidityChange={onValidityChange}
+    />,
+  );
+  const choose = async (label: string) => {
+    await userEvent.click(screen.getByRole("combobox", { name: "API key source" }));
+    await userEvent.click(screen.getByRole("option", { name: label }));
+  };
+
+  await choose("Work");
+  await commitReference(screen, "invalid draft");
+  await expect.element(reference(screen)).toHaveAttribute("aria-invalid", "true");
+  expect(onValidityChange).toHaveBeenLastCalledWith(false);
+  expect(onSecretChange).not.toHaveBeenCalled();
+
+  await choose("Personal");
+  await expect.element(reference(screen)).toHaveValue(savedReference.reference);
+  await expect.element(reference(screen)).toHaveAttribute("aria-invalid", "false");
+  expect(onValidityChange).toHaveBeenLastCalledWith(true);
+  expect(onSecretChange).not.toHaveBeenCalled();
+
+  await choose("Work");
+  await expect.element(reference(screen)).toHaveValue("");
+  expect(onValidityChange).toHaveBeenLastCalledWith(false);
+});
+
+it("keeps a missing configured source selectable and clears the reference on choosing a value", async () => {
+  const onSecretChange = vi.fn();
+  const onValidityChange = vi.fn();
+  const savedReference = { provider: work, reference: "op://Fixture/Service/credential" };
+  await using screen = await render(
+    <SecretSourceInput
+      aria-label="API key"
+      value={savedReference}
+      sources={[sources[0]!]}
+      onCommit={() => {}}
+      onSecretChange={onSecretChange}
+      onValidityChange={onValidityChange}
+    />,
+  );
+  const select = screen.getByRole("combobox", { name: "API key source" });
+  await expect.element(select).toHaveAttribute("title", "work");
+  await expect.element(reference(screen)).toHaveValue(savedReference.reference);
+  expect(onSecretChange).not.toHaveBeenCalled();
+
+  await userEvent.click(select);
+  await expect.element(screen.getByRole("option", { name: "work" })).toBeVisible();
+  await userEvent.click(screen.getByRole("option", { name: "Value" }));
+  expect(onSecretChange).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(onValidityChange).toHaveBeenLastCalledWith(true);
+});

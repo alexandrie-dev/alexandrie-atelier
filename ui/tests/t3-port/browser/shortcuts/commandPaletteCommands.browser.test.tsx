@@ -115,3 +115,29 @@ describe("openCommandPalette", () => {
     });
   });
 });
+
+it("retains the active palette until its last mount closes and drops stale intents", async () => {
+  setup();
+  const view = (first: boolean, second: boolean) => (
+    <>
+      {first && <MountedPalette key="main" />}
+      {second && <MountedPalette key="overlay" />}
+    </>
+  );
+  await using screen = await render(view(true, true), { router: "/" });
+  const palette = useCommandPaletteStore.getState;
+  openCommandPalette({ open: "new-thread-in" });
+  expect(palette()).toMatchObject({ open: true, openIntent: { kind: "new-thread-in" } });
+  const session = palette().session;
+
+  await screen.rerender(view(false, true));
+  expect(palette()).toMatchObject({ open: true, openIntent: { kind: "new-thread-in" }, session });
+  await screen.rerender(view(false, false));
+  expect(palette()).toMatchObject({ open: false, openIntent: null, session: session + 1 });
+
+  openCommandPalette({ open: "new-thread-in" });
+  await screen.rerender(view(true, false));
+  expect(palette()).toMatchObject({ open: false, openIntent: null, session: session + 1 });
+  openCommandPalette({ open: "new-thread-in" });
+  expect(palette()).toMatchObject({ open: true, openIntent: { kind: "new-thread-in" } });
+});

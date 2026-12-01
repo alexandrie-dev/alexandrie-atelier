@@ -1133,3 +1133,62 @@ async fn stale_generation_publication_can_be_reprepared_without_losing_historica
     assert_eq!(names(&options.source_path).await.len(), 2);
     f.finish().await;
 }
+
+#[tokio::test]
+async fn rejected_publication_can_retry_and_accept_a_later_commit() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let (f, options, _, original) = setup(compression).await;
+        let hook: IoHook = Arc::new(|request| {
+            Box::pin(async move {
+                if request.operation == IoOperation::Link && !request.after {
+                    return Err(Box::new(std::io::Error::other("publication rejected")) as BoxError);
+                }
+                Ok(())
+            })
+        });
+        let rejected = create_jsonl_generation_runtime(JsonlGenerationRuntimeOverrides {
+            io_hook: Some(hook),
+            ..Default::default()
+        })
+        .prepare(options.clone())
+        .await
+        .unwrap();
+        fail(rejected.publish().await, "publication rejected");
+        assert_eq!(names(&options.source_path).await.len(), 1);
+        assert_eq!(
+            tokio::fs::read(&options.source_path).await.unwrap(),
+            original
+        );
+
+        let retry = prepare_jsonl_migration(options.clone()).await.unwrap();
+        assert_eq!(retry.artifact.events, rejected.artifact.events);
+        retry.publish().await.unwrap();
+
+        let commit = line(&event("feedback/record", 6, json!({"value":"after retry"})));
+        let bytes = match compression {
+            JsonlCompression::None => commit.into_bytes(),
+            JsonlCompression::Zstd => zstd::compress_zstd_frame(&commit).await.unwrap(),
+        };
+        append_bytes(&options.current_path, &bytes).await;
+        verify_jsonl_current_generation(&options.current_path, compression, "generation", 7, None)
+            .await
+            .unwrap();
+        let appended = tokio::fs::read(&options.current_path).await.unwrap();
+        prepare_jsonl_migration(options.clone())
+            .await
+            .unwrap()
+            .publish()
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read(&options.current_path).await.unwrap(),
+            appended
+        );
+        assert_eq!(
+            tokio::fs::read(&options.source_path).await.unwrap(),
+            original
+        );
+        assert_eq!(names(&options.source_path).await.len(), 2);
+        f.finish().await;
+    }
+}

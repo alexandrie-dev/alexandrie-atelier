@@ -106,3 +106,34 @@ describe("dialog initial focus", () => {
     await expect.element(page.getByRole("dialog")).toHaveFocus();
   });
 });
+
+it("routes Escape to the innermost dialog and restores focus to its opener", async () => {
+  await using _screen = await render(
+    <Dialog defaultOpen>
+      <DialogPopup>
+        <DialogTitle>Project settings</DialogTitle>
+        <Dialog>
+          <DialogTrigger>Open connection details</DialogTrigger>
+          <DialogPopup>
+            <DialogTitle>Connection details</DialogTitle>
+            <DialogAction>Check connection</DialogAction>
+          </DialogPopup>
+        </Dialog>
+      </DialogPopup>
+    </Dialog>,
+  );
+  const outer = page.getByRole("dialog", { name: "Project settings" });
+  const inner = page.getByRole("dialog", { name: "Connection details" });
+  const trigger = page.getByRole("button", { name: "Open connection details" });
+  await expect.element(outer).toBeVisible();
+  await act(() => (trigger.element() as HTMLElement).focus());
+  await userEvent.keyboard("{Enter}");
+  await expect.element(inner.getByRole("button", { name: "Check connection" })).toHaveFocus();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(inner).not.toBeInTheDocument();
+  await expect.element(outer).toBeVisible();
+  await expect.element(trigger).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(outer).not.toBeInTheDocument();
+});

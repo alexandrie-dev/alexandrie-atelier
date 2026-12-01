@@ -48,6 +48,9 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
     class API(BaseHTTPRequestHandler):
         def do_GET(self):
             assert self.headers["Authorization"] == "Bearer fixture-token"
+            if self.path == "/api/v1/config" and (root / "fail-model-config").exists():
+                self.send_error(503)
+                return
             if self.path == "/api/v1/models" and (root / "fail-models").exists():
                 self.send_error(503)
                 return
@@ -2288,4 +2291,129 @@ async fn resumed_kimi_default_model_keeps_the_native_model_and_applies_only_expl
         assert!(!root.join("created").exists());
         started.session.terminate(Duration::from_secs(1)).await;
     }
+}
+
+#[tokio::test]
+async fn optional_account_config_failure_keeps_exact_kimi_catalog_and_recovers_default() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    let unavailable = root.join("fail-model-config");
+    std::fs::write(&unavailable, "").unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("default", true),
+            ("kimi-code/compact", false),
+            ("kimi-code/pro", false)
+        ]
+    );
+    assert_eq!(
+        found.models[1].display_name.as_deref(),
+        Some("Kimi Compact")
+    );
+    assert_eq!(found.models[2].default_effort.as_deref(), Some("max"));
+
+    std::fs::remove_file(unavailable).unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("kimi-code/compact", false),
+            ("kimi-code/pro", true),
+            ("default", false)
+        ]
+    );
+    assert!(!root.join("created").exists());
+}
+
+#[tokio::test]
+async fn resumed_kimi_sends_exact_nondefault_model_id_before_the_effort_write() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let id = " Model/2:preview ";
+    std::fs::write(root.join("opaque-model"), "").unwrap();
+    std::fs::write(root.join("history"), "fixture").unwrap();
+    let mut selected = params(root);
+    selected.resume = Some(ID.into());
+    selected.model = Some(id.into());
+    let mut started = stub(root, "kimi")
+        .start_with_access(selected, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(started.result.resumed);
+    assert_eq!(started.result.native_session_id.as_str(), ID);
+    let calls = acp_calls(root);
+    let methods: Vec<_> = calls
+        .iter()
+        .map(|e| e["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "session/resume",
+            "session/set_config_option",
+            "session/set_config_option",
+            "session/set_mode"
+        ]
+    );
+    assert_eq!(
+        calls[2]["params"],
+        serde_json::json!({"configId":"model","sessionId":ID,"value":id})
+    );
+    assert_eq!(
+        calls[3]["params"],
+        serde_json::json!({"configId":"thinking","sessionId":ID,"value":"high"})
+    );
+    started
+        .session
+        .prompt(prompt("resumed-opaque"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "resumed-opaque")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn native_quota_returns_only_explicit_valid_resets_for_each_window() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    std::fs::write(
+        root.join("usage-fixture.json"),
+        r#"{
+        "limit5h":{"usedRatio":1,"resetAt":"2030-01-01T05:00:00Z"},
+        "limit7d":{"usedRatio":1},
+        "monthTotal":{"usedRatio":0,"resetAt":1893474000},
+        "monthCode":{"usedRatio":1,"resetAt":0}
+    }"#,
+    )
+    .unwrap();
+    let limits = harness.rate_limits().await.unwrap().unwrap();
+    let values: Vec<_> = limits
+        .iter()
+        .map(|w| (w.name.as_deref(), w.remaining_percent, w.resets_at))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (None, 0, Some(1893474000)),
+            (None, 0, None),
+            (Some("Monthly"), 100, Some(1893474000)),
+            (Some("Monthly Kimi Code"), 0, None),
+        ]
+    );
 }

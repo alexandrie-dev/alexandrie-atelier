@@ -261,6 +261,11 @@ impl Stub {
                         {
                             skills = vec![json!({"name":format!("{name}-skill")})];
                         }
+                        if env("STUB_MODE").as_deref() == Some("discovery-fixture")
+                            && let Ok(fixture) = std::fs::read("catalog-skills.json")
+                        {
+                            skills = serde_json::from_slice(&fixture).unwrap();
+                        }
                         self.ok(&id, json!({ "skills": skills }));
                     }
                     _ => {}

@@ -635,6 +635,97 @@ test('a reply from an obsolete engine cannot advance the history cursor or repla
   }
 });
 
+test('cold journal merges a frozen page with later events and duplicate notifications exactly once', { timeout: 5000 }, async () => {
+  const id = 'frozen-cold-journal';
+  const engine = new FakeEngine();
+  const user = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  const session = engine.seed(id, 'Frozen page', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', user('saved', 'Saved prompt')],
+  ]);
+  const original = engine.request.bind(engine);
+  const { promise: captured, resolve: capturedPage } = Promise.withResolvers();
+  const { promise: blocked, resolve: release } = Promise.withResolvers();
+  let reads = 0;
+  engine.request = async (method, params) => {
+    if (method !== 'session/events' || params.sessionId !== id || reads++ !== 0) return original(method, params);
+    const page = structuredClone(await original(method, params));
+    capturedPage();
+    await blocked;
+    return page;
+  };
+
+  const { host, client } = connectColdHistory(engine, id);
+  try {
+    const first = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await captured;
+    const second = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    engine.notify('session.event', { sessionId: id, event: session.events[1] });
+    engine.emitEvent(id, 'assistant/message', { turn: 1, step: 1, message: {
+      id: 'later-answer', content: [{ type: 'text', text: 'Later answer' }],
+    } });
+    engine.notify('session.event', { sessionId: id, event: session.events.at(-1) });
+    engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    release();
+
+    for (const stream of [first, second]) {
+      await stream.until(value => value.kind === 'synchronized');
+      const { projection } = lastSnapshot(stream);
+      assert.deepEqual(projection.messages.map(message => [message.id, message.text]), [
+        ['msg-saved', 'Saved prompt'], ['msg-a-later-answer', 'Later answer'],
+      ]);
+      assert.deepEqual(projection.runs.map(run => [run.id, run.status]), [['run-msg-saved', 'completed']]);
+    }
+    assert.equal(reads, 1);
+  } finally {
+    release();
+    host.stop();
+    client.close();
+  }
+});
+
+test('obsolete journal rejection leaves the replacement timeline and its later live changes intact', { timeout: 5000 }, async () => {
+  const id = 'obsolete-journal-rejection';
+  const engine = new FakeEngine();
+  const user = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  engine.seed(id, 'Restored conversation', [['user/message', user('restored', 'Restored prompt')]]);
+  const original = engine.request.bind(engine);
+  const { promise: entered, resolve: started } = Promise.withResolvers();
+  const { promise: blocked, resolve: release } = Promise.withResolvers();
+  let reads = 0;
+  engine.request = async (method, params) => {
+    if (method === 'session/events' && params.sessionId === id && reads++ === 0) {
+      started();
+      await blocked;
+      throw new Error('obsolete connection closed');
+    }
+    return original(method, params);
+  };
+
+  const { host, client } = connectColdHistory(engine, id);
+  try {
+    const prior = await client.stream('orchestration.subscribeThread', { threadId: id });
+    await entered;
+    engine.setStatus('restarting');
+    const current = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await current.until(value => value.kind === 'synchronized');
+    const restored = lastSnapshot(current);
+    release();
+    await blocked;
+    engine.emitEvent(id, 'user/message', user('fresh', 'Fresh prompt'));
+    const updated = await current.until(value => value.kind === 'snapshot' && value.snapshotSequence > restored.snapshotSequence);
+
+    assert(prior.exit);
+    assert.equal(current.exit, undefined);
+    assert.deepEqual(updated.projection.messages.map(message => message.text), ['Restored prompt', 'Fresh prompt']);
+    assert.equal(reads, 2);
+  } finally {
+    release();
+    host.stop();
+    client.close();
+  }
+});
+
 test('a long T3 timeline loads earlier turns over local HTTP and retains them through live changes', async () => {
   const id = 'bounded-history';
   const engine = new FakeEngine();

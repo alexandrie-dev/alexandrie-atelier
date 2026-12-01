@@ -4364,3 +4364,44 @@ async fn named_and_unnamed_background_task_progress_keeps_distinct_native_identi
         ]
     );
 }
+
+#[tokio::test]
+async fn native_skill_probe_deduplicates_names_and_fills_missing_metadata_in_wire_order() {
+    use serde_json::json;
+    let env = discovery_fixture(&json!({}));
+    let cwd = env.dir.path().join("skills-fixture");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("catalog-name"), "workspace").unwrap();
+    std::fs::write(
+        cwd.join("catalog-skills.json"),
+        json!([
+            null, {"name":" "}, {"name":7},
+            {"name":" Plugin:Read "},
+            {"name":"another","description":"  First  "},
+            {"name":"plugin:read","description":"  Read record  ","argumentHint":"  filename "},
+            {"name":"Another","description":"Replacement"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let found = env.harness().commands(cwd).await.unwrap();
+    let skills: Vec<_> = found
+        .skills
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.description.as_deref(),
+                s.argument_hint.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        skills,
+        [
+            ("Plugin:Read", Some("Read record"), Some("filename")),
+            ("another", Some("First"), None),
+        ]
+    );
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}

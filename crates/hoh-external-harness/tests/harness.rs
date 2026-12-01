@@ -5661,3 +5661,51 @@ async fn supervisor_does_not_copy_ordinary_protocol_payloads_into_the_diagnostic
     child.stderr_drained(Duration::from_secs(3)).await;
     assert_eq!(child.stderr_tail(), "launcher notice\ncompletion notice");
 }
+
+#[tokio::test]
+async fn changing_one_native_route_restarts_only_its_own_process_and_keeps_both_sessions() {
+    let primary = dirs();
+    let sibling = dirs();
+    let env = env(&primary).await;
+    let other = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), sibling.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "peer", Arc::new(other))
+        .unwrap();
+    let changed = env.create("switch-owner").await;
+    let stable = env
+        .create_with(
+            "stay-owner",
+            AgentOptions {
+                provider: Some(Live::Value("peer".into())),
+                ..env.options()
+            },
+        )
+        .await;
+    tokio::join!(turn(&changed, "hello"), turn(&stable, "hello"));
+    assert_eq!(counter(&primary, "starts"), 1);
+    assert_eq!(counter(&sibling, "starts"), 1);
+
+    changed
+        .model()
+        .select(&ModelSelection {
+            provider: HARNESS.into(),
+            model: "stub-large".into(),
+            reasoning_effort: None,
+        })
+        .unwrap();
+    tokio::join!(turn(&changed, "hello"), turn(&stable, "hello"));
+    assert_eq!(counter(&primary, "starts"), 2);
+    assert_eq!(counter(&sibling, "starts"), 1);
+    assert_eq!(counter(&primary, "counter"), 1);
+    assert_eq!(counter(&sibling, "counter"), 1);
+    assert_eq!(started_with(&primary)["model"], "stub-large");
+    assert_eq!(started_with(&sibling)["model"], "stub-small");
+    assert_eq!(last_answer(&changed), "Hello from native-1 turn 2");
+    assert_eq!(last_answer(&stable), "Hello from native-1 turn 2");
+    env.close().await;
+}

@@ -1559,6 +1559,37 @@ mod tests {
     }
 
     #[test]
+    fn tracked_only_preview_keeps_staged_edits_and_leaves_every_checkout_file_unchanged() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let staged = checkout.0.join("staged.txt");
+        let untracked = checkout.0.join("local-notes.txt");
+        fs::write(&staged, "staged contents\n").unwrap();
+        checkout.git(&["add", "--", "staged.txt"]);
+        fs::write(&untracked, "local contents\n").unwrap();
+        let index = fs::read(checkout.0.join(".git/index")).unwrap();
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree","trackedOnly":true
+            }))
+            .unwrap();
+        let source = &preview["sources"][0];
+        let files = source["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["path"], "staged.txt");
+        assert_eq!(files[0]["changeType"], "new");
+        let patch = source["diff"].as_str().unwrap();
+        assert!(patch.contains("+staged contents\n"));
+        assert!(!patch.contains("local-notes.txt"));
+
+        assert_eq!(fs::read_to_string(staged).unwrap(), "staged contents\n");
+        assert_eq!(fs::read_to_string(untracked).unwrap(), "local contents\n");
+        assert_eq!(fs::read(checkout.0.join(".git/index")).unwrap(), index);
+        assert_eq!(checkout.git(&["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
     fn whitespace_toggle_keeps_a_real_edit_and_updates_the_diff_identity() {
         let checkout = Checkout::new();
         checkout.init();

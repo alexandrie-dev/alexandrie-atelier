@@ -2230,6 +2230,31 @@ mod tests {
         assert!(validate_remote_image(png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
     }
 
+    #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn remote_raster_validation_normalizes_mime_without_changing_content_or_size() {
+        for (declared, expected, bytes) in [
+            (" Image/PNG ; charset=binary ", "image/png", png(3, 2)),
+            ("IMAGE/JPEG; source=preview", "image/jpeg", jpeg(3, 2)),
+            ("image/GIF ; version=89a", "image/gif", gif(3, 2, 1)),
+            ("IMAGE/WEBP", "image/webp", webp_lossless(3, 2)),
+        ] {
+            let actual = validate_remote_image(bytes.clone(), declared).unwrap();
+            assert_eq!(actual.mime_type, expected);
+            assert_eq!(actual.size_bytes, bytes.len() as u64);
+            assert_eq!(actual.data_base64, encode_base64(&bytes));
+        }
+
+        for (bytes, mime) in [
+            (Vec::new(), "image/png"),
+            (png(3, 2), ""),
+            (png(3, 2), "image/png-extra"),
+            (b"not an image".to_vec(), "image/png"),
+        ] {
+            assert!(validate_remote_image(bytes, mime).is_err(), "{mime}");
+        }
+    }
+
     #[cfg(all(feature = "desktop", target_os = "linux"))]
     #[test]
     fn clipboard_encoding_preserves_supported_raster_bytes_and_requires_the_matching_type() {

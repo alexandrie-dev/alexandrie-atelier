@@ -562,3 +562,44 @@ async fn split_crlf_terminates_each_native_json_rpc_record_once() {
     transport.close();
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn eof_with_truncated_input_releases_its_pending_call_and_leaves_another_transport_live() {
+    use std::sync::Arc;
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (a, mut a_input, mut a_output) = open_stdio(&ctx);
+    let (b, mut b_input, mut b_output) = open_stdio(&ctx);
+    let unexpected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = unexpected.clone();
+    a.on_request(Arc::new(move |_, _| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(json!(null)) })
+    }));
+    b.on_request(Arc::new(|_, params| Box::pin(async move { Ok(params) })));
+    let pending = a.request("held", json!({}), None);
+    assert_eq!(line(&mut a_output).await["method"], "held");
+    a_input
+        .write_all(br#"{"jsonrpc":"2.0","method":"partial","id":"#)
+        .await
+        .unwrap();
+    drop(a_input);
+    let error = tokio::time::timeout(Duration::from_secs(3), pending)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("JSON-RPC input closed"));
+    assert_eq!(unexpected.load(std::sync::atomic::Ordering::SeqCst), 0);
+    send(
+        &mut b_input,
+        json!({"jsonrpc":"2.0","id":0,"method":"echo","params":{"peer":"still live"}}),
+    )
+    .await;
+    assert_eq!(
+        line(&mut b_output).await,
+        json!({"jsonrpc":"2.0","id":0,"result":{"peer":"still live"}})
+    );
+    a.close();
+    b.close();
+    kernel.shutdown().await;
+}

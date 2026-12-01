@@ -188,6 +188,35 @@ fn native_reveal_uses_the_directory_itself_and_rejects_a_missing_root() {
     fs::remove_dir_all(base).unwrap();
 }
 
+#[test]
+fn reopening_a_restored_relative_file_uses_its_current_project_root() {
+    let base = scratch("restored-relative");
+    let folder = base.join("work");
+    let former = base.join("former-work");
+    let relative = "sub/notes with spaces.txt";
+    fs::write(folder.join(relative), "previous").unwrap();
+    let opened = PathBuf::from(resolve(Kind::File, relative, &folder).unwrap());
+    assert_eq!(fs::read_to_string(opened).unwrap(), "previous");
+
+    fs::rename(&folder, &former).unwrap();
+    for kind in [Kind::File, Kind::Reveal] {
+        assert!(resolve(kind, relative, &folder).is_err());
+    }
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    fs::write(folder.join(relative), "current").unwrap();
+    let opened = PathBuf::from(resolve(Kind::File, relative, &folder).unwrap());
+    assert_eq!(fs::read_to_string(&opened).unwrap(), "current");
+    assert_eq!(
+        PathBuf::from(resolve(Kind::Reveal, relative, &folder).unwrap()),
+        opened.parent().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(former.join(relative)).unwrap(),
+        "previous"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
 // T3 apps/desktop/src/electron/ElectronShell.test.ts enumerates editor, SSH and bot deep links.
 // Atelier's browser-link action permits only HTTP(S), including when a real user clicked.
 #[test]
