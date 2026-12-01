@@ -30,7 +30,10 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
-import { environmentContextRecord } from "~/lib/composerContextRecords";
+import {
+  environmentContextRecord,
+  responseContextRecord,
+} from "~/lib/composerContextRecords";
 import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { usePromptStashStore } from "~/promptStashStore";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -788,182 +791,137 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await expect.element(mainEditor).toHaveTextContent("main draft");
 });
 
-// Pending: Atelier removes the assistant Reply action required midway through this scenario.
-it.skip("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
-  await page.viewport(1400, 900);
-  const thread = threadWithHistory("side-attachments", 1);
-  let holdFork = false;
-  using _environment = installFakeEnvironment([thread], {
-    acceptCommands: true,
-    holdCommand: (command) => holdFork && command.type === "thread.fork",
-  });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  using _uploads = acceptAttachmentUploads();
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-
-  const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
-  const image = page.getByRole("img", { name: "shot.png" });
-  const sendImageToSideChat = async () => {
-    await userEvent.click(editor);
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
-    editor
-      .element()
-      .dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
-      );
-    await expect.element(image).toBeVisible();
-    await insertText("/side what is this?");
-    await userEvent.keyboard("{Enter}");
-    await expect.element(image).not.toBeInTheDocument();
-  };
-  // The tab opens once the start finished; until then `/side` refuses another side chat.
-  const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
-  const sentMessage = async (fields: Record<string, unknown>, openTabs: number) => {
-    await vi.waitFor(() =>
-      expect(dispatchedCommands()).toContainEqual(
-        expect.objectContaining({ type: "message.dispatch", ...fields }),
-      ),
+it.each(["reply-only", "reply-and-image"] as const)(
+  "/side transfers attachments and stored response context and restores the draft after refusal: %s",
+  async (mode) => {
+    await page.viewport(1400, 900);
+    const thread = threadWithHistory(`side-${mode}`, 1);
+    const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    const drafts = useComposerDraftStore.getState();
+    using _draft = { [Symbol.dispose]: () => drafts.clearComposerContent(target) };
+    let holdFork = false;
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      holdCommand: (command) => holdFork && command.type === "thread.fork",
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
     );
-    await expect.element(sideChatTabs).toHaveLength(openTabs);
-  };
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    using _uploads = acceptAttachmentUploads();
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
 
-  await sendImageToSideChat();
-  await sentMessage(
-    {
-      text: "what is this?",
-      attachments: [expect.objectContaining({ type: "image", id: "upload-1" })],
-      context: {
+    const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+    const image = page.getByRole("img", { name: "shot.png" });
+    const assistant = thread.items.find((item) => item.type === "assistant_message")!;
+    const answer = `Answer 0 for ${thread.id}.`;
+    const response = responseContextRecord({
+      citation: {
         version: 1,
-        records: [expect.objectContaining({ kind: "image", attachmentId: "upload-1" })],
+        ...target,
+        messageId: assistant.messageId,
+        text: answer,
+        start: 0,
+        end: answer.length,
+        prefix: "",
+        suffix: "",
       },
-    },
-    1,
-  );
+      itemId: assistant.id,
+      subagents: [],
+    });
+    // Start with persisted response context because Atelier's timeline has no Reply button.
+    const seedReply = () => act(() => drafts.setReplyTo(target, response));
+    const sendImageToSideChat = async () => {
+      await userEvent.click(editor);
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+      editor
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+      await expect.element(image).toBeVisible();
+      await insertText("/side what is this?");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(image).not.toBeInTheDocument();
+    };
+    // The tab opens once the start finished; until then `/side` refuses another side chat.
+    const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
+    const sentMessage = async (fields: Record<string, unknown>, openTabs: number) => {
+      await vi.waitFor(() =>
+        expect(dispatchedCommands()).toContainEqual(
+          expect.objectContaining({ type: "message.dispatch", ...fields }),
+        ),
+      );
+      await expect.element(sideChatTabs).toHaveLength(openTabs);
+    };
 
-  // A reply alone is enough to send.
-  await page.getByRole("button", { name: "Reply to this response" }).first().click();
-  await userEvent.click(editor);
-  await insertText("/side ");
-  await userEvent.keyboard("{Enter}");
-  await sentMessage(
-    {
+    await sendImageToSideChat();
+    await sentMessage(
+      {
+        text: "what is this?",
+        attachments: [expect.objectContaining({ type: "image", id: "upload-1" })],
+        context: {
+          version: 1,
+          records: [expect.objectContaining({ kind: "image", attachmentId: "upload-1" })],
+        },
+      },
+      1,
+    );
+
+    await seedReply();
+    if (mode === "reply-and-image") {
+      await sendImageToSideChat();
+    } else {
+      await userEvent.click(editor);
+      await insertText("/side ");
+      await userEvent.keyboard("{Enter}");
+    }
+    await sentMessage({
+      attachments: mode === "reply-and-image"
+        ? [expect.objectContaining({ type: "image", id: "upload-1" })]
+        : [],
       context: expect.objectContaining({
-        records: [expect.objectContaining({ kind: "response" })],
+        records: expect.arrayContaining([
+          response,
+          ...(mode === "reply-and-image"
+            ? [expect.objectContaining({ kind: "image", attachmentId: "upload-1" })]
+            : []),
+        ]),
       }),
-    },
-    2,
-  );
+    }, 2);
+    expect(drafts.getComposerDraft(target)?.replyTo ?? null).toBeNull();
 
-  // A failed start puts the message back after the draft typed meanwhile.
-  holdFork = true;
-  await sendImageToSideChat();
-  await insertText("next draft");
-  await vi.waitFor(() =>
-    expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
-      3,
-    ),
-  );
-  await rejectPendingCommand("Side chats are paused.");
-  await expect.element(image).toBeVisible();
-  await vi.waitFor(() =>
-    expect((editor.element() as HTMLElement).innerText.split("\n").filter(Boolean)).toEqual([
-      "next draft",
-      "/side what is this?",
-    ]),
-  );
-});
-
-// The image send and failure-recovery portions of the pending upstream scenario.
-it("/side sends an image and restores it when a later start fails", async () => {
-  await page.viewport(1400, 900);
-  const thread = threadWithHistory("side-attachments", 1);
-  let holdFork = false;
-  using _environment = installFakeEnvironment([thread], {
-    acceptCommands: true,
-    holdCommand: (command) => holdFork && command.type === "thread.fork",
-  });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  using _uploads = acceptAttachmentUploads();
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-
-  const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
-  const image = page.getByRole("img", { name: "shot.png" });
-  const sendImageToSideChat = async () => {
-    await userEvent.click(editor);
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
-    editor
-      .element()
-      .dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
-      );
-    await expect.element(image).toBeVisible();
-    await insertText("/side what is this?");
-    await userEvent.keyboard("{Enter}");
-    await expect.element(image).not.toBeInTheDocument();
-  };
-  // The tab opens once the start finished; until then `/side` refuses another side chat.
-  const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
-  const sentMessage = async (fields: Record<string, unknown>, openTabs: number) => {
+    // A failed start puts both kinds of context back with the new text.
+    holdFork = true;
+    await seedReply();
+    await sendImageToSideChat();
+    await insertText("next draft");
     await vi.waitFor(() =>
-      expect(dispatchedCommands()).toContainEqual(
-        expect.objectContaining({ type: "message.dispatch", ...fields }),
+      expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
+        3,
       ),
     );
-    await expect.element(sideChatTabs).toHaveLength(openTabs);
-  };
-
-  await sendImageToSideChat();
-  await sentMessage(
-    {
-      text: "what is this?",
-      attachments: [expect.objectContaining({ type: "image", id: "upload-1" })],
-      context: {
-        version: 1,
-        records: [expect.objectContaining({ kind: "image", attachmentId: "upload-1" })],
-      },
-    },
-    1,
-  );
-
-  // A failed start puts the message back after the draft typed meanwhile.
-  holdFork = true;
-  await sendImageToSideChat();
-  await insertText("next draft");
-  await vi.waitFor(() =>
-    expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
-      2,
-    ),
-  );
-  await rejectPendingCommand("Side chats are paused.");
-  await expect.element(image).toBeVisible();
-  await vi.waitFor(() =>
-    expect((editor.element() as HTMLElement).innerText.split("\n").filter(Boolean)).toEqual([
-      "next draft",
-      "/side what is this?",
-    ]),
-  );
-});
+    await rejectPendingCommand("Side chats are paused.");
+    await expect.element(image).toBeVisible();
+    await vi.waitFor(() =>
+      expect((editor.element() as HTMLElement).innerText.split("\n").filter(Boolean)).toEqual([
+        "next draft",
+        "/side what is this?",
+      ]),
+    );
+    const restored = drafts.getComposerDraft(target);
+    expect(restored?.replyTo).toEqual(response);
+    expect(restored?.images.map((image) => image.name)).toEqual(["shot.png"]);
+    expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toHaveLength(2);
+    await expect.element(sideChatTabs).toHaveLength(2);
+  },
+);

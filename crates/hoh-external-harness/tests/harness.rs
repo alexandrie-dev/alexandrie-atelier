@@ -22,7 +22,9 @@ use hoh_external_harness::{
     StartParams, Started, StdioHarness, StdioHarnessConfig, TELEMETRY_RECORD, code,
 };
 use hoh_kernel::{Context, Disposer, Kernel, Plugin, Service};
-use hoh_llm::{ContentBlock, MessageSource, NewUserMessage, UserMessage, create_user_message};
+use hoh_llm::{
+    ContentBlock, MessageSource, NewUserMessage, StreamChunk, UserMessage, create_user_message,
+};
 use hoh_session::{
     AgentCancelCause, SessionEvent, SessionEventEmitted, SessionId, SessionStore, Sessions,
 };
@@ -5334,4 +5336,183 @@ async fn stopping_a_held_native_start_discards_queued_work_before_a_later_fresh_
         1
     );
     env.close().await;
+}
+
+#[tokio::test]
+async fn native_assistant_burst_is_ordered_before_its_committed_end() {
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let agent = env.create("ordered-burst").await;
+    let received = frames(&env, &agent);
+    turn(&agent, "flood").await;
+    {
+        let frames = lock(&received);
+        let Some(AssistantStreamFrame::Start { attempt_id, .. }) = frames.first() else {
+            panic!("missing attempt start");
+        };
+        let Some(AssistantStreamFrame::End {
+            attempt_id: ended,
+            index: 2000,
+            outcome:
+                AssistantStreamOutcome::Committed {
+                    event_type: "assistant/message",
+                    seq,
+                },
+            ..
+        }) = frames.last()
+        else {
+            panic!("missing committed terminal frame");
+        };
+        assert_eq!(attempt_id, ended);
+        assert_eq!(frames.len(), 2002);
+        for (index, frame) in frames[1..2001].iter().enumerate() {
+            let AssistantStreamFrame::Chunk {
+                attempt_id: id,
+                index: actual,
+                chunk: StreamChunk::TextDelta { text, .. },
+                ..
+            } = frame
+            else {
+                panic!("expected text chunk {index}: {frame:?}");
+            };
+            assert_eq!(id, attempt_id);
+            assert_eq!(*actual, index as u64);
+            assert_eq!(text.as_str(), format!("{} ", index % 10));
+        }
+        let stored = agent.session().snapshot_events(None, None);
+        assert!(
+            stored
+                .iter()
+                .any(|event| event.seq() == *seq && event.event_type() == "assistant/message")
+        );
+    }
+    env.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_one_native_inbox_does_not_consume_a_sibling_continuation() {
+    let dirs = dirs();
+    let peer = self::dirs();
+    let env = env(&dirs).await;
+    let harness = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), peer.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "kimi", Arc::new(harness))
+        .unwrap();
+    let driver = AgentOptions {
+        provider: Some(Live::Value("kimi".into())),
+        ..env.options()
+    };
+    let stopped = env.create_with("stopped-inbox", driver).await;
+    let other = env.create("other-inbox").await;
+    say(&stopped, "long command");
+    until_event(&stopped, "tool/call").await;
+    let cancelled = message("cancelled echo");
+    let cancelled_id = cancelled.id.clone();
+    stopped.followup(cancelled).unwrap();
+    say(&other, "sibling echo");
+    stopped
+        .cancel(AgentCancelCause::User, CancelOptions::default())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(stopped.when_idle(), other.when_idle());
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        of_type(&stopped, "plugin:external-harness/kimi-inbox-cancelled"),
+        [json!({"messageIds":[cancelled_id]})]
+    );
+    assert_eq!(of_type(&stopped, "user/message").len(), 1);
+    assert_eq!(of_type(&other, "user/message").len(), 1);
+    assert_eq!(last_answer(&other), "sibling echo");
+    assert_eq!(last_turn_end(&other)["kind"], "completed");
+    env.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_child_stderr_does_not_end_protocol_stdout() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let child = supervised_shell(
+        r#"
+        printf '%s' 'diagnostic before EOF' >&2
+        exec 2>&-
+        printf '%s\n' '{"ready":true}'
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+    "#,
+        dir.path(),
+    );
+    let mut frames = child.take_frames().unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"ready":true}))
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "diagnostic before EOF");
+    child.send(&json!({"afterStderrClose":true})).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"afterStderrClose":true}))
+    );
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oversized_stderr_line_leaves_later_diagnostics_and_protocol_frames_intact() {
+    use hoh_external_harness::{Frame, Supervisor, SupervisorLimits};
+
+    let child = Supervisor::spawn(
+        &ProcessSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"
+            printf '%s\n' 'prefix abcdefghijklmnopqrstuvwxyz' >&2
+            printf '%s\n' '{"phase":1}'
+            printf '%s\n' 'follow-up' >&2
+            printf '%s\n' '{"phase":2}'
+        "#
+                .into(),
+            ],
+            ..ProcessSpec::default()
+        },
+        SupervisorLimits {
+            stderr_line_bytes: 12,
+            ..SupervisorLimits::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut frames = child.take_frames().unwrap();
+    for phase in [1, 2] {
+        assert!(
+            matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"phase":phase}))
+        );
+    }
+    assert!(matches!(
+        next_process_frame(&mut frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "prefix…\nfollow-up");
 }

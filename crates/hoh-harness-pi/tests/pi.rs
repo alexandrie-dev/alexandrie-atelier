@@ -127,6 +127,8 @@ for line in sys.stdin:
         assert request["level"] == "high"
     elif method == "prompt":
         assert request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
+        if (root / "trace-prompt").exists():
+            (root / "prompt.json").write_text(json.dumps(request))
         if request["message"] == "exit-before-ack":
             sys.exit(7)
         if request["message"] in ["reject", "reject-secret"]:
@@ -167,6 +169,19 @@ for line in sys.stdin:
             continue
         if request["message"] == "nonassistant-error":
             emit({"type":"message_end", "message":{"role":"user", "stopReason":"error", "errorMessage":"not a model failure"}})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
+        if request["message"] == "mixed-tool-output":
+            for item in ["mixed", "other"]:
+                emit({"type":"tool_execution_start", "toolCallId":item, "toolName":"bash", "args":{"command":"pwd"}})
+            image = {"type":"image", "mimeType":"image/png", "data":"aW1n"}
+            for item, text in [("mixed", "first"), ("other", "peer"), ("mixed", "first second")]:
+                content = [{"type":"text","text":text}]
+                if item == "mixed":
+                    content.insert(0, image)
+                emit({"type":"tool_execution_update","toolCallId":item,"partialResult":{"content":content}})
+            for item, content in [("mixed", [image, {"type":"text","text":"first second"}]), ("other", [{"type":"text","text":"peer"}])]:
+                emit({"type":"tool_execution_end","toolCallId":item,"result":{"content":content},"isError":False})
             emit({"type":"agent_settled", "aborted":False})
             continue
         if request["message"] == "tool-error":
@@ -1224,4 +1239,79 @@ async fn rejected_pi_policy_does_not_even_launch_the_version_probe() {
     assert_eq!(error.code, code::POLICY_UNAVAILABLE);
     assert!(!root.join("argv.jsonl").exists());
     assert!(!root.join("sessions").exists());
+}
+
+#[tokio::test]
+async fn image_only_prompt_reaches_the_native_pi_wire_with_an_empty_text_field() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let pi = stub(root);
+    std::fs::write(root.join("trace-prompt"), "").unwrap();
+    let started = pi
+        .start_with_access(params(root), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(pi_prompt("")).await.unwrap();
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("prompt.json")).unwrap()).unwrap();
+    assert_eq!(record["message"], "");
+    assert_eq!(
+        record["images"],
+        serde_json::json!([{"type":"image","mimeType":"image/png","data":"aW1n"}])
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn mixed_pi_tool_content_preserves_independent_text_deltas_and_final_outputs() {
+    use hoh_external_harness::ItemOutcome;
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(pi_prompt("mixed-tool-output"))
+        .await
+        .unwrap();
+    let mut updates = Vec::new();
+    let mut finals = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            HarnessEvent::ItemOutput { item_id, text, .. } => updates.push((item_id, text)),
+            HarnessEvent::ItemCompleted {
+                item_id,
+                outcome,
+                output,
+                ..
+            } => {
+                assert_eq!(outcome, ItemOutcome::Completed);
+                finals.push((item_id, output.unwrap()));
+            }
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "mixed-tool-output");
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    let pairs = |entries: &[(String, String)]| {
+        entries
+            .iter()
+            .map(|(a, b)| format!("{a}:{b}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pairs(&updates),
+        ["mixed:first", "other:peer", "mixed: second"]
+    );
+    assert_eq!(pairs(&finals), ["mixed:first second", "other:peer"]);
+    started.session.terminate(Duration::from_secs(1)).await;
 }

@@ -591,3 +591,64 @@ async fn compressed_rebuild_indexes_user_and_assistant_text_after_trash_without_
 {
     exercise_attachment_search_rebuild("zstd").await;
 }
+
+async fn exercise_exact_accented_search_after_rebuild(compression: &str) {
+    let history = tempfile::tempdir().unwrap();
+    let derived = tempfile::tempdir().unwrap();
+    let (kernel, ctx) = open(
+        history.path(),
+        &derived.path().join("before.db"),
+        compression,
+    )
+    .await;
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    let writer = store
+        .create(&SessionHeader::new("source".into(), 10), None)
+        .await
+        .unwrap();
+    let visible = "Renée's résumé is ready.";
+    let mut image = event(1, "image", "ignored").as_value().clone();
+    image["data"]["content"] = json!([{
+        "type":"image",
+        "attachment":{"attachmentId":"hiddennote","mediaType":"image/png","bytes":1,"width":1,"height":1,"name":"hiddennote.png"}
+    }]);
+    writer
+        .append(
+            &[
+                event(0, "decoy", "Another person's résumé."),
+                Arc::new(SessionEvent::from_value(image)),
+                event(2, "visible", visible),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    writer.close().await.unwrap();
+
+    let search = ctx.get::<SessionQuery>().unwrap();
+    let expected = vec![(2, visible.to_owned())];
+    assert_eq!(events(&search, "source", "Renee's resume").await, expected);
+    assert!(events(&search, "source", "hiddennote").await.is_empty());
+    kernel.shutdown().await;
+
+    let (kernel, ctx) = open(
+        history.path(),
+        &derived.path().join("after.db"),
+        compression,
+    )
+    .await;
+    let search = ctx.get::<SessionQuery>().unwrap();
+    assert_eq!(events(&search, "source", "Renee's resume").await, expected);
+    assert!(events(&search, "source", "hiddennote").await.is_empty());
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn plain_rebuild_finds_the_exact_accented_message_with_an_apostrophe() {
+    exercise_exact_accented_search_after_rebuild("none").await;
+}
+
+#[tokio::test]
+async fn compressed_rebuild_finds_the_exact_accented_message_with_an_apostrophe() {
+    exercise_exact_accented_search_after_rebuild("zstd").await;
+}

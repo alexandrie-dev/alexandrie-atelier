@@ -828,3 +828,109 @@ for (const stage of ['before the first read', 'after a failed read']) {
     } finally { close(); }
   });
 }
+
+test('cold auto-settle preference remains disabled only for the selected chat until explicitly enabled', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const disabled = engine.seed('chat', 'Disabled', turn(1, 'First', 'Done.'));
+  const omitted = engine.seed('sibling', 'Default preference', turn(1, 'Second', 'Done.'));
+  const now = engine.clock + 60_000;
+  const options = { storage: storage(), now: () => now };
+  let connection = connect(engine, options);
+  const preference = async threadId => (await connection.client.call('orchestration.getThreadProjection', { threadId })).thread;
+  try {
+    await command(connection.client, 'thread.auto-settle.set', { enabled: false });
+    assert.equal((await preference('chat')).autoSettleDisabledAt, iso(now));
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual([(await preference('chat')).autoSettleDisabledAt, (await preference('sibling')).autoSettleDisabledAt], [iso(now), null]);
+    await assert.rejects(command(connection.client, 'thread.auto-settle', { snapshotAt: iso(disabled.updatedAt) }), /changed before/);
+    await command(connection.client, 'thread.auto-settle', { threadId: 'sibling', snapshotAt: iso(omitted.updatedAt) });
+    assert.deepEqual([(await preference('chat')).settledAt, (await preference('sibling')).settledAt], [null, iso(now)]);
+    await command(connection.client, 'thread.auto-settle.set', { commandId: 'enable-again', enabled: true });
+    await command(connection.client, 'thread.auto-settle', { commandId: 'settle-with-enabled-preference', snapshotAt: iso(disabled.updatedAt) });
+    assert.deepEqual([(await preference('chat')).autoSettleDisabledAt, (await preference('chat')).settledAt], [null, iso(now)]);
+  } finally { connection.close(); }
+});
+
+test('interleaved visits reject older watermarks independently and preserve explicit active order after reopen', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const a = engine.seed('chat', 'Manual order', turn(1, 'First', 'Done.'));
+  const b = engine.seed('sibling', 'Default order', turn(1, 'Second', 'Done.'));
+  const options = { storage: storage() };
+  let connection = connect(engine, options);
+  const state = async threadId => (await connection.client.call('orchestration.getThreadProjection', { threadId })).thread;
+  try {
+    await command(connection.client, 'thread.active.reorder', { orderKey: 'a2' });
+    for (const [threadId, at] of [['chat', a.updatedAt], ['sibling', b.updatedAt], ['chat', a.updatedAt - 50], ['sibling', b.updatedAt - 50]]) {
+      await command(connection.client, 'thread.visit', { commandId: `${threadId}-visit-${at}`, threadId, visitedAt: iso(at) });
+    }
+    const before = await Promise.all(['chat', 'sibling'].map(state));
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    for (const [index, [threadId, session, order]] of [['chat', a, 'a2'], ['sibling', b, null]].entries()) {
+      const after = await state(threadId);
+      assert.equal(after.updatedAt, before[index].updatedAt);
+      assert.deepEqual([after.lastVisitedAt, after.activeOrderKey], [iso(session.updatedAt), order]);
+    }
+  } finally { connection.close(); }
+});
+
+test('bounded wire retains exact multibyte failed tool output in its own session only', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const output = 'héritage 日本語 🌿\n'.repeat(1600) + '[Command finished with exit code 7]';
+  for (const [id, text, failed] of [['chat', output, true], ['sibling', 'independent sibling output', false]]) {
+    engine.seed(id, id, [
+      ['turn/start', { turn: 1 }],
+      user('question-1', 'Run the command'),
+      ['tool/call', { turn: 1, callId: 'tool', name: 'Bash', arguments: { command: 'cat report.txt' } }],
+      ['tool/result', { turn: 1, message: { toolCallId: 'tool', isError: failed, content: [{ type: 'text', text }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+  }
+  const { client, close } = connect(engine);
+  try {
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: 'chat', acceptBoundedSnapshot: true });
+    const { projection } = await stream.until(value => value.kind === 'snapshot' && value.projection.visibleTurnItems.some(row => row.item.type === 'command_execution'));
+    const row = projection.visibleTurnItems.find(entry => entry.item.type === 'command_execution');
+    assert.deepEqual([row.item.outputOmitted, row.item.output, row.item.exitCode, row.item.status], [true, undefined, 7, 'failed']);
+    const get = async threadId => (await client.call('orchestration.getTurnItem', { threadId, itemId: row.sourceItemId })).item;
+    assert.deepEqual([(await get('chat')).output, (await get('chat')).outputIndicatesFailure], [output, true]);
+    assert.deepEqual([(await get('sibling')).output, (await get('sibling')).status], ['independent sibling output', 'completed']);
+  } finally { close(); }
+});
+
+test('cold shell summarizes completed history without reviving approval details beside a live request', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const answer = 'Visible preview. '.repeat(60) + 'private-tail-marker';
+  const complete = engine.seed('chat', 'Earlier completed', [
+    ['turn/start', { turn: 1 }],
+    user('question-1', 'Finished prompt'),
+    ['approval/asked', { turn: 1, id: 'expired-approval', toolName: 'Bash' }],
+    assistant('reply-1', answer),
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  engine.seed('sibling', 'Waiting now', []);
+  const { host, client, close } = connect(engine, { throttleMs: 0 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const parsed = await project(client);
+    assert.deepEqual(parsed.runtimeRequests, []);
+    engine.emitEvent('sibling', ...user('question-1', 'Current sibling prompt'));
+    engine.emitEvent('sibling', 'turn/start', { turn: 1 });
+    engine.askApproval('sibling', 'current-approval', 'Allow current action?');
+    host.flush();
+    const [closed, live] = await Promise.all([
+      shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'chat' && value.thread.status === 'completed'),
+      shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'sibling' && value.thread.pendingRuntimeRequest?.id === 'current-approval'),
+    ]);
+    assert.deepEqual([closed.thread.pendingRuntimeRequest, closed.thread.latestUserMessageAt, closed.thread.latestRunCompletedAt],
+      [null, iso(complete.events[1].time), iso(complete.events.at(-1).time)]);
+    assert.deepEqual([closed.thread.latestVisibleMessage.id, closed.thread.latestVisibleMessage.text], ['msg-a-reply-1', answer.slice(0, 400)]);
+    assert.equal(JSON.stringify(closed).includes('private-tail-marker'), false);
+    assert.equal(live.thread.pendingRuntimeRequest.blocking, true);
+    assert.equal((await project(client)).messages.at(-1).text, answer);
+  } finally { close(); }
+});

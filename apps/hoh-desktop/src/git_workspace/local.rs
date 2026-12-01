@@ -1595,6 +1595,67 @@ mod tests {
     }
 
     #[test]
+    fn metadata_preview_expands_each_selected_file_against_its_current_contents() {
+        let checkout = Checkout::new();
+        checkout.init();
+        fs::write(checkout.0.join("other.txt"), "other base\n").unwrap();
+        checkout.git(&["add", "other.txt"]);
+        checkout.git(&["commit", "-m", "Add second file"]);
+        fs::write(checkout.0.join("tracked.txt"), "tracked edit\n").unwrap();
+        fs::write(checkout.0.join("other.txt"), "other edit\n").unwrap();
+
+        let metadata = || {
+            checkout
+                .read(json!({
+                    "action":"diffPreview","sourceKind":"working-tree","metadataOnly":true
+                }))
+                .unwrap()
+        };
+        let initial = metadata();
+        let source = &initial["sources"][0];
+        assert_eq!(source["patchesDeferred"], true);
+        assert_eq!(source["diff"], "");
+        assert_eq!(source["files"].as_array().unwrap().len(), 2);
+
+        let expand = |path| {
+            let result = checkout
+                .read(json!({
+                    "action":"diffPreview","metadataOnly":true,
+                    "file":{"sourceKind":"working-tree","path":path}
+                }))
+                .unwrap();
+            let source = &result["sources"][0];
+            assert_eq!(source["patchesDeferred"], false);
+            assert_eq!(source["files"].as_array().unwrap().len(), 1);
+            assert_eq!(source["files"][0]["path"], path);
+            source["diff"].as_str().unwrap().to_owned()
+        };
+        let tracked_before = expand("tracked.txt");
+        let other_before = expand("other.txt");
+        assert!(tracked_before.contains("+tracked edit\n"));
+        assert!(!tracked_before.contains("other.txt"));
+        assert!(other_before.contains("+other edit\n"));
+        assert!(!other_before.contains("tracked.txt"));
+
+        fs::write(
+            checkout.0.join("tracked.txt"),
+            "tracked edit\nsecond line\n",
+        )
+        .unwrap();
+        let changed = metadata();
+        let files = changed["sources"][0]["files"].as_array().unwrap();
+        assert_eq!(
+            files,
+            &vec![
+                json!({"path":"other.txt","previousPath":null,"changeType":"change","additions":1,"deletions":1}),
+                json!({"path":"tracked.txt","previousPath":null,"changeType":"change","additions":2,"deletions":1}),
+            ]
+        );
+        assert_eq!(expand("other.txt"), other_before);
+        assert!(expand("tracked.txt").contains("+second line\n"));
+    }
+
+    #[test]
     fn metadata_preview_marks_a_truncated_list_but_can_expand_its_last_file() {
         let checkout = Checkout::new();
         checkout.init();

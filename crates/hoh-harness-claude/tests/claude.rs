@@ -4273,3 +4273,46 @@ async fn failed_child_tool_keeps_its_own_parent_and_does_not_fail_its_sibling_or
     );
     session.terminate(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn mixed_native_tool_result_projects_its_own_text_without_media() {
+    use serde_json::json;
+
+    let seen = replay_claude_turn(vec![
+        replay_command("mixed"),
+        replay_command("other"),
+        json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"mixed","content":[
+                {"type":"text","text":"first line"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1n"}},
+                {"type":"text","text":"second line"}
+            ]},
+            {"type":"tool_result","tool_use_id":"other","content":"independent line"}
+        ]}}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ])
+    .await;
+    let outputs: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                output,
+                outcome,
+                ..
+            } => Some((item_id.as_str(), output.as_deref(), *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs,
+        [
+            (
+                "mixed",
+                Some("first line\nsecond line"),
+                ItemOutcome::Completed
+            ),
+            ("other", Some("independent line"), ItemOutcome::Completed),
+        ]
+    );
+}

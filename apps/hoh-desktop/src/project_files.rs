@@ -1422,6 +1422,77 @@ mod unix {
         }
 
         #[test]
+        fn nested_listings_keep_same_named_children_scoped_to_their_branches() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            for subtree in ["src/tools/docs", "tests/tools/docs", "archive/tools/docs"] {
+                fs::create_dir_all(root.join(subtree)).unwrap();
+                fs::write(root.join(subtree).join("readme.txt"), subtree).unwrap();
+                fs::write(root.join(subtree).join("notes.txt"), "notes").unwrap();
+            }
+
+            for subtree in ["src/tools/docs", "tests/tools/docs", "archive/tools/docs"] {
+                let parent = Path::new(subtree).parent().unwrap().to_str().unwrap();
+                let children = list(root, identity, parent, &private).unwrap().entries;
+                assert_eq!(children.len(), 1);
+                assert_eq!(children[0].path, subtree);
+                assert_eq!(children[0].kind, "directory");
+
+                let contents = list(root, identity, subtree, &private).unwrap().entries;
+                let paths: Vec<_> = contents.iter().map(|entry| entry.path.as_str()).collect();
+                assert_eq!(
+                    paths,
+                    [
+                        format!("{subtree}/notes.txt"),
+                        format!("{subtree}/readme.txt")
+                    ]
+                );
+                assert_eq!(
+                    read_text(
+                        root,
+                        identity,
+                        &format!("{subtree}/readme.txt"),
+                        false,
+                        &private
+                    )
+                    .unwrap()
+                    .contents,
+                    subtree
+                );
+            }
+        }
+
+        #[test]
+        fn source_preview_preserves_crlf_and_an_unterminated_last_line_at_the_byte_limit() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let path = "source.txt";
+            let body = "record\r\n".repeat((MAX_TEXT_BYTES as usize - 4) / 8) + "last";
+            assert!(body.len() <= MAX_TEXT_BYTES as usize);
+            let exact = format!("{body}{}", "x".repeat(MAX_TEXT_BYTES as usize - body.len()));
+            fs::write(root.join(path), &exact).unwrap();
+
+            let read = || read_text(root, identity, path, false, &private).unwrap();
+            let complete = read();
+            assert_eq!(complete.contents, exact);
+            assert_eq!(complete.byte_length, MAX_TEXT_BYTES);
+            assert!(!complete.truncated);
+
+            fs::write(root.join(path), format!("{exact} continued")).unwrap();
+            let capped = read();
+            assert_eq!(capped.contents, exact);
+            assert_eq!(
+                capped.byte_length,
+                MAX_TEXT_BYTES + " continued".len() as u64
+            );
+            assert!(capped.truncated);
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);
