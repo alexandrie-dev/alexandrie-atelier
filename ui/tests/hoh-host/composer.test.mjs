@@ -1342,3 +1342,47 @@ test('T3\'s XMLHttpRequest to the HoH address is answered in the window; any oth
   restore();
   assert.equal(target.XMLHttpRequest, PlatformXhr);
 });
+
+test('a failed local image path remains scoped while another conversation reuses its own preview', { timeout: 15000 }, async t => {
+  const engine = new FakeEngine();
+  const path = 'shots/shared-name.png';
+  const reads = [];
+  const { promise: entered, resolve: startFailure } = Promise.withResolvers();
+  const { promise: blocked, resolve: releaseFailure } = Promise.withResolvers();
+  engine.readImageAsset = async input => {
+    reads.push(input);
+    if (input.sessionId === 'missing-preview') {
+      startFailure();
+      await blocked;
+      throw new Error('Image unavailable: the file was not found.');
+    }
+    return {
+      dataBase64: PNG, mimeType: 'image/png', sizeBytes: PNG_BYTES,
+      sourcePath: `${DEFAULT_FOLDER}/${path}`, fileRevision: 'valid-sibling-image',
+    };
+  };
+  const { host, client } = connect(engine, { now: () => 1_000_000 });
+  t.after(() => { releaseFailure(); client.close(); host.stop(); });
+  await newThread(client, 'missing-preview');
+  await newThread(client, 'healthy-preview');
+  const read = threadId => client.request('assets.createUrl', {
+    resource: { _tag: 'media-file', threadId, path, hostOnly: true },
+  });
+
+  const failure = read('missing-preview');
+  await entered;
+  const healthy = await read('healthy-preview');
+  assert.equal(healthy._tag, 'Success');
+  assert.equal(healthy.value.fileRevision, 'valid-sibling-image');
+  assert.equal(Buffer.from(await (await fetch(healthy.value.relativeUrl)).arrayBuffer()).toString('base64'), PNG);
+  releaseFailure();
+  assert.match(failureOf(await failure).detail, /file was not found/);
+  assert.match(failureOf(await read('missing-preview')).detail, /file was not found/);
+  const cached = await read('healthy-preview');
+  assert.equal(cached._tag, 'Success');
+  assert.equal(cached.value.relativeUrl, healthy.value.relativeUrl);
+  assert.deepEqual(reads, [
+    { sessionId: 'missing-preview', path },
+    { sessionId: 'healthy-preview', path },
+  ]);
+});

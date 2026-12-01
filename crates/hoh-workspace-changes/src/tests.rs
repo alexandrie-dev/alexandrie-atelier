@@ -2333,6 +2333,58 @@ async fn snapshot_ranges_keep_binary_rename_and_unusual_paths_without_mutating_t
 }
 
 #[tokio::test]
+async fn snapshot_reads_keep_empty_blobs_distinct_from_absent_literal_paths() {
+    let repo = repository();
+    let root = repo.path();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let trimmed = "report #?.txt";
+    let literal = "report #?.txt ";
+    std::fs::write(root.join(trimmed), "sibling bytes\n").unwrap();
+    let before = fixture.capture(&workspace).await;
+
+    std::fs::write(root.join(literal), "").unwrap();
+    let added = fixture.capture(&workspace).await;
+    std::fs::remove_file(root.join(literal)).unwrap();
+    let removed = fixture.capture(&workspace).await;
+
+    fixture
+        .assert_files(&workspace, &before, &[(literal, None)])
+        .await;
+    fixture
+        .assert_files(
+            &workspace,
+            &added,
+            &[(literal, Some("")), (trimmed, Some("sibling bytes\n"))],
+        )
+        .await;
+    fixture
+        .assert_files(
+            &workspace,
+            &removed,
+            &[(literal, None), (trimmed, Some("sibling bytes\n"))],
+        )
+        .await;
+    for (old, new) in [(&before, &added), (&added, &removed)] {
+        let changes = diff_trees(
+            &fixture.runner,
+            &workspace,
+            old,
+            new,
+            fixture.controller.signal(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, literal);
+        assert_eq!((changes[0].added, changes[0].deleted), (0, 0));
+        assert!(!changes[0].binary);
+    }
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn blob_read_returns_an_exact_utf8_fit_but_rejects_split_scalar_at_byte_cap() {
     let repo = repository();
     let fixture = SnapshotFixture::new().await;

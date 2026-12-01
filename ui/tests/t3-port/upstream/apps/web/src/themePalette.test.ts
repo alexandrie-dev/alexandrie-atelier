@@ -14,6 +14,7 @@ import {
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
+  getStandardPaintedThemeColors,
   getStandardThemeColors,
   getStoredCustomThemeCollection,
   invalidateCustomThemes,
@@ -65,6 +66,14 @@ function contrastRatio(first: string, second: string): number {
   const darker = Math.min(luminance(first), luminance(second));
   return (lighter + 0.05) / (darker + 0.05);
 }
+
+it.each(["light", "dark"] as const)(
+  "keeps the standard user-message foreground readable on its %s surface",
+  (appearance) => {
+    const { messageForeground, messageSurface } = getStandardPaintedThemeColors(appearance);
+    expect(contrastRatio(messageForeground, messageSurface)).toBeGreaterThanOrEqual(4.5);
+  },
+);
 
 describe("theme files", () => {
   it("gives non-Latin theme names distinct stable ids", () => {
