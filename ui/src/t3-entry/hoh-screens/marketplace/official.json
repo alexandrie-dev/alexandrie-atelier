@@ -5,7 +5,10 @@
     "description": "An executive workspace for tracking projects and working with your AI secretary.",
     "version": "0.0.4",
     "commit": "3baa38f22330adb1d712e5a001589ad421432b70",
-    "digest": "sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f"
+    "digest": "sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f",
+    "previousDigests": [
+      "sha256:8e9c9719be4c1139a9a4a37dbe0dbdef8629bcac5648f06bfabb41cddd529264"
+    ]
   },
   {
     "id": "carousel",

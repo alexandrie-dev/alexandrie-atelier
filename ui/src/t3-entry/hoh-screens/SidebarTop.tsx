@@ -62,7 +62,8 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
         <div className="hoh-side__tray">
           {WORKSPACE_PAGES.map(([key, Icon]) => {
             const label = PAGE_TITLES[key];
-            const active = key === 'usage' ? !page && onUsage : page === key;
+            const active = key === 'usage' ? !page && onUsage
+              : page === key || (key === 'plugins' && page === 'plugin-marketplace');
             return (
               <SidebarMenuButton
                 key={key}

@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { resolve } from 'node:path';
 import { componentHarness, textOf } from './screens-a/component-harness.mjs';
 
 const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginsPage.tsx');
-const pageMocks = { './PluginMarketplace': { PluginMarketplace: 'plugin-marketplace' } };
+const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
+const pageMocks = {
+  './ExternalUiPlugins': { ExternalUiPlugins: 'external-ui-plugins' },
+  './marketplace/official.json': { __esModule: true, default: listings },
+  './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: false, catalog: null }) },
+};
+
+test('adds recognized Marketplace releases to the installed puzzle grid as the catalog changes', async () => {
+  const [cabinet, carousel] = listings;
+  const catalog = { packages: [
+    { id: cabinet.id, version: '0.0.3', digest: cabinet.previousDigests[0] },
+    { id: carousel.id, version: carousel.version, digest: 'sha256:local-copy' },
+  ] };
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+  }, { inventory: { list: async () => [] } });
+  await h.settle();
+  const card = id => h.nodes().find(node => node.props['data-plugin-id'] === id);
+  assert.match(textOf(card(cabinet.id)), /Cabinet.*v0\.0\.3.*installed/);
+  assert.equal(card(carousel.id), undefined);
+  assert.deepEqual([...h.nodes().find(node => node.type === 'external-ui-plugins').props.excludedPackages], [cabinet.id]);
+
+  catalog.packages[0] = { id: cabinet.id, version: cabinet.version, digest: cabinet.digest };
+  catalog.packages[1] = { id: carousel.id, version: carousel.version, digest: carousel.digest };
+  h.forceRender();
+  assert.ok(textOf(card(cabinet.id)).includes(`v${cabinet.version}`));
+  assert.ok(card(carousel.id));
+  h.unmount();
+});
 
 test('opens a compiled plugin from the inventory for the selected session', async () => {
   const calls = [];

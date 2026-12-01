@@ -1,4 +1,5 @@
 use super::{PagePlugin, linux};
+use linux::InstallMode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -8,15 +9,22 @@ const CATALOG: &str =
     include_str!("../../../../ui/src/t3-entry/hoh-screens/marketplace/official.json");
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Listing {
     id: String,
     commit: String,
     digest: String,
+    #[serde(default)]
+    previous_digests: Vec<String>,
 }
 
-pub(super) fn install(profile: &Path, id: &str) -> Result<PagePlugin, String> {
+pub(super) fn install(
+    profile: &Path,
+    id: &str,
+    installed_digest: Option<&str>,
+) -> Result<PagePlugin, String> {
     let mut token = None;
-    install_with(profile, id, |url, limit| {
+    install_with(profile, id, installed_digest, |url, limit| {
         crate::auto_update::download_github_plugin_file(url, limit, &mut token)
     })
 }
@@ -24,6 +32,7 @@ pub(super) fn install(profile: &Path, id: &str) -> Result<PagePlugin, String> {
 fn install_with(
     profile: &Path,
     id: &str,
+    installed_digest: Option<&str>,
     mut download: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<PagePlugin, String> {
     let listings: Vec<Listing> = serde_json::from_str(CATALOG)
@@ -32,6 +41,20 @@ fn install_with(
         .into_iter()
         .find(|listing| listing.id == id)
         .ok_or("This plugin is not in the official marketplace.")?;
+    let mode = match installed_digest {
+        Some(installed_digest)
+            if listing
+                .previous_digests
+                .iter()
+                .any(|digest| digest == installed_digest) =>
+        {
+            InstallMode::UpdateMarketplace { installed_digest }
+        }
+        Some(_) => {
+            return Err("This installed package is not an eligible Marketplace release.".into());
+        }
+        None => InstallMode::KeepExisting(None),
+    };
 
     let mut download_file = |path: &str, limit| {
         let url = format!("{REPOSITORY}/{}/{path}?ref={}", listing.id, listing.commit);
@@ -44,7 +67,7 @@ fn install_with(
     }
 
     // The installer validates the relative entry path before it can be used in a request.
-    linux::install_snapshot(profile, &listing.id, manifest, None, |path| {
+    linux::install_snapshot(profile, &listing.id, manifest, mode, |path| {
         let entry = path.to_str().ok_or("The plugin UI path is invalid.")?;
         download_file(entry, linux::ENTRY_MAX)
     })
@@ -126,7 +149,7 @@ mod tests {
         ] {
             let profile = tempfile::tempdir().unwrap();
             let mut urls = Vec::new();
-            let result = install_with(profile.path(), id, |url, _limit| {
+            let result = install_with(profile.path(), id, None, |url, _limit| {
                 urls.push(url.to_owned());
                 if urls.len() == 1 {
                     return Ok(manifest.to_vec());
@@ -162,8 +185,17 @@ mod tests {
             calls += 1;
             Ok(Vec::new())
         };
-        assert!(install_with(profile.path(), "../cabinet", &mut download).is_err());
-        assert!(install_with(profile.path(), "cabinet", &mut download).is_err());
+        assert!(install_with(profile.path(), "../cabinet", None, &mut download).is_err());
+        assert!(
+            install_with(
+                profile.path(),
+                "cabinet",
+                Some("local-build"),
+                &mut download
+            )
+            .is_err()
+        );
+        assert!(install_with(profile.path(), "cabinet", None, &mut download).is_err());
         assert_eq!(calls, 1);
         assert!(!profile.path().join("external_plugins").exists());
     }

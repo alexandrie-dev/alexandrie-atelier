@@ -1,10 +1,12 @@
 import { Tabs } from '@base-ui/react/tabs';
-import { ArrowLeft, ArrowUpRight, AudioLines, ChevronRight, CircleAlert, Eye, GitBranch, PanelsTopLeft, Puzzle, Search, Wrench } from 'lucide-react';
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { ArrowLeft, ArrowUpRight, AudioLines, ChevronRight, CircleAlert, Eye, GitBranch, PanelsTopLeft, Puzzle, Search, Store, Wrench } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { PluginInventoryItem } from '../../hoh-host/plugin-inventory';
 import { EntityLogo, entityText, pluginEntity } from './plugin-entities';
-import { ExternalUiPlugins } from './ExternalUiPlugins';
-import { PluginMarketplace } from './PluginMarketplace';
+import { ExternalUiPlugins, openInstalledUiPlugin } from './ExternalUiPlugins';
+import { externalUiError, useExternalUiCatalog, type PagePlugin } from './external-ui-sdk';
+import listings from './marketplace/official.json';
+import { pages } from './pages';
 import './plugins.css';
 
 type Inventory = { list(sessionId?: string): Promise<PluginInventoryItem[]> };
@@ -182,11 +184,60 @@ function PluginDetail({ plugin, session, backRef, onBack }: PluginDetailProps) {
   );
 }
 
+function OfficialPluginDetail({ plugin, title, description, artwork, backRef, onBack }: {
+  plugin: PagePlugin;
+  title: string;
+  description: string;
+  artwork: ReactNode;
+  backRef: Ref<HTMLButtonElement>;
+  onBack(): void;
+}) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState('');
+  const open = async () => {
+    setOpening(true);
+    setError('');
+    try {
+      await openInstalledUiPlugin(plugin);
+    } catch (failure) {
+      setError(externalUiError(failure, 'The plugin page could not be opened.'));
+    } finally {
+      setOpening(false);
+    }
+  };
+  return (
+    <article className="hoh-plugin-detail" data-plugin-detail={plugin.id} data-kind="extension">
+      <header className="hoh-plugins__top">
+        <button ref={backRef} className="hoh-plugin-back" type="button" onClick={onBack}>
+          <ArrowLeft aria-hidden="true" /> All plugins
+        </button>
+        <div className="hoh-plugin-detail__hero">
+          {artwork}
+          <div className="hoh-plugin-detail__identity">
+            <h1 className="hoh-plugins__title">{title}</h1>
+            <p>{description}</p>
+            <div className="hoh-plugin-detail__meta">
+              <span className="hoh-plugin-version">v{plugin.version}</span>
+              {plugin.homeReviewCarousel ? <span className="hoh-plugin-detail__kind">Shown on Home</span>
+                : plugin.chatPanel ? <span className="hoh-plugin-detail__kind">Open from Workspace</span>
+                : <button className="hoh-plugin-source" type="button" disabled={opening} onClick={() => void open()}>
+                  {opening ? 'Opening…' : 'Open'} <ArrowUpRight aria-hidden="true" />
+                </button>}
+            </div>
+          </div>
+        </div>
+      </header>
+      {error ? <p className="hoh-plugin-diagnostic" role="alert">{error}</p> : null}
+    </article>
+  );
+}
+
 export function PluginsPage({ inventory, session }: { inventory?: Inventory; session?: string } = {}) {
+  const { desktop, catalog } = useExternalUiCatalog();
   const [plugins, setPlugins] = useState<PluginInventoryItem[] | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [selection, setSelection] = useState<{ id: string; open: boolean } | null>(null);
+  const [selection, setSelection] = useState<{ key: string; open: boolean } | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   const returningCard = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -223,7 +274,36 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
     };
   }, [inventory, session]);
 
-  const selected = selection?.open ? plugins?.find(plugin => plugin.id === selection.id) : undefined;
+  const official = (catalog?.packages ?? []).flatMap(plugin => {
+    const listing = listings.find(item => item.id === plugin.id &&
+      (item.digest === plugin.digest || item.previousDigests?.includes(plugin.digest)));
+    if (!listing) return [];
+    return [{
+      source: 'official' as const,
+      key: `official:${plugin.id}`,
+      plugin,
+      kind: 'extension' as const,
+      title: listing.name,
+      description: listing.description,
+      artwork: <span className="hoh-plugin-artwork" aria-hidden="true"><Puzzle /></span>,
+      name: listing.name,
+      version: plugin.version,
+      status: 'installed',
+    }];
+  });
+  const installed = [
+    ...(plugins ?? []).map(plugin => ({
+      source: 'builtin' as const,
+      key: `builtin:${plugin.id}`,
+      plugin,
+      ...pluginIdentity(plugin),
+      name: plugin.manifest.name,
+      version: plugin.manifest.version,
+      status: plugin.status,
+    })),
+    ...official,
+  ];
+  const selected = selection?.open ? installed.find(item => item.key === selection.key) : undefined;
   const detailOpen = !!selected;
   useEffect(() => {
     if (detailOpen) back.current?.focus();
@@ -231,46 +311,51 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
   }, [detailOpen, selection]);
 
   const filter = query.trim().toLowerCase();
-  const visible = plugins?.filter(({ id, manifest }) => [id, manifest.name, manifest.description]
-    .some(value => typeof value === 'string' && value.toLowerCase().includes(filter))) ?? [];
+  const visible = installed.filter(({ plugin, name, description }) => [plugin.id, name, description]
+    .some(value => typeof value === 'string' && value.toLowerCase().includes(filter)));
+  const backToList = () => { if (selected) setSelection({ key: selected.key, open: false }); };
 
   return (
     <main className="hoh-plugins">
       {error ? <p className="hoh-plugin-diagnostic" role="alert">{error}</p> : null}
-      {selected ? (
-        <PluginDetail plugin={selected} session={session} backRef={back}
-          onBack={() => setSelection({ id: selected.id, open: false })} />
+      {selected?.source === 'official' ? (
+        <OfficialPluginDetail {...selected} backRef={back} onBack={backToList} />
+      ) : selected ? (
+        <PluginDetail plugin={selected.plugin} session={session} backRef={back} onBack={backToList} />
       ) : (
         <>
           <header className="hoh-plugins__top hoh-plugins__catalog-header">
             <div>
               <h1 className="hoh-plugins__title">Plugins</h1>
-              {plugins ? <p>{plugins.length} installed</p> : null}
+              {plugins || installed.length ? <p>{installed.length} installed</p> : null}
             </div>
-            {plugins?.length ? (
-              <label className="hoh-plugins__search">
-                <Search aria-hidden="true" />
-                <input ref={search} type="search" aria-label="Search installed plugins"
-                  placeholder="Search plugins" value={query} onChange={event => setQuery(event.target.value)} />
-              </label>
-            ) : null}
+            <div className="hoh-plugins__catalog-actions">
+              {installed.length ? (
+                <label className="hoh-plugins__search">
+                  <Search aria-hidden="true" />
+                  <input ref={search} type="search" aria-label="Search installed plugins"
+                    placeholder="Search plugins" value={query} onChange={event => setQuery(event.target.value)} />
+                </label>
+              ) : null}
+              {desktop ? <button className="hoh-plugins__marketplace" type="button"
+                onClick={() => pages.open('plugin-marketplace')}>
+                <Store aria-hidden="true" /> Marketplace
+              </button> : null}
+            </div>
           </header>
-          <PluginMarketplace />
-          <ExternalUiPlugins />
           {!plugins && !error ? <p role="status">Loading plugins…</p> : null}
-          {plugins ? (
+          {plugins || installed.length ? (
             <section className="hoh-plugin-board" aria-label="Installed plugins">
               {visible.length ? (
                 <div className="hoh-plugin-grid" data-plugin-list>
-                  {visible.map(plugin => {
-                    const { kind, title, description, artwork } = pluginIdentity(plugin);
+                  {visible.map(({ plugin, source, key, kind, title, description, artwork, version, status }) => {
                     const { label, Icon } = kinds[kind];
                     return (
-                      <article key={plugin.id} className="hoh-plugin-tile" data-kind={kind}>
-                        <span className="hoh-plugin-category"><Icon aria-hidden="true" />{label}</span>
+                      <article key={key} className="hoh-plugin-tile" data-kind={kind}>
+                        <span className="hoh-plugin-category"><Icon aria-hidden="true" />{source === 'official' ? 'Official' : label}</span>
                         <button type="button" className="hoh-plugin-card" data-plugin-id={plugin.id}
-                          ref={plugin.id === selection?.id ? returningCard : undefined}
-                          onClick={() => setSelection({ id: plugin.id, open: true })}>
+                          ref={key === selection?.key ? returningCard : undefined}
+                          onClick={() => setSelection({ key, open: true })}>
                           <span className="hoh-plugin-card__header">
                             {artwork}
                             <strong>{title}</strong>
@@ -280,9 +365,9 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
                             <span>{entityText(description)}</span>
                           </span> : null}
                           <span className="hoh-plugin-card__footer">
-                            {plugin.manifest.version ? <span className="hoh-plugin-version">v{plugin.manifest.version}</span> : null}
-                            <span className="hoh-plugin-card__language">{entityText('Rust')}</span>
-                            {pluginStatus(plugin.status)}
+                            {version ? <span className="hoh-plugin-version">v{version}</span> : null}
+                            {source === 'builtin' ? <span className="hoh-plugin-card__language">{entityText('Rust')}</span> : null}
+                            {pluginStatus(status)}
                           </span>
                         </button>
                       </article>
@@ -290,10 +375,10 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
                   })}
                 </div>
               ) : (
-                <div className="hoh-plugins-empty" data-plugin-empty={plugins.length === 0 ? '' : undefined}>
+                <div className="hoh-plugins-empty" data-plugin-empty={installed.length === 0 ? '' : undefined}>
                   <Puzzle aria-hidden="true" />
-                  <h2>{plugins.length ? 'No matching plugins' : 'No plugins installed'}</h2>
-                  {plugins.length ? <button type="button" onClick={() => {
+                  <h2>{installed.length ? 'No matching plugins' : 'No plugins installed'}</h2>
+                  {installed.length ? <button type="button" onClick={() => {
                     setQuery('');
                     search.current?.focus();
                   }}>Clear search</button> : null}
@@ -301,6 +386,7 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
               )}
             </section>
           ) : null}
+          <ExternalUiPlugins excludedPackages={new Set(official.map(({ plugin }) => plugin.id))} />
         </>
       )}
     </main>

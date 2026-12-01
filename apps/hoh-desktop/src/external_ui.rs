@@ -246,6 +246,7 @@ mod marketplace;
 pub async fn install_marketplace_plugin(
     window: WebviewWindow,
     id: String,
+    installed_digest: Option<String>,
 ) -> Result<InstalledPlugin, String> {
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
@@ -256,7 +257,7 @@ pub async fn install_marketplace_plugin(
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
-            let package = marketplace::install(&profile, &id)?;
+            let package = marketplace::install(&profile, &id, installed_digest.as_deref())?;
             let catalog = linux::catalog_with_prepared(&profile)?;
             Ok(InstalledPlugin { package, catalog })
         })
@@ -265,7 +266,7 @@ pub async fn install_marketplace_plugin(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = id;
+        let _ = (id, installed_digest);
         Err("Marketplace plugins require the isolated Linux WebKit view.".into())
     }
 }
@@ -989,16 +990,26 @@ mod linux {
     ) -> Result<PagePlugin, String> {
         let (id, source) = source_package(source)?;
         let manifest_bytes = read_file(&source, Path::new("hoh-package.json"), MANIFEST_MAX)?;
-        install_snapshot(profile, id, manifest_bytes, expected, |path| {
-            read_file(&source, path, ENTRY_MAX)
-        })
+        install_snapshot(
+            profile,
+            id,
+            manifest_bytes,
+            InstallMode::KeepExisting(expected),
+            |path| read_file(&source, path, ENTRY_MAX),
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum InstallMode<'a> {
+        KeepExisting(Option<&'a PagePlugin>),
+        UpdateMarketplace { installed_digest: &'a str },
     }
 
     pub(super) fn install_snapshot(
         profile: &Path,
         id: &str,
         manifest_bytes: Vec<u8>,
-        expected: Option<&PagePlugin>,
+        mode: InstallMode<'_>,
         read_entry: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
     ) -> Result<PagePlugin, String> {
         let manifest = parse_manifest(&manifest_bytes)?;
@@ -1035,12 +1046,17 @@ mod linux {
         File::open("/dev/urandom")
             .and_then(|mut file| file.read_exact(&mut random))
             .map_err(|error| format!("Could not prepare a plugin snapshot: {error}"))?;
-        let staging_name = format!(".install-{}", hoh_protocol::approval::hex(&random));
+        let prefix = match mode {
+            InstallMode::KeepExisting(_) => ".install",
+            InstallMode::UpdateMarketplace { .. } => ".previous",
+        };
+        let staging_name = format!("{prefix}-{}", hoh_protocol::approval::hex(&random));
         let staging = root.join(&staging_name);
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&staging)
             .map_err(|error| format!("Could not stage the plugin: {error}"))?;
+        let mut keep_previous = false;
         let result = (|| {
             fs::write(staging.join("hoh-package.json"), manifest_bytes)
                 .map_err(|error| format!("Could not write the plugin manifest: {error}"))?;
@@ -1057,23 +1073,51 @@ mod linux {
             )
             .map_err(|_| "The staged plugin folder could not be opened safely.")?;
             let package = read_package(&directory, id)?.package;
-            if expected.is_some_and(|expected| *expected != package) {
+            if let InstallMode::KeepExisting(Some(expected)) = mode
+                && *expected != package
+            {
                 return Err("The prepared plugin changed. Refresh Plugins and try again.".into());
             }
             let entries = catalog_entries(&installed)?;
-            if entries.iter().any(|entry| entry.file_name() == id) {
-                if read(&installed, id).is_ok_and(|existing| existing.package == package) {
-                    return Ok(package);
+            let occupied = entries.iter().any(|entry| entry.file_name() == id);
+            let existing = occupied.then(|| read(&installed, id)).transpose();
+            if matches!(&existing, Ok(Some(existing)) if existing.package == package) {
+                return Ok(package);
+            }
+            let flags = match mode {
+                InstallMode::KeepExisting(_) => {
+                    if occupied {
+                        return Err(format!(
+                            "A different package is already installed with ID {id}."
+                        ));
+                    }
+                    if entries.len() == MAX_PACKAGES {
+                        return Err(format!(
+                            "The plugin catalog is full ({MAX_PACKAGES} packages)."
+                        ));
+                    }
+                    libc::RENAME_NOREPLACE
                 }
-                return Err(format!(
-                    "A different package is already installed with ID {id}."
-                ));
-            }
-            if entries.len() == MAX_PACKAGES {
-                return Err(format!(
-                    "The plugin catalog is full ({MAX_PACKAGES} packages)."
-                ));
-            }
+                InstallMode::UpdateMarketplace { installed_digest } => {
+                    let existing = existing
+                        .ok()
+                        .flatten()
+                        .map(|snapshot| snapshot.package)
+                        .filter(|package| package.digest == installed_digest)
+                        .ok_or("The installed package changed. Refresh Plugins and try again.")?;
+                    let newer =
+                        semver::Version::parse(&package.version).expect("validated version");
+                    let older =
+                        semver::Version::parse(&existing.version).expect("validated version");
+                    if !newer.cmp_precedence(&older).is_gt() {
+                        return Err(
+                            "The Marketplace release is not newer than the installed package."
+                                .into(),
+                        );
+                    }
+                    libc::RENAME_EXCHANGE
+                }
+            };
             let from = CString::new(staging_name).expect("generated staging name");
             let to = CString::new(id).expect("validated package ID");
             // SAFETY: both C strings and the shared directory descriptor outlive the call.
@@ -1083,16 +1127,18 @@ mod linux {
                     from.as_ptr(),
                     installed.as_raw_fd(),
                     to.as_ptr(),
-                    libc::RENAME_NOREPLACE,
+                    flags,
                 )
             };
             if status != 0 {
                 let error = std::io::Error::last_os_error();
                 return Err(format!("Could not install the plugin: {error}"));
             }
+            // After an exchange the hidden staging path holds the previous package.
+            keep_previous = flags == libc::RENAME_EXCHANGE;
             Ok(package)
         })();
-        if staging.exists() {
+        if !keep_previous {
             let _ = fs::remove_dir_all(staging);
         }
         result
@@ -1955,6 +2001,77 @@ mod linux {
                     .count(),
                 1
             );
+        }
+
+        #[test]
+        fn marketplace_update_keeps_the_old_snapshot_until_replacement_is_validated() {
+            let profile = Profile::new();
+            let mut manifest = serde_json::json!({
+                "formatVersion": 2, "id": "carousel", "version": "0.3.0",
+                "requestedPermissions": {"ui": ["homeReviewCarousel", "reviewQueue", "openQuickView"]},
+                "contributes": {"ui": {"homeReviewCarousel": {"title": "Tasks for review"}}},
+                "requires": {"services": {"ui": {"protocolVersions": [6]}}}
+            });
+            let install = |manifest: &serde_json::Value, mode| {
+                install_snapshot(
+                    &profile.0,
+                    "carousel",
+                    serde_json::to_vec(manifest).unwrap(),
+                    mode,
+                    |_| unreachable!("manifest-only plugin"),
+                )
+            };
+            let old = install(&manifest, InstallMode::KeepExisting(None)).unwrap();
+            let update = InstallMode::UpdateMarketplace {
+                installed_digest: &old.digest,
+            };
+
+            manifest["contributes"]["ui"]["homeReviewCarousel"]["title"] = "Review".into();
+            assert!(install(&manifest, update).is_err());
+            manifest["version"] = "0.4.0".into();
+            assert!(
+                install(
+                    &manifest,
+                    InstallMode::UpdateMarketplace {
+                        installed_digest: "stale"
+                    }
+                )
+                .is_err()
+            );
+            let mut invalid = manifest.clone();
+            invalid["requestedPermissions"]["ui"][0] = "openChat".into();
+            assert!(install(&invalid, update).is_err());
+            assert_eq!(catalog(&profile.0).unwrap().packages, [old.clone()]);
+
+            let directory = profile.0.join("external_plugins");
+            let entries = || {
+                fs::read_dir(&directory)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+            };
+            assert_eq!(entries().count(), 1);
+            let new = install(&manifest, update).unwrap();
+            assert_eq!(new.version, "0.4.0");
+            assert_eq!(install(&manifest, update).unwrap(), new);
+            assert_eq!(catalog(&profile.0).unwrap().packages, [new]);
+            let previous = entries()
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .as_bytes()
+                        .starts_with(b".previous-")
+                })
+                .unwrap();
+            let (_, root) = folder(&profile.0).unwrap();
+            let root = root.unwrap();
+            let previous = open_beneath(
+                &root,
+                Path::new(previous.file_name().unwrap()),
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )
+            .unwrap();
+            assert_eq!(read_package(&previous, "carousel").unwrap().package, old);
+            assert_eq!(entries().count(), 2);
         }
 
         #[test]

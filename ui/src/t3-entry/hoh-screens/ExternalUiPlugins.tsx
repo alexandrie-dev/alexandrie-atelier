@@ -7,7 +7,15 @@ import {
 import { pages, workspacePage } from './pages';
 import './external-ui-plugins.css';
 
-export function ExternalUiPlugins() {
+export async function openInstalledUiPlugin(item: PagePlugin) {
+  if (item.workspaceLabel) {
+    pages.open(workspacePage(item.id));
+  } else {
+    await invoke('open_external_ui_plugin', { package: item });
+  }
+}
+
+export function ExternalUiPlugins({ excludedPackages }: { excludedPackages: ReadonlySet<string> }) {
   const { desktop, catalog, error } = useExternalUiCatalog();
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState<string | null>(null);
@@ -15,6 +23,7 @@ export function ExternalUiPlugins() {
   const [installedName, setInstalledName] = useState('');
   if (!desktop) return null;
   const prepared = catalog?.prepared;
+  const packages = catalog?.packages.filter(item => !excludedPackages.has(item.id));
 
   const install = async (source: 'prepared' | 'folder') => {
     setInstalling(source);
@@ -32,14 +41,10 @@ export function ExternalUiPlugins() {
   };
 
   const open = async (item: PagePlugin) => {
-    if (item.workspaceLabel) {
-      pages.open(workspacePage(item.id));
-      return;
-    }
     setOpening(item.id);
     setOpenError('');
     try {
-      await invoke('open_external_ui_plugin', { package: item });
+      await openInstalledUiPlugin(item);
     } catch (failure) {
       setOpenError(externalUiError(failure, 'The plugin page could not be opened.'));
     } finally {
@@ -74,8 +79,8 @@ export function ExternalUiPlugins() {
               </button>
             </li>
           </ul>}
-          {catalog.packages.length > 0 && <ul>
-            {catalog.packages.map(item => (
+          {packages && packages.length > 0 && <ul>
+            {packages.map(item => (
               <li key={item.id}>
                 <div>
                   <strong>{item.name}</strong>

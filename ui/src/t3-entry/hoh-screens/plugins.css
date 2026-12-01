@@ -20,7 +20,7 @@
 
 html.dark .hoh-plugins { --plugin-rust: #ff9957; }
 
-.hoh-page[data-hoh-page="plugins"]:has(.hoh-plugins__catalog-header) {
+.hoh-page:is([data-hoh-page="plugins"], [data-hoh-page="plugin-marketplace"]):has(.hoh-plugins__catalog-header) {
   --plugin-paper: color-mix(in srgb, var(--background) 30%, #fcfcfb);
   --plugin-dot: color-mix(in srgb, var(--muted-foreground) 13%, var(--plugin-paper));
   background-color: var(--plugin-paper);
@@ -31,7 +31,7 @@ html.dark .hoh-plugins { --plugin-rust: #ff9957; }
   background-size: 10px 10px;
 }
 
-html.dark .hoh-page[data-hoh-page="plugins"]:has(.hoh-plugins__catalog-header) {
+html.dark .hoh-page:is([data-hoh-page="plugins"], [data-hoh-page="plugin-marketplace"]):has(.hoh-plugins__catalog-header) {
   --plugin-paper: var(--background);
   --plugin-dot: color-mix(in srgb, var(--muted-foreground) 12%, var(--plugin-paper));
 }
@@ -71,11 +71,20 @@ html.dark .hoh-plugins:has(.hoh-plugins__catalog-header) {
   font-size: 0.8125rem;
 }
 
-.hoh-plugins__search {
+.hoh-plugins__catalog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hoh-plugins__search,
+.hoh-plugins__marketplace {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(224px, 100%);
   min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--plugin-line);
@@ -83,6 +92,16 @@ html.dark .hoh-plugins:has(.hoh-plugins__catalog-header) {
   background: var(--plugin-surface);
   color: var(--muted-foreground);
 }
+
+.hoh-plugins__search { width: 224px; max-width: 100%; }
+.hoh-plugins__marketplace {
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.hoh-plugins__marketplace:hover { background: var(--accent); }
+.hoh-plugins__marketplace svg { width: 15px; height: 15px; flex: none; }
 
 .hoh-plugins__search:focus-within { border-color: var(--ring); }
 .hoh-plugins__search svg { width: 15px; height: 15px; flex: none; }
@@ -97,7 +116,7 @@ html.dark .hoh-plugins:has(.hoh-plugins__catalog-header) {
 }
 .hoh-plugins__search input::placeholder { color: var(--muted-foreground); }
 
-.hoh-plugin-board { min-width: 0; padding-block-start: 14px; }
+.hoh-plugin-board { min-width: 0; padding-block-start: 14px; margin-block-end: 24px; }
 
 .hoh-plugin-grid {
   display: grid;

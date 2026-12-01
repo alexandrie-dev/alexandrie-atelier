@@ -69,8 +69,8 @@ export async function installExternalUiPlugin(prepared?: PagePlugin) {
   return installed ? completeInstall(installed) : null;
 }
 
-export async function installMarketplacePlugin(id: string) {
-  return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', { id }));
+export async function installMarketplacePlugin(id: string, installedDigest?: string) {
+  return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', { id, installedDigest }));
 }
 
 function completeInstall({ package: plugin, catalog }: InstalledPlugin) {
