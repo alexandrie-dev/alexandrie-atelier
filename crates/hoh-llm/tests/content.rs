@@ -164,6 +164,33 @@ fn skips_offloaded_occurrences_and_accounts_inline_bytes_by_their_base64_length(
     assert_eq!(offload(&[3, 3, 3], &[0], b), 0);
 }
 #[test]
+fn image_offload_enforces_the_stricter_count_or_wire_byte_budget() {
+    // The second image was already offloaded. The four inline occurrences have raw sizes
+    // 1, 6, 9, 12 and base64 sizes 4, 8, 12, 16, in that order.
+    let sizes = [1, 2, 6, 9, 12];
+    for (budget, expected) in [
+        (
+            json!({"representation":"raw","maxBytes":20,"maxImages":3}),
+            3,
+        ),
+        (
+            json!({"representation":"raw","maxBytes":27,"maxImages":1}),
+            3,
+        ),
+        (
+            json!({"representation":"base64","maxBytes":32,"maxImages":3}),
+            2,
+        ),
+        (
+            json!({"representation":"base64","maxBytes":40,"maxImages":4}),
+            0,
+        ),
+    ] {
+        assert_eq!(offload(&sizes, &[1], budget.clone()), expected, "{budget}");
+    }
+}
+
+#[test]
 fn describes_the_request_preview_immutable_normalized_path_and_source_uncertainty() {
     let reference = decode(
         json!({"attachmentId":format!("sha256:{}","b".repeat(64)),"mediaType":"image/png","bytes":4000,"width":2048,"height":1536,"name":"source \"map\".png"}),

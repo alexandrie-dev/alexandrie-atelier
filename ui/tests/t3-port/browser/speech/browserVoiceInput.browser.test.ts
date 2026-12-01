@@ -191,6 +191,68 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   expect(platform.recorder.uri).toBeNull();
 });
 
+it.each(["revoked consent", "aborted recording"] as const)(
+  "never uploads PCM after %s while reading the recording body",
+  async (interruption) => {
+    let consent = true;
+    const bytes = new Float32Array([-1, 0.5]).buffer;
+    const reading = Promise.withResolvers<void>();
+    const heldBody = Promise.withResolvers<ArrayBuffer>();
+    const recordingResponse = new Response(bytes);
+    using _body = vi.spyOn(recordingResponse, "arrayBuffer").mockImplementation(() => {
+      reading.resolve();
+      return heldBody.promise;
+    });
+    const uri = "blob:https://transcription.example.test/held-recording";
+    let reads = 0;
+    let uploadAttempts = 0;
+    const uploads: Float32Array[] = [];
+    using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === uri) return reads++ === 0 ? recordingResponse : new Response(bytes);
+      if (request.url === `${prepared.httpBaseUrl}/api/voice/status`) return Response.json(status);
+      if (request.url === `${prepared.httpBaseUrl}/api/voice/transcribe`) {
+        uploadAttempts++;
+        const { pcm } = decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer()));
+        uploads.push(new Float32Array(pcm.slice().buffer));
+        return Response.json({ text: "hello" });
+      }
+      throw new Error(`Unexpected fixture request: ${request.url}`);
+    });
+    const platform = createBrowserVoiceInputPlatform({
+      prepared,
+      hasAudioConsent: () => consent,
+      getStreamingEnabled: () => false,
+      getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      getMicrophoneId: () => "",
+      onLevel() {},
+      onDurationLimit() {},
+      onText() {},
+      onError() {},
+    });
+    const abort = new AbortController();
+    const firstOptions = { signal: abort.signal };
+    const recording = await platform.transcriber.prepare(firstOptions);
+    const pending = recording.transcribe(uri, firstOptions);
+    await reading.promise;
+    if (interruption === "revoked consent") consent = false;
+    else abort.abort();
+    heldBody.resolve(bytes);
+    await expect(pending).rejects.toMatchObject({
+      code: interruption === "aborted recording" ? "cancelled" : "transcription-failed",
+    });
+    expect(uploadAttempts).toBe(0);
+    expect(uploads).toEqual([]);
+
+    consent = true;
+    const freshOptions = { signal: new AbortController().signal };
+    const fresh = await platform.transcriber.prepare(freshOptions);
+    await expect(fresh.transcribe(uri, freshOptions)).resolves.toBe("hello");
+    expect(uploadAttempts).toBe(1);
+    expect(uploads.map((pcm) => [...pcm])).toEqual([[-1, 0.5]]);
+  },
+);
+
 it.each([
   { native: true, enabled: true, buffered: true, live: true },
   { native: true, enabled: false, buffered: true, live: false },

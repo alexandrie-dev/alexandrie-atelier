@@ -2008,3 +2008,107 @@ async fn stale_projection_version_refolds_only_its_own_session_after_restart() {
     );
     h.stop().await;
 }
+
+#[tokio::test]
+async fn malformed_cold_checkpoint_stays_unchanged_until_an_explicit_repair() {
+    async fn register_extra(h: &Harness) {
+        for key in ["cache-test/old-version", "cache-test/malformed"] {
+            h.projections()
+                .register(&h.ctx, marks_definition(key, 1, true))
+                .await
+                .unwrap();
+        }
+    }
+
+    let h = Harness::new(config(100, 60_000)).await;
+    register_extra(&h).await;
+    let id = "mixed-rows";
+    h.table()
+        .put(
+            id.into(),
+            CheckpointRecord {
+                identity: identity(10),
+                rows: IndexMap::from([
+                    (
+                        "cache-test/marks".into(),
+                        row(1, 1, json!({"marks":["retained checkpoint"]})),
+                    ),
+                    (
+                        "cache-test/old-version".into(),
+                        row(0, 1, json!({"marks":["obsolete"]})),
+                    ),
+                    (
+                        "cache-test/malformed".into(),
+                        row(1, 1, json!({"marks":"malformed"})),
+                    ),
+                ]),
+            },
+        )
+        .await
+        .unwrap();
+    let rebuilt = json!({"marks":["authoritative log"]});
+    let retained = json!({"marks":["retained checkpoint"]});
+    let events = [
+        raw("turn/start", 0, json!({"turn":1})),
+        raw("cache-test/mark", 1, rebuilt.clone()),
+        raw(
+            "turn/end",
+            2,
+            json!({"turn":1,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    let root = h.stop_keep().await;
+    let h = Harness::at(root, config(100, 60_000)).await;
+    register_extra(&h).await;
+    let read = |h: &Harness| {
+        h.cache()
+            .cold_snapshot(&header(id, 10), SessionLogOffset::new(0).unwrap(), &events)
+    };
+    let original = h.table().get(&id.into()).unwrap().unwrap();
+    let Err(failure) = read(&h) else {
+        panic!("cold replay accepted a malformed current-version row");
+    };
+    assert_eq!(failure.to_string(), "invalid marks state");
+    assert_eq!(
+        serde_json::to_value(h.table().get(&id.into()).unwrap().unwrap().as_ref()).unwrap(),
+        serde_json::to_value(original.as_ref()).unwrap(),
+    );
+    let mut supplied = (*original).clone();
+    supplied.rows.shift_remove("cache-test/malformed");
+    h.table().put(id.into(), supplied).await.unwrap();
+    let check = |h: &Harness| {
+        let snapshot = read(h).unwrap();
+        assert_eq!(snapshot.as_of_seq, cursor(2));
+        for (key, value) in [
+            ("cache-test/marks", &retained),
+            ("cache-test/old-version", &rebuilt),
+            ("cache-test/malformed", &rebuilt),
+        ] {
+            assert_eq!(snapshot.values[key].as_ref(), value, "{key}");
+        }
+    };
+    check(&h);
+    let repaired = row_at(&h, id, 2).await;
+    for (key, value) in [
+        ("cache-test/marks", &retained),
+        ("cache-test/old-version", &rebuilt),
+        ("cache-test/malformed", &rebuilt),
+    ] {
+        let stored = &repaired.rows[key];
+        assert_eq!(
+            (stored.ver, stored.seq, stored.val.as_ref()),
+            (1, cursor(2), Some(value))
+        );
+    }
+
+    let root = h.stop_keep().await;
+    let h = Harness::at(root, config(100, 60_000)).await;
+    register_extra(&h).await;
+    let persisted = h.table().get(&id.into()).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(persisted.as_ref()).unwrap(),
+        serde_json::to_value(repaired.as_ref()).unwrap(),
+    );
+    check(&h);
+    h.stop().await;
+}
