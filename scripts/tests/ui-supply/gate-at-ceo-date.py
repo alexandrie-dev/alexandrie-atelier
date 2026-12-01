@@ -10,11 +10,14 @@ script = ROOT / 'scripts/ui-supply-check.sh'
 source = script.read_text().partition("<<'PY'\n")[2].rsplit('\nPY\n', 1)[0]
 assert source.startswith('import argparse\n')
 
-test_day = '2026-11-18'
+test_instant = '2026-11-18T18:00:00+00:00'
 arguments = sys.argv[1:]
 if arguments and arguments[0].startswith('--test-date='):
-    test_day = arguments.pop(0).split('=', 1)[1]
-instant = dt.datetime.fromisoformat(test_day + 'T18:00:00+00:00')
+    test_instant = arguments.pop(0).split('=', 1)[1] + 'T18:00:00+00:00'
+elif arguments and arguments[0].startswith('--test-instant='):
+    test_instant = arguments.pop(0).split('=', 1)[1]
+instant = dt.datetime.fromisoformat(test_instant)
+assert instant.tzinfo is not None
 
 class FixedClock(dt.datetime):
     @classmethod

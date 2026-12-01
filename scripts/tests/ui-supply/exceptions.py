@@ -120,14 +120,11 @@ with tempfile.TemporaryDirectory(prefix='hoh-real-evidence-') as directory:
     active_exception = ROOT / 'ui/audit-exceptions.json'
     if active_exception.exists():
         shutil.copyfile(active_exception, root / 'ui/audit-exceptions.json')
-    # This control tests the real dependency graph, not the age of a historical
-    # live response: only the temporary fixture's timestamp uses the test clock.
-    audit_path = root / 'docs/ts/pnpm-audit.json'
-    audit = json.loads(audit_path.read_text())
-    audit['checkedAt'] = '2026-11-18T18:00:00+00:00'
-    audit_path.write_text(json.dumps(audit))
+    # Use the saved audit's own clock so release age and audit freshness refer to the same snapshot.
+    audit = json.loads((root / 'docs/ts/pnpm-audit.json').read_text())
     result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'ui/scripts/offline.py'),
-                             '/usr/bin/python3', '-I', str(HERE.parent / 'gate-at-ceo-date.py'), '--root', directory],
+                             '/usr/bin/python3', '-I', str(HERE.parent / 'gate-at-ceo-date.py'),
+                             '--test-instant=' + audit['checkedAt'], '--root', directory],
                             capture_output=True, text=True)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert ('accepted: GHSA-fc5q-39xc-vjpf' in result.stdout) == active_exception.exists()

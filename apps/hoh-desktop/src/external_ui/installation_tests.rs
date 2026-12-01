@@ -278,7 +278,7 @@ fn retries_a_failed_entry_download_against_the_same_manifest() {
         profile.path(),
         "retryable",
         manifest.clone(),
-        None,
+        linux::InstallMode::KeepExisting(None),
         |entry| {
             assert_eq!(entry, Path::new(ENTRY));
             Err("download interrupted".into())
@@ -286,10 +286,16 @@ fn retries_a_failed_entry_download_against_the_same_manifest() {
     );
     assert_eq!(failure.unwrap_err(), "download interrupted");
     assert!(!profile.path().join("external_plugins").exists());
-    let installed = linux::install_snapshot(profile.path(), "retryable", manifest, None, |entry| {
-        assert_eq!(entry, Path::new(ENTRY));
-        Ok(FIRST.to_vec())
-    })
+    let installed = linux::install_snapshot(
+        profile.path(),
+        "retryable",
+        manifest,
+        linux::InstallMode::KeepExisting(None),
+        |entry| {
+            assert_eq!(entry, Path::new(ENTRY));
+            Ok(FIRST.to_vec())
+        },
+    )
     .unwrap();
     assert!(linux::open(profile.path(), &installed).is_ok());
     assert_eq!(
