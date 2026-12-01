@@ -36,6 +36,25 @@ fn a_single_line_change_yields_one_hunk_with_context_lines_on_both_sides() {
 }
 
 #[test]
+fn keeps_markdown_code_indentation_and_blank_rows_in_both_hunk_sides() {
+    let path = "docs/guide.md";
+    for (old_line, new_line) in [
+        ("    return old_value", "    return new_value"),
+        (" \treturn old_value", " \treturn new_value"),
+        ("> >  \treturn old_value", "> >  \treturn new_value"),
+    ] {
+        let before = format!("Example\n\n{old_line}\n\nAfter the example\n");
+        let after = format!("Example\n\n{new_line}\n\nAfter the example\n");
+        let old_hunk = before.strip_suffix('\n').unwrap();
+        let new_hunk = after.strip_suffix('\n').unwrap();
+        assert_eq!(
+            compute_hunk_diffs(path, &before, &after),
+            [diff(path, Some(old_hunk), new_hunk)],
+        );
+    }
+}
+
+#[test]
 fn a_scattered_replace_all_yields_one_file_diff_per_hunk() {
     let before = lines(20);
     let after = before.replace("line3", "A").replace("line16", "B");

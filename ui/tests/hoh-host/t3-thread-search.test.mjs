@@ -155,3 +155,53 @@ test('search snippets keep the match visible and preserve Unicode at their trunc
   assert(hit.snippet.length <= 240);
   assert(hit.snippet.isWellFormed());
 });
+
+test('cold search applies explicit project scope before ranking same-named results with matching message IDs', { timeout: 30000 }, async t => {
+  const engine = new FakeEngine();
+  const projects = [
+    ['selected-project', '/home/person/Projects/site'],
+    ['outside-project', '/home/person/Projects/tools'],
+  ];
+  const phrase = 'cerulean scope marker';
+  engine.seed('selected-history', 'Shared title', [
+    ['working-directory/change', { cwd: projects[0][1] }],
+    ...messages(['assistant', 'same-id', 'Selected ' + phrase]),
+  ]);
+  engine.seed('outside-history', 'Shared title', [
+    ['working-directory/change', { cwd: projects[1][1] }],
+    ...messages(['assistant', 'same-id', 'Outside ' + phrase], ['assistant', 'other-hit', 'More ' + phrase]),
+  ]);
+  const { promise: projectsReady, resolve: releaseHistory } = Promise.withResolvers();
+  t.after(releaseHistory);
+  const request = engine.request.bind(engine);
+  const reads = new Set();
+  engine.request = async (method, params) => {
+    if (method === 'session/events') {
+      reads.add(params.sessionId);
+      await projectsReady;
+    }
+    return request(method, params);
+  };
+  const client = connect(t, engine);
+  for (const [projectId, workspaceRoot] of projects) {
+    await client.call('projects.mutate', {
+      type: 'project.create', commandId: 'register-' + projectId, projectId,
+      title: 'Shared title', workspaceRoot, createWorkspaceRootIfMissing: true, defaultModelSelection: null,
+    });
+  }
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot'
+    && ['selected-history', 'outside-history'].every(id => value.snapshot.threads.some(row => row.id === id)), 0, 20000);
+  releaseHistory();
+
+  const compact = hits => hits.map(hit => [hit.threadId, hit.messageId, hit.hits]);
+  const selected = await search(client, phrase, { projectIds: ['selected-project'], limit: 1 });
+  assert.deepEqual(compact(selected), [['selected-history', 'msg-a-same-id', 1]]);
+  assert.equal(selected[0].snippet, 'Selected ' + phrase);
+  assert.deepEqual(compact(await search(client, phrase, { limit: 1 })),
+    [['outside-history', 'msg-a-other-hit', 2]]);
+  assert.deepEqual(await search(client, phrase, { projectIds: ['unknown-project'] }), []);
+  assert.deepEqual(await search(client, phrase, { projectIds: ['selected-project'], limit: 1 }), selected);
+  assert.deepEqual([...reads].sort(), ['outside-history', 'selected-history']);
+  assert.equal(engine.requests.some(request => request.method === 'session/resume'), false);
+});

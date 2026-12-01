@@ -6749,7 +6749,7 @@ test('late title generation from a stopped host cannot replace a fresh manual ti
   assert.equal(engine.requests.some(call => call.method === 'session/chat-title/set'), false);
 });
 
-test('limited cold search preserves the exact matching message when another journal fails to read', { timeout: 5000 }, async t => {
+test('limited cold search preserves the exact matching message when another journal fails to read', { timeout: 30000 }, async t => {
   const engine = new FakeEngine();
   for (const [id, messages] of [
     ['wanted', [['a', 'Alpine briefing'], ['b', 'Distinct secondary text']]],
@@ -6762,16 +6762,22 @@ test('limited cold search preserves the exact matching message when another jour
   }
   const request = engine.request.bind(engine);
   let failedReads = 0;
+  const { promise: readyToFail, resolve: releaseFailure } = Promise.withResolvers();
   engine.request = (method, params) => {
     if (method === 'session/events' && params.sessionId === 'failed-reader') {
       failedReads++;
-      return Promise.reject(new Error('test reader unavailable'));
+      return readyToFail.then(() => { throw new Error('test reader unavailable'); });
     }
     return request(method, params);
   };
   const { host, client } = connect(engine, { loadRetries: 0 });
-  t.after(() => { client.close(); host.stop(); });
-  const { matches } = await client.call('orchestration.searchThreads', { query: 'Alpine briefing', limit: 1 });
+  t.after(() => { releaseFailure(); client.close(); host.stop(); });
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot'
+    && ['wanted', 'failed-reader', 'unmatched'].every(id => value.snapshot.threads.some(row => row.id === id)), 0, 20000);
+  const search = client.call('orchestration.searchThreads', { query: 'Alpine briefing', limit: 1 });
+  releaseFailure();
+  const { matches } = await search;
   assert(failedReads > 0);
   assert.deepEqual(matches.map(({ threadId, messageId, snippet }) => [threadId, messageId, snippet]),
     [['wanted', 'msg-a', 'Alpine briefing']]);
