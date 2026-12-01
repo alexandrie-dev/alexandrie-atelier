@@ -124,7 +124,10 @@ try {
   driver.on("error", (error) => { driverError = error; });
   const port = await until("GeckoDriver to listen", () => {
     if (driverError) throw driverError;
-    if (driver.exitCode !== null) throw new Error(logs);
+    if (driver.exitCode !== null || driver.signalCode !== null) {
+      throw new Error(`GeckoDriver exited before listening (${driver.signalCode ?? driver.exitCode})
+${logs}`);
+    }
     return /Listening on 127\.0\.0\.1:(\d+)/.exec(logs)?.[1];
   });
   endpoint = `http://${host}:${port}`;
@@ -154,13 +157,19 @@ try {
   await focusCase(url, "mouse", false);
   await focusCase(url, "keyboard", true);
 } finally {
-  if (session) await request("DELETE", session).catch(() => {});
-  if (driver && driver.exitCode === null && driver.signalCode === null && driver.pid) {
-    const closed = once(driver, "exit");
-    driver.kill();
-    await Promise.race([closed, sleep(5_000, undefined, { ref: false })]);
-    if (driver.exitCode === null && driver.signalCode === null) driver.kill("SIGKILL");
+  try {
+    if (session) await request("DELETE", session).catch(() => {});
+    if (driver && driver.exitCode === null && driver.signalCode === null && driver.pid) {
+      const closed = once(driver, "exit");
+      driver.kill();
+      await Promise.race([closed, sleep(5_000, undefined, { ref: false })]);
+      if (driver.exitCode === null && driver.signalCode === null) driver.kill("SIGKILL");
+    }
+  } finally {
+    try {
+      await vite?.close();
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
   }
-  await vite?.close();
-  await rm(cacheDir, { recursive: true, force: true });
 }
