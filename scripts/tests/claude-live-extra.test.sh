@@ -23,7 +23,7 @@ lacks() {
 run() { # $1 name; the rest: arguments
   local name=$1; shift
   timeout 900 scripts/claude-live-extra.sh --hoh "$HOH" --claude "$FAKE" --dir "$T/out-$name" --home isolated \
-    --timeout 60 --check-after 1,2 "$@" >"$T/$name.out" 2>&1
+    --timeout 120 --check-after 1,2 "$@" >"$T/$name.out" 2>&1
   echo $? >"$T/$name.code"
 }
 

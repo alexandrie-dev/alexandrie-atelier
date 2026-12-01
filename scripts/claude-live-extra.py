@@ -281,7 +281,7 @@ class Host:
         self.request("initialize", {
             "cwd": self.env.work, "provider": "openai-compatible", "model": "window-mock",
             "hoh": {"protocolVersion": 1, "approvalKey": KEY.hex()},
-            "capabilities": {"approvals": "host", "userQuestions": True}})
+            "capabilities": {"approvals": "host", "userQuestions": True}}, timeout=self.env.ctx.timeout)
 
     def _read(self, proc):
         for line in proc.stdout:
@@ -397,9 +397,19 @@ class Host:
 
     def finish(self, turn, timeout):
         sid = turn["session"]
-        self.wait(lambda: turn["rid"] in self.responses and self.idle.get(sid, 0) > turn["mark"][3], timeout, "конец хода")
+        events, approvals, questions, old_idle, starts = turn["mark"]
+
+        def settled():
+            response = self.responses.get(turn["rid"])
+            if response is None:
+                return False
+            return "error" in response or (
+                self.idle.get(sid, 0) > old_idle
+                and any(session == sid and kind == "turn/end" for session, kind, _ in self.events[events:])
+            )
+
+        self.wait(settled, timeout, "конец хода")
         response = self.responses.pop(turn["rid"])
-        events, approvals, questions, _, starts = turn["mark"]
         mine = [(t, d) for s, t, d in self.events[events:] if s == sid]
         texts = []
         for kind, data in mine:
@@ -489,18 +499,36 @@ def row_stop(ctx, mode):
     def body():
         env, host = fresh(ctx, name, mode, claude="allowed-once")
         token = str(3000 + uuid.uuid4().int % 6000)
+        command_pids = set()
+
+        def sleeping_commands():
+            for pid, line in cmdlines().items():
+                argv = line.split()
+                if len(argv) == 2 and os.path.basename(argv[0]) == "sleep" and argv[1] == token:
+                    yield pid
+
+        def started_command():
+            if not os.path.exists(os.path.join(env.work, "long-started")):
+                return False
+            children = set()
+            for start in env.sessions():
+                if start.get("child_pid"):
+                    children.update(descendants(start["child_pid"]))
+            command_pids.update(children.intersection(sleeping_commands()))
+            return bool(command_pids)
+
         try:
             turn = host.prompt_async("chat-stop", p_cmd(f"touch long-started; sleep {token}; touch long-done"))
-            host.wait(lambda: os.path.exists(os.path.join(env.work, "long-started")), ctx.timeout, "начало длинной команды")
+            host.wait(started_command, ctx.timeout, "запуск дочерней команды")
             before = env.sessions()
             started = time.monotonic()
             host.request("session/cancel", {"sessionId": "chat-stop"})
             done = host.finish(turn, ctx.timeout)
             took = time.monotonic() - started
             until = time.monotonic() + 10
-            while with_token(f"sleep {token}") and time.monotonic() < until:
+            while command_pids.intersection(sleeping_commands()) and time.monotonic() < until:
                 time.sleep(0.2)
-            left = with_token(f"sleep {token}")
+            left = command_pids.intersection(sleeping_commands())
             stop_pids(left)
             again = host.turn("chat-stop", P_OK)
             claude_pids = [s.get("child_pid") for s in before]
@@ -513,7 +541,7 @@ def row_stop(ctx, mode):
                     f"{'тот же' if same else 'запущен заново'}; следующий ход: {again['kind']}, ответ есть: {yes(again['text'].strip())}")
         finally:
             host.kill() if not host.exited() else None
-            env.cleanup(with_token(f"sleep {token}"))
+            env.cleanup(command_pids.intersection(sleeping_commands()))
 
     guarded(ctx, name, body)
 
@@ -533,16 +561,20 @@ def row_resume(ctx, mode):
         env, host = fresh(ctx, name, mode)
         try:
             word = "HOHW" + uuid.uuid4().hex[:8]
-            host.turn("chat-resume", p_remember(word))
+            remembered = host.turn("chat-resume", p_remember(word))
+            if remembered["kind"] != "completed":
+                raise Failure(f"первый ход не завершился: {remembered['kind']}")
             first = env.sessions()
+            native = value_of(first[0]["argv"], "--session-id") if first else None
+            if native is None:
+                raise Failure("первый ход не запустил Claude с --session-id")
             host = restart(host)
             host.select()
             host.request("session/resume", {"sessionId": "chat-resume"})
             answer = host.turn("chat-resume", P_RECALL)
             starts = env.sessions()
             resumed = value_of(starts[-1]["argv"], "--resume") if len(starts) > len(first) else None
-            native = value_of(first[0]["argv"], "--session-id")
-            ok = word in answer["text"] and resumed is not None and resumed == native
+            ok = word in answer["text"] and resumed == native
             ctx.row("PASS" if ok else "FAIL", name,
                     f"после перезапуска движка на тех же данных claude запущен с --resume {'тем же id' if resumed == native else resumed or 'нет'}; "
                     f"ответ помнит слово: {yes(word in answer['text'])}; ход: {answer['kind']}")

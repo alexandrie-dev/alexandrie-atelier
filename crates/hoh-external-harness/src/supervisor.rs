@@ -426,27 +426,30 @@ impl Supervisor {
         }
     }
 
-    /// Close stdin; SIGTERM to the group and to every process under the harness; wait at most
-    /// `grace` for the process; kill them all (those that ignore SIGTERM included); wait for the
-    /// process. A harness that exited before is not signalled: its pid and group may name others
+    /// SIGTERM to the group and to every process under the harness, then close stdin. Wait at
+    /// most `grace` for the process, kill those remaining (including those that ignore
+    /// SIGTERM), and wait for the process. A harness that exited before is not signalled: its
+    /// pid and group may name others
     /// by now (its guard cleared its group when it exited). Dropped before its kill, this still
     /// kills what it found. Idempotent.
     pub async fn terminate(&self, grace: Duration) -> ExitInfo {
-        lock(&self.stdin).take();
         if self.terminated.swap(true, Ordering::SeqCst) {
             return self.wait().await;
         }
+        let stdin = lock(&self.stdin).take();
         let Some(pid) = self.pid.filter(|_| self.exit_status().is_none()) else {
+            drop(stdin);
             return self.wait().await;
         };
         let mut end = KillOnDrop {
             pid,
             tree: Vec::new(),
         };
-        // Taken before any signal: once the harness is gone, what it started is no longer under
-        // it.
+        // Keep the pipe open during the scan. A harness can exit on EOF and reparent
+        // commands running in a separate process group.
         end.tree = self.tree().await;
         signal_tree(pid, &end.tree, rustix::process::Signal::TERM);
+        drop(stdin);
         let _ = self.wait_timeout(grace).await;
         if self.exit_status().is_none() {
             let more = self.tree().await;
@@ -1067,7 +1070,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn terminating_ends_a_command_in_a_session_of_its_own() {
-        terminating_ends_the_command(Path::new("sleep")).await;
+        terminating_ends_the_command(Path::new("sleep"), "exec sleep 60").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn terminating_stops_detached_descendants_when_the_harness_exits_on_eof() {
+        terminating_ends_the_command(Path::new("sleep"), "IFS= read -r line").await;
     }
 
     /// Ревью Fable 174941: a command named `проверка.sh` (19 bytes, the kernel keeps 15 and cuts
@@ -1076,13 +1085,13 @@ mod tests {
     #[tokio::test]
     async fn terminating_ends_a_command_whose_name_is_cut_in_a_character() {
         let (_folder, program) = sleep_named("проверка.sh");
-        terminating_ends_the_command(&program).await;
+        terminating_ends_the_command(&program, "exec sleep 60").await;
     }
 
     #[cfg(target_os = "linux")]
-    async fn terminating_ends_the_command(program: &Path) {
+    async fn terminating_ends_the_command(program: &Path, wait: &str) {
         let supervisor = shell(&format!(
-            "setsid '{}' 60 & echo \"{{\\\"command\\\":$!}}\"; exec sleep 60",
+            "setsid '{}' 60 & echo \"{{\\\"command\\\":$!}}\"; {wait}",
             program.display()
         ))
         .await;
