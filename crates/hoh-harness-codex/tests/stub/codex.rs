@@ -415,6 +415,14 @@ fn main() {
                         .exec();
                     panic!("could not close stub stdout: {error}");
                 }
+                if scenario == "resume-transient-bind"
+                    && !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists()
+                {
+                    send(
+                        json!({"id":id,"error":{"code":-32000,"message":"temporary thread bind failure"}}),
+                    );
+                    continue;
+                }
                 if scenario == "resume-missing" {
                     send(json!({"id":id,"error":{"code":-32602,"message":"No rollout found"}}));
                     continue;

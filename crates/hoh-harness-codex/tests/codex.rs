@@ -3718,3 +3718,125 @@ async fn stop_reconciles_after_codex_rejects_a_pending_turn_start() {
     );
     started.session.terminate(Duration::ZERO).await;
 }
+
+// T3 orchestration-v2/RestartContinuation.test.ts covers retry after failed
+// continuation starts. Atelier requires an explicit caller-initiated retry.
+#[tokio::test]
+async fn t3_transient_thread_bind_error_allows_retry_of_the_same_native_id() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "resume-transient-bind");
+    let params = || start_params(&temp, Some("thread-stub".into()));
+    let error = match harness.start_or_resume(params()).await {
+        Ok(_) => panic!("the first bind should fail"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("temporary thread bind failure"),
+        "{error}"
+    );
+    assert!(
+        !lines(&log)
+            .iter()
+            .any(|entry| entry["method"] == "turn/start")
+    );
+    fs::write(log.with_extension("release"), "retry").unwrap();
+    let mut resumed = harness.start_or_resume(params()).await.unwrap();
+    assert!(resumed.result.resumed);
+    assert_eq!(
+        String::from(resumed.result.native_session_id.clone()),
+        "thread-stub"
+    );
+    resumed
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "after-retry".into(),
+            text: "continue".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut resumed.events).await {
+            HarnessEvent::ApprovalRequested { request_id, .. } => {
+                resumed
+                    .session
+                    .respond(RespondParams {
+                        session_id: "hoh-session".into(),
+                        request_id,
+                        response: HarnessResponse::Approval {
+                            decision: ApprovalDecision::Allow,
+                        },
+                    })
+                    .await
+                    .unwrap();
+            }
+            HarnessEvent::TurnCompleted { .. } => break,
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("resumed process ended"),
+            _ => {}
+        }
+    }
+    resumed.session.terminate(Duration::from_millis(100)).await;
+    let requests = lines(&log);
+    let resumes: Vec<_> = requests
+        .iter()
+        .filter(|line| line["method"] == "thread/resume")
+        .collect();
+    assert_eq!(resumes.len(), 2);
+    assert!(
+        resumes
+            .iter()
+            .all(|line| line["params"]["threadId"] == "thread-stub")
+    );
+    let turn = requests
+        .iter()
+        .find(|line| line["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(turn["params"]["threadId"], "thread-stub");
+}
+
+// T3 textGeneration/CodexTextGeneration.test.ts covers Codex image inputs;
+// this additionally verifies Atelier sends those inputs on a resumed thread.
+#[tokio::test]
+async fn t3_resumed_codex_turn_keeps_text_and_images_in_order() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
+    for text in ["describe", ""] {
+        let temp = TempDir::new().unwrap();
+        let (harness, log) = harness(&temp, "trust");
+        let started = harness
+            .start_or_resume(start_params(&temp, Some("thread-stub".into())))
+            .await
+            .unwrap();
+        assert!(started.result.resumed);
+        started
+            .session
+            .prompt(PromptParams {
+                session_id: "hoh-session".into(),
+                turn_id: "after-resume".into(),
+                text: text.into(),
+                images: vec![PromptImage {
+                    media_type: "image/png".into(),
+                    data: PNG.into(),
+                    name: Some("screen.png".into()),
+                }],
+            })
+            .await
+            .unwrap();
+        started.session.terminate(Duration::from_millis(100)).await;
+        let requests = lines(&log);
+        let turn = requests
+            .iter()
+            .find(|line| line["method"] == "turn/start")
+            .unwrap();
+        assert_eq!(turn["params"]["threadId"], "thread-stub");
+        let mut expected = Vec::new();
+        if !text.is_empty() {
+            expected.push(serde_json::json!({"type":"text", "text":text}));
+        }
+        expected.push(
+            serde_json::json!({"type":"image", "url":format!("data:image/png;base64,{PNG}")}),
+        );
+        assert_eq!(turn["params"]["input"], serde_json::json!(expected));
+    }
+}

@@ -664,7 +664,7 @@ apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts	pending-native-m
 apps/server/src/orchestration-v2/QueuedRunOrder.test.ts	partly-adapted-native	crates/hoh-agent-loop/tests/inbox.rs	Direct for manual turn order across journal reconstruction and step-before-turn claim delivery. Atelier has independent step and turn queues.
 apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RestartBackgroundNote.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/RestartContinuation.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/resume.rs	Preserves admitted history and repairs an interrupted turn once across two restarts. Atelier resumes on the next explicit prompt.
+apps/server/src/orchestration-v2/RestartContinuation.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/resume.rs	Native SDK preserves admitted history and repairs an interrupted turn once across two restarts. A Codex subprocess test also covers retrying the same thread binding explicitly after a transient rejection.
 apps/server/src/orchestration-v2/RunCompletionReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunExecutionService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts	pending-native-mapping	—	—
@@ -933,14 +933,14 @@ apps/server/src/telemetry/FeatureUsage.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/Identify.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/ProviderDimensions.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/ProviderUsageAnalytics.test.ts	pending-native-mapping	—	—
-apps/server/src/terminal/Manager.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Applies a terminal resize and observes the changed dimensions from inside the running PTY.
+apps/server/src/terminal/Manager.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Real PTYs verify independent input and grids, closing only one terminal, fresh output on reopen, executable failure followed by a valid scoped launch, and stable foreground signal results. T3 additionally tracks named shared views.
 apps/server/src/terminal/NodePtyAdapter.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Native immediate exit remains observable after output is drained. Checks zero and nonzero exit codes.
 apps/server/src/terminal/OutputProtocol.test.ts	pending-native-mapping	—	—
 apps/server/src/terminal/nodePtyConsoleList.test.ts	pending-native-mapping	—	—
 apps/server/src/terminal/nodePtyFlushDataAndCleanUp.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Checks the entire native PTY byte stream and delimiters around UTF-8 data across four sizes when the child exits.
 apps/server/src/textGeneration/AntigravityTextGeneration.test.ts	pending-native-mapping	—	—
 apps/server/src/textGeneration/ClaudeTextGeneration.test.ts	pending-native-mapping	—	—
-apps/server/src/textGeneration/CodexTextGeneration.test.ts	pending-native-mapping	—	—
+apps/server/src/textGeneration/CodexTextGeneration.test.ts	partly-adapted-native	crates/hoh-harness-codex/tests/codex.rs	Comparable native Codex image input, including mixed text and image-only prompts on a resumed thread with the original native ID.
 apps/server/src/textGeneration/GrokTextGeneration.test.ts	pending-native-mapping	—	—
 apps/server/src/textGeneration/OpenCode2TextGeneration.test.ts	pending-native-mapping	—	—
 apps/server/src/textGeneration/TextGenerators.test.ts	pending-native-mapping	—	—

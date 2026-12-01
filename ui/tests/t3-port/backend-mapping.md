@@ -101,6 +101,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/CodexManagedErrors.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/CodexManagedRuntime.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/CodexMcpElicitation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `textGeneration/CodexTextGeneration.test.ts` | `hoh-harness-codex/tests/codex.rs` — Comparable native Codex image input, including mixed text and image-only prompts on a resumed thread with the original native ID. |
 | `provider/CodexProvider.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/CodexThreadRevert.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/Drivers/AntigravityDriver.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
@@ -217,7 +218,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/QueuedRunOrder.test.ts` | Direct for manual turn order across journal reconstruction and step-before-turn claim delivery in `hoh-agent-loop/tests/inbox.rs`. Atelier has independent step and turn queues. |
 | `orchestration-v2/RemoteDelegatedTask.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RestartBackgroundNote.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/RestartContinuation.test.ts` | Direct for durable interrupted-turn repair and one preserved admitted user message across two restarts in `hoh-sdk-jsonrpc-server/tests/resume.rs`. Atelier starts the next turn after a new prompt. |
+| `orchestration-v2/RestartContinuation.test.ts` | `hoh-sdk-jsonrpc-server/tests/resume.rs` — Native SDK preserves admitted history and repairs an interrupted turn once across two restarts. A Codex subprocess test also covers retrying the same thread binding explicitly after a transient rejection. |
 | `orchestration-v2/RunCompletionReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RunExecutionService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RunFinalizationQueue.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -288,7 +289,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | --- | --- |
 | `terminal/NodePtyAdapter.test.ts` | Direct for observable immediate exits and a stable exit result after output drains in `hoh-subprocess-local/tests/terminal.rs`. T3 also covers Windows-specific node-pty handoff. |
 | `terminal/nodePtyFlushDataAndCleanUp.test.ts` | Direct for preserving the complete native output at exit, including multi-byte text across read sizes, in `hoh-subprocess-local/tests/terminal.rs`. |
-| `terminal/Manager.test.ts` | Direct for propagating a resize to the live PTY in `hoh-subprocess-local/tests/terminal.rs`. T3 manages shared views separately. |
+| `terminal/Manager.test.ts` | `hoh-subprocess-local/tests/terminal.rs` — Real PTYs verify independent input and grids, closing only one terminal, fresh output on reopen, executable failure followed by a valid scoped launch, and stable foreground signal results. T3 additionally tracks named shared views. |
 
 ## MCP
 

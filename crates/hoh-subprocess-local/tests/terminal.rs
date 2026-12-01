@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use hoh_error::BoxError;
 use hoh_subprocess::*;
 use std::{
     sync::{Arc, Mutex},
@@ -24,8 +25,10 @@ async fn observes_immediate_terminal_exit_after_spawn_and_after_draining_output(
         assert!(terminal.pid > 0);
         let (first, output) = tokio::time::timeout(Duration::from_secs(5), async {
             let mut output = String::new();
-            let (exit, read) =
-                tokio::join!(terminal.done.clone(), terminal.output.read_to_string(&mut output));
+            let (exit, read) = tokio::join!(
+                terminal.done.clone(),
+                terminal.output.read_to_string(&mut output)
+            );
             read.unwrap();
             (exit.unwrap(), output)
         })
@@ -60,13 +63,20 @@ async fn drains_terminal_output_in_order_across_read_boundaries_when_child_exits
         let mut terminal = runtime.spawn_terminal(spec).await.unwrap();
         let mut output = String::new();
         let (exit, read) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(terminal.done.clone(), terminal.output.read_to_string(&mut output))
+            tokio::join!(
+                terminal.done.clone(),
+                terminal.output.read_to_string(&mut output)
+            )
         })
         .await
         .unwrap();
         assert_eq!(exit.unwrap().exit_code, Some(11));
         assert_eq!(read.unwrap(), output.len());
-        assert_eq!(output, format!("{prefix}Привет🚀{prefix}end"), "padding {padding}");
+        assert_eq!(
+            output,
+            format!("{prefix}Привет🚀{prefix}end"),
+            "padding {padding}"
+        );
         terminal.terminate().await.unwrap();
     }
     shutdown(kernel).await;
@@ -103,6 +113,213 @@ async fn applies_terminal_resize_to_the_running_process() {
     assert_eq!(&initial, b"24 80\r\n");
     assert_eq!(output, "45 132\r\n");
     assert_eq!(exit.exit_code, Some(0));
+}
+
+fn shell_terminal(command: &str) -> SubprocessTerminalSpawnSpec {
+    let mut spec = terminal_spec();
+    spec.argv = vec!["/bin/sh".into(), "-c".into(), command.into()];
+    spec.env = Some([("PATH".into(), "/usr/bin:/bin".into())].into());
+    spec.shell_activity = None;
+    spec
+}
+
+async fn read_prefix(
+    terminal: &mut SubprocessTerminalHandle,
+    prefix: &str,
+) -> Result<(), BoxError> {
+    let mut bytes = vec![0; prefix.len()];
+    terminal.output.read_exact(&mut bytes).await?;
+    assert_eq!(String::from_utf8_lossy(&bytes), prefix);
+    Ok(())
+}
+
+async fn output_at_exit(
+    terminal: &mut SubprocessTerminalHandle,
+) -> Result<(SubprocessOutcome, String), BoxError> {
+    let mut output = String::new();
+    let (exit, read) = tokio::join!(
+        terminal.done.clone(),
+        terminal.output.read_to_string(&mut output)
+    );
+    read?;
+    Ok((exit?, output))
+}
+
+// T3 Manager.test.ts: writes route to one terminal and resizing its grid does not resize a peer.
+#[tokio::test]
+async fn sends_distinct_commands_and_resizes_only_the_addressed_terminal() {
+    let (kernel, _, runtime) = setup();
+    // Disable kernel echo before accepting input. Each line in output must then come from the
+    // script, so a shared echo or leaked input cannot satisfy the assertions.
+    let spec = shell_terminal(
+        "stty -echo && printf 'ready\\n' && IFS= read -r message && printf '%s\\n' \"$message\" && stty size",
+    );
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let (left, right) = tokio::join!(
+            runtime.spawn_terminal(spec.clone()),
+            runtime.spawn_terminal(spec)
+        );
+        let (mut left, mut right) = (left?, right?);
+        assert_ne!(left.pid, right.pid);
+        read_prefix(&mut left, "ready\r\n").await?;
+        read_prefix(&mut right, "ready\r\n").await?;
+
+        left.resize(131, 43).await?;
+        right.write("right λ\\path\n").await?;
+        left.write("left привет\n").await?;
+
+        let (left, right) = tokio::join!(output_at_exit(&mut left), output_at_exit(&mut right));
+        let ((left_exit, left_output), (right_exit, right_output)) = (left?, right?);
+        assert_eq!(left_output, "left привет\r\n43 131\r\n");
+        assert_eq!(right_output, "right λ\\path\r\n24 80\r\n");
+        assert_eq!(left_exit.exit_code, Some(0));
+        assert_eq!(right_exit.exit_code, Some(0));
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+// T3 Manager.test.ts: settling one terminal must leave another running.
+#[tokio::test]
+async fn closing_a_terminal_releases_only_its_foreground_process() {
+    let (kernel, _, runtime) = setup();
+    let spec = shell_terminal(
+        "stty -echo && printf 'ready\\n' && IFS= read -r message && test -n \"$message\" && printf 'got: %s\\n' \"$message\"",
+    );
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut closing = runtime.spawn_terminal(spec.clone()).await?;
+        let mut keep = runtime.spawn_terminal(spec).await?;
+        read_prefix(&mut closing, "ready\r\n").await?;
+        read_prefix(&mut keep, "ready\r\n").await?;
+        assert!(closing.inspect_foreground().await?.is_some());
+        let sibling = keep.inspect_foreground().await?.unwrap();
+
+        closing.terminate().await?;
+        let (closed, tail) = output_at_exit(&mut closing).await?;
+        assert!(closed.exit_code.is_some() || closed.signal.is_some());
+        assert!(
+            tail.is_empty(),
+            "terminal emitted unexpected output on close: {tail:?}"
+        );
+        assert_eq!(closing.done.clone().await?, closed);
+        assert!(closing.inspect_foreground().await?.is_none());
+        assert_eq!(
+            keep.inspect_foreground().await?.unwrap().process_group_id,
+            sibling.process_group_id,
+        );
+
+        keep.write("still active\n").await?;
+        let (survivor, output) = output_at_exit(&mut keep).await?;
+        assert_eq!(survivor.exit_code, Some(0));
+        assert_eq!(output, "got: still active\r\n");
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+// T3 Manager.test.ts: observing a terminal after exit cannot bring a closed process back.
+// The low-level API reopens with a new handle and keeps the previous handle's outcome.
+#[tokio::test]
+async fn reopens_with_empty_output_and_a_fresh_exit_after_a_previous_terminal_finishes() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut first = runtime
+            .spawn_terminal(shell_terminal("printf 'first terminal\\n'; exit 21"))
+            .await?;
+        let (prior, output) = output_at_exit(&mut first).await?;
+        assert_eq!(output, "first terminal\r\n");
+        assert_eq!(prior.exit_code, Some(21));
+        first.terminate().await?;
+
+        let mut reopened = runtime
+            .spawn_terminal(shell_terminal("printf 'new terminal\\n'; exit 0"))
+            .await?;
+        assert_ne!(reopened.pid, first.pid);
+        let (fresh, output) = output_at_exit(&mut reopened).await?;
+        assert_eq!(output, "new terminal\r\n");
+        assert_eq!(fresh.exit_code, Some(0));
+        assert_eq!(first.done.clone().await?, prior);
+        assert!(first.inspect_foreground().await?.is_none());
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+// T3 Manager.test.ts: a failed shell startup is reported, and subsequent starts keep their
+// requested workspace and environment.
+#[tokio::test]
+async fn retries_after_a_missing_executable_and_preserves_cwd_and_environment() {
+    let (kernel, _, runtime) = setup();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace with spaces");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut spec =
+        shell_terminal("printf '%s\\n' \"$PWD\" \"$TERM\" \"$TERM_TEST_LABEL\"; printf done");
+    spec.cwd = workspace.to_str().unwrap().to_owned();
+    spec.terminal_type = "vt100".into();
+    spec.env
+        .as_mut()
+        .unwrap()
+        .insert("TERM_TEST_LABEL".into(), "fixture=λ".into());
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut invalid = spec.clone();
+        invalid.argv[0] = workspace.join("missing-shell").to_str().unwrap().into();
+        let missing = runtime
+            .spawn_terminal(invalid)
+            .await
+            .err()
+            .expect("missing executable must prevent start");
+        assert!(missing.to_string().contains("missing-shell"), "{missing}");
+        let mut reopened = runtime.spawn_terminal(spec).await?;
+        let (exit, output) = output_at_exit(&mut reopened).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(
+            output,
+            format!("{}\r\nvt100\r\nfixture=λ\r\ndone", workspace.display())
+        );
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+// T3 Manager.test.ts: a shell's tracked foreground work receives terminal-scoped signals.
+#[tokio::test]
+async fn sends_signals_to_the_foreground_group_and_preserves_signal_exit_results() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        for (signal, expected) in [
+            (SubprocessTerminalSignal::Sigint, "SIGINT"),
+            (SubprocessTerminalSignal::Sigterm, "SIGTERM"),
+            (SubprocessTerminalSignal::Sighup, "SIGHUP"),
+        ] {
+            let mut terminal = runtime
+                .spawn_terminal(shell_terminal("printf 'waiting\\n'; exec /bin/sleep 60"))
+                .await?;
+            read_prefix(&mut terminal, "waiting\r\n").await?;
+            let foreground = terminal.inspect_foreground().await?.unwrap();
+            assert_eq!(
+                terminal.signal_foreground(signal).await?,
+                foreground.process_group_id
+            );
+            let (exit, output) = output_at_exit(&mut terminal).await?;
+            assert!(output.is_empty());
+            assert_eq!(exit.exit_code, None);
+            assert_eq!(exit.signal.as_deref(), Some(expected));
+            assert_eq!(terminal.done.clone().await?, exit);
+        }
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
 }
 
 async fn until(output: &Arc<Mutex<String>>, expected: &str) {
