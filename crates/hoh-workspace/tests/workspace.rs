@@ -1169,6 +1169,79 @@ async fn resolve_by_path_uses_the_same_canonical_identity_without_mutation() {
 }
 
 #[tokio::test]
+async fn reopening_a_typed_project_path_keeps_the_existing_record_without_writes() {
+    let medium = Arc::new(Medium::default());
+    let root = TempDir::new().unwrap();
+    let first = root.path().join("first/report");
+    let second = root.path().join("second/report");
+    let unrelated = root.path().join("unregistered/report");
+    for folder in [&first, &second, &unrelated] {
+        std::fs::create_dir_all(folder.join("docs")).unwrap();
+    }
+    std::fs::write(first.join("README.txt"), "first project").unwrap();
+    std::fs::write(second.join("README.txt"), "second project").unwrap();
+
+    let original = Harness::with_medium(vec![], medium.clone()).await;
+    let a = original
+        .registry
+        .create(first.to_str().unwrap(), Some("Reports".into()))
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    let b = original
+        .registry
+        .create(second.to_str().unwrap(), Some("Reports".into()))
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    assert_ne!(a, b);
+    original.registry.domain().close().await.unwrap();
+    drop(original);
+
+    let reopened = Harness::with_medium(vec![], medium.clone()).await;
+    let put_count = medium.failures.puts.load(Ordering::SeqCst);
+    let global_count = medium.failures.globals.load(Ordering::SeqCst);
+    for (folder, id, contents) in [
+        (&first, &a, "first project"),
+        (&second, &b, "second project"),
+    ] {
+        let typed = format!("{}/docs/../", folder.display());
+        let project = reopened
+            .registry
+            .resolve_by_path(&typed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(project.id(), id);
+        let duplicate = reopened
+            .registry
+            .create(&typed, Some("Do not replace".into()))
+            .await
+            .unwrap();
+        assert_eq!(duplicate.id(), id);
+        assert_eq!(duplicate.title(), "Reports");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("README.txt")).unwrap(),
+            contents
+        );
+    }
+    assert!(
+        reopened
+            .registry
+            .resolve_by_path(unrelated.to_str().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reopened.registry.list().unwrap().len(), 2);
+    assert_eq!(medium.failures.puts.load(Ordering::SeqCst), put_count);
+    assert_eq!(medium.failures.globals.load(Ordering::SeqCst), global_count);
+    reopened.registry.domain().close().await.unwrap();
+}
+
+#[tokio::test]
 async fn allows_a_duplicate_display_name_on_a_different_canonical_path() {
     let root = TempDir::new().unwrap();
     let a = root.path().join("a");

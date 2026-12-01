@@ -136,7 +136,7 @@ apps/mobile/src/components/ProjectFavicon.test.tsx	outside-desktop	—	Scenario 
 apps/mobile/src/components/ui/AppBar.android.test.tsx	outside-desktop	—	—
 apps/mobile/src/components/ui/Dialog.android.test.tsx	outside-desktop	—	—
 apps/mobile/src/components/ui/FilePreviewSession.test.tsx	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 6 require unavailable features.
-apps/mobile/src/components/ui/menuActionItems.test.ts	outside-desktop	—	—
+apps/mobile/src/components/ui/menuActionItems.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/connection/background-activity.test.ts	outside-desktop	—	—
 apps/mobile/src/connection/environment-cache-store.test.ts	outside-desktop	—	Scenario audit: 0 existing, 1 added, 0 open, 10 require unavailable features.
 apps/mobile/src/connection/environment-owned-data-cleanup.test.ts	outside-desktop	—	—
@@ -145,7 +145,7 @@ apps/mobile/src/connection/storage.test.ts	outside-desktop	—	Scenario audit: 0
 apps/mobile/src/dependency-graph.test.ts	outside-desktop	—	—
 apps/mobile/src/features/agent-awareness/liveActivityPreferences.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
 apps/mobile/src/features/agent-awareness/notificationNavigation.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
-apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts	outside-desktop	—	—
+apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 22 require unavailable features.
 apps/mobile/src/features/browser/browserTabs.test.ts	outside-desktop	—	—
 apps/mobile/src/features/browser/previewPromptText.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 apps/mobile/src/features/cloud/CloudAuthProvider.test.ts	outside-desktop	—	—
@@ -188,9 +188,9 @@ apps/mobile/src/features/home/thread-dismissal.test.ts	outside-desktop	—	Scena
 apps/mobile/src/features/home/useThreadListActions.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 25 require unavailable features.
 apps/mobile/src/features/home/workspace-connection-status.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/features/issues/issueListFilters.test.ts	outside-desktop	—	—
-apps/mobile/src/features/keyboard/commandPaletteItems.test.ts	outside-desktop	—	—
-apps/mobile/src/features/keyboard/hardwareKeyboardCommands.test.ts	outside-desktop	—	—
-apps/mobile/src/features/keyboard/keyboardControllerState.test.tsx	outside-desktop	—	—
+apps/mobile/src/features/keyboard/commandPaletteItems.test.ts	outside-desktop	—	Scenario audit: 2 existing, 0 added, 0 open, 2 require unavailable features.
+apps/mobile/src/features/keyboard/hardwareKeyboardCommands.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
+apps/mobile/src/features/keyboard/keyboardControllerState.test.tsx	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/features/layout/deferred-navigation.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 3 require unavailable features.
 apps/mobile/src/features/layout/workspace/android-workspace-navigation-colors.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/features/layout/workspace/floating-workspace-tabs.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
@@ -201,8 +201,8 @@ apps/mobile/src/features/layout/workspace/workspace-selection-store.test.ts	outs
 apps/mobile/src/features/layout/workspace/workspace-tab-navigation.test.ts	outside-desktop	—	Scenario audit: 1 existing, 1 added, 0 open, 13 require unavailable features.
 apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 17 require unavailable features.
 apps/mobile/src/features/observability/tracing.test.ts	outside-desktop	—	—
-apps/mobile/src/features/projects/AddProjectScreen.logic.test.ts	outside-desktop	—	—
-apps/mobile/src/features/projects/AddProjectScreen.test.ts	outside-desktop	—	—
+apps/mobile/src/features/projects/AddProjectScreen.logic.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
+apps/mobile/src/features/projects/AddProjectScreen.test.ts	outside-desktop	—	Scenario audit: 1 existing, 1 added, 0 open, 15 require unavailable features.
 apps/mobile/src/features/prompt-links/prompt-link-model.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
 apps/mobile/src/features/prompt-links/threadPromptLink.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
 apps/mobile/src/features/pull-requests/botBadgeImages.test.ts	outside-desktop	—	—
@@ -260,13 +260,13 @@ apps/mobile/src/features/sharing/incoming-share-storage.test.ts	outside-desktop	
 apps/mobile/src/features/shortcuts/appShortcuts.test.ts	outside-desktop	—	—
 apps/mobile/src/features/shortcuts/appShortcutsRuntime.test.ts	outside-desktop	—	—
 apps/mobile/src/features/showcase/showcaseCaptureModel.test.ts	outside-desktop	—	—
-apps/mobile/src/features/terminal/NativeTerminalSurface.test.tsx	outside-desktop	—	—
-apps/mobile/src/features/terminal/terminalInput.test.ts	outside-desktop	—	—
-apps/mobile/src/features/terminal/terminalKeyboardShowing.test.ts	outside-desktop	—	—
+apps/mobile/src/features/terminal/NativeTerminalSurface.test.tsx	outside-desktop	—	Scenario audit: 2 existing, 0 added, 0 open, 2 require unavailable features.
+apps/mobile/src/features/terminal/terminalInput.test.ts	outside-desktop	—	Scenario audit: 2 existing, 0 added, 0 open, 8 require unavailable features.
+apps/mobile/src/features/terminal/terminalKeyboardShowing.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/features/terminal/terminalLaunchContext.test.ts	outside-desktop	—	Scenario audit: 2 existing, 0 added, 0 open, 1 require unavailable features.
-apps/mobile/src/features/terminal/terminalMenu.test.ts	outside-desktop	—	—
+apps/mobile/src/features/terminal/terminalMenu.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
 apps/mobile/src/features/terminal/terminalOutputWriter.test.ts	outside-desktop	—	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
-apps/mobile/src/features/terminal/terminalPaste.test.ts	outside-desktop	—	—
+apps/mobile/src/features/terminal/terminalPaste.test.ts	outside-desktop	—	Scenario audit: 0 existing, 2 added, 0 open, 3 require unavailable features.
 apps/mobile/src/features/terminal/useTerminalExitNavigation.test.tsx	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 apps/mobile/src/features/terminal/useTerminalSurfaceBuffer.test.ts	outside-desktop	—	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/mobile/src/features/threads/NewTaskDraftRouteScreen.test.tsx	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
@@ -280,8 +280,8 @@ apps/mobile/src/features/threads/compactEditorInsets.test.ts	outside-desktop	—
 apps/mobile/src/features/threads/composerSendPresentation.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/features/threads/customSnoozeDate.test.ts	outside-desktop	—	Scenario audit: 0 existing, 1 added, 0 open, 3 require unavailable features.
 apps/mobile/src/features/threads/fileChipMenu.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 6 require unavailable features.
-apps/mobile/src/features/threads/git/GitBranchesSheet.occupancy.test.tsx	outside-desktop	—	—
-apps/mobile/src/features/threads/git/GitBranchesSheet.test.tsx	outside-desktop	—	—
+apps/mobile/src/features/threads/git/GitBranchesSheet.occupancy.test.tsx	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
+apps/mobile/src/features/threads/git/GitBranchesSheet.test.tsx	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/features/threads/guestShareAvailability.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/features/threads/incomingShareImport.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 13 require unavailable features.
 apps/mobile/src/features/threads/messageTimestamp.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
@@ -341,12 +341,12 @@ apps/mobile/src/lib/coalescedRun.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/composerAttachmentFiles.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 apps/mobile/src/lib/composerAttachmentUploadQueue.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 4 require unavailable features.
 apps/mobile/src/lib/composerChipPresentation.test.ts	outside-desktop	—	—
-apps/mobile/src/lib/composerContext.test.ts	outside-desktop	—	—
-apps/mobile/src/lib/composerContextClipboard.test.ts	outside-desktop	—	—
+apps/mobile/src/lib/composerContext.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 16 require unavailable features.
+apps/mobile/src/lib/composerContextClipboard.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 10 require unavailable features.
 apps/mobile/src/lib/composerFiles.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 35 require unavailable features.
 apps/mobile/src/lib/composerImagePreview.test.ts	outside-desktop	—	Scenario audit: 1 existing, 1 added, 0 open, 3 require unavailable features.
 apps/mobile/src/lib/composerImages.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 12 require unavailable features.
-apps/mobile/src/lib/contextChipIconSource.test.ts	outside-desktop	—	—
+apps/mobile/src/lib/contextChipIconSource.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/lib/copyTextWithHaptic.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/device-type.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/enrichedLinkPresentation.test.ts	outside-desktop	—	—
@@ -367,7 +367,7 @@ apps/mobile/src/lib/markdownMediaSource.test.ts	outside-desktop	—	Scenario aud
 apps/mobile/src/lib/markdownTableBreaks.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/markdownTextDirection.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/mediaActions.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
-apps/mobile/src/lib/menu-placement.test.ts	outside-desktop	—	—
+apps/mobile/src/lib/menu-placement.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/lib/mermaidSvg.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/microphonePriority.test.ts	outside-desktop	—	—
 apps/mobile/src/lib/mobileTheme.test.ts	outside-desktop	—	—
@@ -435,15 +435,15 @@ apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts	outside-desktop	�
 apps/mobile/src/state/threadOutboxDelivery.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 26 require unavailable features.
 apps/mobile/src/state/threads.test.ts	outside-desktop	—	Scenario audit: 1 existing, 1 added, 0 open, 3 require unavailable features.
 apps/mobile/src/state/use-composer-drafts.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 68 require unavailable features.
-apps/mobile/src/state/use-selected-thread-git-actions.test.ts	outside-desktop	—	—
-apps/mobile/src/state/use-selected-thread-git-state.test.tsx	outside-desktop	—	—
+apps/mobile/src/state/use-selected-thread-git-actions.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 7 require unavailable features.
+apps/mobile/src/state/use-selected-thread-git-state.test.tsx	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/state/use-thread-outbox.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/state/use-thread-pr.demand.test.tsx	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 5 require unavailable features.
 apps/mobile/src/state/use-thread-pr.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
 apps/mobile/src/state/use-vcs-action-state.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/state/workspace-connection-atoms.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/mobile/src/state/workspaceModel.test.ts	outside-desktop	—	Scenario audit: 1 existing, 0 added, 0 open, 3 require unavailable features.
-apps/mobile/src/widgets/agentActivityWidgetTimeline.test.ts	outside-desktop	—	—
+apps/mobile/src/widgets/agentActivityWidgetTimeline.test.ts	outside-desktop	—	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/mobile/src/widgets/subscriptionUsageSnapshot.test.ts	outside-desktop	—	—
 apps/mobile/src/widgets/useSubscriptionUsage.test.ts	outside-desktop	—	—
 apps/server/integration/transferBudgetV2.integration.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 1 added, 0 open, 1 require unavailable features.
@@ -527,22 +527,22 @@ apps/server/src/cloud/traceRelayRequest.test.ts	no-native-equivalent	ui/tests/t3
 apps/server/src/codexModelOptions.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/desktopUpdate/DesktopAppUpdate.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/desktopUpdate/DesktopUpdateMarker.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
-apps/server/src/device/AgentDeviceTarget.test.ts	pending-native-mapping	—	—
-apps/server/src/device/DeviceActions.test.ts	pending-native-mapping	—	—
-apps/server/src/device/DeviceHubProxy.stream.test.ts	pending-native-mapping	—	—
-apps/server/src/device/DeviceHubProxy.test.ts	pending-native-mapping	—	—
-apps/server/src/device/DeviceMultiHost.test.ts	pending-native-mapping	—	—
-apps/server/src/device/DeviceService.test.ts	pending-native-mapping	—	—
+apps/server/src/device/AgentDeviceTarget.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
+apps/server/src/device/DeviceActions.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/DeviceHubProxy.stream.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/DeviceHubProxy.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/DeviceMultiHost.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
+apps/server/src/device/DeviceService.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 3 existing, 0 added, 0 open, 3 require unavailable features.
 apps/server/src/device/DeviceToolchain.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
-apps/server/src/device/EasDeviceHost.test.ts	pending-native-mapping	—	—
+apps/server/src/device/EasDeviceHost.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/device/ExpoApi.test.ts	pending-native-mapping	—	—
-apps/server/src/device/LocalDeviceHost.test.ts	pending-native-mapping	—	—
-apps/server/src/device/SimlockDeviceHost.test.ts	pending-native-mapping	—	—
-apps/server/src/device/SshDeviceHost.test.ts	pending-native-mapping	—	—
+apps/server/src/device/LocalDeviceHost.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/SimlockDeviceHost.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/SshDeviceHost.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/device/deviceToolMaintenance.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/device/easProjectId.test.ts	pending-native-mapping	—	—
-apps/server/src/device/localSshDeviceHost.test.ts	pending-native-mapping	—	—
-apps/server/src/device/sshDeviceScript.test.ts	pending-native-mapping	—	—
+apps/server/src/device/localSshDeviceHost.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/device/sshDeviceScript.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/diagnostics/ProcessDiagnostics.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/diagnostics/TraceDiagnostics.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 4 require unavailable features.
 apps/server/src/entrypoint.test.ts	pending-native-mapping	—	—
@@ -569,7 +569,7 @@ apps/server/src/issue/linkedThreads.test.ts	no-native-equivalent	ui/tests/t3-por
 apps/server/src/keybindings.test.ts	pending-native-mapping	—	—
 apps/server/src/launcherWatch.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/mcp/AcpMcpStdioBridge.test.ts	partly-adapted-native	crates/hoh-mcp-manager/tests/manager.rs	Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal. Atelier covers the native MCP manager without an ACP relay. Scenario audit: 0 existing, 0 added, 0 open, 11 require unavailable features.
-apps/server/src/mcp/McpDeviceToolkit.test.ts	pending-native-mapping	—	—
+apps/server/src/mcp/McpDeviceToolkit.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/mcp/McpHttpServer.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/mcp/McpInvocationContext.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Scopes same-named resources to separate agent trees. Calls without an agent cannot see private registrations. Scenario audit: 1 existing, 1 added, 0 open, 3 require unavailable features.
 apps/server/src/mcp/McpSessionRegistry.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Removes a scoped provider, restoring the nearest binding without altering the sibling route. Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
@@ -747,7 +747,7 @@ apps/server/src/persistence/Migrations/027_028_ProviderInstanceIdColumns.test.ts
 apps/server/src/persistence/Migrations/031_AuthAuthorizationScopes.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/046_RepairAutomaticSettlementTimestamps.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/persistence/Migrations/049_ProjectionThreadsActiveOrderKey.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
-apps/server/src/persistence/Migrations/050_ProjectionThreadPullRequests.test.ts	pending-native-mapping	—	—
+apps/server/src/persistence/Migrations/050_ProjectionThreadPullRequests.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/persistence/Migrations/051_ProjectionThreadMessageContext.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/persistence/Migrations/054_ProjectionThreadsAutoSettleDisabledAt.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/persistence/Migrations/055_OrchestrationV2.application-event-source.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
@@ -1603,19 +1603,19 @@ apps/web/src/vscodeThemeImport.test.ts	needs-adaptation	—	Atelier accepts its 
 apps/web/src/workspaceBasenameLookup.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/workspaceBasenameLookup.test.ts	Scenario audit: 17 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/worktreeCleanup.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/worktreeCleanup.test.ts	Scenario audit: 4 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/wslPaths.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/wslPaths.test.ts	Scenario audit: 12 existing, 0 added, 0 open, 0 require unavailable features.
-infra/relay/src/agentActivity/AgentActivityPublisher.test.ts	pending-mapping	—	—
+infra/relay/src/agentActivity/AgentActivityPublisher.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 11 require unavailable features.
 infra/relay/src/agentActivity/ApnsClient.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/ApnsDeliveries.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/ApnsDeliveryQueue.test.ts	pending-mapping	—	—
+infra/relay/src/agentActivity/ApnsDeliveries.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 23 require unavailable features.
+infra/relay/src/agentActivity/ApnsDeliveryQueue.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 infra/relay/src/agentActivity/ApnsProviderTokens.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/DeliveryAttempts.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/Devices.test.ts	pending-mapping	—	—
+infra/relay/src/agentActivity/DeliveryAttempts.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 6 require unavailable features.
+infra/relay/src/agentActivity/Devices.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 infra/relay/src/agentActivity/FcmClient.test.ts	pending-mapping	—	—
 infra/relay/src/agentActivity/FcmDeliveries.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/LiveActivities.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/MobileRegistrations.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/agentActivityPolicy.test.ts	pending-mapping	—	—
-infra/relay/src/agentActivity/apnsDeliveryJobs.test.ts	pending-mapping	—	—
+infra/relay/src/agentActivity/LiveActivities.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
+infra/relay/src/agentActivity/MobileRegistrations.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
+infra/relay/src/agentActivity/agentActivityPolicy.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 4 require unavailable features.
+infra/relay/src/agentActivity/apnsDeliveryJobs.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 infra/relay/src/auth/DpopProofs.verifyAndConsume.test.ts	pending-mapping	—	—
 infra/relay/src/auth/RelayTokens.test.ts	pending-mapping	—	—
 infra/relay/src/clientConfig.test.ts	pending-mapping	—	—
@@ -2114,8 +2114,8 @@ packages/source-control-forgejo/src/shared/definition.test.ts	ported-node	ui/tes
 packages/source-control-gitcafe/src/server/GitCafeCredentials.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/GitCafePullRequestProvider.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/GitCafeSourceControlProvider.test.ts	pending-mapping	—	—
-packages/source-control-gitcafe/src/server/gitCafeHosts.test.ts	pending-mapping	—	—
-packages/source-control-gitcafe/src/server/gitCafePullRequestJson.test.ts	pending-mapping	—	—
+packages/source-control-gitcafe/src/server/gitCafeHosts.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
+packages/source-control-gitcafe/src/server/gitCafePullRequestJson.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 18 require unavailable features.
 packages/source-control-gitcafe/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitcafe/src/shared/definition.test.ts	Scenario audit: 6 existing, 0 added, 0 open, 0 require unavailable features.
 packages/source-control-github/src/server/GitHubAppSignIn.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/GitHubCredentials.test.ts	pending-mapping	—	—
@@ -2127,7 +2127,7 @@ packages/source-control-github/src/server/GitHubQuota.test.ts	pending-mapping	�
 packages/source-control-github/src/server/GitHubRest.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/driver.test.ts	pending-mapping	—	—
-packages/source-control-github/src/server/gitHubChangeRequestTemplate.test.ts	pending-mapping	—	—
+packages/source-control-github/src/server/gitHubChangeRequestTemplate.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 10 require unavailable features.
 packages/source-control-github/src/server/gitHubDiscovery.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/gitHubGraphQlClient.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/gitHubMediaFetch.test.ts	pending-mapping	—	—
@@ -2135,11 +2135,11 @@ packages/source-control-github/src/server/gitHubPullRequestEvents.test.ts	pendin
 packages/source-control-github/src/server/gitHubPullRequestJson.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/gitHubPullRequests.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/gitHubRepositoryResolution.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 16 require unavailable features.
-packages/source-control-github/src/server/githubStackActions.test.ts	pending-mapping	—	—
+packages/source-control-github/src/server/githubStackActions.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 9 require unavailable features.
 packages/source-control-github/src/server/githubStackRebase.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 4 require unavailable features.
 packages/source-control-github/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-github/src/shared/definition.test.ts	Scenario audit: 13 existing, 0 added, 0 open, 0 require unavailable features.
 packages/source-control-github/src/shared/referenceAutolinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-github/src/shared/referenceAutolinks.test.ts	Scenario audit: 6 existing, 0 added, 0 open, 0 require unavailable features.
-packages/source-control-gitlab/src/server/GitLabCli.test.ts	pending-mapping	—	—
+packages/source-control-gitlab/src/server/GitLabCli.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 10 require unavailable features.
 packages/source-control-gitlab/src/server/GitLabIssueTracker.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/GitLabPullRequestCli.legacy.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/GitLabPullRequestCli.test.ts	pending-mapping	—	—
@@ -2148,7 +2148,7 @@ packages/source-control-gitlab/src/server/GitLabPullRequestProvider.test.ts	pend
 packages/source-control-gitlab/src/server/GitLabSourceControlProvider.git.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 packages/source-control-gitlab/src/server/GitLabSourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/gitLabDiscovery.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
-packages/source-control-gitlab/src/server/gitLabMergeRequestJson.test.ts	pending-mapping	—	—
+packages/source-control-gitlab/src/server/gitLabMergeRequestJson.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 54 require unavailable features.
 packages/source-control-gitlab/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitlab/src/shared/definition.test.ts	Scenario audit: 10 existing, 0 added, 0 open, 0 require unavailable features.
 packages/source-control-gitlab/src/shared/referenceAutolinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitlab/src/shared/referenceAutolinks.test.ts	Scenario audit: 6 existing, 0 added, 0 open, 0 require unavailable features.
 packages/ssh/src/auth.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 6 require unavailable features.

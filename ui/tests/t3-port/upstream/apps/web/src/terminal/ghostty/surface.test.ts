@@ -493,6 +493,37 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData.mock.calls).toEqual([["echo hi"]]);
   });
 
+  it.each(["reconnected terminal", "newer desktop paste", "disposed surface"] as const)(
+    "discards a held clipboard read after a %s",
+    async (change) => {
+      const harness = createHarness();
+      const surface = await harness.create();
+      const read = Promise.withResolvers<string>();
+      let ownerIsCurrent = true;
+      const held = surface.pasteFromClipboard(() => read.promise, () => ownerIsCurrent);
+
+      if (change === "reconnected terminal") {
+        ownerIsCurrent = false;
+      } else if (change === "newer desktop paste") {
+        paste(surface, "new text");
+        expect(harness.onData.mock.calls).toEqual([["new text"]]);
+      } else {
+        surface.dispose();
+      }
+
+      read.resolve("held text");
+      await held;
+      expect(harness.onData.mock.calls).toEqual(
+        change === "newer desktop paste" ? [["new text"]] : [],
+      );
+      if (change !== "disposed surface") {
+        await surface.pasteFromClipboard(async () => "fresh text");
+        expect(harness.onData.mock.calls.at(-1)).toEqual(["fresh text"]);
+        expect(harness.onData).toHaveBeenCalledTimes(change === "newer desktop paste" ? 2 : 1);
+      }
+    },
+  );
+
   it.each(["V keyup", "blur", "Meta keyup without V keyup"])(
     "accepts a later identical menu paste after %s",
     async (end) => {

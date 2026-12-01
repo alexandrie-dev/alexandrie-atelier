@@ -555,3 +555,79 @@ async fn rejects_invalid_durable_coordinates_and_duplicate_identities_during_rec
         )
     );
 }
+
+#[tokio::test]
+async fn claiming_an_inherited_message_in_one_branch_does_not_consume_its_siblings_copy() {
+    let f = fixture("shared-inbox-parent").await;
+    let inherited = pending("shared message");
+    f.inbox
+        .append(InboxTarget::NextTurn, inherited.clone())
+        .unwrap();
+    let fork = |id: &str| {
+        f.store
+            .fork(
+                &f.ctx,
+                SessionForkSource::Session(f.session.clone()),
+                None,
+                Some(SessionId::from(id)),
+            )
+            .unwrap()
+    };
+    let left = fork("shared-inbox-left");
+    let right = fork("shared-inbox-right");
+    let left_inbox = make_inbox(&f.ctx, &f.projection, "shared-inbox-left", &left);
+    let right_inbox = make_inbox(&f.ctx, &f.projection, "shared-inbox-right", &right);
+    let left_only = pending("left continuation");
+    let right_only = pending("right continuation");
+    left_inbox
+        .append(InboxTarget::NextTurn, left_only.clone())
+        .unwrap();
+    right_inbox
+        .append(InboxTarget::NextTurn, right_only.clone())
+        .unwrap();
+
+    assert_eq!(
+        left_inbox.claim(InboxTarget::NextTurn, 1).unwrap(),
+        [inherited.clone()]
+    );
+    assert_eq!(left_inbox.next_turn(), [left_only.clone()]);
+    assert_eq!(
+        right_inbox.next_turn(),
+        [inherited.clone(), right_only.clone()]
+    );
+
+    let fresh = projection(&f.ctx).await;
+    let left_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-left", &left);
+    let right_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-right", &right);
+    assert_eq!(
+        left_replayed.claim(InboxTarget::NextTurn, 2).unwrap(),
+        [left_only]
+    );
+    assert!(
+        left_replayed
+            .claim(InboxTarget::NextTurn, 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        right_replayed.claim(InboxTarget::NextTurn, 1).unwrap(),
+        [inherited.clone()]
+    );
+    assert_eq!(right_replayed.next_turn(), [right_only.clone()]);
+
+    let fresh = projection(&f.ctx).await;
+    let left_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-left", &left);
+    let right_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-right", &right);
+    assert!(left_replayed.next_turn().is_empty());
+    assert_eq!(
+        right_replayed.claim(InboxTarget::NextTurn, 2).unwrap(),
+        [right_only]
+    );
+    assert!(
+        right_replayed
+            .claim(InboxTarget::NextTurn, 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(f.inbox.next_turn(), [inherited]);
+}

@@ -276,3 +276,55 @@ fn passes_blocking_standard_streams_to_a_real_native_executable() {
         [0, 0, 0]
     );
 }
+
+#[test]
+fn parallel_native_launch_requests_keep_literal_argv_environment_and_exit_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left");
+    let right = dir.path().join("right");
+    for cwd in [&left, &right] {
+        std::fs::create_dir(cwd).unwrap();
+    }
+
+    let run = |cwd: &std::path::Path, tag: &str, status: &str| {
+        let files = request(
+            cwd.to_str().unwrap(),
+            [("HOH_RUNNER_FIXTURE_ROUTE".into(), tag.into())].into(),
+        );
+        let output = launch(
+            &files,
+            &[
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"printf '%s\000' "$PWD" "$HOH_RUNNER_FIXTURE_ROUTE" "$1" "$2"; exit "$3""#,
+                "fixture",
+                "",
+                "literal * and 'quotes'\nsecond line",
+                status,
+            ],
+            None,
+        );
+        assert!(!files.0.request_path.exists());
+        assert!(!files.0.startup_error_path.exists());
+        output
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(&left, "left route", "7"));
+        let second = scope.spawn(|| run(&right, "right route", "0"));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    for (output, cwd, tag, status) in [(a, left, "left route", 7), (b, right, "right route", 0)] {
+        assert_eq!(output.status.code(), Some(status));
+        assert_eq!(
+            output.stdout,
+            format!(
+                "{}\0{}\0\0literal * and 'quotes'\nsecond line\0",
+                cwd.display(),
+                tag
+            )
+            .as_bytes()
+        );
+        assert!(output.stderr.is_empty());
+    }
+}
