@@ -263,3 +263,121 @@ async fn answers_a_question_asked_through_the_owner_service() {
     assert_eq!(lock(&h.peer.requests)[0].0, "user-question/ask");
     h.close().await;
 }
+
+// T3 RuntimeRequestService.test.ts distinguishes responses from expired requests and preserves
+// feedback. Atelier forwards live question answers through its host request and rejects malformed
+// or incomplete batches rather than executing a response against a different question.
+#[tokio::test]
+async fn multi_question_responses_preserve_order_and_reject_mismatched_batches() {
+    let h = setup(true).await;
+    let items: Vec<AskUserQuestionItem> = serde_json::from_value(json!([
+        {"id":"format","question":"Which format?","options":[{"label":"CSV"},{"label":"JSON"}]},
+        {"id":"detail","question":"Which detail?","options":[{"label":"Brief"},{"label":"Full"}]}
+    ]))
+    .unwrap();
+    let cases = [
+        (
+            json!({"answers":[{"id":"format","selected":["JSON","CSV"]},{"id":"detail","selected":["Full"],"custom":"with notes"}]}),
+            true,
+        ),
+        (
+            json!({"answers":[{"id":"detail","selected":[],"custom":""},{"id":"format","selected":["CSV"]}]}),
+            true,
+        ),
+        (
+            json!({"answers":[{"id":"format","selected":["CSV"]}]}),
+            false,
+        ),
+        (
+            json!({"answers":[{"id":"format","selected":[]},{"id":"format","selected":[]}]}),
+            false,
+        ),
+        (
+            json!({"answers":[{"id":"format","selected":[]},{"id":"unknown","selected":[]}]}),
+            false,
+        ),
+        (
+            json!({"answers":[{"id":"format","selected":[]},{"id":"detail","selected":[null]}]}),
+            false,
+        ),
+        (
+            json!({"answers":[{"id":"format","selected":[]},{"id":"detail","selected":[],"custom":null}]}),
+            false,
+        ),
+    ];
+    for (response, valid) in cases {
+        h.peer.answer(response.clone());
+        let result = h
+            .ctx
+            .waterfall(
+                AskUserQuestionRequest {
+                    agent: Some(h.agent("main")),
+                    questions: items.clone(),
+                    signal: None,
+                    wait: None,
+                },
+                |_| async { Err(UserQuestionError::new("no provider", "NO_PROVIDER").into()) },
+            )
+            .await;
+        if valid {
+            assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), response);
+        } else {
+            assert_eq!(code(&result.unwrap_err()), "BAD_ANSWER", "{response}");
+        }
+        let requests = lock(&h.peer.requests);
+        let request = &requests.last().unwrap().1;
+        assert_eq!(request["sessionId"], "main");
+        assert_eq!(request["questions"], json!(items));
+    }
+    h.close().await;
+}
+
+// The runtime request belongs to one session: cancelling it must not cancel an independent
+// request or deliver its late answer to the other session (T3 RuntimeRequestService.test.ts).
+#[tokio::test]
+async fn cancelling_one_session_question_leaves_another_answer_and_request_id_intact() {
+    let h = setup(true).await;
+    let other = h.open("other").await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let notified = entered.clone();
+    *lock(&h.peer.host) = Some(Arc::new(move |_, params, signal| {
+        let entered = notified.clone();
+        Box::pin(async move {
+            match params["sessionId"].as_str().unwrap() {
+                "main" => {
+                    entered.notify_one();
+                    Err(signal.unwrap().cancelled().await.into())
+                }
+                "other" => Ok(answer()),
+                id => panic!("unexpected session {id}"),
+            }
+        })
+    }));
+    let controller = AbortController::new();
+    let first = ask(&h, Some(h.agent("main")), Some(controller.signal()));
+    let second = async {
+        entered.notified().await;
+        let result = ask(&h, Some(other), None).await;
+        controller.abort_with("cancel only main");
+        result
+    };
+    let (cancelled, answered) = tokio::join!(first, second);
+    assert_eq!(code(&cancelled.unwrap_err()), "ASK_ABORTED");
+    assert_eq!(serde_json::to_value(answered.unwrap()).unwrap(), answer());
+    let requests = lock(&h.peer.requests).clone();
+    assert_eq!(requests.len(), 2);
+    let main = requests
+        .iter()
+        .find(|(_, p)| p["sessionId"] == "main")
+        .unwrap();
+    let other = requests
+        .iter()
+        .find(|(_, p)| p["sessionId"] == "other")
+        .unwrap();
+    assert_ne!(main.1["requestId"], other.1["requestId"]);
+    let cancelled = h.peer.events("user-question.cancelled");
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0]["sessionId"], "main");
+    assert_eq!(cancelled[0]["requestId"], main.1["requestId"]);
+    h.close().await;
+}

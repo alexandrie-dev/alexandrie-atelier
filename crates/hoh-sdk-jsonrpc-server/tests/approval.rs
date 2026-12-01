@@ -589,3 +589,70 @@ async fn settles_a_wire_approval_on_shutdown_and_ignores_the_late_grant_frame() 
 async fn settles_a_wire_approval_on_disconnect_and_ignores_the_late_grant_frame() {
     pending_on_wire("disconnect").await;
 }
+
+// T3 RuntimeRequestService.test.ts scopes the response to a thread and request. Atelier's
+// approval bridge routes native requests by session and keeps the decision in that session's log.
+#[tokio::test]
+async fn concurrent_session_approvals_keep_decisions_and_audit_logs_isolated() {
+    let h = setup(Some(true)).await;
+    let other = h.open("other").await;
+    other
+        .session()
+        .append("turn/start", json!({"turn":1}), None)
+        .unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release, notified) = (gate.clone(), entered.clone());
+    *lock(&h.peer.host) = Some(Arc::new(move |_, params, _| {
+        let (release, notified) = (release.clone(), notified.clone());
+        Box::pin(async move {
+            match params["sessionId"].as_str().unwrap() {
+                "main" => {
+                    notified.notify_one();
+                    release.acquire().await.unwrap().forget();
+                    Ok(json!({"outcome":"allowed-once"}))
+                }
+                "other" => Ok(json!({"outcome":"rejected"})),
+                id => panic!("unexpected session {id}"),
+            }
+        })
+    }));
+    let first = async {
+        let mut r = req(h.agent("main"));
+        r.call_id = Some("main-call".into());
+        decide(&h, r).await
+    };
+    let second = async {
+        entered.notified().await;
+        let mut r = req(other.clone());
+        r.call_id = Some("other-call".into());
+        let result = decide(&h, r).await;
+        gate.add_permits(1);
+        result
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first, ApprovalOutcome::AllowedOnce);
+    assert_eq!(second, ApprovalOutcome::Rejected);
+    for (agent, expected) in [(h.agent("main"), "allowed-once"), (other, "rejected")] {
+        let events = agent.session().snapshot_events(None, None);
+        let decisions: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type() == "approval/decided")
+            .collect();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].data()["outcome"], expected);
+    }
+    let requests = lock(&h.peer.requests).clone();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .any(|(_, p)| p["sessionId"] == "main" && p["callId"] == "main-call")
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(_, p)| p["sessionId"] == "other" && p["callId"] == "other-call")
+    );
+    h.close().await;
+}

@@ -452,7 +452,7 @@ apps/server/scripts/migrate-dev-db.test.ts	pending-native-mapping	—	—
 apps/server/scripts/speech-catalog.test.ts	pending-native-mapping	—	—
 apps/server/scripts/t3-sqlite-state.test.ts	pending-native-mapping	—	—
 apps/server/src/assets/AssetAccess.test.ts	pending-native-mapping	—	—
-apps/server/src/assets/AttachmentUpload.test.ts	pending-native-mapping	—	—
+apps/server/src/assets/AttachmentUpload.test.ts	partly-adapted-native	crates/hoh-attachment-local/tests/file_store.rs	Stream cancellation releases staging and preserves equal bytes committed by another writer.
 apps/server/src/assets/NativeAppIconResolver.test.ts	pending-native-mapping	—	—
 apps/server/src/assets/icns.test.ts	pending-native-mapping	—	—
 apps/server/src/attachmentStore.test.ts	pending-native-mapping	—	—
@@ -638,12 +638,12 @@ apps/server/src/orchestration-v2/IdleCompaction.test.ts	pending-native-mapping	�
 apps/server/src/orchestration-v2/LiveStreamBudget.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/NativeChildWorkQuery.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Cold reader refreshes one renamed session without starting the provider.
 apps/server/src/orchestration-v2/Orchestrator.migration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectCommands.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProjectCommands.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Duplicate canonical roots reuse the same registration after restart.
 apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectStore.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProjectStore.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Rename, delete and recreation across restart, including failed-write recovery.
 apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	pending-native-mapping	—	—
@@ -651,7 +651,7 @@ apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-map
 apps/server/src/orchestration-v2/ProjectionStore.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Cold reopen preserves session history after native provider crash and successful retry.
 apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts	pending-native-mapping	—	—
@@ -671,7 +671,7 @@ apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts	pending-native-map
 apps/server/src/orchestration-v2/RunFinalizationService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunMetrics.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RuntimePolicy.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/RuntimeRequestService.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/RuntimeRequestService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/user_questions.rs	Live request isolation and batch validation. Cross-session approvals are also tested in approval.rs.
 apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ShellStream.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts	pending-native-mapping	—	—
@@ -681,21 +681,21 @@ apps/server/src/orchestration-v2/ThreadFind.test.ts	pending-native-mapping	—	�
 apps/server/src/orchestration-v2/ThreadFork.execution.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadForkService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadIssueService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadLaunchService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/window.rs	Matching behavior covered by targeted Atelier integration tests.
+apps/server/src/orchestration-v2/ThreadLaunchService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs	Invalid query and prompt fields leave the session and provider untouched. Valid sends are covered in window.rs.
 apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadManagementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadSearch.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	Project scope, ranking, pagination and live changes with explicit Atelier visibility filters.
 apps/server/src/orchestration-v2/ThreadSettlementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadStop.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/window.rs	Matching behavior covered by targeted Atelier integration tests.
+apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Live and cold cursor parity. The SDK reconnect and cancellation cases also run in window.rs.
 apps/server/src/orchestration-v2/ThreadTitleRegenerationService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadTransportPerformance.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/TurnItemPositionStore.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/TurnStartReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/UserFacingErrors.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/UserFacingErrors.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native provider crash, failure redaction and successful retry.
 apps/server/src/orchestration-v2/WireProjection.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/WorktreeBranchSync.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/assistantStreaming.test.ts	pending-native-mapping	—	—
@@ -723,7 +723,7 @@ apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.test.ts	pending-n
 apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/threadHistoryPaging.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/window.rs	Matching behavior covered by targeted Atelier integration tests.
+apps/server/src/orchestration-v2/threadHistoryPaging.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Five page sizes plus cursor and tail variants across live and cold reads.
 apps/server/src/orchestration-v2/toolOutputImageBytes.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/workflowAgentTranscript.test.ts	pending-native-mapping	—	—
@@ -967,18 +967,18 @@ apps/server/src/vcs/VcsStatusBroadcaster.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/gitIndexStat.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/worktreeCheckoutCache.test.ts	pending-native-mapping	—	—
 apps/server/src/workspace/IgnorePatterns.test.ts	pending-native-mapping	—	—
-apps/server/src/workspace/WorkspaceEntries.test.ts	pending-native-mapping	—	—
+apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Six workspace RPC cases across nested, ignored, symlink, case-insensitive and trimmed queries.
 apps/server/src/workspace/WorkspaceFileSystem.test.ts	pending-native-mapping	—	—
 apps/server/src/workspace/WorkspacePaths.test.ts	pending-native-mapping	—	—
 apps/server/src/workspace/WorkspaceSearchIndex.test.ts	pending-native-mapping	—	—
 apps/server/src/ws.test.ts	pending-native-mapping	—	—
-apps/web/src/appearanceFonts.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/appearanceFonts.browser.test.ts	ported-browser	ui/tests/t3-port/browser/appearanceFonts.browser.test.ts	—
 apps/web/src/assets/longLivedAssetUrls.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/assets/longLivedAssetUrls.test.ts	—
-apps/web/src/authBootstrap.test.ts	needs-fixtures-or-modules	—	../test/environmentHttpTest
-apps/web/src/browser/BrowserDeviceToolbar.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/authBootstrap.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/authBootstrap.test.ts	—
+apps/web/src/browser/BrowserDeviceToolbar.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/browser/BrowserDeviceToolbar.browser.test.tsx	—
 apps/web/src/browser/BrowserProfileReporter.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/BrowserProfileReporter.test.ts	—
-apps/web/src/browser/ElectronBrowserHost.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/browser/ServerBrowserSurface.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/browser/ElectronBrowserHost.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/browser/ElectronBrowserHost.browser.test.tsx	—
+apps/web/src/browser/ServerBrowserSurface.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/browser/browserDefaults.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/browserDefaults.test.ts	—
 apps/web/src/browser/browserLinkTarget.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/browserLinkTarget.test.ts	—
 apps/web/src/browser/browserRecording.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/browserRecording.test.ts	—
@@ -988,12 +988,12 @@ apps/web/src/browser/browserViewportActions.test.ts	ported-node	ui/tests/t3-port
 apps/web/src/browser/browserViewportLayout.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/browserViewportLayout.test.ts	—
 apps/web/src/browser/desktopTabLifetime.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/desktopTabLifetime.test.ts	—
 apps/web/src/browser/previewRuntimeTabId.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browser/previewRuntimeTabId.test.ts	—
-apps/web/src/browser/recordingCompositor.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/browser/serverPictureInPicture.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/browser/recordingCompositor.browser.test.ts	ported-browser	ui/tests/t3-port/browser/browser/recordingCompositor.browser.test.ts	—
+apps/web/src/browser/serverPictureInPicture.browser.test.ts	ported-browser	ui/tests/t3-port/browser/browser/serverPictureInPicture.browser.test.ts	—
 apps/web/src/browserFaviconLogic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browserFaviconLogic.test.ts	—
 apps/web/src/browserFaviconStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browserFaviconStore.test.ts	—
 apps/web/src/browserHistoryStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/browserHistoryStore.test.ts	—
-apps/web/src/bundledDev.test.ts	needs-fixtures-or-modules	—	./assets/index.js; ./shared; vite-plus
+apps/web/src/bundledDev.test.ts	needs-fixtures-or-modules	—	Covers T3’s vite-plus bundled development launcher. Atelier uses a separate build entry.
 apps/web/src/clientPersistenceStorage.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/clientPersistenceStorage.test.ts	—
 apps/web/src/closedViewStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/closedViewStore.test.ts	—
 apps/web/src/cloud/connectCliAuth.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/cloud/connectCliAuth.test.ts	—
@@ -1003,77 +1003,77 @@ apps/web/src/cloud/publicConfig.test.ts	ported-node	ui/tests/t3-port/upstream/ap
 apps/web/src/cloud/relayClientInstallDialog.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/cloud/relayClientInstallDialog.test.ts	—
 apps/web/src/cloud/t3ConnectState.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/cloud/t3ConnectState.test.ts	—
 apps/web/src/cloud/useCloudLinkController.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/AddProjectToMachineDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/AppRouteModal.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/AppSidebarLayout.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/AddProjectToMachineDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/AddProjectToMachineDialog.browser.test.tsx	—
+apps/web/src/components/AppRouteModal.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/AppRouteModal.browser.test.tsx	—
+apps/web/src/components/AppSidebarLayout.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/AppSidebarLayout.browser.test.tsx	—
 apps/web/src/components/BranchToolbar.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/BranchToolbar.logic.test.ts	—
 apps/web/src/components/ChatMarkdown.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ChatMarkdown.permissions.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ChatView.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/ChatView.logic.browser.test.ts	pending-browser	—	—
-apps/web/src/components/ChatView.logic.test.ts	pending-mapping	—	—
+apps/web/src/components/ChatView.logic.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/ChatView.logic.browser.test.ts	—
+apps/web/src/components/ChatView.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ChatView.logic.test.ts	—
 apps/web/src/components/ChatView.modelPick.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/CommandPalette.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/CommandPalette.composition.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/CommandPalette.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPalette.composition.browser.test.tsx	—
 apps/web/src/components/CommandPalette.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/CommandPalette.logic.test.ts	—
 apps/web/src/components/CommandPaletteContent.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPaletteContent.browser.test.tsx	—
-apps/web/src/components/ComposerPromptEditorTiptap.citationDraft.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/ComposerPromptEditorTiptap.citationDraft.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ComposerPromptEditorTiptap.citationDraft.browser.test.tsx	—
 apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ContextChip.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/DiffFilePathCopyButton.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/DiffFilePathCopyButton.browser.test.tsx	—
 apps/web/src/components/DiffPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/GitActionsControl.composition.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/GitActionsControl.composition.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/GitActionsControl.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/GitActionsControl.logic.test.ts	—
 apps/web/src/components/GitHubStarPrompt.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/GitHubStarPrompt.test.ts	—
-apps/web/src/components/HistorySwipeNavigation.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/HistorySwipeNavigation.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/HistorySwipeNavigation.browser.test.tsx	—
 apps/web/src/components/HistorySwipeNavigation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/HistorySwipeNavigation.test.ts	—
 apps/web/src/components/KeybindingsUpdateToast.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/KeybindingsUpdateToast.logic.test.ts	—
 apps/web/src/components/KeybindingsUpdateToast.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/KeybindingsUpdateToast.test.ts	—
-apps/web/src/components/ProjectFavicon.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/ProjectFavicon.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ProjectFavicon.browser.test.tsx	—
 apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts	—
-apps/web/src/components/ProviderUpdatesAction.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/ProviderUpdatesAction.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ProviderUpdatesAction.browser.test.tsx	—
 apps/web/src/components/PullRequestThreadDialog.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/PullRequestThreadDialog.test.ts	—
 apps/web/src/components/ReopenClosedViewShortcut.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/RightPanelSheet.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/RightPanelSheet.browser.test.tsx	—
 apps/web/src/components/RightPanelTabs.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/RightPanelTabs.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/RightPanelTabs.test.tsx	—
-apps/web/src/components/SavedViewsMenu.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/ServerUpdateAction.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/SavedViewsMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/SavedViewsMenu.browser.test.tsx	—
+apps/web/src/components/ServerUpdateAction.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ServerUpdateAction.browser.test.tsx	—
 apps/web/src/components/Sidebar.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/Sidebar.drag.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/Sidebar.drag.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/Sidebar.drag.test.ts	—
-apps/web/src/components/Sidebar.logic.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/Sidebar.logic.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/Sidebar.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/Sidebar.logic.test.ts	—
-apps/web/src/components/Sidebar.pointer.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/Sidebar.pointer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/Sidebar.pointer.browser.test.tsx	—
 apps/web/src/components/Sidebar.shiftGuard.browser.test.ts	pending-browser	—	Needs browser component validation.
 apps/web/src/components/Sidebar.shortcuts.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts	—
-apps/web/src/components/ThreadStatusIndicators.linkedPr.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/ThreadStatusIndicators.linkedPr.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ThreadStatusIndicators.linkedPr.browser.test.tsx	—
 apps/web/src/components/ThreadStatusIndicators.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ThreadStatusIndicators.test.ts	—
 apps/web/src/components/ThreadTerminalDrawer.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ThreadTerminalDrawer.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ThreadTerminalDrawer.test.ts	—
-apps/web/src/components/UsageToggleShortcut.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/WorktreeBaseBranchPicker.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/UsageToggleShortcut.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/UsageToggleShortcut.browser.test.tsx	—
+apps/web/src/components/WorktreeBaseBranchPicker.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/auth/ConnectAgentSurface.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/auth/ConnectAgentSurface.logic.test.ts	—
 apps/web/src/components/backgroundThreadAnnouncement.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/backgroundThreadAnnouncement.test.ts	—
 apps/web/src/components/chat/AssistantCitationChip.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/AssistantCitationChip.browser.test.tsx	—
-apps/web/src/components/chat/BackgroundWorkDetails.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ChatHeader.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ChatMarkdownMedia.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ChildThreadApprovals.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/CollapsedComposerPromptPreview.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/BackgroundWorkDetails.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/BackgroundWorkDetails.browser.test.tsx	—
+apps/web/src/components/chat/ChatHeader.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/chat/ChatMarkdownMedia.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ChatMarkdownMedia.browser.test.tsx	—
+apps/web/src/components/chat/ChildThreadApprovals.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ChildThreadApprovals.browser.test.tsx	—
+apps/web/src/components/chat/CollapsedComposerPromptPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/CollapsedComposerPromptPreview.browser.test.tsx	—
 apps/web/src/components/chat/ComposerBannerStack.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/ComposerCommandMenu.test.tsx	ported-node	ui/tests/t3-port/chat/ComposerCommandMenu.test.tsx	—
 apps/web/src/components/chat/ComposerImageThumbnail.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerImageThumbnail.browser.test.tsx	—
-apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerModelEffort.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPendingUserInputPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPendingUserInputPanel.browser.test.tsx	—
-apps/web/src/components/chat/ComposerPendingUserInputPanel.direction.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ComposerPendingUserInputPanel.direction.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPendingUserInputPanel.direction.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ComposerStashMenu.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPermissionsSection.browser.test.tsx	—
+apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPrimaryActions.browser.test.tsx	—
+apps/web/src/components/chat/ComposerStashMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerStashMenu.browser.test.tsx	—
 apps/web/src/components/chat/ComposerStashMenu.test.ts	ported-node	ui/tests/t3-port/chat/ComposerStashMenu.test.ts	—
 apps/web/src/components/chat/DiffStatLabel.test.ts	ported-node	ui/tests/t3-port/chat/DiffStatLabel.test.ts	—
 apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx	pending-browser	—	—
@@ -1082,36 +1082,36 @@ apps/web/src/components/chat/ExpandedImageDialog.browser.test.tsx	pending-browse
 apps/web/src/components/chat/ExpandedImagePreview.test.ts	ported-node	ui/tests/t3-port/chat/ExpandedImagePreview.test.ts	—
 apps/web/src/components/chat/HighlightedTokens.test.ts	ported-node	ui/tests/t3-port/chat/HighlightedTokens.test.ts	—
 apps/web/src/components/chat/HtmlRenderDialog.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/HtmlRenderFrame.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/HtmlRenderFrame.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MarkdownCodeBlock.browser.test.tsx	—
 apps/web/src/components/chat/MarkdownCopy.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MarkdownCopy.browser.test.tsx	—
 apps/web/src/components/chat/MarkdownExternalLink.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/MarkdownFileLink.logic.test.ts	ported-node	ui/tests/t3-port/chat/MarkdownFileLink.logic.test.ts	—
 apps/web/src/components/chat/MarkdownMath.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/MathTypeset.logic.test.ts	ported-node	ui/tests/t3-port/chat/MathTypeset.logic.test.ts	—
-apps/web/src/components/chat/McpAppFrame.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/McpAppFrame.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/McpAppFrame.browser.test.tsx	—
 apps/web/src/components/chat/MessageCopyButton.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessageCopyButton.browser.test.tsx	—
 apps/web/src/components/chat/MessagesTimeline.active-tools.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.active-tools.test.ts	—
 apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/MessagesTimeline.logic.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.logic.test.ts	—
-apps/web/src/components/chat/OpenInPicker.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/OpenInPicker.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/OpenInPicker.logic.test.ts	ported-node	ui/tests/t3-port/chat/OpenInPicker.logic.test.ts	—
 apps/web/src/components/chat/ProviderInstanceIcon.test.ts	ported-node	ui/tests/t3-port/chat/ProviderInstanceIcon.test.ts	—
 apps/web/src/components/chat/ProviderModelPicker.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ProviderModelPicker.composition.browser.test.tsx	—
 apps/web/src/components/chat/ProviderModelPicker.logic.test.ts	ported-node	ui/tests/t3-port/chat/ProviderModelPicker.logic.test.ts	—
 apps/web/src/components/chat/ProviderStatusBanner.test.ts	ported-node	ui/tests/t3-port/chat/ProviderStatusBanner.test.ts	—
 apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/ThreadActivityAnnouncer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadActivityAnnouncer.browser.test.tsx	—
-apps/web/src/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ThreadDetailsCard.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx	—
+apps/web/src/components/chat/ThreadDetailsCard.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/ThreadDetailsPrRow.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/ThreadErrorBanner.test.tsx	ported-node	ui/tests/t3-port/chat/ThreadErrorBanner.test.tsx	—
 apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ThreadRelationshipsControl.remote-parent.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/ThreadServersPanel.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ThreadRelationshipsControl.remote-parent.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/chat/ThreadServersPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadServersPanel.browser.test.tsx	—
 apps/web/src/components/chat/ThreadVisitWatermark.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadVisitWatermark.browser.test.tsx	—
 apps/web/src/components/chat/UsageLimitRecoveryBanner.test.tsx	ported-node	ui/tests/t3-port/chat/UsageLimitRecoveryBanner.test.tsx	—
 apps/web/src/components/chat/V2LifecycleRow.logic.test.ts	ported-node	ui/tests/t3-port/chat/V2LifecycleRow.logic.test.ts	—
@@ -1147,30 +1147,30 @@ apps/web/src/components/chat/modelPickerKeys.test.ts	ported-node	ui/tests/t3-por
 apps/web/src/components/chat/optimisticUserMessages.test.ts	ported-node	ui/tests/t3-port/chat/optimisticUserMessages.test.ts	—
 apps/web/src/components/chat/pageScrollController.test.ts	ported-node	ui/tests/t3-port/chat/pageScrollController.test.ts	—
 apps/web/src/components/chat/pendingDraftWork.test.ts	ported-node	ui/tests/t3-port/chat/pendingDraftWork.test.ts	—
-apps/web/src/components/chat/preparingComposerImages.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/preparingComposerImages.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/preparingComposerImages.browser.test.tsx	—
 apps/web/src/components/chat/queuedMessageEdit.test.ts	ported-node	ui/tests/t3-port/chat/queuedMessageEdit.test.ts	—
-apps/web/src/components/chat/threadContextDrag.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/threadContextDrag.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/threadContextDrag.browser.test.tsx	—
 apps/web/src/components/chat/threadContextDrop.logic.test.ts	ported-node	ui/tests/t3-port/chat/threadContextDrop.logic.test.ts	—
 apps/web/src/components/chat/threadDetailsItems.test.ts	ported-node	ui/tests/t3-port/chat/threadDetailsItems.test.ts	—
 apps/web/src/components/chat/threadFind.test.ts	ported-node	ui/tests/t3-port/chat/threadFind.test.ts	—
-apps/web/src/components/chat/threadFindHighlights.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/threadFindHighlights.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/threadFindStore.test.ts	ported-node	ui/tests/t3-port/chat/threadFindStore.test.ts	—
 apps/web/src/components/chat/timelineMinimapItems.test.ts	ported-node	ui/tests/t3-port/chat/timelineMinimapItems.test.ts	—
-apps/web/src/components/chat/timelineMinimapWheel.browser.test.ts	pending-browser	—	—
+apps/web/src/components/chat/timelineMinimapWheel.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/chat/timelineMinimapWheel.browser.test.ts	—
 apps/web/src/components/chat/timelineScrollAnchoring.test.tsx	ported-node	ui/tests/t3-port/chat/timelineScrollAnchoring.test.tsx	—
 apps/web/src/components/chat/timelineScrollTarget.test.ts	ported-node	ui/tests/t3-port/chat/timelineScrollTarget.test.ts	—
-apps/web/src/components/chat/timelineViewport.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/timelineViewport.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/timelineViewport.test.ts	ported-node	ui/tests/t3-port/chat/timelineViewport.test.ts	—
 apps/web/src/components/chat/turnDetailAnnouncement.test.ts	ported-node	ui/tests/t3-port/chat/turnDetailAnnouncement.test.ts	—
-apps/web/src/components/chat/useChatShortcuts.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useComposerAttachmentIntake.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useChatShortcuts.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useChatShortcuts.browser.test.tsx	—
+apps/web/src/components/chat/useComposerAttachmentIntake.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerAttachmentIntake.browser.test.tsx	—
 apps/web/src/components/chat/useComposerContextImport.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useComposerMultilinePrompt.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useComposerResume.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useComposerSelection.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useComposerStash.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useComposerMultilinePrompt.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerMultilinePrompt.browser.test.tsx	—
+apps/web/src/components/chat/useComposerResume.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerResume.browser.test.tsx	—
+apps/web/src/components/chat/useComposerSelection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerSelection.browser.test.tsx	—
+apps/web/src/components/chat/useComposerStash.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerStash.browser.test.tsx	—
 apps/web/src/components/chat/useDraftEnvironmentRouting.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	—
 apps/web/src/components/chat/usePromptSuggestion.test.ts	ported-node	ui/tests/t3-port/chat/usePromptSuggestion.test.ts	—
 apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx	pending-browser	—	—
 apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx	pending-browser	—	—
@@ -1178,8 +1178,8 @@ apps/web/src/components/chat/useTimelinePositionRestore.test.ts	ported-node	ui/t
 apps/web/src/components/chat/workspaceFileDrop.test.ts	ported-node	ui/tests/t3-port/chat/workspaceFileDrop.test.ts	—
 apps/web/src/components/clerk/authRedirect.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/clerk/authRedirect.test.ts	—
 apps/web/src/components/clerk/clerkAppearance.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/clerk/clerkAppearance.test.ts	—
-apps/web/src/components/clerk/electronPasskeys.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-apps/web/src/components/cloud/CloudEnvironmentConnectList.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/clerk/electronPasskeys.test.ts	needs-adaptation	—	Covers T3 Electron passkey and Clerk bridge behavior.
+apps/web/src/components/cloud/CloudEnvironmentConnectList.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/cloud/CloudEnvironmentConnectList.browser.test.tsx	—
 apps/web/src/components/composerAttachmentInsertion.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/composerAttachmentInsertion.test.ts	—
 apps/web/src/components/composerCodeBlockHighlight.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/composerCodeBlockHighlight.test.ts	—
 apps/web/src/components/composerContextPresentation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/composerContextPresentation.test.ts	—
@@ -1187,105 +1187,105 @@ apps/web/src/components/composerFooterLayout.test.ts	ported-node	ui/tests/t3-por
 apps/web/src/components/composerInlineTokenPaste.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/composerInlineTokenPaste.test.ts	—
 apps/web/src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/desktop/SnapShotCoordinator.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/components/desktop/SshPasswordPromptDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/desktop/SshPasswordPromptDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/desktop/SshPasswordPromptDialog.browser.test.tsx	—
 apps/web/src/components/desktopUpdate.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/desktopUpdate.logic.test.ts	—
-apps/web/src/components/device/DevicePanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/device/DevicePanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/device/DevicePanel.browser.test.tsx	—
 apps/web/src/components/device/DeviceSetup.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/device/DeviceSetup.test.ts	—
-apps/web/src/components/device/DeviceStreamView.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/device/DeviceToolsPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/device/DeviceStreamView.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/device/DeviceStreamView.browser.test.tsx	—
+apps/web/src/components/device/DeviceToolsPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/device/DeviceToolsPanel.browser.test.tsx	—
 apps/web/src/components/device/deviceHubApi.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/device/deviceHubApi.test.ts	—
-apps/web/src/components/device/useDeviceControls.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/diffs/AnnotatableCodeView.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/diffs/DiffFileLoadingBoundary.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/diffs/DiffFileTree.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/diffs/StyledDiffCodeView.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/diffs/codeViewContextExpansion.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/components/device/useDeviceControls.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/device/useDeviceControls.browser.test.tsx	—
+apps/web/src/components/diffs/AnnotatableCodeView.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/diffs/AnnotatableCodeView.browser.test.tsx	—
+apps/web/src/components/diffs/DiffFileLoadingBoundary.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/diffs/DiffFileTree.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/diffs/DiffFileTree.browser.test.tsx	—
+apps/web/src/components/diffs/StyledDiffCodeView.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/diffs/StyledDiffCodeView.browser.test.tsx	—
+apps/web/src/components/diffs/codeViewContextExpansion.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/diffs/codeViewContextExpansion.browser.test.ts	—
 apps/web/src/components/diffs/diffFileTree.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/diffs/diffFileTree.logic.test.ts	—
 apps/web/src/components/diffs/useCodeViewFileReveal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/diffs/useCodeViewFileReveal.test.ts	—
 apps/web/src/components/diffs/useCodeViewScrollRestore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/diffs/useCodeViewScrollRestore.test.ts	—
-apps/web/src/components/diffs/useReviewFilePatches.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/diffs/useReviewFilePatches.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/diffs/useReviewFilePatches.browser.test.tsx	—
 apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/FileBrowserPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/FileExplorerPane.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/FileExplorerPane.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/FileExplorerPane.browser.test.tsx	—
 apps/web/src/components/files/FilePreviewPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/FilePreviewPanel.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-apps/web/src/components/files/PdfViewer.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/FilePreviewPanel.test.ts	needs-adaptation	—	The full upstream suite requires archive and extended preview dependencies disabled in Atelier.
+apps/web/src/components/files/PdfViewer.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/files/ProjectFilePicker.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/ProjectFilePicker.logic.test.ts	—
-apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/files/binaryPreview.worker.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/binaryPreview.worker.test.ts	—
 apps/web/src/components/files/fileContentRevision.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileContentRevision.test.ts	—
-apps/web/src/components/files/fileEditorDismissal.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/fileEditorDismissal.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/fileEditorDismissal.browser.test.tsx	—
 apps/web/src/components/files/fileLineReveal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileLineReveal.test.ts	—
 apps/web/src/components/files/filePath.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/filePath.test.ts	—
 apps/web/src/components/files/fileSaveCoordinator.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveCoordinator.test.ts	—
-apps/web/src/components/files/fileSaveSessions.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/fileSaveSessions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/fileSaveSessions.browser.test.tsx	—
 apps/web/src/components/files/fileSaveSessions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveSessions.test.ts	—
 apps/web/src/components/files/fileTreeDragMention.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileTreeDragMention.test.ts	—
 apps/web/src/components/files/fileTreePathReconciliation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileTreePathReconciliation.test.ts	—
 apps/web/src/components/files/imageDecode.browser.test.ts	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/loadFileAncestors.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/loadFileAncestors.test.ts	—
-apps/web/src/components/files/office/fonts.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/components/files/office/fonts.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/files/office/sheet-cells.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/office/sheet-cells.test.ts	—
 apps/web/src/components/files/office/sheet-resize.browser.test.ts	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/office/sheet-viewport.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/office/sheet-viewport.test.ts	—
-apps/web/src/components/files/office/slide-fonts.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/office/word-document.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/office/word-images.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/officeArchive.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+apps/web/src/components/files/office/slide-fonts.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/files/office/word-document.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/files/office/word-images.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/files/office/word-images.browser.test.ts	—
+apps/web/src/components/files/officeArchive.test.ts	needs-adaptation	—	Atelier disables the JSZip archive reader used by this suite.
 apps/web/src/components/files/pdfLayout.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/pdfLayout.test.ts	—
 apps/web/src/components/files/projectFilesQueryState.refresh.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/projectFilesQueryState.refresh.test.tsx	—
 apps/web/src/components/files/projectFilesQueryState.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/projectFilesQueryState.test.ts	—
 apps/web/src/components/files/useDirectoryEntries.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/guest/GuestPage.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/guest/guestStream.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/guest/guestStream.logic.test.ts	—
-apps/web/src/components/issue/IssueLinkPreview.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/issue/IssueLinkPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/issue/IssueLinkPreview.browser.test.tsx	—
 apps/web/src/components/issue/issueSavedViews.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/issue/issueSavedViews.test.ts	—
 apps/web/src/components/issue/issuesSearch.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/issue/issuesSearch.logic.test.ts	—
 apps/web/src/components/mcp/mcpApps.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/mcp/mcpApps.test.ts	—
 apps/web/src/components/mcp/mcpGate.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/mcp/mcpGate.test.ts	—
-apps/web/src/components/media/AttachmentImage.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/media/AttachmentImage.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/media/AttachmentImage.browser.test.tsx	—
 apps/web/src/components/media/MediaActions.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/media/MediaActions.test.tsx	—
-apps/web/src/components/media/MediaVideoPlayer.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/media/MediaVideoPlayer.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/media/mediaContent.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/media/mediaContent.test.ts	—
 apps/web/src/components/onboarding/WelcomePage.import.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/permissions/usePermissionStatus.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/permissions/usePermissionStatus.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/permissions/usePermissionStatus.browser.test.tsx	—
 apps/web/src/components/permissions/usePermissionStatus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/permissions/usePermissionStatus.test.ts	—
-apps/web/src/components/preview/PreviewPanelShell.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/preview/PreviewPanelShell.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/preview/PreviewPanelShell.browser.test.tsx	—
 apps/web/src/components/preview/PreviewView.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/preview/ThreadPreviewMiniPlayer.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/preview/ThreadPreviewMiniPlayer.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/preview/agentOpenedPreviews.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/agentOpenedPreviews.test.ts	—
 apps/web/src/components/preview/closePreviewSession.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/closePreviewSession.test.ts	—
 apps/web/src/components/preview/openPreviewSession.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/openPreviewSession.test.ts	—
 apps/web/src/components/preview/openTerminalLinkInPreview.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/openTerminalLinkInPreview.test.ts	—
 apps/web/src/components/preview/previewMiniPlayerGesture.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/previewMiniPlayerGesture.test.ts	—
 apps/web/src/components/preview/previewMiniPlayerLayout.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/previewMiniPlayerLayout.test.ts	—
-apps/web/src/components/preview/previewSessionSync.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/components/preview/previewSessionSync.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/preview/previewSessionSync.browser.test.ts	—
 apps/web/src/components/preview/useDiscoveredLocalServers.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/useDiscoveredLocalServers.test.ts	—
 apps/web/src/components/preview/usePreviewBridge.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/usePreviewBridge.test.ts	—
-apps/web/src/components/projectScriptEditor.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/LinkPullRequestDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestActionsMenu.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/projectScriptEditor.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/projectScriptEditor.browser.test.tsx	—
+apps/web/src/components/pullRequest/LinkPullRequestDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/LinkPullRequestDialog.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestActionsMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestActionsMenu.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestCodeTab.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestDetailPanel.permissions.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestLinkPreview.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestMarkdown.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestMarkdownEditor.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestReactions.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestReviewForm.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestStackMenu.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/pullRequest/PullRequestDetailPanel.permissions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestDetailPanel.permissions.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestGuideTab.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestLinkPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestLinkPreview.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestMarkdown.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestMarkdown.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestMarkdownEditor.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestMarkdownEditor.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestReactions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestReactions.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestReviewForm.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestReviewForm.browser.test.tsx	—
+apps/web/src/components/pullRequest/PullRequestStackMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestStackMenu.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestSummaryTab.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/PullRequestTimelineTab.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/pullRequest/PullRequestTimelineTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestTimelineTab.browser.test.tsx	—
 apps/web/src/components/pullRequest/filesViewedStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/filesViewedStore.test.ts	—
 apps/web/src/components/pullRequest/guide/GuideExcerpt.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/guide/GuideExcerpt.logic.test.ts	—
 apps/web/src/components/pullRequest/guide/PullRequestGuideRunCoordinator.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/guide/PullRequestGuideRunCoordinator.test.ts	—
-apps/web/src/components/pullRequest/guide/useGuideDiffFiles.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/pullRequest/guide/useGuideDiffFiles.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/guide/useGuideDiffFiles.browser.test.tsx	—
 apps/web/src/components/pullRequest/pullRequestDetail.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestDetail.logic.test.ts	—
 apps/web/src/components/pullRequest/pullRequestDiff.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestDiff.logic.test.ts	—
 apps/web/src/components/pullRequest/pullRequestDiffError.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestDiffError.test.ts	—
-apps/web/src/components/pullRequest/pullRequestFileOrder.logic.test.ts	needs-fixtures-or-modules	—	#internal/z; ../lib/b; ./a; ./b; ./b.js; ./c; ./lib; ./z; ./z.js?worker; ./z.mjs; ~/lib/b; ~/lib/b.logic?url; ~/somewhere/b; ~/z/b.logic
+apps/web/src/components/pullRequest/pullRequestFileOrder.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestFileOrder.logic.test.ts	—
 apps/web/src/components/pullRequest/pullRequestFilesViewed.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestFilesViewed.logic.test.ts	—
 apps/web/src/components/pullRequest/pullRequestList.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestList.logic.test.ts	—
 apps/web/src/components/pullRequest/pullRequestMarkdown.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestMarkdown.logic.test.ts	—
@@ -1294,41 +1294,41 @@ apps/web/src/components/pullRequest/pullRequestProjectFilter.logic.test.ts	porte
 apps/web/src/components/pullRequest/pullRequestReviewStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestReviewStore.test.ts	—
 apps/web/src/components/pullRequest/pullRequestSavedViews.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestSavedViews.test.ts	—
 apps/web/src/components/pullRequest/pullRequestStackSnapshot.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestStackSnapshot.test.ts	—
-apps/web/src/components/pullRequest/pullRequestsRouteSearch.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-apps/web/src/components/pullRequest/useInlineActionConfirm.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/usePullRequestActions.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/pullRequest/usePullRequestIntentPrefetch.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/search/ProjectContentSearchDialog.composition.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/pullRequest/pullRequestsRouteSearch.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/pullRequestsRouteSearch.test.ts	—
+apps/web/src/components/pullRequest/useInlineActionConfirm.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/useInlineActionConfirm.browser.test.tsx	—
+apps/web/src/components/pullRequest/usePullRequestActions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/usePullRequestActions.browser.test.tsx	—
+apps/web/src/components/pullRequest/usePullRequestIntentPrefetch.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/search/ProjectContentSearchDialog.composition.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/settings/AboutVersionTitle.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/AboutVersionTitle.browser.test.tsx	—
 apps/web/src/components/settings/AcpRegistryIcon.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/AcpRegistryIcon.test.ts	—
-apps/web/src/components/settings/AcpRegistrySearchStep.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/AcpRegistrySearchStep.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/settings/AcpSessionManagementSection.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/AddCodexAccountDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/AddEnvironmentDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/AddCodexAccountDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/AddCodexAccountDialog.browser.test.tsx	—
+apps/web/src/components/settings/AddEnvironmentDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/AddEnvironmentDialog.browser.test.tsx	—
 apps/web/src/components/settings/AddProviderInstanceDialog.environment.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/AddProviderInstanceDialog.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/AddProviderInstanceDialog.test.ts	—
-apps/web/src/components/settings/AddUsageLimitSourceDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/AddUsageLimitSourceDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/AddUsageLimitSourceDialog.browser.test.tsx	—
 apps/web/src/components/settings/AddUsageLimitSourceDialog.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/AddUsageLimitSourceDialog.logic.test.ts	—
-apps/web/src/components/settings/AuthorizedClientsSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/CaptureShortcutConfig.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/CliCommandSettingsRow.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/AuthorizedClientsSettings.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
+apps/web/src/components/settings/CaptureShortcutConfig.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/CaptureShortcutConfig.browser.test.tsx	—
+apps/web/src/components/settings/CliCommandSettingsRow.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/CliCommandSettingsRow.browser.test.tsx	—
 apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/CodexSetupSection.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/CodexSetupSection.logic.test.ts	—
 apps/web/src/components/settings/ConnectionsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ConnectionsSettings.logic.test.ts	—
 apps/web/src/components/settings/DiagnosticsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/DiagnosticsSettings.logic.test.ts	—
 apps/web/src/components/settings/EnvironmentIconPicker.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/EnvironmentIconPicker.test.ts	—
-apps/web/src/components/settings/EnvironmentRoutesList.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/IntegrationsSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/EnvironmentRoutesList.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/EnvironmentRoutesList.browser.test.tsx	—
+apps/web/src/components/settings/IntegrationsSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/IntegrationsSettings.browser.test.tsx	—
 apps/web/src/components/settings/IntegrationsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/IntegrationsSettings.logic.test.ts	—
-apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/KeybindingsSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/KeybindingsSettings.browser.test.tsx	—
 apps/web/src/components/settings/KeybindingsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/KeybindingsSettings.logic.test.ts	—
-apps/web/src/components/settings/LinkedEnvironmentsSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/LinkedEnvironmentsSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/LinkedEnvironmentsSettings.browser.test.tsx	—
 apps/web/src/components/settings/ProjectDefaultsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProjectDefaultsSettings.logic.test.ts	—
 apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts	—
-apps/web/src/components/settings/ProviderInstanceCard.environment.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/ProviderInstanceCard.environment.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ProviderInstanceCard.environment.browser.test.tsx	—
 apps/web/src/components/settings/ProviderInstanceCard.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderInstanceCard.test.ts	—
-apps/web/src/components/settings/ProviderModelsSection.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/ProviderModelsSection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ProviderModelsSection.browser.test.tsx	—
 apps/web/src/components/settings/ProviderSettingsForm.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderSettingsForm.test.ts	—
 apps/web/src/components/settings/ProviderSettingsPanel.environment.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts	—
@@ -1337,22 +1337,22 @@ apps/web/src/components/settings/ResourceTelemetryDiagnostics.logic.test.ts	port
 apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/SecretInput.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SecretInput.browser.test.tsx	—
 apps/web/src/components/settings/SecretProviderDialog.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SecretProviderDialog.logic.test.ts	—
-apps/web/src/components/settings/SecretSourceInput.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/SecretSourceInput.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SecretSourceInput.browser.test.tsx	—
 apps/web/src/components/settings/SecretsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SecretsSettings.logic.test.ts	—
 apps/web/src/components/settings/SettingInheritance.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SettingInheritance.test.ts	—
 apps/web/src/components/settings/SettingsPanels.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SettingsPanels.logic.test.ts	—
-apps/web/src/components/settings/SettingsSidebarNav.composition.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/SettingsSidebarNav.composition.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/settings/SnapShotSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnapShotSettings.logic.test.ts	—
 apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts	—
 apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	—
 apps/web/src/components/settings/SourceControlAccountSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SourceControlAccountSettings.logic.test.ts	—
-apps/web/src/components/settings/SourceControlWritingSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/SourceControlWritingSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SourceControlWritingSettings.browser.test.tsx	—
 apps/web/src/components/settings/StorageSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/TelemetryExportSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/TelemetryExportSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TelemetryExportSettings.browser.test.tsx	—
+apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ThemeEditorPanel.browser.test.tsx	—
+apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/settings/ThemeSearchSection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ThemeSearchSection.test.ts	—
-apps/web/src/components/settings/TypographySettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/TypographySettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TypographySettings.browser.test.tsx	—
 apps/web/src/components/settings/VoiceSettingsPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/settings/browserImportWizard.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/browserImportWizard.logic.test.ts	—
 apps/web/src/components/settings/colorPickers.browser.test.tsx	pending-browser	—	Needs browser component validation.
@@ -1372,14 +1372,14 @@ apps/web/src/components/settings/settingsSearch.test.ts	ported-node	ui/tests/t3-
 apps/web/src/components/settings/simlockDeviceHostsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/simlockDeviceHostsSettings.logic.test.ts	—
 apps/web/src/components/settings/speechModelBrowser.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/speechModelBrowser.test.ts	—
 apps/web/src/components/settings/updateTrackSwitch.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/updateTrackSwitch.logic.test.ts	—
-apps/web/src/components/settings/useHostConnectionChecks.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/useProjectScriptSettings.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/settings/useSnapShotShortcutRecorder.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/sidebar/SidebarDraftBlock.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/sidebar/SidebarProviderUpdatePill.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/sidebar/mainAppLocation.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/sidebar/routeReveal.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/settings/useHostConnectionChecks.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/useHostConnectionChecks.browser.test.tsx	—
+apps/web/src/components/settings/useProjectScriptSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/useProjectScriptSettings.browser.test.tsx	—
+apps/web/src/components/settings/useSnapShotShortcutRecorder.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/useSnapShotShortcutRecorder.browser.test.tsx	—
+apps/web/src/components/sidebar/SidebarDraftBlock.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/sidebar/SidebarDraftBlock.browser.test.tsx	—
+apps/web/src/components/sidebar/SidebarProviderUpdatePill.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/sidebar/SidebarProviderUpdatePill.browser.test.tsx	—
+apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/sidebar/SidebarUpdatePill.browser.test.tsx	—
+apps/web/src/components/sidebar/mainAppLocation.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/sidebar/mainAppLocation.browser.test.tsx	—
+apps/web/src/components/sidebar/routeReveal.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/sidebar/routeReveal.browser.test.tsx	—
 apps/web/src/components/sidebar/updateEverything.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/sidebar/updateEverything.logic.test.ts	—
 apps/web/src/components/sidebar/updateEverythingRun.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/sidebar/updateEverythingRun.test.ts	—
 apps/web/src/components/terminal/closingTerminals.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/terminal/closingTerminals.test.ts	—
@@ -1389,17 +1389,17 @@ apps/web/src/components/threadSidebarWidth.test.ts	ported-node	ui/tests/t3-port/
 apps/web/src/components/ui/dialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/dialog.browser.test.tsx	—
 apps/web/src/components/ui/middle-truncate.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ui/middle-truncate.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ui/middle-truncate.test.ts	—
-apps/web/src/components/ui/sidebar.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/ui/sidebar.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/ui/toast.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/toast.browser.test.tsx	—
 apps/web/src/components/ui/tooltip.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/tooltip.browser.test.tsx	—
-apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/usage/UsageModelDialog.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/usage/UsagePriceOverrides.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/usage/UsageLimitsPooled.browser.test.tsx	—
+apps/web/src/components/usage/UsageModelDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/usage/UsageModelDialog.browser.test.tsx	—
+apps/web/src/components/usage/UsagePriceOverrides.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/usage/UsageProviderChart.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/UsageProviderChart.test.ts	—
 apps/web/src/components/usage/usageBreakdown.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usageBreakdown.test.ts	—
 apps/web/src/components/usage/usagePagePreferences.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usagePagePreferences.test.ts	—
 apps/web/src/components/usage/usagePriceForm.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usagePriceForm.test.ts	—
-apps/web/src/components/usage/usagePriceTable.test.ts	needs-fixtures-or-modules	—	Apply to
+apps/web/src/components/usage/usagePriceTable.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usagePriceTable.test.ts	—
 apps/web/src/components/usage/usagePriceTargets.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usagePriceTargets.test.ts	—
 apps/web/src/components/usage/usageProviders.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/usage/usageProviders.test.ts	—
 apps/web/src/composer-block-shortcuts.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-block-shortcuts.test.ts	—
@@ -1407,7 +1407,7 @@ apps/web/src/composer-code-block.test.ts	ported-node	ui/tests/t3-port/upstream/a
 apps/web/src/composer-code-languages.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-code-languages.test.ts	—
 apps/web/src/composer-editor-mentions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-editor-mentions.test.ts	—
 apps/web/src/composer-list-continuation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-list-continuation.test.ts	—
-apps/web/src/composer-list-split.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/composer-list-split.browser.test.ts	ported-browser	ui/tests/t3-port/browser/composer-list-split.browser.test.ts	—
 apps/web/src/composer-logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-logic.test.ts	—
 apps/web/src/composer-rich-text-doc.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-rich-text-doc.test.ts	—
 apps/web/src/composer-rich-text.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/composer-rich-text.test.ts	—
@@ -1417,10 +1417,10 @@ apps/web/src/composerDraftStore.test.ts	ported-node	ui/tests/t3-port/upstream/ap
 apps/web/src/confirmDialog.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/confirmDialog.test.ts	—
 apps/web/src/connection/desktopLocal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/connection/desktopLocal.test.ts	—
 apps/web/src/connection/platform.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/connection/platform.test.ts	—
-apps/web/src/connection/runtime.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/connection/storage.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/connection/runtime.browser.test.ts	ported-browser	ui/tests/t3-port/browser/connection/runtime.browser.test.ts	—
+apps/web/src/connection/storage.browser.test.ts	ported-browser	ui/tests/t3-port/browser/connection/storage.browser.test.ts	—
 apps/web/src/connection/storage.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/connection/storage.test.ts	—
-apps/web/src/contextMenuFallback.keyboard.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/contextMenuFallback.keyboard.browser.test.ts	ported-browser	ui/tests/t3-port/browser/contextMenuFallback.keyboard.browser.test.ts	—
 apps/web/src/contextMenuFallback.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/contextMenuFallback.test.ts	—
 apps/web/src/desktopAppActivation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/desktopAppActivation.test.ts	—
 apps/web/src/diffFileActions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/diffFileActions.test.ts	—
@@ -1449,8 +1449,8 @@ apps/web/src/hooks/useResizableWidth.browser.test.tsx	ported-browser	ui/tests/t3
 apps/web/src/hooks/useRightPanelSurfaceClose.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/hooks/useScratchProject.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useScratchProject.test.ts	—
 apps/web/src/hooks/useSettings.favorites.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/hooks/useSettings.test.ts	needs-fixtures-or-modules	—	, name:
-apps/web/src/hooks/useShownThreadRouteTarget.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/hooks/useSettings.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useSettings.test.ts	—
+apps/web/src/hooks/useShownThreadRouteTarget.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useShownThreadRouteTarget.browser.test.tsx	—
 apps/web/src/hooks/useStableCallback.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useStableCallback.browser.test.tsx	—
 apps/web/src/hooks/useThreadActionMenu.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useThreadActionMenu.test.ts	—
 apps/web/src/hooks/useThreadActions.permissions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useThreadActions.permissions.test.ts	—
@@ -1460,7 +1460,7 @@ apps/web/src/hooks/useThreadVisitedMigration.test.ts	ported-node	ui/tests/t3-por
 apps/web/src/hostedPairing.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hostedPairing.test.ts	—
 apps/web/src/keybindings.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/keybindings.test.ts	—
 apps/web/src/keybindingsFocus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/keybindingsFocus.test.ts	—
-apps/web/src/lib/announce.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/lib/announce.browser.test.ts	ported-browser	ui/tests/t3-port/browser/lib/announce.browser.test.ts	—
 apps/web/src/lib/assistantCitationNavigation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/assistantCitationNavigation.test.ts	—
 apps/web/src/lib/assistantTextSelection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/assistantTextSelection.test.ts	—
 apps/web/src/lib/attachmentUploadQueue.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/attachmentUploadQueue.test.ts	—
@@ -1474,16 +1474,16 @@ apps/web/src/lib/composerContextRecords.test.ts	ported-node	ui/tests/t3-port/ups
 apps/web/src/lib/contextWindow.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/contextWindow.test.ts	—
 apps/web/src/lib/diffCollapse.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffCollapse.test.ts	—
 apps/web/src/lib/diffFileContents.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffFileContents.test.ts	—
-apps/web/src/lib/diffRendering.test.ts	needs-fixtures-or-modules	—	old\\tname.ts
+apps/web/src/lib/diffRendering.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffRendering.test.ts	—
 apps/web/src/lib/discardComposerDraft.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/discardComposerDraft.test.ts	—
-apps/web/src/lib/documentActivity.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/lib/documentActivity.browser.test.ts	ported-browser	ui/tests/t3-port/browser/lib/documentActivity.browser.test.ts	—
 apps/web/src/lib/elementContext.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/elementContext.test.ts	—
 apps/web/src/lib/formatBytes.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/formatBytes.test.ts	—
 apps/web/src/lib/imageCompression.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/imageCompression.test.ts	—
 apps/web/src/lib/incrementalHighlighting.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/incrementalHighlighting.test.ts	—
 apps/web/src/lib/lruCache.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/lruCache.test.ts	—
 apps/web/src/lib/observeIntersection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/observeIntersection.test.ts	—
-apps/web/src/lib/openPullRequestLink.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/lib/openPullRequestLink.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/lib/openPullRequestLink.browser.test.tsx	—
 apps/web/src/lib/previewAnnotation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/previewAnnotation.test.ts	—
 apps/web/src/lib/projectPaths.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/projectPaths.test.ts	—
 apps/web/src/lib/projectScriptKeybindings.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/projectScriptKeybindings.test.ts	—
@@ -1491,16 +1491,16 @@ apps/web/src/lib/projectScriptTerminal.test.ts	ported-node	ui/tests/t3-port/upst
 apps/web/src/lib/readableSyntaxTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/readableSyntaxTheme.test.ts	—
 apps/web/src/lib/resourceTelemetryState.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/lib/revealThreadTerminal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/revealThreadTerminal.test.ts	—
-apps/web/src/lib/runtime.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+apps/web/src/lib/runtime.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/runtime.test.ts	—
 apps/web/src/lib/sideChatPane.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/sideChatPane.test.ts	—
-apps/web/src/lib/sidebarTree.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/lib/sidebarTree.browser.test.ts	ported-browser	ui/tests/t3-port/browser/lib/sidebarTree.browser.test.ts	—
 apps/web/src/lib/snapShotShortcut.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/snapShotShortcut.test.ts	—
 apps/web/src/lib/softwareKeyboard.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/softwareKeyboard.test.ts	—
 apps/web/src/lib/syntaxHighlighting.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/syntaxHighlighting.test.ts	—
 apps/web/src/lib/terminalCloseConfirm.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalCloseConfirm.test.ts	—
 apps/web/src/lib/terminalCloseShortcut.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalCloseShortcut.test.ts	—
 apps/web/src/lib/terminalContext.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalContext.test.ts	—
-apps/web/src/lib/terminalFocus.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/lib/terminalFocus.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/lib/terminalFocus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalFocus.test.ts	—
 apps/web/src/lib/threadContextAttachment.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/threadContextAttachment.test.ts	—
 apps/web/src/lib/toolCallDiff.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/toolCallDiff.test.ts	—
@@ -1512,7 +1512,7 @@ apps/web/src/lib/workspaceFocus.browser.test.ts	pending-browser	—	Needs browse
 apps/web/src/localApi.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/localApi.test.ts	—
 apps/web/src/main.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/main.test.ts	—
 apps/web/src/markdown-clipboard.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/markdown-clipboard.test.ts	—
-apps/web/src/markdown-incremental.test.tsx	needs-fixtures-or-modules	—	mdast
+apps/web/src/markdown-incremental.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/markdown-incremental.test.tsx	—
 apps/web/src/markdown-links.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/markdown-links.test.ts	—
 apps/web/src/markdownGithubAlerts.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/markdownGithubAlerts.test.tsx	—
 apps/web/src/markdownListIndentation.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/markdownListIndentation.test.tsx	—
@@ -1521,7 +1521,7 @@ apps/web/src/onboarding/firstRun.logic.test.ts	ported-node	ui/tests/t3-port/upst
 apps/web/src/onboarding/projectImport.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/onboarding/projectImport.logic.test.ts	—
 apps/web/src/onboarding/providerReadiness.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/onboarding/providerReadiness.logic.test.ts	—
 apps/web/src/onboarding/welcomePage.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/onboarding/welcomePage.logic.test.ts	—
-apps/web/src/openVsxThemes.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+apps/web/src/openVsxThemes.test.ts	needs-adaptation	—	Atelier disables the hosted extension catalog and archive importer.
 apps/web/src/pendingUserInput.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/pendingUserInput.test.ts	—
 apps/web/src/pierre-icons.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/pierre-icons.test.ts	—
 apps/web/src/portDiscoveryState.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/portDiscoveryState.test.ts	—
@@ -1534,7 +1534,7 @@ apps/web/src/providerInstances.test.ts	ported-node	ui/tests/t3-port/upstream/app
 apps/web/src/providerModels.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/providerModels.test.ts	—
 apps/web/src/providerSkillSearch.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/providerSkillSearch.test.ts	—
 apps/web/src/questionAttachments.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/questionAttachments.test.ts	—
-apps/web/src/reactCompilerCoverage.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+apps/web/src/reactCompilerCoverage.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/reactCompilerCoverage.test.ts	Runs the upstream compiler check across Atelier’s vendored web source files.
 apps/web/src/remoteOpen.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/remoteOpen.test.ts	—
 apps/web/src/reopenClosedView.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/reopenClosedView.test.ts	—
 apps/web/src/reviewCommentContext.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/reviewCommentContext.test.ts	—
@@ -1542,32 +1542,32 @@ apps/web/src/rightPanelStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/
 apps/web/src/session-logic.runtime-diagnostics.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/session-logic.runtime-diagnostics.test.ts	—
 apps/web/src/session-logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/session-logic.test.ts	—
 apps/web/src/settleAndAdvance.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/settleAndAdvance.test.ts	—
-apps/web/src/shortcutModifierState.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/shortcuts/chatRouteCommands.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/shortcutModifierState.browser.test.ts	ported-browser	ui/tests/t3-port/browser/shortcutModifierState.browser.test.ts	—
+apps/web/src/shortcuts/chatRouteCommands.browser.test.ts	ported-browser	ui/tests/t3-port/browser/shortcuts/chatRouteCommands.browser.test.ts	—
 apps/web/src/shortcuts/chatRouteCommands.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/shortcuts/chatRouteCommands.test.ts	—
-apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/shortcuts/dispatcher.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/shortcuts/commandPaletteCommands.browser.test.tsx	—
+apps/web/src/shortcuts/dispatcher.browser.test.ts	ported-browser	ui/tests/t3-port/browser/shortcuts/dispatcher.browser.test.ts	—
 apps/web/src/sidebarPendingFileDropStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/sidebarPendingFileDropStore.test.ts	—
-apps/web/src/speech/browserPcmCapture.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/speech/browserVoiceInput.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/speech/browserPcmCapture.browser.test.ts	ported-browser	ui/tests/t3-port/browser/speech/browserPcmCapture.browser.test.ts	—
+apps/web/src/speech/browserVoiceInput.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/speech/pcmWorklet.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/speech/pcmWorklet.test.ts	—
 apps/web/src/speech/requestMicrophone.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/speech/requestMicrophone.test.ts	—
-apps/web/src/speech/useDictationShortcut.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/speech/useDictationShortcut.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/speech/useDictationShortcut.browser.test.tsx	—
 apps/web/src/speech/useEnvironmentSpeechInput.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/state/desktopCliCommand.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/desktopCliCommand.test.ts	—
 apps/web/src/state/desktopSshHosts.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/desktopSshHosts.test.ts	—
 apps/web/src/state/desktopUpdate.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/desktopUpdate.test.ts	—
 apps/web/src/state/desktopWslState.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/desktopWslState.test.ts	—
-apps/web/src/state/device.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/state/device.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/state/entities.relationshipShells.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/entities.relationshipShells.test.ts	—
 apps/web/src/state/managedPolicy.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/managedPolicy.test.ts	—
 apps/web/src/state/npmRelease.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/npmRelease.test.ts	—
-apps/web/src/state/olderSettledShelf.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/state/olderSettledShelf.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/state/olderSettledShelf.browser.test.tsx	—
 apps/web/src/state/paginatedBranches.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/paginatedBranches.test.ts	—
 apps/web/src/state/primaryEnvironment.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/primaryEnvironment.test.ts	—
 apps/web/src/state/pullRequests.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/pullRequests.test.ts	—
 apps/web/src/state/queries.filesystem.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/queries.filesystem.test.ts	—
-apps/web/src/state/revisionedQuery.browser.test.tsx	pending-browser	—	Needs browser component validation.
+apps/web/src/state/revisionedQuery.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/state/revisionedQuery.browser.test.tsx	—
 apps/web/src/state/revisionedQuery.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/revisionedQuery.test.ts	—
 apps/web/src/state/server.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/server.test.ts	—
 apps/web/src/state/serverProviders.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/serverProviders.logic.test.ts	—
@@ -1579,19 +1579,19 @@ apps/web/src/state/use-orchestration-command.test.ts	ported-node	ui/tests/t3-por
 apps/web/src/state/vcs.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/vcs.test.ts	—
 apps/web/src/state/waitForQuerySettled.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/state/waitForQuerySettled.test.ts	—
 apps/web/src/terminal-links.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminal-links.test.ts	—
-apps/web/src/terminal/ghostty/core.test.ts	needs-fixtures-or-modules	—	./vendor/ghostty-vt.wasm?inline; ./vendor/ghostty-vt.wasm?url; ./vendor/ghostty-write-pty.wasm?inline; ./vendor/ghostty-write-pty.wasm?url&no-inline
-apps/web/src/terminal/ghostty/keyCodes.test.ts	needs-fixtures-or-modules	—	../../../../../native/libghostty-vt/include/ghostty/vt/key/event.h?raw
-apps/web/src/terminal/ghostty/renderer.browser.test.ts	pending-browser	—	Needs browser component validation.
-apps/web/src/terminal/ghostty/runtimeAbi.test.ts	needs-fixtures-or-modules	—	../../../../../native/libghostty-vt/VERSION?raw; ./vendor/ghostty-vt.wasm?inline; ./vendor/ghostty-write-pty.wasm?inline
-apps/web/src/terminal/ghostty/surface.test.ts	needs-fixtures-or-modules	—	./vendor/ghostty-vt.wasm?inline; ./vendor/ghostty-vt.wasm?url; ./vendor/ghostty-write-pty.wasm?inline; ./vendor/ghostty-write-pty.wasm?url&no-inline
+apps/web/src/terminal/ghostty/core.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminal/ghostty/core.test.ts	Uses the vendored Ghostty WASM bytes directly.
+apps/web/src/terminal/ghostty/keyCodes.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminal/ghostty/keyCodes.test.ts	—
+apps/web/src/terminal/ghostty/renderer.browser.test.ts	ported-browser	ui/tests/t3-port/browser/terminal/ghostty/renderer.browser.test.ts	—
+apps/web/src/terminal/ghostty/runtimeAbi.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminal/ghostty/runtimeAbi.test.ts	Matches the vendored WASM to the pinned Ghostty VERSION fixture.
+apps/web/src/terminal/ghostty/surface.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminal/ghostty/surface.test.ts	Uses the vendored Ghostty WASM bytes directly.
 apps/web/src/terminalUiStateStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminalUiStateStore.test.ts	—
 apps/web/src/textDirection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/textDirection.test.ts	—
 apps/web/src/textGenerators.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/textGenerators.test.ts	—
 apps/web/src/themeBackground.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBackground.test.ts	—
-apps/web/src/themeBoot.test.ts	needs-fixtures-or-modules	—	../index.html?raw
-apps/web/src/themeCss.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/themeBoot.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBoot.test.ts	Uses the real external CSP-compatible boot script from the packaged UI.
+apps/web/src/themeCss.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themeCss.browser.test.ts	—
 apps/web/src/themeCssHooks.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeCssHooks.test.ts	—
-apps/web/src/themePalette.browser.test.ts	pending-browser	—	Needs browser component validation.
+apps/web/src/themePalette.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themePalette.browser.test.ts	—
 apps/web/src/themePalette.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themePalette.test.ts	—
 apps/web/src/threadNotifications.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/threadNotifications.test.ts	—
 apps/web/src/threadRoutes.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/threadRoutes.test.ts	—
@@ -1599,7 +1599,7 @@ apps/web/src/threadSelectionStore.test.ts	ported-node	ui/tests/t3-port/upstream/
 apps/web/src/timestampFormat.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/timestampFormat.test.ts	—
 apps/web/src/uiStateStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/uiStateStore.test.ts	—
 apps/web/src/versionSkew.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/versionSkew.test.ts	—
-apps/web/src/vscodeThemeImport.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+apps/web/src/vscodeThemeImport.test.ts	needs-adaptation	—	Atelier accepts its versioned theme format. T3 VS Code JSONC import is disabled.
 apps/web/src/workspaceBasenameLookup.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/workspaceBasenameLookup.test.ts	—
 apps/web/src/worktreeCleanup.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/worktreeCleanup.test.ts	—
 apps/web/src/wslPaths.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/wslPaths.test.ts	—
@@ -1671,17 +1671,17 @@ packages/client-runtime/src/connection/resolver.test.ts	ported-node	ui/tests/t3-
 packages/client-runtime/src/connection/routes.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/connection/routes.test.ts	—
 packages/client-runtime/src/connection/supervisor.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/connection/supervisor.test.ts	—
 packages/client-runtime/src/delayedStatus.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/delayedStatus.test.ts	—
-packages/client-runtime/src/device/androidFoldScene.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-packages/client-runtime/src/device/deviceMotion.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/device/androidFoldScene.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
+packages/client-runtime/src/device/deviceMotion.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
 packages/client-runtime/src/device/duoControl.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/duoControl.test.ts	—
-packages/client-runtime/src/device/duoScene.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-packages/client-runtime/src/device/duoSnap.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-packages/client-runtime/src/device/duoViewer.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/device/duoScene.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
+packages/client-runtime/src/device/duoSnap.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
+packages/client-runtime/src/device/duoViewer.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
 packages/client-runtime/src/device/model.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/model.test.ts	—
-packages/client-runtime/src/device/modelScene.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/device/modelScene.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
 packages/client-runtime/src/device/phoneInteraction.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/phoneInteraction.test.ts	—
-packages/client-runtime/src/device/phoneScene.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
-packages/client-runtime/src/device/phoneViewer.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/device/phoneScene.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
+packages/client-runtime/src/device/phoneViewer.test.ts	needs-adaptation	—	Requires real Three.js scene geometry. Atelier aliases Three.js to a stub.
 packages/client-runtime/src/device/renderScheduler.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/renderScheduler.test.ts	—
 packages/client-runtime/src/device/stream.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/stream.test.ts	—
 packages/client-runtime/src/device/streamFrames.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/device/streamFrames.test.ts	—
@@ -1702,7 +1702,7 @@ packages/client-runtime/src/mediaReference.test.ts	ported-node	ui/tests/t3-port/
 packages/client-runtime/src/mediaSource.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/mediaSource.test.ts	—
 packages/client-runtime/src/modelSearch.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/modelSearch.test.ts	—
 packages/client-runtime/src/modelTraits.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/modelTraits.test.ts	—
-packages/client-runtime/src/operations/commands.performance.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/operations/commands.performance.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/operations/commands.performance.test.ts	Uses a minimum full-history payload size and preserves the dispatch byte ceiling and ratio.
 packages/client-runtime/src/operations/commands.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/operations/commands.test.ts	—
 packages/client-runtime/src/operations/projects.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/operations/projects.test.ts	—
 packages/client-runtime/src/operations/threadTitle.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/operations/threadTitle.test.ts	—
@@ -1719,7 +1719,7 @@ packages/client-runtime/src/pullRequestChecks.test.ts	ported-node	ui/tests/t3-po
 packages/client-runtime/src/pullRequestDiffFold.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestDiffFold.test.ts	—
 packages/client-runtime/src/pullRequestEditing.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestEditing.test.ts	—
 packages/client-runtime/src/pullRequestLinkInput.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestLinkInput.test.ts	—
-packages/client-runtime/src/pullRequestMarkdown.test.ts	needs-fixtures-or-modules	—	mdast
+packages/client-runtime/src/pullRequestMarkdown.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestMarkdown.test.ts	—
 packages/client-runtime/src/pullRequestQuery.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestQuery.test.ts	—
 packages/client-runtime/src/pullRequestReactions.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestReactions.test.ts	—
 packages/client-runtime/src/pullRequestReviewers.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/pullRequestReviewers.test.ts	—
@@ -1762,13 +1762,13 @@ packages/client-runtime/src/state/pendingUserInput.test.ts	ported-node	ui/tests/
 packages/client-runtime/src/state/presentation.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/presentation.test.ts	—
 packages/client-runtime/src/state/previewTunnel.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/previewTunnel.test.ts	—
 packages/client-runtime/src/state/projectCommands.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/projectCommands.test.ts	—
-packages/client-runtime/src/state/projectEntities.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/state/projectEntities.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/projectEntities.test.ts	Tests Atelier’s reserved scratch project ID and preservation of project references.
 packages/client-runtime/src/state/projectGrouping.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/projectGrouping.test.ts	—
 packages/client-runtime/src/state/projects.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/projects.test.ts	—
 packages/client-runtime/src/state/providerInstanceDisplay.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/providerInstanceDisplay.test.ts	—
 packages/client-runtime/src/state/pullRequests.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/pullRequests.test.ts	—
 packages/client-runtime/src/state/queryPersistence.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/queryPersistence.test.ts	—
-packages/client-runtime/src/state/runtime.test.ts	needs-adaptation	—	Candidate failed against Atelier. Revisit fixture, product behavior or unavailable feature.
+packages/client-runtime/src/state/runtime.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/runtime.test.ts	—
 packages/client-runtime/src/state/server.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/server.test.ts	—
 packages/client-runtime/src/state/serverConfigProjection.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/serverConfigProjection.test.ts	—
 packages/client-runtime/src/state/serverUsage.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/serverUsage.test.ts	—
@@ -1886,7 +1886,7 @@ packages/provider-acp/src/server/nativeLogging.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/runtimeModel.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/sessionConfig.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/stderr.test.ts	pending-mapping	—	—
-packages/provider-core/src/modelShortName.test.ts	pending-mapping	—	—
+packages/provider-core/src/modelShortName.test.ts	ported-node	ui/tests/t3-port/upstream/packages/provider-core/src/modelShortName.test.ts	—
 packages/provider-core/src/server/ModelCatalog.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/ProviderLatestVersions.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/attachmentPrompt.test.ts	pending-mapping	—	—
@@ -1976,7 +1976,7 @@ packages/provider-pi/src/server/textGeneration.test.ts	pending-mapping	—	—
 packages/provider-testing/src/replayWorkspace.test.ts	pending-mapping	—	—
 packages/secret-provider-core/src/server/SecretResolver.test.ts	pending-mapping	—	—
 packages/secret-provider-onepassword/src/server/driver.test.ts	pending-mapping	—	—
-packages/secret-provider-onepassword/src/shared/definition.test.ts	pending-mapping	—	—
+packages/secret-provider-onepassword/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/secret-provider-onepassword/src/shared/definition.test.ts	—
 packages/shared/src/AgentScope.test.ts	needs-fixtures-or-modules	—	./AgentScope.ts; ./HostProcess.ts
 packages/shared/src/DrainableWorker.test.ts	needs-fixtures-or-modules	—	./DrainableWorker.ts
 packages/shared/src/KeyedCoalescingWorker.test.ts	needs-fixtures-or-modules	—	./KeyedCoalescingWorker.ts
@@ -2023,8 +2023,8 @@ packages/shared/src/logging.test.ts	needs-fixtures-or-modules	—	./logging.ts
 packages/shared/src/managedPolicyFile.test.ts	needs-fixtures-or-modules	—	./HostProcess.ts; ./managedPolicyFile.ts; ffi-rs
 packages/shared/src/markdownFrontmatter.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownFrontmatter.test.ts	—
 packages/shared/src/markdownLinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownLinks.test.ts	—
-packages/shared/src/markdownMath.test.ts	needs-fixtures-or-modules	—	mdast
-packages/shared/src/markdownPipeline.test.ts	needs-fixtures-or-modules	—	mdast
+packages/shared/src/markdownMath.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownMath.test.ts	—
+packages/shared/src/markdownPipeline.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownPipeline.test.ts	—
 packages/shared/src/markdownTaskList.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownTaskList.test.ts	—
 packages/shared/src/markdownWindowsPaths.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/markdownWindowsPaths.test.ts	—
 packages/shared/src/mcpApp.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/mcpApp.test.ts	—
@@ -2070,12 +2070,12 @@ packages/shared/src/telemetryId.test.ts	ported-node	ui/tests/t3-port/upstream/pa
 packages/shared/src/terminalLabels.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/terminalLabels.test.ts	—
 packages/shared/src/terminalOutput.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/terminalOutput.test.ts	—
 packages/shared/src/testing/gitEnv.test.ts	needs-fixtures-or-modules	—	./gitEnv.ts; ./gitRepositoryEnv.ts
-packages/shared/src/themeCss.test.ts	needs-fixtures-or-modules	—	x.css
+packages/shared/src/themeCss.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/themeCss.test.ts	—
 packages/shared/src/thirdPartyLicenses.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/thirdPartyLicenses.test.ts	—
 packages/shared/src/threadFindText.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/threadFindText.test.ts	—
 packages/shared/src/threadLinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/threadLinks.test.ts	—
 packages/shared/src/threadSearch.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/threadSearch.test.ts	—
-packages/shared/src/toolActivity.test.ts	needs-fixtures-or-modules	—	@oai/sky
+packages/shared/src/toolActivity.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/toolActivity.test.ts	—
 packages/shared/src/toolOutput.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/toolOutput.test.ts	—
 packages/shared/src/triagePrompt.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/triagePrompt.test.ts	—
 packages/shared/src/usageFormat.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/usageFormat.test.ts	—
@@ -2091,13 +2091,13 @@ packages/source-control-azure-devops/src/server/AzureDevOpsSourceControlProvider
 packages/source-control-azure-devops/src/server/azureCliLauncher.test.ts	pending-mapping	—	—
 packages/source-control-azure-devops/src/server/azureDevOpsDiff.test.ts	pending-mapping	—	—
 packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.test.ts	pending-mapping	—	—
-packages/source-control-azure-devops/src/shared/definition.test.ts	pending-mapping	—	—
+packages/source-control-azure-devops/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-azure-devops/src/shared/definition.test.ts	—
 packages/source-control-bitbucket/src/server/BitbucketApi.test.ts	pending-mapping	—	—
 packages/source-control-bitbucket/src/server/BitbucketPullRequestApi.test.ts	pending-mapping	—	—
 packages/source-control-bitbucket/src/server/BitbucketPullRequestProvider.listing.test.ts	pending-mapping	—	—
 packages/source-control-bitbucket/src/server/BitbucketPullRequestProvider.test.ts	pending-mapping	—	—
 packages/source-control-bitbucket/src/server/bitbucketPullRequestJson.test.ts	pending-mapping	—	—
-packages/source-control-bitbucket/src/shared/definition.test.ts	pending-mapping	—	—
+packages/source-control-bitbucket/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-bitbucket/src/shared/definition.test.ts	—
 packages/source-control-core/src/server/SourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-core/src/server/SourceControlRateLimit.test.ts	pending-mapping	—	—
 packages/source-control-core/src/server/diffFileRevisions.test.ts	pending-mapping	—	—
@@ -2110,13 +2110,13 @@ packages/source-control-forgejo/src/server/ForgejoPullRequestProvider.test.ts	pe
 packages/source-control-forgejo/src/server/ForgejoSourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-forgejo/src/server/forgejoPullRequestJson.test.ts	pending-mapping	—	—
 packages/source-control-forgejo/src/server/forgejoPullRequests.test.ts	pending-mapping	—	—
-packages/source-control-forgejo/src/shared/definition.test.ts	pending-mapping	—	—
+packages/source-control-forgejo/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-forgejo/src/shared/definition.test.ts	—
 packages/source-control-gitcafe/src/server/GitCafeCredentials.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/GitCafePullRequestProvider.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/GitCafeSourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/gitCafeHosts.test.ts	pending-mapping	—	—
 packages/source-control-gitcafe/src/server/gitCafePullRequestJson.test.ts	pending-mapping	—	—
-packages/source-control-gitcafe/src/shared/definition.test.ts	pending-mapping	—	—
+packages/source-control-gitcafe/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitcafe/src/shared/definition.test.ts	—
 packages/source-control-github/src/server/GitHubAppSignIn.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/GitHubCredentials.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/GitHubIssueTracker.test.ts	pending-mapping	—	—
@@ -2137,8 +2137,8 @@ packages/source-control-github/src/server/gitHubPullRequests.test.ts	pending-map
 packages/source-control-github/src/server/gitHubRepositoryResolution.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/githubStackActions.test.ts	pending-mapping	—	—
 packages/source-control-github/src/server/githubStackRebase.test.ts	pending-mapping	—	—
-packages/source-control-github/src/shared/definition.test.ts	pending-mapping	—	—
-packages/source-control-github/src/shared/referenceAutolinks.test.ts	pending-mapping	—	—
+packages/source-control-github/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-github/src/shared/definition.test.ts	—
+packages/source-control-github/src/shared/referenceAutolinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-github/src/shared/referenceAutolinks.test.ts	—
 packages/source-control-gitlab/src/server/GitLabCli.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/GitLabIssueTracker.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/GitLabPullRequestCli.legacy.test.ts	pending-mapping	—	—
@@ -2149,8 +2149,8 @@ packages/source-control-gitlab/src/server/GitLabSourceControlProvider.git.test.t
 packages/source-control-gitlab/src/server/GitLabSourceControlProvider.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/gitLabDiscovery.test.ts	pending-mapping	—	—
 packages/source-control-gitlab/src/server/gitLabMergeRequestJson.test.ts	pending-mapping	—	—
-packages/source-control-gitlab/src/shared/definition.test.ts	pending-mapping	—	—
-packages/source-control-gitlab/src/shared/referenceAutolinks.test.ts	pending-mapping	—	—
+packages/source-control-gitlab/src/shared/definition.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitlab/src/shared/definition.test.ts	—
+packages/source-control-gitlab/src/shared/referenceAutolinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/source-control-gitlab/src/shared/referenceAutolinks.test.ts	—
 packages/ssh/src/auth.test.ts	pending-mapping	—	—
 packages/ssh/src/command.test.ts	pending-mapping	—	—
 packages/ssh/src/config.test.ts	pending-mapping	—	—

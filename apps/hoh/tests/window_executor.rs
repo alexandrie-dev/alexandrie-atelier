@@ -26,6 +26,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 const FAKE_VERSION: &str = "2.0.31";
+const AUTO_MODE_VERSION: &str = "2.1.111";
 const SESSION: &str = "window-claude";
 /// The tools Claude keeps in a read-only session (`hoh-harness-claude`, `READ_ONLY_TOOLS`).
 const READ_ONLY_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
@@ -3903,7 +3904,7 @@ async fn m1_every_switch_between_the_four_modes_reaches_the_first_message_after_
             .all(|(from, to)| from != to && MODES.contains(to))
     );
 
-    let workspace = Workspace::new();
+    let workspace = Workspace::setup("", "", AUTO_MODE_VERSION);
     let mut host = Host::start(&workspace);
     host.initialize(&workspace).await;
     host.select_claude().await;
@@ -3947,7 +3948,7 @@ async fn m1_every_switch_between_the_four_modes_reaches_the_first_message_after_
 /// modes what Claude asks still reaches the human: the engine allows nothing by itself.
 #[tokio::test]
 async fn m2_a_new_chat_starts_in_the_mode_in_effect_and_the_new_modes_still_ask_the_human() {
-    let workspace = Workspace::with("    access: full\n", "");
+    let workspace = Workspace::setup("    access: full\n", "", AUTO_MODE_VERSION);
     let mut host = Host::start(&workspace);
     host.initialize(&workspace).await;
     host.select_claude().await;
@@ -4265,7 +4266,7 @@ async fn p19_composer_folder_calls_share_the_inflight_result_and_thirty_second_c
 /// retired for its following message, which uses the current choice.
 #[tokio::test]
 async fn cx1_session_access_is_bound_to_the_message_without_a_cross_chat_race() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::setup("", "", AUTO_MODE_VERSION);
     let mut host = Host::start(&workspace);
     host.initialize(&workspace).await;
     host.select_claude().await;
@@ -4383,7 +4384,7 @@ async fn cx2_session_access_is_isolated_persistent_and_downgrade_safe() {
 #[tokio::test]
 async fn m3_the_new_modes_outlive_stop_and_a_restart() {
     for (runtime_mode, native_mode) in [("auto-accept-edits", "acceptEdits"), ("auto", "auto")] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::setup("", "", AUTO_MODE_VERSION);
         let mut host = Host::start(&workspace);
         host.initialize(&workspace).await;
         host.select_claude().await;
@@ -4605,5 +4606,129 @@ async fn project_chats_keep_separate_folders_and_outcomes_across_engine_restart(
     assert_eq!(starts[2].value_of("--resume"), Some(native_b.as_str()));
     assert_eq!(starts[3].cwd, workspace.folder);
     assert_eq!(starts[3].value_of("--resume"), Some(native_a.as_str()));
+    host.shutdown().await;
+}
+
+/// T3 WorkspaceEntries.test.ts exercises name search, directory traversal, binary names and
+/// symlink handling. The window RPC returns paths only; Atelier deliberately omits out-of-root
+/// links and understands the plain-name subset of .gitignore.
+#[tokio::test]
+async fn t3_port_workspace_rpc_searches_nested_names_and_keeps_hidden_targets_out() {
+    let workspace = Workspace::new();
+    let root = &workspace.folder;
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::create_dir(root.join("ignored-dir")).unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored-dir/\nsecret-token.txt\n").unwrap();
+    std::fs::write(root.join("src/Alpha.rs"), "text").unwrap();
+    std::fs::write(root.join("src/Beta.dat"), [0, 1, 2]).unwrap();
+    std::fs::write(root.join("ignored-dir/hidden-needle.txt"), "hidden").unwrap();
+    std::fs::write(root.join("secret-token.txt"), "hidden").unwrap();
+    let outside = workspace.root.path().join("outside.txt");
+    std::fs::write(&outside, "outside").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape-needle.txt")).unwrap();
+    std::os::unix::fs::symlink(root.join("src/Alpha.rs"), root.join("inside-alias.txt")).unwrap();
+    let mut host = Host::start(&workspace);
+    host.initialize(&workspace).await;
+    for (query, expected) in [
+        ("alpha", vec![json!({"path":"src/Alpha.rs","kind":"file"})]),
+        (
+            "  BETA  ",
+            vec![json!({"path":"src/Beta.dat","kind":"file"})],
+        ),
+        (
+            "inside-alias",
+            vec![json!({"path":"inside-alias.txt","kind":"file"})],
+        ),
+        ("needle", vec![]),
+        ("secret-token", vec![]),
+        ("definitely-not-present", vec![]),
+    ] {
+        let result = host
+            .ok(
+                "hoh/workspace/entries",
+                json!({"cwd":root,"query":query,"limit":80}),
+            )
+            .await;
+        assert_eq!(
+            result["entries"],
+            json!(expected),
+            "query {query}: {result}"
+        );
+        assert_eq!(result["truncated"], false);
+    }
+    host.shutdown().await;
+}
+
+/// T3 UserFacingErrors.test.ts checks retry after a failure, and ProviderContinuationService.test.ts
+/// checks recovery without replaying prior work. Exercise the corresponding native process crash,
+/// successful follow-up, and cold history through the real window engine's public RPC.
+#[tokio::test]
+async fn t3_port_native_failure_is_durable_and_a_followup_recovers_before_and_after_restart() {
+    const KEY: &str = "sk-ant-test-recovery-0123456789abcdefghijklmnopqrstuvwxyz";
+    let workspace = Workspace::new();
+    let mut host = Host::start_with_env(&workspace, &[("ANTHROPIC_API_KEY", KEY)]);
+    host.initialize(&workspace).await;
+    host.select_claude().await;
+    host.turn("recovery", "remember blue", None).await;
+    let native = workspace.sessions()[0]
+        .value_of("--session-id")
+        .unwrap()
+        .to_owned();
+    host.turn("recovery", "leak", None).await;
+    assert_eq!(host.turn_end("recovery")["kind"], "error");
+    host.turn("recovery", "hello", None).await;
+    assert_eq!(host.turn_end("recovery")["kind"], "completed");
+    let starts = workspace.sessions();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1].value_of("--resume"), Some(native.as_str()));
+    let history = host
+        .ok(
+            "session/events",
+            json!({"sessionId":"recovery","limit":1000}),
+        )
+        .await;
+    let reasons: Vec<_> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "turn/end")
+        .map(|e| e["data"]["reason"]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["completed", "error", "completed"]);
+    assert!(!history.to_string().contains(KEY));
+    assert!(
+        host.frames
+            .iter()
+            .all(|frame| !frame.to_string().contains(KEY))
+    );
+    host.shutdown().await;
+
+    let mut host = Host::start(&workspace);
+    host.initialize(&workspace).await;
+    let cold = host
+        .ok(
+            "session/events",
+            json!({"sessionId":"recovery","limit":1000}),
+        )
+        .await;
+    assert!(
+        cold["events"]
+            .as_array()
+            .unwrap()
+            .starts_with(history["events"].as_array().unwrap())
+    );
+    assert!(!cold.to_string().contains(KEY));
+    host.ok("session/resume", json!({"sessionId":"recovery"}))
+        .await;
+    host.turn("recovery", "recall", None).await;
+    assert_eq!(host.turn_end("recovery")["kind"], "completed");
+    assert!(
+        host.frames
+            .iter()
+            .any(|frame| frame.to_string().contains("you said: blue"))
+    );
+    let starts = workspace.sessions();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert_eq!(starts[2].value_of("--resume"), Some(native.as_str()));
     host.shutdown().await;
 }

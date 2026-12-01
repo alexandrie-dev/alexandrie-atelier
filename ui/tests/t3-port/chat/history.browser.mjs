@@ -25,10 +25,16 @@ async function open(browser, engine, width, height, path = '/', stored = {}) {
     catch { return route.fulfill({ status: 404, body: '' }); }
   });
   await page.exposeBinding('__hohT3Request', (_, method, params) => engine.request(method, params).catch(error => ({ __hohError: String(error?.message ?? error) })));
+  await page.exposeBinding('__hohT3DecideApproval', (_, approvalId, outcome) => { engine.approvalDecisions.push({ approvalId, outcome }); engine.resolveApprovalDecision(); });
   if (engine.readImageAsset) await page.exposeBinding('__hohT3ReadImageAsset', (_, input) => engine.readImageAsset(input));
   await page.addInitScript(({ stored, canReadImage }) => {
     for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
     window.__HOH_T3_TEST_REQUESTS__ = [];
+    window.__testClipboard = '';
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async value => { window.__testClipboard = String(value); },
+      readText: async () => window.__testClipboard,
+    } });
     const listeners = new Set();
     window.__hohT3Notify = notification => { for (const listener of listeners) listener(notification); };
     window.__HOH_T3_TEST_ENGINE__ = {
@@ -36,7 +42,8 @@ async function open(browser, engine, width, height, path = '/', stored = {}) {
       request: async (method, params) => { const result = await window.__hohT3Request(method, params); if (result?.__hohError) throw new Error(result.__hohError); return result; },
       subscribe: async listener => { listeners.add(listener); return () => listeners.delete(listener); },
       subscribeStatus: async listener => { setTimeout(() => listener({ state: 'ready' }), 0); return () => {}; },
-      subscribeQuestions: async () => () => {}, answerQuestion: async () => {}, decideApproval: async () => {},
+      subscribeQuestions: async () => () => {}, answerQuestion: async () => {},
+      decideApproval: (approvalId, outcome) => window.__hohT3DecideApproval(approvalId, outcome),
     };
   }, { stored, canReadImage: Boolean(engine.readImageAsset) });
   const off = engine.subscribe(notification => { page.evaluate(value => window.__hohT3Notify?.(value), notification).catch(() => {}); });
@@ -46,6 +53,8 @@ async function open(browser, engine, width, height, path = '/', stored = {}) {
 
 
 const engine = new FakeEngine();
+engine.approvalDecisions = [];
+engine.approvalDecisionReceived = new Promise((resolve, reject) => { engine.resolveApprovalDecision = resolve; engine.rejectApprovalDecision = reject; });
 engine.access = 'confirm';
 engine.claude = { installed: true, version: '2.1.0', auth: 'authenticated', models: [{ id: 'opus', displayName: 'Claude Opus', isDefault: true }] };
 for (const [id, title] of [['history-one', 'History one'], ['history-two', 'History two']]) {
@@ -65,6 +74,15 @@ for (let index = 0; index < 130; index++) {
 }
 engine.append(longSession, 'assistant/message', { message: { id: 'recent-assistant', content: [{ type: 'text', text: 'Most recent history answer' }] } });
 engine.append(longSession, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+const markdownSession = engine.open('history-markdown', 'Markdown answer');
+engine.append(markdownSession, 'user/message', { id: 'markdown-u', source: { kind: 'user' }, content: [{ type: 'text', text: 'Show a formatted answer' }] });
+engine.append(markdownSession, 'turn/start', { turn: 1 });
+const markdownAnswer = 'A **bold result** with code:\n\n```js\nconst answer = 42;\n```';
+engine.append(markdownSession, 'assistant/message', { message: { id: 'markdown-a', content: [{ type: 'text', text: markdownAnswer }] } });
+engine.append(markdownSession, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+const approvalSession = engine.open('history-approval', 'Approval journey');
+engine.append(approvalSession, 'user/message', { id: 'approval-user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Write the report' }] });
+engine.append(approvalSession, 'turn/start', { turn: 1 });
 const browser = await chromium.launch({ executablePath: process.env.HOH_CHROMIUM ?? '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-gpu', '--disable-background-networking'] });
 try {
   const { page, context, off, problems } = await open(browser, engine, 1200, 900, '/hoh-local/history-one');
@@ -101,9 +119,38 @@ try {
     await page.keyboard.press('Escape');
     await preview.waitFor({ state: 'hidden' });
     await image.waitFor();
+    await page.getByRole('button', { name: 'Remove pasted.png' }).click();
+    await image.waitFor({ state: 'detached' });
+    assert.equal(await page.getByRole('button', { name: 'Preview pasted.png' }).count(), 0);
     assert.deepEqual(problems, []);
     console.log('History navigation, draft restoration, sending, and image paste/preview passed');
   } finally { off(); await context.close(); }
+  const markdown = await open(browser, engine, 1200, 900, '/hoh-local/history-markdown');
+  try {
+    await markdown.page.locator('strong').filter({ hasText: 'bold result' }).waitFor();
+    const code = markdown.page.locator('pre code').filter({ hasText: 'const answer = 42;' });
+    await code.waitFor();
+    const copy = markdown.page.getByRole('button', { name: 'Copy message' });
+    await copy.last().click();
+    await markdown.page.waitForFunction(text => window.__testClipboard === text, markdownAnswer);
+    assert.deepEqual(markdown.problems, []);
+    console.log('Rendered Markdown and message copy passed');
+  } finally { markdown.off(); await markdown.context.close(); }
+  const approval = await open(browser, engine, 1200, 900, '/hoh-local/history-approval');
+  try {
+    await approval.page.getByText('Write the report', { exact: true }).waitFor();
+    const emit = (type, data) => engine.emit('session.event', { sessionId: approvalSession.id, event: engine.append(approvalSession, type, data) });
+    emit('tool/call', { turn: 1, callId: 'report-write', name: 'Write', arguments: { file_path: 'report.txt' } });
+    emit('approval/asked', { id: 'approval-report', toolName: 'edit_file', callId: 'report-write' });
+    engine.emit('approval.pending', { sessionId: approvalSession.id, approvalId: 'approval-report', humanText: 'Allow writing report.txt?', risk: 'unassessed', expiresAt: Date.now() + 60_000 });
+    await approval.page.getByText('Allow writing report.txt?', { exact: true }).first().waitFor();
+    await approval.page.getByRole('button', { name: 'Approve', exact: true }).click();
+    const deadline = setTimeout(() => engine.rejectApprovalDecision(new Error('Approval decision not dispatched')), 5_000);
+    try { await engine.approvalDecisionReceived; } finally { clearTimeout(deadline); }
+    assert.deepEqual(engine.approvalDecisions, [{ approvalId: 'approval-report', outcome: 'allowed-once' }]);
+    assert.deepEqual(approval.problems, []);
+    console.log('Approval dispatch passed');
+  } finally { approval.off(); await approval.context.close(); }
   const long = await open(browser, engine, 1200, 900, '/hoh-local/history-long');
   try {
     await long.page.getByText('Most recent history answer', { exact: true }).waitFor();

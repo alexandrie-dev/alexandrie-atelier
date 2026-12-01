@@ -305,6 +305,55 @@ async fn wraps_source_failures_and_removes_the_staging_file() {
     empty_tmp(&root).await;
 }
 #[tokio::test]
+async fn cancelling_one_upload_does_not_remove_an_identical_completed_upload() {
+    let home = tempfile::tempdir().unwrap();
+    let root = root(&home);
+    let data = vec![1, 2, 3, 4];
+    let name = "report.bin";
+    let controller = AbortController::new();
+    let signal = controller.signal();
+    let (staged, staging_started) = tokio::sync::oneshot::channel();
+    let first_chunk = stream::iter([Ok(data.clone())]);
+    let pending_end = stream::once(async {
+        staged.send(()).unwrap();
+        std::future::pending::<Result<Vec<u8>, BoxError>>().await
+    });
+    let interrupted = save_file_stream_verbatim(
+        &root,
+        SaveFileStreamAttachment {
+            data: Box::pin(first_chunk.chain(pending_end)),
+            signal: Some(signal),
+            name: Some(name.into()),
+        },
+    );
+    let concurrent = async {
+        staging_started.await.unwrap();
+        let saved = save_file_verbatim(&root, &file(data.clone(), name))
+            .await
+            .unwrap();
+        controller.abort_with(SharedError::new(std::io::Error::other("upload cancelled")));
+        saved
+    };
+    let (interrupted, saved) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        async { tokio::join!(interrupted, concurrent) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(interrupted.unwrap_err().to_string(), "upload cancelled");
+    empty_tmp(&root).await;
+    assert_eq!(
+        collect(read_file_stream_verbatim(&root, &saved, None))
+            .await
+            .unwrap(),
+        data
+    );
+    assert_eq!(
+        save_file_verbatim(&root, &file(data, name)).await.unwrap(),
+        saved
+    );
+}
+#[tokio::test]
 async fn returns_exact_bounded_chunks_and_accepts_an_empty_file() {
     let home = tempfile::tempdir().unwrap();
     let root = root(&home);

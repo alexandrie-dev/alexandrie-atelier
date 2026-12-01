@@ -29,10 +29,16 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `workspace/IgnorePatterns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `workspace/WorkspaceEntries.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
+| `workspace/WorkspaceEntries.test.ts` | Direct for workspace RPC queries in `apps/hoh/tests/window_executor.rs`. Covers nested paths, ignored entries, symlinks, case and whitespace. The `.gitignore` cases use Atelier’s supported subset. |
 | `workspace/WorkspaceFileSystem.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `workspace/WorkspacePaths.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
 | `workspace/WorkspaceSearchIndex.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## assets
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `assets/AttachmentUpload.test.ts` | Direct for staging cleanup on cancellation and preservation of a concurrent committed copy in `hoh-attachment-local/tests/file_store.rs`. The signed HTTP upload protocol differs. |
 
 ## persistence
 
@@ -184,12 +190,12 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/LiveStreamBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/NativeChildWorkQuery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/Orchestrator.control-reads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Orchestrator.control-reads.test.ts` | Direct for reading updated session summaries from a cold process without starting the provider in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs`. |
 | `orchestration-v2/Orchestrator.migration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Orchestrator.receipt-race.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ProjectCommands.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectCommands.test.ts` | Direct for canonical root uniqueness after a restart in `hoh-workspace/tests/workspace.rs`. |
 | `orchestration-v2/ProjectSettingsUpgrade.integration.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
-| `orchestration-v2/ProjectStore.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectStore.test.ts` | Direct for durable rename, deletion, recreation and recovery after a failed write in `hoh-workspace/tests/workspace.rs`. |
 | `orchestration-v2/ProjectionControlReads.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionRecovery.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
@@ -197,7 +203,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProjectionStore.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
 | `orchestration-v2/ProviderAdapterRegistry.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes and disposal. |
 | `orchestration-v2/ProviderCommitBatch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ProviderContinuationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderContinuationService.test.ts` | Indirect — native crash, retry and cold reopen preserve the session in `apps/hoh/tests/window_executor.rs`. T3 provider lookup and projection differ. |
 | `orchestration-v2/ProviderEventIngestor.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
 | `orchestration-v2/ProviderRuntimeRecoveryService.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
@@ -217,7 +223,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/RunFinalizationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RunMetrics.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RuntimePolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/RuntimeRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RuntimeRequestService.test.ts` | Direct for session scoping and answer validation in `hoh-sdk-jsonrpc-server/tests/{approval,user_questions}.rs`. Atelier addresses live requests directly. |
 | `orchestration-v2/SelectionRestart.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ShellStream.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/SteeringCompletion.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -227,21 +233,21 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ThreadFork.execution.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadForkService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadIssueService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadLaunchService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadLaunchService.test.ts` | Direct for rejected initial queries and prompts in `hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs`. Checks 23 malformed field combinations and retries. |
 | `orchestration-v2/ThreadLiveEventCoalescer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadManagementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadMessageIntake.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadPullRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadSearch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadSearch.test.ts` | Direct for scoping, matched-event ranking, cursor paging, replacements and append ordering in `hoh-session-query-sqlite/tests/sqlite.rs`. Atelier exposes explicit child and replacement filters. |
 | `orchestration-v2/ThreadSettlementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadStop.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadStream.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadStream.test.ts` | Direct for history replay across live and cold reads in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs` and reader reconnect in `tests/window.rs`. |
 | `orchestration-v2/ThreadTitleRegenerationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadTransportPerformance.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/TurnItemPositionStore.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/TurnStartReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/UsageLimitRecoveryWorker.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
-| `orchestration-v2/UserFacingErrors.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/UserFacingErrors.test.ts` | Direct for native crash, secret masking and successful retry in `apps/hoh/tests/window_executor.rs`. |
 | `orchestration-v2/WireProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/WorktreeBranchSync.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/assistantStreaming.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -269,7 +275,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/testkit/ProviderSwitch.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/testkit/ThreadFork.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/testkit/ThreadMergeBack.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/threadHistoryPaging.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/threadHistoryPaging.test.ts` | Direct for cursor and tail reads across multiple page sizes in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs`. Atelier returns an empty page for a cursor ahead of the history. |
 | `orchestration-v2/toolOutputImageBytes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowAgentAnswers.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowAgentTranscript.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |

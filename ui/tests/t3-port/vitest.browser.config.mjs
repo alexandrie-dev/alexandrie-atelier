@@ -15,7 +15,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['browser/**/*.browser.test.tsx'],
+    include: ['browser/**/*.browser.test.{ts,tsx}'],
     setupFiles: ['browser/browserSetup.ts'],
     maxWorkers: 2,
     browser: {

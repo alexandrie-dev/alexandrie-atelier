@@ -232,8 +232,7 @@ async fn stage(
             .map_err(|e| fs_error(e, "open", &temporary, None))?;
         let mut hash = Sha256::new();
         let mut bytes = 0;
-        while let Some(chunk) = data.next().await {
-            let chunk = chunk?;
+        while let Some(chunk) = cancellable(signal, async { data.next().await.transpose() }).await? {
             check(signal)?;
             handle
                 .write_all(&chunk)

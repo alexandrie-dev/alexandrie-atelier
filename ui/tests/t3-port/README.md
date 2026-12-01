@@ -17,10 +17,12 @@ npm --prefix ui/tests/t3-port run test:window
 
 The browser suites use Chromium. Set `HOH_CHROMIUM` to an installed Chrome or Chromium executable as needed. The window test requires `ui/dist` from the same Atelier checkout. Use `HOH_T3_DIST` to point it at that build. The Vitest dependencies are locked separately from the shipping UI dependencies.
 
-[Upstream inventory](inventory.tsv) records verified ports and work still needed. The backend mapping records comparable and indirect coverage in Rust, without treating those mappings as test-for-test equivalence. T3 desktop and server tests that assume Electron, Bun, SQLite, or an external hosted service need a corresponding interface before they can be executed in Atelier.
+[Upstream inventory](inventory.tsv) records verified ports and work still needed. The [backend mapping](backend-mapping.md) identifies the Rust integration tests for comparable behaviors and documents the differences in their contracts. T3 suites coupled to Electron, the T3 server runtime, or a hosted service need a corresponding Atelier interface.
 
 ## Current migration
 
-The verified port contains 633 Node test files with 7,485 passing tests and 23 Chromium test files with 54 passing tests. Eleven native Rust tests were added in the engine, adapter and desktop suites. The packaged UI check exercises long chat history, switching chats, restoring drafts, sending, and clipboard image preview.
+The verified Node port contains 666 files with 9,633 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 148 files and 445 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. One Chromium file is an Atelier regression for model label retention.
 
-The inventory includes 2,157 upstream files. A port status describes a runnable migrated file, while the native mappings describe specific equivalent assertions. Candidate files with unresolved failures remain outside the default suites. In particular, the upstream compiler coverage check reports diagnostics in `ProviderModelPicker.tsx` and `MicrophoneTest.tsx`, despite the current Atelier UI build succeeding.
+The migration adds 28 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch.
+
+The inventory includes 2,157 upstream files. Each native mapping covers specific behaviors. Candidate files with unresolved failures remain outside the default suites.

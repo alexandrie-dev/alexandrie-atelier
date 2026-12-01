@@ -98,7 +98,13 @@ export function retainComposerModel(
     const matches = previous?.key === input.key && (input.model === "default" || previous.model === input.model);
     return { cache: previous, label: matches ? previous.label : "" };
   }
-  return { cache: input.label && input.label !== "Choose model" ? { key: input.key, model: input.model, label: input.label } : previous, label: input.label };
+  const unchanged =
+    previous?.key === input.key && previous.model === input.model && previous.label === input.label;
+  const cache =
+    !unchanged && input.label && input.label !== "Choose model"
+      ? { key: input.key, model: input.model, label: input.label }
+      : previous;
+  return { cache, label: input.label };
 }
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
@@ -298,10 +304,18 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   // Discovery can briefly replace even the selected slug with `default`. Keep
   // the last real label for this provider until its catalog catches up.
   const composerModelKey = `${props.environmentId ?? ""}:${activeInstanceId}`;
-  const lastKnownComposerModel = useRef<{ key: string; model: string; label: string } | null>(null);
+  const [lastKnownComposerModel, setLastKnownComposerModel] =
+    useState<{ key: string; model: string; label: string } | null>(null);
   const resolvedTriggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
-  const retained = retainComposerModel(lastKnownComposerModel.current, { key: composerModelKey, model: props.model, label: resolvedTriggerText, unknown: hideUnknownComposerModel === true });
-  if (props.isComposerOwned) lastKnownComposerModel.current = retained.cache;
+  const retained = retainComposerModel(lastKnownComposerModel, {
+    key: composerModelKey,
+    model: props.model,
+    label: resolvedTriggerText,
+    unknown: hideUnknownComposerModel === true,
+  });
+  if (props.isComposerOwned && retained.cache !== lastKnownComposerModel) {
+    setLastKnownComposerModel(retained.cache);
+  }
   const catalogPending = !activeEntry || (activeEntry.snapshot.version === null && activeEntry.status !== "error");
   let coldSlug: string | null = null;
   if (hideUnknownComposerModel && catalogPending && !retained.label) {

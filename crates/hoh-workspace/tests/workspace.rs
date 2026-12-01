@@ -2801,3 +2801,166 @@ async fn workspace_folder_and_membership_survive_reopen_and_removal_survives_ano
     );
     third.registry.domain().close().await.unwrap();
 }
+
+// T3 ProjectStore.test.ts covers renaming a project and ProjectCommands.test.ts requires
+// unique active roots. Atelier identifies registered workspaces by canonical folder instead of
+// T3's project id; rename and deletion must survive reopening without affecting another folder.
+#[tokio::test]
+async fn t3_workspace_rename_after_reopen_then_delete_and_recreate_keeps_other_project() {
+    let medium = Arc::new(Medium::default());
+    let temp = TempDir::new().unwrap();
+    let a = temp.path().join("project-a");
+    let b = temp.path().join("project-b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    std::fs::write(a.join("keep.txt"), "contents").unwrap();
+    let (a_path, b_path) = (a.to_str().unwrap(), b.to_str().unwrap());
+
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let a_original = first
+        .registry
+        .create(a_path, Some("Original A".into()))
+        .await
+        .unwrap();
+    let b_original = first
+        .registry
+        .create(b_path, Some("Original B".into()))
+        .await
+        .unwrap();
+    let (a_id, b_id) = (a_original.id().clone(), b_original.id().clone());
+    let created = a_original.created_at();
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+
+    let second = Harness::with_medium(vec![], medium.clone()).await;
+    let a_reopened = second
+        .registry
+        .resolve_by_path(a_path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(a_reopened.id(), &a_id);
+    assert_eq!(a_reopened.title(), "Original A");
+    a_reopened.set_title("Renamed A").await.unwrap();
+    assert_eq!(a_reopened.created_at(), created);
+    let duplicate = second
+        .registry
+        .create(a_path, Some("Must not replace".into()))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.id(), &a_id);
+    assert_eq!(duplicate.title(), "Renamed A");
+    assert_eq!(
+        second
+            .registry
+            .resolve_by_path(b_path)
+            .await
+            .unwrap()
+            .unwrap()
+            .title(),
+        "Original B"
+    );
+    second.registry.domain().close().await.unwrap();
+    drop(second);
+
+    let third = Harness::with_medium(vec![], medium.clone()).await;
+    assert_eq!(
+        third
+            .registry
+            .resolve_by_path(a_path)
+            .await
+            .unwrap()
+            .unwrap()
+            .title(),
+        "Renamed A"
+    );
+    assert!(third.registry.delete(&a_id).await.unwrap());
+    assert!(
+        third
+            .registry
+            .resolve_by_path(a_path)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    third.registry.domain().close().await.unwrap();
+    drop(third);
+
+    let fourth = Harness::with_medium(vec![], medium).await;
+    assert!(
+        fourth
+            .registry
+            .resolve_by_path(a_path)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let other = fourth
+        .registry
+        .resolve_by_path(b_path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.id(), &b_id);
+    assert_eq!(other.title(), "Original B");
+    let recreated = fourth
+        .registry
+        .create(a_path, Some("New A".into()))
+        .await
+        .unwrap();
+    assert_ne!(recreated.id(), &a_id);
+    assert_eq!(recreated.title(), "New A");
+    assert_eq!(
+        std::fs::read_to_string(a.join("keep.txt")).unwrap(),
+        "contents"
+    );
+    assert_eq!(fourth.registry.list().unwrap().len(), 2);
+    fourth.registry.domain().close().await.unwrap();
+}
+
+#[tokio::test]
+async fn t3_workspace_failed_rename_after_reopen_is_not_durable_and_can_be_retried() {
+    let medium = Arc::new(Medium::default());
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let original = first
+        .registry
+        .create(path, Some("Original".into()))
+        .await
+        .unwrap();
+    let id = original.id().clone();
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+
+    let second = Harness::with_medium(vec![], medium.clone()).await;
+    let reopened = second
+        .registry
+        .resolve_by_path(path)
+        .await
+        .unwrap()
+        .unwrap();
+    medium.fail_next_put();
+    assert!(reopened.set_title("Failed rename").await.is_err());
+    assert_eq!(reopened.title(), "Original");
+    second.registry.domain().close().await.unwrap();
+    drop(second);
+
+    let third = Harness::with_medium(vec![], medium.clone()).await;
+    let reopened = third.registry.resolve_by_path(path).await.unwrap().unwrap();
+    assert_eq!(reopened.id(), &id);
+    assert_eq!(reopened.title(), "Original");
+    reopened.set_title("Retried rename").await.unwrap();
+    third.registry.domain().close().await.unwrap();
+    drop(third);
+    let fourth = Harness::with_medium(vec![], medium).await;
+    let restored = fourth
+        .registry
+        .resolve_by_path(path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.id(), &id);
+    assert_eq!(restored.title(), "Retried rename");
+    fourth.registry.domain().close().await.unwrap();
+}

@@ -27,15 +27,19 @@ pub(crate) fn check(signal: Option<&AbortSignal>) -> Result<(), BoxError> {
     }
     Ok(())
 }
-pub(crate) async fn cancellable<T>(
+pub(crate) async fn cancellable<T, E: Into<BoxError>>(
     signal: Option<&AbortSignal>,
-    future: impl Future<Output = Result<T, io::Error>>,
+    future: impl Future<Output = Result<T, E>>,
 ) -> Result<T, BoxError> {
     check(signal)?;
     if let Some(signal) = signal {
-        tokio::select! { biased; reason = signal.cancelled() => Err(reason.into()), result = future => Ok(result?) }
+        tokio::select! {
+            biased;
+            reason = signal.cancelled() => Err(reason.into()),
+            result = future => result.map_err(Into::into),
+        }
     } else {
-        Ok(future.await?)
+        future.await.map_err(Into::into)
     }
 }
 #[derive(Debug, thiserror::Error)]
