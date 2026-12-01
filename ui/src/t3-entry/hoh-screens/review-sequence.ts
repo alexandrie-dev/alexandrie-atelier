@@ -78,9 +78,14 @@ function refresh(run: Run): void {
   if (!currentReviewQueue().some(item => item.key === run.current.key)) advance(run);
 }
 
-export function startReviewSequence(returnFocus: QuickViewFocusTarget): void {
-  const first = currentReviewQueue()[0];
-  if (!first) return;
+export function startReviewSequence(returnFocus: QuickViewFocusTarget, threadId?: string): void {
+  const queue = currentReviewQueue();
+  const first = threadId === undefined ? queue[0] : queue.find(item => item.threadId === threadId);
+  if (!first) {
+    // The chosen card may have left the live queue before its click was handled.
+    if (threadId !== undefined) openQuickView(threadId, returnFocus);
+    return;
+  }
   if (active) stop(active);
   const run: Run = {
     current: first, opened: new Set(), skipped: new Set(), returnFocus, opening: true,

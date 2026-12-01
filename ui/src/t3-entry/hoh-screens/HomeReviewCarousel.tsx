@@ -1,5 +1,5 @@
 import { ChevronLeftIcon, ChevronRightIcon, PinIcon, PinOffIcon, PlayIcon } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from '~/components/ui/dialog';
@@ -24,6 +24,7 @@ interface Props<T extends HomeEntry> {
 export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned, mark, label, elapsed, pin, complete }: Props<T>) {
   const heading = useId();
   const pinnedHeading = useId();
+  const seeAllTrigger = useRef<HTMLButtonElement>(null);
   const [selected, select] = useState<string>();
   const [showAll, setShowAll] = useState(false);
   const [pinning, setPinning] = useState<string>();
@@ -31,9 +32,9 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
   const count = waiting.length;
   const active = waiting[index];
   const step = (offset: number) => waiting[(index + count + offset) % count];
-  const play = (trigger: HTMLButtonElement) => {
-    const home = trigger.closest<HTMLElement>('[data-hoh-home-body]');
-    startReviewSequence({ focus: () => (trigger.isConnected ? trigger : home)?.focus() });
+  const openReview = (trigger: HTMLButtonElement | null, threadId?: string) => {
+    const home = trigger?.closest<HTMLElement>('[data-hoh-home-body]');
+    startReviewSequence({ focus: () => (trigger?.isConnected ? trigger : home)?.focus() }, threadId);
   };
   const togglePin = async (entry: T, pinned: boolean) => {
     setPinning(entry.id);
@@ -46,7 +47,7 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
       <article key={entry.id} className="hoh-review__card" data-position={position}>
         {selected ? <span className="hoh-review__face" aria-hidden /> : null}
         <button className="hoh-review__open" type="button" aria-label={`${selected ? 'Open' : 'Select'} ${entry.title}`}
-          onClick={() => selected ? openQuickView(entry.id) : select(entry.id)} />
+          onClick={(event) => selected ? openReview(event.currentTarget, entry.id) : select(entry.id)} />
         <span className="hoh-review__mark">{mark(entry, selected)}</span>
         <div className="hoh-review__intro">
           <h3>{entry.title}</h3>
@@ -77,8 +78,8 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
             <h2 id={heading}>{title} <span className="hoh-review__count">{count}</span></h2>
             <div className="hoh-review__header-actions">
               <Button variant="ghost" size="icon-xs" aria-label="Play review queue"
-                onClick={(event) => play(event.currentTarget)}><PlayIcon aria-hidden /></Button>
-              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>See all tasks <ChevronRightIcon aria-hidden /></Button>
+                onClick={(event) => openReview(event.currentTarget)}><PlayIcon aria-hidden /></Button>
+              <Button ref={seeAllTrigger} variant="ghost" size="sm" onClick={() => setShowAll(true)}>See all tasks <ChevronRightIcon aria-hidden /></Button>
             </div>
           </header>
           <div className="hoh-review__deck">
@@ -106,7 +107,7 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
               </DialogHeader>
               <ul className="hoh-review__all">
                 {waiting.map(entry => <li key={entry.id}>
-                  <Button variant="ghost" onClick={() => { setShowAll(false); openQuickView(entry.id); }}>{entry.title}</Button>
+                  <Button variant="ghost" onClick={() => { setShowAll(false); openReview(seeAllTrigger.current, entry.id); }}>{entry.title}</Button>
                   <span>{label(entry)}</span>
                 </li>)}
               </ul>

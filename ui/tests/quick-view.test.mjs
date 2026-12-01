@@ -83,9 +83,9 @@ test('opening the full conversation closes quick view before routing to the sele
   assert.equal(routes.length, 1);
 });
 
-test('the review sequence returns focus to Play after advancing', () => {
+test('the review sequence starts at the selected chat and returns focus to its opener after advancing', () => {
   const store = loadStore();
-  const play = { focusCalls: 0, focus() { this.focusCalls += 1; } };
+  const opener = { focusCalls: 0, focus() { this.focusCalls += 1; } };
   const dialogButton = { focusCalls: 0, focus() { this.focusCalls += 1; } };
   const queue = [{ threadId: 'first', key: 'first-1' }, { threadId: 'next', key: 'next-1' }];
   const imports = {
@@ -99,14 +99,21 @@ test('the review sequence returns focus to Play after advancing', () => {
   const sequence = {};
   Function('exports', 'require', output)(sequence, (name) => imports[name]);
 
-  sequence.startReviewSequence(play);
+  sequence.startReviewSequence(opener, 'next');
+  assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
   store.setActiveElement(dialogButton);
   sequence.skipReviewSequence();
-  assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
-  store.closeQuickView();
+  assert.equal(store.quickViewStore.getSnapshot().threadId, 'first');
+  sequence.skipReviewSequence();
+  assert.equal(store.quickViewStore.getSnapshot().threadId, null);
   store.flushMicrotasks();
-  assert.equal(play.focusCalls, 1);
+  assert.equal(opener.focusCalls, 1);
   assert.equal(dialogButton.focusCalls, 0);
+
+  sequence.startReviewSequence(opener);
+  assert.equal(store.quickViewStore.getSnapshot().threadId, 'first');
+  sequence.skipReviewSequence();
+  assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
 });
 
 test('quick view keeps T3 DialogPopup and ChatView while exposing state and frame variants', () => {
