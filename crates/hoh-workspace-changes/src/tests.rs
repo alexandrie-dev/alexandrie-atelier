@@ -2385,6 +2385,68 @@ async fn snapshot_reads_keep_empty_blobs_distinct_from_absent_literal_paths() {
 }
 
 #[tokio::test]
+async fn snapshot_diff_rejects_truncated_numstat_and_can_retry_the_same_range() {
+    let repo = repository();
+    let root = repo.path();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let before = fixture.capture(&workspace).await;
+    let files = [
+        ("alpha.txt", "one line\n", 1),
+        ("report with a long literal filename.txt", "one\ntwo\n", 2),
+    ];
+    for (path, text, _) in files {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    let after = fixture.capture(&workspace).await;
+    let index = workspace.git_dir.join("index");
+    let original_index = std::fs::read(&index).unwrap();
+    let limited = GitRunner::new(
+        fixture.kernel.root().get::<Subprocess>().unwrap(),
+        "git".into(),
+        GitLimits {
+            timeout_ms: 30_000,
+            output_max_bytes: 32,
+        },
+    );
+    let error = diff_trees(
+        &limited,
+        &workspace,
+        &before,
+        &after,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "git diff-tree output exceeded the configured cap"
+    );
+
+    let changes = diff_trees(
+        &fixture.runner,
+        &workspace,
+        &before,
+        &after,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changes.len(), files.len());
+    for (change, (path, text, additions)) in changes.iter().zip(files) {
+        assert_eq!(change.path, path);
+        assert_eq!((change.added, change.deleted), (additions, 0));
+        assert_eq!(
+            fixture.text(&workspace, &after, path).await.as_deref(),
+            Some(text)
+        );
+    }
+    assert_eq!(std::fs::read(index).unwrap(), original_index);
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn blob_read_returns_an_exact_utf8_fit_but_rejects_split_scalar_at_byte_cap() {
     let repo = repository();
     let fixture = SnapshotFixture::new().await;
