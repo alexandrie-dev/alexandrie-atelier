@@ -31,7 +31,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `workspace/IgnorePatterns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `workspace/WorkspaceEntries.test.ts` | `apps/hoh/tests/window_executor.rs` — Native workspace RPC tests cover nested, ignored, symlink and normalized queries. Native Git snapshots also verify a literal path containing pathspec metacharacters. |
 | `workspace/WorkspaceFileSystem.test.ts` | `hoh-tool-fs/tests/integration.rs` — Native file tools reject undecodable text and keep authorization scoped to observed file identity. Composition tests verify a retargeted in-workspace alias needs a fresh read before overwrite. |
-| `git/GitManager.test.ts` | `hoh-workspace-changes/src/tests.rs` — Comparable linked-worktree isolation checks that snapshotting preserves each dirty checkout, its staged changes, and its own index. |
+| `git/GitManager.test.ts` | `hoh-workspace-changes/src/tests.rs` covers linked-worktree isolation. `apps/hoh-desktop/src/git_workspace/local.rs` checks divergent branch counts, remote default selection, disambiguated remote refs, and preservation of dirty and staged changes during reads. |
+| `git/GitWorkflowService.test.ts`, `vcs/GitVcsDriverCore.test.ts` | Indirect — `apps/hoh-desktop/src/git_workspace/local.rs` exercises branch identification and paged search across local and remote refs, attached and detached states, local upstreams, and real diff previews. T3's all-namespace exact lookup and workflow mutations are separate contracts. |
 | `workspace/WorkspacePaths.test.ts` | `hoh-tool-fs/tests/real_composition.rs` — Comparable sandbox refusal after a previously observed symlink is retargeted outside its workspace. |
 | `workspace/WorkspaceSearchIndex.test.ts` | Direct for cached vs live traversal and invalidation after changed entries in `hoh-file-reference-local/tests/search.rs`. Atelier omits symlinks and does not implement the upstream content index here. |
 
@@ -199,8 +200,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProjectSettingsUpgrade.integration.test.ts` | Indirect — `hoh-storage-sqlite/tests/sqlite_backend.rs` and `hoh-storage-json/tests/json_backend.rs` verify independent settings updates, corruption and repair in durable project units or records across reopen. T3's service-level settings upgrade remains unmapped. |
 | `orchestration-v2/ProjectStore.test.ts` | Direct for durable rename, deletion, recreation and recovery after a failed write in `hoh-workspace/tests/workspace.rs`. |
 | `orchestration-v2/ProjectionControlReads.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
-| `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
-| `orchestration-v2/ProjectionRecovery.test.ts` | Direct for observing a torn suffix without mutation, repair on the next write, and a fresh read of the repaired log in `hoh-session-persistence-jsonl/tests/jsonl.rs`. |
+| `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — seven checkpoint boundaries in `hoh-session-projection/tests/registry.rs` reconstruct the same final state from saved cells and the durable tail. T3's SQL projection retention is separate. |
+| `orchestration-v2/ProjectionRecovery.test.ts` | `hoh-session-persistence-jsonl/tests/jsonl.rs` verifies observation and repair of four damaged-tail forms and isolation of a committed corruption. `hoh-session-projection/tests/registry.rs` verifies replay after checkpoints at every tested cut. |
 | `orchestration-v2/ProjectionSettlement.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionStore.test.ts` | `hoh-user-questions/tests/projection_lifecycle.rs` — Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore. |
 | `orchestration-v2/ProviderAdapterRegistry.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes and disposal. |
@@ -331,8 +332,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-acp/src/server/elicitationForm.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp/src/server/mcpOverAcpBridge.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp/src/server/nativeLogging.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-acp/src/server/runtimeModel.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
-| `packages/provider-acp/src/server/sessionConfig.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-acp/src/server/runtimeModel.test.ts` | `hoh-llm/tests/service.rs` covers metadata discovery. The native Kimi subprocess matrix in `hoh-harness-kimi/tests/kimi.rs` verifies model and effort selection, capability errors, and recovery after a rejected selection. |
+| `packages/provider-acp/src/server/sessionConfig.test.ts` | `hoh-harness-kimi/tests/kimi.rs` exercises native ACP session configuration over stdio, including explicit versus default model and effort values. T3 also covers provider-specific option schemas. |
 | `packages/provider-acp/src/server/stderr.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp-registry/src/server/AcpRegistrySupport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
@@ -421,7 +422,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/versionProbe.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-pi/src/server/adapter.test.ts` | `hoh-harness-pi/tests/pi.rs` — Native subprocess checks rejected prompts, provider detail redaction, malformed RPC retirement and fresh recovery, alongside existing routing and resume cases. |
+| `packages/provider-pi/src/server/adapter.test.ts` | `hoh-harness-pi/tests/pi.rs` — Native subprocess checks rejected prompts, malformed RPC recovery, aborted and errored assistant messages, ignored tool- or non-assistant failure events, and a successful subsequent turn. |
 | `packages/provider-pi/src/server/commands.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-pi/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
 | `packages/provider-pi/src/server/mcpExtensionSource.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |

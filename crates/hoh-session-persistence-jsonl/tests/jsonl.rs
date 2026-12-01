@@ -2608,3 +2608,127 @@ async fn torn_suffix_observation_is_read_only_until_a_writer_resumes_and_reopens
     reader.close().await.unwrap();
     f.finish().await;
 }
+
+// Comparable to T3 ProjectionRecovery: uncommitted damaged suffixes are
+// observable without rewriting history, then discarded only by writer recovery.
+async fn t3_recover_suffix_without_changing_committed_history(suffix: &[u8]) {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let (path, committed) = f.store(&meta("recovery-matrix"), &log()).await;
+    append_bytes(&path, suffix).await;
+    let damaged = tokio::fs::read(&path).await.unwrap();
+    assert_eq!(damaged, [committed, suffix.to_vec()].concat());
+    let reader = f
+        .backend
+        .open(&"recovery-matrix".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(reader.as_ref()).await, log());
+    reader.close().await.unwrap();
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), damaged);
+    let writer = f
+        .backend
+        .open(&"recovery-matrix".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let tail = vec![
+        event("turn/start", 6, json!({"turn":2})),
+        event(
+            "turn/end",
+            7,
+            json!({"turn":2,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    writer.append(&arcs(&tail), None).await.unwrap();
+    writer.close().await.unwrap();
+    let reader = f
+        .backend
+        .open(&"recovery-matrix".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    let mut expected = log();
+    expected.extend(tail);
+    assert_eq!(read(reader.as_ref()).await, expected);
+    let repaired = tokio::fs::read_to_string(&path).await.unwrap();
+    let rows = repaired
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), expected.len() + 1);
+    assert_eq!(rows.last().unwrap()["seq"], 7);
+    reader.close().await.unwrap();
+    f.finish().await;
+}
+
+macro_rules! t3_recovery_suffix_case {
+    ($name:ident, $suffix:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            t3_recover_suffix_without_changing_committed_history($suffix).await;
+        }
+    };
+}
+t3_recovery_suffix_case!(t3_recovery_discards_invalid_json_line, b"{not-json}\n");
+t3_recovery_suffix_case!(t3_recovery_discards_scalar_line, b"123\n");
+t3_recovery_suffix_case!(t3_recovery_discards_split_utf8, b"{\"text\":\"\xe2\x82");
+t3_recovery_suffix_case!(
+    t3_recovery_discards_noncontiguous_event,
+    b"{\"type\":\"turn/start\",\"seq\":99,\"time\":0,\"data\":{\"turn\":2}}\n"
+);
+
+// T3 ProjectionRecovery isolates damaged thread histories. Atelier refuses a
+// corrupt committed turn while another session remains readable and writable.
+#[tokio::test]
+async fn t3_committed_corruption_is_not_repaired_and_does_not_block_another_session() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let (bad_path, bad_bytes) = f.store(&meta("bad-history"), &log()).await;
+    f.store(&meta("good-history"), &log()).await;
+    let mut lines = String::from_utf8(bad_bytes)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines[2] = "{invalid committed event}".into();
+    let corrupted = format!("{}\n", lines.join("\n"));
+    tokio::fs::write(&bad_path, &corrupted).await.unwrap();
+    for access in [SessionAccess::Read, SessionAccess::Write] {
+        assert!(
+            f.backend
+                .open(&"bad-history".into(), access, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(&bad_path).await.unwrap(),
+            corrupted
+        );
+    }
+    let sibling = f
+        .backend
+        .open(&"good-history".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let tail = vec![
+        event("turn/start", 6, json!({"turn":2})),
+        event(
+            "turn/end",
+            7,
+            json!({"turn":2,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    sibling.append(&arcs(&tail), None).await.unwrap();
+    sibling.close().await.unwrap();
+    let sibling = f
+        .backend
+        .open(&"good-history".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    let mut expected = log();
+    expected.extend(tail);
+    assert_eq!(read(sibling.as_ref()).await, expected);
+    assert_eq!(
+        tokio::fs::read_to_string(&bad_path).await.unwrap(),
+        corrupted
+    );
+    sibling.close().await.unwrap();
+    f.finish().await;
+}

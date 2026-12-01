@@ -99,6 +99,18 @@ for line in sys.stdin:
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
         saved.touch()
+        if request["message"] == "outcome-aborted":
+            emit({"type":"agent_settled", "aborted":True})
+            continue
+        if request["message"] == "nonassistant-error":
+            emit({"type":"message_end", "message":{"role":"user", "stopReason":"error", "errorMessage":"not a model failure"}})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
+        if request["message"] == "tool-error":
+            emit({"type":"tool_execution_start", "toolCallId":"failed-tool", "toolName":"bash", "args":{"command":"false"}})
+            emit({"type":"tool_execution_end", "toolCallId":"failed-tool", "result":{"content":[{"type":"text", "text":"exit 1"}]}, "isError":True})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
         message = {"role": "assistant", "content": [{"type": "text", "text": "Hello"}, {"type": "thinking", "thinking": "Plan"}]}
         for kind, delta in [("text_delta", "Hello"), ("thinking_delta", "Plan")]:
             emit({"type": "message_update", "assistantMessageEvent": {"type": kind, "delta": delta}})
@@ -566,4 +578,75 @@ async fn t3_invalid_pi_responses_retire_the_process_and_allow_a_fresh_start() {
         );
         fresh.session.terminate(Duration::from_secs(1)).await;
     }
+}
+
+// T3 packages/provider-pi/src/server/adapter.test.ts distinguishes aborted
+// settlement, tool failure, and model failure. Exercise native Pi event streams.
+async fn t3_check_pi_settlement(input: &str, expected: &str) {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut started = pi
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let make_prompt = |text: &str| PromptParams {
+        text: text.into(),
+        turn_id: text.into(),
+        images: vec![PromptImage {
+            media_type: "image/png".into(),
+            data: "aW1n".into(),
+            name: None,
+        }],
+        ..Default::default()
+    };
+    for (text, outcome) in [(input, expected), ("after-settlement", "completed")] {
+        started.session.prompt(make_prompt(text)).await.unwrap();
+        let mut events = Vec::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let done = matches!(
+                event,
+                HarnessEvent::TurnCompleted { .. }
+                    | HarnessEvent::TurnAborted { .. }
+                    | HarnessEvent::TurnFailed { .. }
+                    | HarnessEvent::SessionEnded { .. }
+            );
+            events.push(event);
+            if done {
+                break;
+            }
+            assert!(events.len() < 30);
+        }
+        assert!(matches!(&events[0], HarnessEvent::TurnStarted { turn_id } if turn_id == text));
+        match (outcome, events.last().unwrap()) {
+            ("aborted", HarnessEvent::TurnAborted { turn_id })
+            | ("completed", HarnessEvent::TurnCompleted { turn_id }) => assert_eq!(turn_id, text),
+            (_, other) => panic!("{text}: {other:?}"),
+        }
+        if text == "tool-error" {
+            assert!(events.iter().any(|e| matches!(
+                e,
+                HarnessEvent::ItemCompleted {
+                    outcome: hoh_external_harness::ItemOutcome::Failed,
+                    ..
+                }
+            )));
+        }
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+#[tokio::test]
+async fn t3_pi_aborted_settlement_allows_next_turn() {
+    t3_check_pi_settlement("outcome-aborted", "aborted").await;
+}
+#[tokio::test]
+async fn t3_pi_user_message_error_does_not_fail_assistant_turn() {
+    t3_check_pi_settlement("nonassistant-error", "completed").await;
+}
+#[tokio::test]
+async fn t3_pi_failed_tool_is_not_an_automatic_turn_failure() {
+    t3_check_pi_settlement("tool-error", "completed").await;
 }

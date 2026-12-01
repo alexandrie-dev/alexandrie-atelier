@@ -139,9 +139,14 @@ for line in sys.stdin:
     elif method == "session/prompt":
         assert mode == "auto"
         assert params["prompt"][1:] == [{"type":"image","mimeType":"image/png","data":"aW1n"}]
-        assert catalog["configOptions"][0]["currentValue"] == catalog["configOptions"][0]["options"][1]["value"]
-        assert catalog["configOptions"][1]["currentValue"] == "high"
+        if not (root / "relax-config-check").exists():
+            assert catalog["configOptions"][0]["currentValue"] == catalog["configOptions"][0]["options"][1]["value"]
+            assert catalog["configOptions"][1]["currentValue"] == "high"
         text = params["prompt"][0]["text"]
+        if text.startswith("stop:"):
+            (root / "history").touch()
+            send(id=request["id"], result={"stopReason":text.removeprefix("stop:")})
+            continue
         if text in ["quota", "quota-close", "balance", "balance-reset"]:
             balance = text in ["balance", "balance-reset"]
             send(id=request["id"], error={"code":-32603, "message":"request failed", "data":{
@@ -1006,3 +1011,171 @@ async fn t3_unadvertised_model_or_effort_is_rejected_before_native_config_write(
         started.session.terminate(Duration::from_secs(1)).await;
     }
 }
+
+// T3 packages/provider-acp/src/server/sessionConfig.test.ts covers selection
+// options. Kimi exposes its native model/thinking settings via ACP, retaining
+// defaults when omitted or already selected.
+async fn t3_check_kimi_config(
+    model: Option<&str>,
+    effort: Option<&str>,
+    expected: &[(&str, &str)],
+) {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    std::fs::write(dir.path().join("relax-config-check"), "").unwrap();
+    let mut options = params(dir.path());
+    options.model = model.map(Into::into);
+    options.effort = effort.map(Into::into);
+    let mut started = harness
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(prompt("config-check"))
+        .await
+        .unwrap();
+    loop {
+        match next(&mut started).await {
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "config-check");
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    let calls: Vec<serde_json::Value> =
+        std::fs::read_to_string(dir.path().join("acp-methods.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let actual: Vec<_> = calls
+        .iter()
+        .filter(|v| v["method"] == "session/set_config_option")
+        .map(|v| {
+            (
+                v["params"]["configId"].as_str().unwrap(),
+                v["params"]["value"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|v| v["method"] == "session/set_mode")
+            .count(),
+        1
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+macro_rules! kimi_config_case {
+    ($name:ident, $model:expr, $effort:expr, $expected:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            t3_check_kimi_config($model, $effort, $expected).await;
+        }
+    };
+}
+kimi_config_case!(t3_kimi_config_omitted_uses_native_defaults, None, None, &[]);
+kimi_config_case!(
+    t3_kimi_config_explicit_defaults_do_not_write,
+    Some("model-1"),
+    Some("off"),
+    &[]
+);
+kimi_config_case!(
+    t3_kimi_config_only_model_changes,
+    Some("model-2"),
+    None,
+    &[("model", "model-2")]
+);
+kimi_config_case!(
+    t3_kimi_config_only_effort_changes,
+    None,
+    Some("high"),
+    &[("thinking", "high")]
+);
+kimi_config_case!(
+    t3_kimi_config_both_options_change_in_order,
+    Some("model-2"),
+    Some("high"),
+    &[("model", "model-2"), ("thinking", "high")]
+);
+
+// T3 provider-acp runtimeModel.test.ts maps terminal ACP events. Verify each
+// native stop result against the public turn outcome and a later successful turn.
+async fn t3_check_kimi_stop(reason: &str, outcome: &str) {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    let mut started = harness
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let turn = format!("stop:{reason}");
+    started.session.prompt(prompt(&turn)).await.unwrap();
+    let terminal = loop {
+        let event = next(&mut started).await;
+        if matches!(
+            event,
+            HarnessEvent::TurnCompleted { .. }
+                | HarnessEvent::TurnAborted { .. }
+                | HarnessEvent::TurnFailed { .. }
+                | HarnessEvent::SessionEnded { .. }
+        ) {
+            break event;
+        }
+    };
+    match (outcome, terminal) {
+        ("completed", HarnessEvent::TurnCompleted { turn_id })
+        | ("aborted", HarnessEvent::TurnAborted { turn_id }) => assert_eq!(turn_id, turn),
+        ("failed", HarnessEvent::TurnFailed { turn_id, error }) => {
+            assert_eq!(turn_id, turn);
+            assert_eq!(error.code, code::HARNESS);
+        }
+        ("protocol", HarnessEvent::TurnFailed { turn_id, error }) => {
+            assert_eq!(turn_id, turn);
+            assert_eq!(error.code, code::PROTOCOL);
+        }
+        (_, other) => panic!("{reason}: {other:?}"),
+    }
+    started.session.prompt(prompt("after-stop")).await.unwrap();
+    loop {
+        match next(&mut started).await {
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "after-stop");
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+macro_rules! kimi_stop_case {
+    ($name:ident, $reason:expr, $outcome:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            t3_check_kimi_stop($reason, $outcome).await;
+        }
+    };
+}
+kimi_stop_case!(t3_kimi_stop_end_turn_completes, "end_turn", "completed");
+kimi_stop_case!(t3_kimi_stop_cancelled_aborts, "cancelled", "aborted");
+kimi_stop_case!(t3_kimi_stop_max_tokens_fails, "max_tokens", "failed");
+kimi_stop_case!(
+    t3_kimi_stop_max_requests_fails,
+    "max_turn_requests",
+    "failed"
+);
+kimi_stop_case!(t3_kimi_stop_refusal_fails, "refusal", "failed");
+kimi_stop_case!(
+    t3_kimi_stop_unknown_is_a_turn_protocol_error,
+    "unknown",
+    "protocol"
+);

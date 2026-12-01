@@ -993,15 +993,21 @@ mod tests {
             Self(path.canonicalize().unwrap())
         }
 
-        fn git(&self, args: &[&str]) {
+        fn git(&self, args: &[&str]) -> String {
             let output = Command::new("/usr/bin/git")
                 .current_dir(&self.0)
                 .env_clear()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", self.0.join(".fixture-gitconfig"))
                 .args([
                     "-c",
                     "user.email=fixture@localhost",
                     "-c",
                     "user.name=HoH Fixture",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=.git/fixture-hooks",
                 ])
                 .args(args)
                 .output()
@@ -1011,10 +1017,11 @@ mod tests {
                 "git {args:?}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            String::from_utf8(output.stdout).unwrap()
         }
 
         fn init(&self) {
-            self.git(&["init", "-b", "main"]);
+            self.git(&["init", "--template=", "-b", "main"]);
             fs::write(self.0.join("tracked.txt"), "first\n").unwrap();
             self.git(&["add", "tracked.txt"]);
             self.git(&["commit", "-m", "Initial"]);
@@ -1187,5 +1194,405 @@ mod tests {
         fs::write(checkout.0.join("untracked.txt"), "untracked\n").unwrap();
         let status = checkout.read(json!({"action":"status"})).unwrap();
         assert_eq!(status["workingTree"]["files"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn non_repository_has_explicit_empty_responses_for_read_only_queries() {
+        let checkout = Checkout::new();
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["isRepo"], false);
+        assert_eq!(status["refName"], Value::Null);
+        assert_eq!(status["workingTree"]["files"], json!([]));
+        assert_eq!(
+            checkout.read(json!({"action":"listRefs"})).unwrap(),
+            json!({"isRepo":false,"hasPrimaryRemote":false,"refs":[],"nextCursor":null,"totalCount":0})
+        );
+        assert_eq!(
+            checkout.read(json!({"action":"branchCommits"})).unwrap(),
+            json!({"commits":[],"truncated":false})
+        );
+        assert_eq!(
+            checkout.read(json!({"action":"diffPreview"})).unwrap(),
+            json!({"cwd":checkout.0,"sources":[]})
+        );
+    }
+
+    #[test]
+    fn a_parenthesized_branch_is_attached_but_a_detached_head_has_no_current_ref() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "(review)"]);
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        let refs = checkout
+            .read(json!({"action":"listRefs","query":"(review)"}))
+            .unwrap();
+        assert_eq!(status["refName"], "(review)");
+        assert_eq!(refs["refs"][0]["current"], true);
+        assert_eq!(refs["refs"][0]["worktreePath"], json!(checkout.0));
+
+        checkout.git(&["switch", "--detach"]);
+        let detached = checkout.read(json!({"action":"status"})).unwrap();
+        let refs = checkout
+            .read(json!({"action":"listRefs","query":"(review)"}))
+            .unwrap();
+        assert_eq!(detached["refName"], Value::Null);
+        assert_eq!(detached["isDefaultRef"], false);
+        assert_eq!(refs["refs"][0]["current"], false);
+        assert_eq!(refs["refs"][0]["worktreePath"], Value::Null);
+    }
+
+    #[test]
+    fn remote_default_beats_local_main_and_stays_out_of_ref_results_as_an_alias() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "release"]);
+        checkout.git(&["remote", "add", "origin", "./fixture-origin.git"]);
+        checkout.git(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
+        checkout.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/release",
+        ]);
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasPrimaryRemote"], true);
+        assert_eq!(status["isDefaultRef"], true);
+        let preview = checkout
+            .read(json!({"action":"diffPreview","sourceKind":"branch-range","metadataOnly":true}))
+            .unwrap();
+        assert_eq!(preview["sources"][0]["baseRef"], "origin/release");
+        let refs = checkout
+            .read(json!({"action":"listRefs","refKind":"remote"}))
+            .unwrap();
+        assert_eq!(refs["totalCount"], 1);
+        assert_eq!(refs["refs"][0]["name"], "origin/release");
+        assert_eq!(refs["refs"][0]["isDefault"], true);
+        assert_eq!(refs["refs"][0]["remoteName"], "origin");
+        checkout.git(&["switch", "main"]);
+        assert_eq!(
+            checkout.read(json!({"action":"status"})).unwrap()["isDefaultRef"],
+            false
+        );
+    }
+
+    #[test]
+    fn ref_pages_filter_case_insensitively_and_keep_remotes_with_same_branch_distinct() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for branch in ["feature/Review", "feature/review-later", "unrelated"] {
+            checkout.git(&["branch", branch]);
+        }
+        for reference in ["refs/remotes/fork/Review", "refs/remotes/origin/Review"] {
+            checkout.git(&["update-ref", reference, "HEAD"]);
+        }
+        let first = checkout
+            .read(json!({
+                "action":"listRefs","query":"REVIEW","limit":2
+            }))
+            .unwrap();
+        assert_eq!(first["totalCount"], 4);
+        assert_eq!(first["nextCursor"], 2);
+        assert_eq!(first["refs"][0]["name"], "feature/Review");
+        assert_eq!(first["refs"][1]["name"], "feature/review-later");
+        assert_eq!(first["refs"][0]["isRemote"], false);
+        let second = checkout
+            .read(json!({
+                "action":"listRefs","query":"review","limit":2,"cursor":2
+            }))
+            .unwrap();
+        assert_eq!(second["totalCount"], 4);
+        assert_eq!(second["nextCursor"], Value::Null);
+        assert_eq!(second["refs"][0]["name"], "fork/Review");
+        assert_eq!(second["refs"][0]["remoteName"], "fork");
+        assert_eq!(second["refs"][1]["name"], "origin/Review");
+        assert_eq!(second["refs"][1]["remoteName"], "origin");
+
+        let remote_only = checkout
+            .read(json!({
+                "action":"listRefs","query":"review","refKind":"remote"
+            }))
+            .unwrap();
+        assert_eq!(remote_only["refs"], second["refs"]);
+        let local_only = checkout
+            .read(json!({
+                "action":"listRefs","query":"review","refKind":"local"
+            }))
+            .unwrap();
+        assert_eq!(local_only["refs"], first["refs"]);
+    }
+
+    #[test]
+    fn status_keeps_divergence_and_does_not_change_the_dirty_checkout_or_index() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "topic"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Local first"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Local second"]);
+        checkout.git(&["switch", "main"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Remote-only commit"]);
+        checkout.git(&["remote", "add", "origin", "./fixture-origin.git"]);
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        checkout.git(&["switch", "topic"]);
+        checkout.git(&["branch", "--set-upstream-to=origin/main"]);
+        let path = checkout.0.join("tracked.txt");
+        fs::write(&path, "first\nstaged\n").unwrap();
+        checkout.git(&["add", "tracked.txt"]);
+        fs::write(&path, "first\nstaged\nunstaged\n").unwrap();
+        let index = checkout.git(&["show", ":tracked.txt"]);
+        let refs = checkout.git(&["show-ref"]);
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["refName"], "topic");
+        assert_eq!(status["hasUpstream"], true);
+        assert_eq!(status["aheadCount"], 2);
+        assert_eq!(status["behindCount"], 1);
+        assert_eq!(status["hasWorkingTreeChanges"], true);
+        assert_eq!(status["workingTree"]["insertions"], 2);
+        assert_eq!(checkout.git(&["show", ":tracked.txt"]), index);
+        assert_eq!(checkout.git(&["show-ref"]), refs);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "first\nstaged\nunstaged\n"
+        );
+    }
+
+    #[test]
+    fn local_upstream_is_reported_with_no_remote() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "topic"]);
+        checkout.git(&["branch", "--set-upstream-to=main"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Local only"]);
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasPrimaryRemote"], false);
+        assert_eq!(status["hasUpstream"], true);
+        assert_eq!(status["aheadCount"], 1);
+        assert_eq!(status["behindCount"], 0);
+        let refs = checkout
+            .read(json!({"action":"listRefs","query":"topic"}))
+            .unwrap();
+        assert_eq!(refs["refs"][0]["upstreamRef"], "refs/heads/main");
+    }
+
+    #[test]
+    fn branch_commits_exclude_the_merge_base_and_the_other_branch() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "review"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Review one"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Review two"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+        checkout.git(&["switch", "main"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Main only"]);
+        checkout.git(&["switch", "review"]);
+        let result = checkout
+            .read(json!({"action":"branchCommits","baseRef":"main"}))
+            .unwrap();
+        let commits = result["commits"].as_array().unwrap();
+        assert_eq!(result["truncated"], false);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0]["subject"], "Review two");
+        assert_eq!(commits[0]["sha"], head.trim());
+        assert_eq!(commits[1]["subject"], "Review one");
+        assert!(
+            commits
+                .iter()
+                .all(|commit| commit["committedAt"].is_string())
+        );
+    }
+
+    #[test]
+    fn branch_comparison_distinguishes_missing_ref_from_unrelated_history() {
+        let checkout = Checkout::new();
+        checkout.init();
+        assert_eq!(
+            checkout
+                .read(json!({"action":"branchCommits","baseRef":"removed"}))
+                .unwrap_err(),
+            "The comparison branch no longer exists."
+        );
+        checkout.git(&["switch", "--orphan", "unrelated"]);
+        checkout.git(&["commit", "--allow-empty", "-m", "Independent history"]);
+        assert_eq!(
+            checkout
+                .read(json!({"action":"branchCommits","baseRef":"main"}))
+                .unwrap_err(),
+            "The comparison branch has no common ancestor with this checkout."
+        );
+        assert_eq!(
+            checkout.read(json!({"action":"status"})).unwrap()["refName"],
+            "unrelated"
+        );
+    }
+
+    #[test]
+    fn long_branch_returns_the_newest_hundred_commits_with_truncation() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "long-review"]);
+        for index in 0..=MAX_COMMITS {
+            checkout.git(&["commit", "--allow-empty", "-m", &format!("Review {index}")]);
+        }
+        let result = checkout.read(json!({"action":"branchCommits"})).unwrap();
+        let commits = result["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), MAX_COMMITS);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(commits[0]["subject"], format!("Review {MAX_COMMITS}"));
+        assert_eq!(commits[MAX_COMMITS - 1]["subject"], "Review 1");
+    }
+
+    #[test]
+    fn root_commit_diff_remains_tied_to_its_object_after_the_checkout_changes() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let root = checkout.git(&["rev-parse", "HEAD"]);
+        fs::write(checkout.0.join("tracked.txt"), "working copy\n").unwrap();
+        checkout.git(&["commit", "-am", "Second commit"]);
+        fs::write(checkout.0.join("new.txt"), "not committed\n").unwrap();
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","commitSha":root.trim()
+            }))
+            .unwrap();
+        let source = &preview["sources"][0];
+        assert_eq!(source["kind"], "commit");
+        assert_eq!(source["baseRef"], Value::Null);
+        assert_eq!(source["headRef"], root.trim());
+        assert_eq!(source["commitSubject"], "Initial");
+        assert_eq!(
+            source["files"],
+            json!([{
+                "path":"tracked.txt","previousPath":null,"changeType":"new","additions":1,"deletions":0
+            }])
+        );
+        assert!(source["diff"].as_str().unwrap().contains("+first\n"));
+        let full = checkout
+            .read(json!({
+                "action":"diffFileContents","sourceKind":"commit","changeType":"new",
+                "headRef":root.trim(),"oldPath":"tracked.txt","newPath":"tracked.txt"
+            }))
+            .unwrap();
+        assert_eq!(full, json!({"oldContents":"","newContents":"first\n"}));
+    }
+
+    #[test]
+    fn tracked_only_hides_untracked_files_and_selected_file_expands_a_literal_rename() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let old_path = "# branch.upstream old.txt";
+        fs::write(checkout.0.join(old_path), "alpha\nbeta\n").unwrap();
+        checkout.git(&["add", "--", old_path]);
+        checkout.git(&["commit", "-m", "Add file"]);
+        let new_path = "обзор notes.txt";
+        checkout.git(&["mv", "--", old_path, new_path]);
+        fs::write(checkout.0.join("untracked.txt"), "untracked contents\n").unwrap();
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasUpstream"], false);
+        assert_eq!(status["hasWorkingTreeChanges"], true);
+        let preview = checkout.read(json!({
+            "action":"diffPreview","sourceKind":"working-tree","trackedOnly":true,"metadataOnly":true
+        })).unwrap();
+        assert_eq!(preview["sources"][0]["patchesDeferred"], true);
+        assert_eq!(preview["sources"][0]["diff"], "");
+        assert_eq!(
+            preview["sources"][0]["files"],
+            json!([{
+                "path":new_path,"previousPath":old_path,"changeType":"rename-pure","additions":0,"deletions":0
+            }])
+        );
+        let expanded = checkout
+            .read(json!({
+                "action":"diffPreview","metadataOnly":true,
+                "file":{"path":new_path,"previousPath":old_path,"sourceKind":"working-tree"}
+            }))
+            .unwrap();
+        let source = &expanded["sources"][0];
+        assert_eq!(source["patchesDeferred"], false);
+        assert_eq!(source["files"], preview["sources"][0]["files"]);
+        assert!(
+            source["diff"]
+                .as_str()
+                .unwrap()
+                .contains("similarity index 100%")
+        );
+        let contents = checkout
+            .read(json!({
+                "action":"diffFileContents","sourceKind":"working-tree","baseRef":"HEAD",
+                "changeType":"rename-pure","oldPath":old_path,"newPath":new_path
+            }))
+            .unwrap();
+        assert_eq!(
+            contents,
+            json!({"oldContents":"alpha\nbeta\n","newContents":"alpha\nbeta\n"})
+        );
+    }
+
+    #[test]
+    fn whitespace_toggle_keeps_a_real_edit_and_updates_the_diff_identity() {
+        let checkout = Checkout::new();
+        checkout.init();
+        fs::write(
+            checkout.0.join("tracked.txt"),
+            "first\nsecond\nthird\nfourth\nfifth\n",
+        )
+        .unwrap();
+        checkout.git(&["commit", "-am", "Baseline"]);
+        fs::write(
+            checkout.0.join("tracked.txt"),
+            "  first\nsecond\nthird\nfourth\nchanged\n",
+        )
+        .unwrap();
+        let normal = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree"
+            }))
+            .unwrap();
+        let ignored = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree","ignoreWhitespace":true
+            }))
+            .unwrap();
+        let normal = &normal["sources"][0];
+        let ignored = &ignored["sources"][0];
+        assert!(normal["diff"].as_str().unwrap().contains("+  first\n"));
+        let patch = ignored["diff"].as_str().unwrap();
+        assert!(!patch.contains("+  first\n"));
+        assert!(patch.contains("+changed\n"));
+        assert_eq!(normal["files"][0]["additions"], 2);
+        assert_eq!(ignored["files"][0]["additions"], 1);
+        assert_ne!(normal["diffHash"], ignored["diffHash"]);
+    }
+
+    #[test]
+    fn metadata_preview_marks_a_truncated_list_but_can_expand_its_last_file() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for index in 0..=MAX_CHANGED_FILES {
+            fs::write(checkout.0.join(format!("file-{index:04}.txt")), "review\n").unwrap();
+        }
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"working-tree","metadataOnly":true
+            }))
+            .unwrap();
+        let source = &preview["sources"][0];
+        assert_eq!(preview["incomplete"], true);
+        assert_eq!(source["truncated"], true);
+        assert_eq!(source["files"].as_array().unwrap().len(), MAX_CHANGED_FILES);
+        assert_eq!(source["files"][0]["path"], "file-0000.txt");
+        let selected = format!("file-{MAX_CHANGED_FILES:04}.txt");
+        let expanded = checkout
+            .read(json!({
+                "action":"diffPreview","file":{"path":selected,"sourceKind":"working-tree"}
+            }))
+            .unwrap();
+        let source = &expanded["sources"][0];
+        assert_eq!(expanded["incomplete"], false);
+        assert_eq!(source["truncated"], false);
+        assert_eq!(source["files"].as_array().unwrap().len(), 1);
+        assert_eq!(source["files"][0]["path"], selected);
+        assert!(source["diff"].as_str().unwrap().contains("+review\n"));
     }
 }

@@ -552,8 +552,8 @@ apps/server/src/environment/ServerEnvironment.test.ts	pending-native-mapping	—
 apps/server/src/environment/ServerEnvironmentLabel.test.ts	pending-native-mapping	—	—
 apps/server/src/environment/staleWhileRevalidate.test.ts	pending-native-mapping	—	—
 apps/server/src/environmentTheme.test.ts	pending-native-mapping	—	—
-apps/server/src/git/GitManager.test.ts	partly-adapted-native	crates/hoh-workspace-changes/src/tests.rs	Comparable linked-worktree isolation checks that snapshotting preserves each dirty checkout, its staged changes, and its own index.
-apps/server/src/git/GitWorkflowService.test.ts	pending-native-mapping	—	—
+apps/server/src/git/GitManager.test.ts	partly-adapted-native	crates/hoh-workspace-changes/src/tests.rs; apps/hoh-desktop/src/git_workspace/local.rs	Real linked-worktree snapshots; divergent branch counts, origin default, disambiguated refs and preservation of dirty checkout and index in desktop reads.
+apps/server/src/git/GitWorkflowService.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Desktop ref search paginates local and remote refs. T3 exact lookup also searches custom namespaces.
 apps/server/src/git/linkCreatedPullRequest.test.ts	pending-native-mapping	—	—
 apps/server/src/guest/GuestShareService.test.ts	pending-native-mapping	—	—
 apps/server/src/guest/guestAttachments.test.ts	pending-native-mapping	—	—
@@ -645,8 +645,8 @@ apps/server/src/orchestration-v2/ProjectCommands.test.ts	partly-adapted-native	c
 apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	partly-adapted-native	crates/hoh-storage-sqlite/tests/sqlite_backend.rs; crates/hoh-storage-json/tests/json_backend.rs	Project record and unit updates, corruption, and repair across reopen. Maps the storage behavior rather than the T3 service.
 apps/server/src/orchestration-v2/ProjectStore.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Rename, delete and recreation across restart, including failed-write recovery.
 apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs	A read-only open observes a torn raw suffix without rewriting it. A writer repairs it and a fresh reader sees the full recovered log.
+apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	partly-adapted-native	crates/hoh-session-projection/tests/registry.rs	Checks equivalent final projection after restore at seven checkpoint cuts. T3 SQL cleanup/retention uses a separate storage model.
+apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs; crates/hoh-session-projection/tests/registry.rs	Four damaged-tail repairs, isolation of committed corruption, and replay from arbitrary checkpoint cuts.
 apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionStore.test.ts	partly-adapted-native	crates/hoh-user-questions/tests/projection_lifecycle.rs	Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore.
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
@@ -959,7 +959,7 @@ apps/server/src/usage/usageTranscriptReader.test.ts	pending-native-mapping	—	�
 apps/server/src/usage/usageTranscriptStreaming.test.ts	pending-native-mapping	—	—
 apps/server/src/utils/subscribeBeforeSnapshot.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/GitVcsDriver.test.ts	pending-native-mapping	—	—
-apps/server/src/vcs/GitVcsDriverCore.test.ts	pending-native-mapping	—	—
+apps/server/src/vcs/GitVcsDriverCore.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Parses parenthesized branch names, separates detached checkout, reports local upstream without contacting a remote, and marks the active ref.
 apps/server/src/vcs/VcsDriverRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/VcsProcess.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/VcsProjectConfig.test.ts	pending-native-mapping	—	—
@@ -1076,7 +1076,7 @@ apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx	ported-brow
 apps/web/src/components/chat/ComposerStashMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerStashMenu.browser.test.tsx	—
 apps/web/src/components/chat/ComposerStashMenu.test.ts	ported-node	ui/tests/t3-port/chat/ComposerStashMenu.test.ts	—
 apps/web/src/components/chat/DiffStatLabel.test.ts	ported-node	ui/tests/t3-port/chat/DiffStatLabel.test.ts	—
-apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx	pending-browser	—	The project picker did not expose the expected project entry.
+apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx	pending-browser	—	The upstream picker uses a different menu. Atelier picker behavior is exercised in browser/components/chat/ChatProjectMenu.atelier.browser.test.tsx.
 apps/web/src/components/chat/EffortGlyph.test.ts	ported-node	ui/tests/t3-port/chat/EffortGlyph.test.ts	—
 apps/web/src/components/chat/ExpandedImageDialog.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/chat/ExpandedImageDialog.browser.test.tsx	6 pass. Remaining original cases include returns focus to the opener on close. Chromium reports :focus-visible after Escape on the pointer-opened preview.
 apps/web/src/components/chat/ExpandedImagePreview.test.ts	ported-node	ui/tests/t3-port/chat/ExpandedImagePreview.test.ts	—
@@ -1341,7 +1341,7 @@ apps/web/src/components/settings/SecretSourceInput.browser.test.tsx	ported-brows
 apps/web/src/components/settings/SecretsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SecretsSettings.logic.test.ts	—
 apps/web/src/components/settings/SettingInheritance.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SettingInheritance.test.ts	—
 apps/web/src/components/settings/SettingsPanels.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SettingsPanels.logic.test.ts	—
-apps/web/src/components/settings/SettingsSidebarNav.composition.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/SettingsSidebarNav.composition.partial.browser.test.tsx	3 pass. The group-heading cases at 1280 and 390 pixels depend on the absent Code group.
+apps/web/src/components/settings/SettingsSidebarNav.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SettingsSidebarNav.composition.browser.test.tsx	5 pass. Both viewport accessibility cases assert the labels, heading semantics and actual Atelier route groups.
 apps/web/src/components/settings/SnapShotSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnapShotSettings.logic.test.ts	—
 apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts	—
 apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	—
@@ -1883,8 +1883,8 @@ packages/provider-acp/src/server/clientTerminals.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/elicitationForm.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/mcpOverAcpBridge.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/nativeLogging.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/runtimeModel.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/sessionConfig.test.ts	pending-mapping	—	—
+packages/provider-acp/src/server/runtimeModel.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Kimi ACP subprocess runs model/effort selection combinations and provider-declared options.
+packages/provider-acp/src/server/sessionConfig.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi session configuration verifies explicit and default settings over stdio.
 packages/provider-acp/src/server/stderr.test.ts	pending-mapping	—	—
 packages/provider-core/src/modelShortName.test.ts	ported-node	ui/tests/t3-port/upstream/packages/provider-core/src/modelShortName.test.ts	—
 packages/provider-core/src/server/ModelCatalog.test.ts	pending-mapping	—	—
@@ -1966,7 +1966,7 @@ packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts	pending-mapping
 packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/versionProbe.test.ts	pending-mapping	—	—
-packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts, provider detail redaction, malformed RPC retirement and fresh recovery, alongside existing routing and resume cases.
+packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts and malformed RPC alongside abort, tool failure, non-assistant error isolation, and next-turn recovery.
 packages/provider-pi/src/server/commands.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/driver.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/mcpExtensionSource.test.ts	pending-mapping	—	—

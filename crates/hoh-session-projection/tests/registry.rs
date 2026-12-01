@@ -1586,3 +1586,87 @@ async fn snapshots_keep_one_consistent_cut_while_another_thread_commits_events()
     assert_eq!(snapshot.values["right"].as_u64(), Some(300));
     h.close().await;
 }
+
+// Comparable to T3 ProjectionRecovery and ProjectionMaintenance: a persisted
+// projection cut and the retained suffix must reconstruct exactly the same state
+// as the complete event stream. Atelier exposes checkpoint rows and offsets.
+async fn t3_checkpoint_cut_replays_to_the_same_state(cut: usize) {
+    let h = harness().await;
+    h.registry.register(&h.ctx, marks_unit()).await.unwrap();
+    h.registry.register(&h.ctx, count_unit()).await.unwrap();
+    let events = vec![
+        raw("turn/start", 0, json!({"turn":1})),
+        raw("test/mark", 1, json!({"marks":["first"]})),
+        raw(
+            "turn/end",
+            2,
+            json!({"turn":1,"reason":{"kind":"completed"}}),
+        ),
+        raw("turn/start", 3, json!({"turn":2})),
+        raw("test/mark", 4, json!({"marks":["second"]})),
+        raw(
+            "turn/end",
+            5,
+            json!({"turn":2,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    let before = h
+        .registry
+        .restore(
+            &Default::default(),
+            &events[..cut],
+            offset(0),
+            &header(),
+            offset(0),
+        )
+        .unwrap();
+    assert_eq!(before.snapshot.as_of_seq, seq(cut as i64 - 1));
+    assert_eq!(before.checkpoint["test/count"].val, Some(json!(cut)));
+    let floor = h
+        .registry
+        .restore_floor(&before.checkpoint)
+        .unwrap()
+        .unwrap()
+        .get() as usize;
+    assert_eq!(floor, cut.saturating_sub(1));
+    let resumed = h
+        .registry
+        .restore(
+            &before.checkpoint,
+            &events[floor..],
+            offset(floor as u64),
+            &header(),
+            offset(0),
+        )
+        .unwrap();
+    assert_eq!(resumed.snapshot.as_of_seq, seq(5));
+    assert_eq!(
+        values(resumed.snapshot),
+        json!({"test/marks":{"marks":["second"]}})
+    );
+    assert_eq!(
+        json(&resumed.checkpoint["test/count"]),
+        json!({"ver":1,"seq":5,"val":6})
+    );
+    assert_eq!(
+        json(&resumed.checkpoint["test/marks"]),
+        json!({"ver":1,"seq":5,"val":{"marks":["second"]}})
+    );
+    h.close().await;
+}
+
+macro_rules! t3_checkpoint_cut_case {
+    ($name:ident, $cut:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            t3_checkpoint_cut_replays_to_the_same_state($cut).await;
+        }
+    };
+}
+t3_checkpoint_cut_case!(t3_replay_from_empty_checkpoint, 0);
+t3_checkpoint_cut_case!(t3_replay_after_first_turn_start, 1);
+t3_checkpoint_cut_case!(t3_replay_after_first_turn_message, 2);
+t3_checkpoint_cut_case!(t3_replay_after_first_turn_end, 3);
+t3_checkpoint_cut_case!(t3_replay_after_second_turn_start, 4);
+t3_checkpoint_cut_case!(t3_replay_after_second_turn_message, 5);
+t3_checkpoint_cut_case!(t3_replay_from_completed_checkpoint, 6);

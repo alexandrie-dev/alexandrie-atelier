@@ -1,7 +1,5 @@
-// Partial upstream suite; full source is in the pending-browser-wave6 scratch archive.
-// Pending case: names each group by a heading outside it at 1280px wide
-// Pending case: names each group by a heading outside it at 390px wide
-// Blocked: The expected Code heading is absent at both viewport sizes.
+// Adapted from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
+// Atelier omits the Code and Connections settings groups.
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -91,4 +89,28 @@ it("moves Tab through every settings section", async () => {
     tabbed.push(section.textContent ?? "");
   }
   expect(tabbed).toEqual(sections);
+});
+
+// Atelier filters Code and Connections because their settings sections are unavailable.
+it.each([1280, 390])("names each group by a heading outside it at %ipx wide", async (width) => {
+  await page.viewport(width, 800);
+  await using _screen = await renderNav();
+
+  for (const name of ["Agents"]) {
+    const heading = page.getByRole("heading", { name, level: 3 });
+    await expect.element(heading).toBeInTheDocument();
+    const group = page.getByRole("group", { name }).element();
+    expect(group.getAttribute("aria-labelledby")).toBe(heading.element().id);
+    expect(group.contains(heading.element()), `the ${name} heading is inside its group`).toBe(
+      false,
+    );
+  }
+  const groups = page.getByRole("group").elements();
+  expect(groups).toHaveLength(SETTINGS_NAV_GROUPS.length);
+  for (const group of groups) {
+    const first = group.querySelector("[data-settings-section]")?.textContent;
+    const heading = document.getElementById(group.getAttribute("aria-labelledby") ?? "");
+    expect(heading?.tagName, `the group starting at ${first} has no heading`).toBe("H3");
+  }
+  expect(page.getByRole("tree").query()).toBeNull();
 });
