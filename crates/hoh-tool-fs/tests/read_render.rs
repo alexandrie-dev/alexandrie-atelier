@@ -78,6 +78,38 @@ async fn strips_crlf() {
 }
 
 #[tokio::test]
+async fn streamed_markdown_keeps_blank_quote_rows_and_table_text_across_crlf_chunks() {
+    let source_lines = [
+        "> Companies on file",
+        ">",
+        "> | Company | Fit |",
+        "> | --- | --- |",
+        "> | Café | A |",
+        "",
+        "```md",
+        "| untouched | example |",
+        "```",
+    ];
+    let body = source_lines.join("\r\n");
+    let request = window(2, 7);
+    let expected: Vec<_> = source_lines[1..8]
+        .iter()
+        .enumerate()
+        .map(|(index, text)| line(index as u64 + 2, text))
+        .collect();
+
+    for result in [
+        whole(&body, &request).await.unwrap(),
+        chunked(&body, 1, &request).await.unwrap(),
+        chunked(&body, 7, &request).await.unwrap(),
+    ] {
+        assert_eq!(result.lines, expected);
+        assert_eq!(result.total_lines, 9);
+        assert!(!result.truncated_by_bytes);
+    }
+}
+
+#[tokio::test]
 async fn truncates_an_over_long_line() {
     let result = whole(&"x".repeat(3000), &READ_ALL).await.unwrap();
     assert!(result.lines[0].text.contains(&format!(
