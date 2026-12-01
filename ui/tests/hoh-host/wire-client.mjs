@@ -46,7 +46,11 @@ export class WireClient {
         for (;;) {
           const found = this.values.slice(from).find(match);
           if (found) return found;
-          if (Date.now() > deadline) throw new Error(`no matching value in ${tag}: ${JSON.stringify(this.values.slice(-3)).slice(0, 600)}`);
+          if (Date.now() > deadline) {
+            const recent = this.values.slice(-3).map(value => JSON.stringify(value).slice(0, 600));
+            const exit = this.exit === undefined ? 'still open' : JSON.stringify(this.exit);
+            throw new Error(`no matching value in ${tag} (${exit}): ${recent.join('\n')}`);
+          }
           await new Promise(resolve => { this.waiters.push(resolve); setTimeout(resolve, 20); });
         }
       },

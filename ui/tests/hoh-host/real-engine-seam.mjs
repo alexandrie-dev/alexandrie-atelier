@@ -30,9 +30,29 @@ class NativeEngine {
     if (frame.type === 'status') for (const listener of this.statusListeners) listener(frame.status);
   }
   call(type, body) {
+    if (this.closed) return Promise.reject(new Error('Native fixture engine is closed'));
     const id = String(++this.next);
     write({ type, id, ...body });
     return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+  async restart() {
+    let restarting = false;
+    let timer;
+    let listener;
+    const ready = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('The restarted fixture engine did not become ready')), 30_000);
+      listener = status => {
+        if (status.state === 'restarting') restarting = true;
+        if (restarting && status.state === 'ready') resolve();
+      };
+      this.statusListeners.add(listener);
+    });
+    try {
+      await Promise.all([this.call('restart', {}), ready]);
+    } finally {
+      clearTimeout(timer);
+      this.statusListeners.delete(listener);
+    }
   }
   async request(method, params) {
     const trace = this.trace && process.env.HOH_SEAM_TRACE && ['session/list', 'session/resume', 'session/events', 'hoh/executor/access/get'].includes(method);
@@ -49,11 +69,16 @@ class NativeEngine {
   decideApproval(approvalId, outcome) { return this.call('decide', { approvalId, outcome }); }
   async subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async subscribeStatus(listener) { this.statusListeners.add(listener); return () => this.statusListeners.delete(listener); }
-  close() { this.input.close(); }
+  close() {
+    this.closed = true;
+    this.input.close();
+  }
 }
 
 let built;
 let engine;
+let disconnect;
+let outcome;
 try {
   built = await buildHost();
   const mod = {
@@ -64,9 +89,15 @@ try {
   const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
   const connect = () => {
     const host = new mod.host.HohHost({ engine, throttleMs: 0, loadRetryMs: 100, loadRetries: 600, storage });
-    return { host, client: new WireClient(mod.socket.HohWebSocket, new mod.wire.WireServer(host.handlers())) };
+    const client = new WireClient(mod.socket.HohWebSocket, new mod.wire.WireServer(host.handlers()));
+    disconnect = () => {
+      host.stop();
+      client.close();
+      disconnect = undefined;
+    };
+    return client;
   };
-  const { host, client } = connect();
+  const client = connect();
   const config = await client.stream('subscribeServerConfig', {});
   const readyConfig = await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4, 0, 60_000);
   const model = readyConfig.config.providers[0].models[0]?.slug;
@@ -140,15 +171,17 @@ try {
   const interrupted = await thread.until(stopped, beforeStop, 15_000);
   const interruptedRun = interrupted.projection.runs.find(run => run.status === 'interrupted');
   assert(interruptedRun && Date.parse(interruptedRun.completedAt) - Date.parse(interruptedRun.startedAt) >= 1_000);
-  host.stop();
-  client.close();
+  disconnect();
   engine.trace = true;
-  await engine.call('restart', {});
+  // The native restart acknowledgement queues the restart. Wait for the replacement process
+  // before testing its persisted history with a cold host.
+  await engine.restart();
   const cold = connect();
-  const coldShell = await cold.client.stream('orchestration.subscribeShell', {});
+  const coldShell = await cold.stream('orchestration.subscribeShell', { requestCompletionMarker: true });
+  await coldShell.until(row => row.kind === 'synchronized', 0, 15_000);
   await coldShell.until(row => row.kind === 'snapshot' && row.snapshot.threads.some(item => item.id === threadId), 0, 15_000);
-  const reopened = await cold.client.stream('orchestration.subscribeThread', { threadId, requestCompletionMarker: true });
-  await reopened.until(value => value.kind === 'synchronized' || reopened.exit !== undefined, 0, 15_000);
+  const reopened = await cold.stream('orchestration.subscribeThread', { threadId, requestCompletionMarker: true });
+  await reopened.until(value => value.kind === 'synchronized', 0, 15_000);
   assert(!reopened.exit, JSON.stringify(reopened.exit));
   const history = await reopened.until(value => stopped(value) && value.projection.thread.providerInstanceId === 'claudeAgent' && value.projection.thread.runtimeMode === 'auto', 0, 15_000);
   assert(history.projection.messages.some(message => message.text === 'seam complete'));
@@ -158,10 +191,10 @@ try {
   const duration = run => Date.parse(run.completedAt) - Date.parse(run.startedAt);
   assert(Math.abs(duration(restoredStop) - duration(interruptedRun)) <= 100, 'stopped duration survives restart');
   const afterRestart = reopened.values.length;
-  await cold.client.call('orchestration.dispatchCommand', {
+  await cold.call('orchestration.dispatchCommand', {
     type: 'thread.runtime-mode.set', commandId: 'supervised-after-restart', threadId, runtimeMode: 'approval-required',
   });
-  await send(cold.client, 'subagent-permissions');
+  await send(cold, 'subagent-permissions');
   const pendingIds = value => value?.kind === 'snapshot'
     ? value.projection.runtimeRequests.filter(request => request.status === 'pending').map(request => request.id)
     : [];
@@ -182,18 +215,18 @@ try {
   for (const [file, decision] of [['sub-second.txt', 'accept'], ['sub-first.txt', 'decline']]) {
     const id = ids.find(id => cardFor(parallel, id).prompt.includes(file));
     assert(id, file);
-    await cold.client.call('orchestration.dispatchCommand', {
+    await cold.call('orchestration.dispatchCommand', {
       type: 'runtime-request.respond', commandId: `answer-${file}`, threadId, requestId: id, decision,
     });
   }
   await reopened.until(value => value.kind === 'snapshot' && value.projection.runs.at(-1)?.status === 'completed', afterRestart, 15_000);
-  cold.host.stop();
-  cold.client.close();
-  write({ type: 'result', ok: true, approvalId: request.id, humanText: card.prompt, mode: access.session.runtimeMode });
+  outcome = { type: 'result', ok: true, approvalId: request.id, humanText: card.prompt, mode: access.session.runtimeMode };
 } catch (error) {
-  write({ type: 'result', ok: false, error: error?.stack ?? String(error) });
+  outcome = { type: 'result', ok: false, error: error?.stack ?? String(error) };
   process.exitCode = 1;
 } finally {
+  disconnect?.();
   engine?.close();
+  write(outcome);
   if (built) await rm(built.dir, { recursive: true, force: true });
 }
