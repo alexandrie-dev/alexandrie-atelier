@@ -664,7 +664,7 @@ apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts	pending-native-m
 apps/server/src/orchestration-v2/QueuedRunOrder.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RestartBackgroundNote.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/RestartContinuation.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/RestartContinuation.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/resume.rs	Preserves admitted history and repairs an interrupted turn once across two restarts. Atelier resumes on the next explicit prompt.
 apps/server/src/orchestration-v2/RunCompletionReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunExecutionService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts	pending-native-mapping	—	—
@@ -1009,11 +1009,11 @@ apps/web/src/components/AppSidebarLayout.browser.test.tsx	ported-browser	ui/test
 apps/web/src/components/BranchToolbar.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/BranchToolbar.logic.test.ts	—
 apps/web/src/components/ChatMarkdown.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ChatMarkdown.permissions.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/ChatView.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/ChatView.browser.test.tsx	pending-browser	—	The broad suite still needs verification with an Atelier-compatible environment. The two targeted ChatView suites hit initialization failures with the upstream fixture.
+apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	pending-browser	—	The upstream fake environment fails to provide the Atelier shell and enters the ChatView render-loop error before assertions. The packaged Atelier chat workflow uses its own host fixture.
 apps/web/src/components/ChatView.logic.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/ChatView.logic.browser.test.ts	—
 apps/web/src/components/ChatView.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ChatView.logic.test.ts	—
-apps/web/src/components/ChatView.modelPick.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/ChatView.modelPick.browser.test.tsx	pending-browser	—	The upstream fake environment fails to provide the Atelier shell and enters the ChatView render-loop error before assertions. The packaged Atelier chat workflow uses its own host fixture.
 apps/web/src/components/CommandPalette.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/CommandPalette.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPalette.composition.browser.test.tsx	—
 apps/web/src/components/CommandPalette.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/CommandPalette.logic.test.ts	—
@@ -1064,52 +1064,52 @@ apps/web/src/components/chat/ChatHeader.browser.test.tsx	pending-browser	—	Can
 apps/web/src/components/chat/ChatMarkdownMedia.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ChatMarkdownMedia.browser.test.tsx	—
 apps/web/src/components/chat/ChildThreadApprovals.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ChildThreadApprovals.browser.test.tsx	—
 apps/web/src/components/chat/CollapsedComposerPromptPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/CollapsedComposerPromptPreview.browser.test.tsx	—
-apps/web/src/components/chat/ComposerBannerStack.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ComposerBannerStack.browser.test.tsx	pending-browser	—	Upstream border geometry differs in Atelier; the candidate measured a 0 px border where T3 expects 1 px.
 apps/web/src/components/chat/ComposerCommandMenu.test.tsx	ported-node	ui/tests/t3-port/chat/ComposerCommandMenu.test.tsx	—
 apps/web/src/components/chat/ComposerImageThumbnail.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerImageThumbnail.browser.test.tsx	—
 apps/web/src/components/chat/ComposerModelEffort.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerModelEffort.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPendingUserInputPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPendingUserInputPanel.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPendingUserInputPanel.direction.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPendingUserInputPanel.direction.browser.test.tsx	—
-apps/web/src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPermissionsSection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPermissionsSection.browser.test.tsx	—
 apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerPrimaryActions.browser.test.tsx	—
 apps/web/src/components/chat/ComposerStashMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ComposerStashMenu.browser.test.tsx	—
 apps/web/src/components/chat/ComposerStashMenu.test.ts	ported-node	ui/tests/t3-port/chat/ComposerStashMenu.test.ts	—
 apps/web/src/components/chat/DiffStatLabel.test.ts	ported-node	ui/tests/t3-port/chat/DiffStatLabel.test.ts	—
-apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx	pending-browser	—	The upstream fake environment triggers a re-render loop in Atelier AppRoot.
 apps/web/src/components/chat/EffortGlyph.test.ts	ported-node	ui/tests/t3-port/chat/EffortGlyph.test.ts	—
-apps/web/src/components/chat/ExpandedImageDialog.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ExpandedImageDialog.browser.test.tsx	pending-browser	—	Focus restoration and wheel assertions need adaptation.
 apps/web/src/components/chat/ExpandedImagePreview.test.ts	ported-node	ui/tests/t3-port/chat/ExpandedImagePreview.test.ts	—
 apps/web/src/components/chat/HighlightedTokens.test.ts	ported-node	ui/tests/t3-port/chat/HighlightedTokens.test.ts	—
-apps/web/src/components/chat/HtmlRenderDialog.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/HtmlRenderDialog.browser.test.tsx	pending-browser	—	HTML frame and card sizing and zoom assertions need adaptation.
 apps/web/src/components/chat/HtmlRenderFrame.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MarkdownCodeBlock.browser.test.tsx	—
 apps/web/src/components/chat/MarkdownCopy.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MarkdownCopy.browser.test.tsx	—
-apps/web/src/components/chat/MarkdownExternalLink.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/MarkdownExternalLink.browser.test.tsx	pending-browser	—	Two link bounding box assertions differ from Atelier’s styling.
 apps/web/src/components/chat/MarkdownFileLink.logic.test.ts	ported-node	ui/tests/t3-port/chat/MarkdownFileLink.logic.test.ts	—
-apps/web/src/components/chat/MarkdownMath.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/MarkdownMath.browser.test.tsx	pending-browser	—	The expected keyboard scrolling behavior failed in Atelier.
 apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/MathTypeset.logic.test.ts	ported-node	ui/tests/t3-port/chat/MathTypeset.logic.test.ts	—
 apps/web/src/components/chat/McpAppFrame.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/McpAppFrame.browser.test.tsx	—
 apps/web/src/components/chat/MessageCopyButton.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessageCopyButton.browser.test.tsx	—
 apps/web/src/components/chat/MessagesTimeline.active-tools.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.active-tools.test.ts	—
-apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	pending-browser	—	61 of 71 cases passed. Gallery interactions, changed-file row sizes, and approval text selection need adaptation.
 apps/web/src/components/chat/MessagesTimeline.logic.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.logic.test.ts	—
 apps/web/src/components/chat/OpenInPicker.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/OpenInPicker.logic.test.ts	ported-node	ui/tests/t3-port/chat/OpenInPicker.logic.test.ts	—
 apps/web/src/components/chat/ProviderInstanceIcon.test.ts	ported-node	ui/tests/t3-port/chat/ProviderInstanceIcon.test.ts	—
-apps/web/src/components/chat/ProviderModelPicker.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ProviderModelPicker.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ProviderModelPicker.browser.test.tsx	—
 apps/web/src/components/chat/ProviderModelPicker.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ProviderModelPicker.composition.browser.test.tsx	—
 apps/web/src/components/chat/ProviderModelPicker.logic.test.ts	ported-node	ui/tests/t3-port/chat/ProviderModelPicker.logic.test.ts	—
 apps/web/src/components/chat/ProviderStatusBanner.test.ts	ported-node	ui/tests/t3-port/chat/ProviderStatusBanner.test.ts	—
-apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx	pending-browser	—	Image gallery and automation expansion interactions failed in Atelier.
 apps/web/src/components/chat/ThreadActivityAnnouncer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadActivityAnnouncer.browser.test.tsx	—
 apps/web/src/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx	—
 apps/web/src/components/chat/ThreadDetailsCard.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
-apps/web/src/components/chat/ThreadDetailsPrRow.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ThreadDetailsPrRow.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadDetailsPrRow.browser.test.tsx	—
 apps/web/src/components/chat/ThreadErrorBanner.test.tsx	ported-node	ui/tests/t3-port/chat/ThreadErrorBanner.test.tsx	—
-apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadRelationshipsControl.browser.test.tsx	—
 apps/web/src/components/chat/ThreadRelationshipsControl.remote-parent.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/ThreadServersPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadServersPanel.browser.test.tsx	—
 apps/web/src/components/chat/ThreadVisitWatermark.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/ThreadVisitWatermark.browser.test.tsx	—
@@ -1164,16 +1164,16 @@ apps/web/src/components/chat/timelineViewport.test.ts	ported-node	ui/tests/t3-po
 apps/web/src/components/chat/turnDetailAnnouncement.test.ts	ported-node	ui/tests/t3-port/chat/turnDetailAnnouncement.test.ts	—
 apps/web/src/components/chat/useChatShortcuts.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useChatShortcuts.browser.test.tsx	—
 apps/web/src/components/chat/useComposerAttachmentIntake.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerAttachmentIntake.browser.test.tsx	—
-apps/web/src/components/chat/useComposerContextImport.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useComposerContextImport.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerContextImport.browser.test.tsx	—
 apps/web/src/components/chat/useComposerMultilinePrompt.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerMultilinePrompt.browser.test.tsx	—
 apps/web/src/components/chat/useComposerResume.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerResume.browser.test.tsx	—
 apps/web/src/components/chat/useComposerSelection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerSelection.browser.test.tsx	—
 apps/web/src/components/chat/useComposerStash.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useComposerStash.browser.test.tsx	—
-apps/web/src/components/chat/useDraftEnvironmentRouting.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useDraftEnvironmentRouting.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useDraftEnvironmentRouting.browser.test.tsx	—
 apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	—
 apps/web/src/components/chat/usePromptSuggestion.test.ts	ported-node	ui/tests/t3-port/chat/usePromptSuggestion.test.ts	—
-apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx	pending-browser	—	—
-apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx	pending-browser	—	—
+apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useQueuedRunEdit.browser.test.tsx	—
+apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useThreadLifecycle.browser.test.tsx	—
 apps/web/src/components/chat/useTimelinePositionRestore.test.ts	ported-node	ui/tests/t3-port/chat/useTimelinePositionRestore.test.ts	—
 apps/web/src/components/chat/workspaceFileDrop.test.ts	ported-node	ui/tests/t3-port/chat/workspaceFileDrop.test.ts	—
 apps/web/src/components/clerk/authRedirect.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/clerk/authRedirect.test.ts	—

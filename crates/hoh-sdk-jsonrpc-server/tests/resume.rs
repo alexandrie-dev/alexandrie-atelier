@@ -582,3 +582,100 @@ async fn releases_reminder_waiting_for_initialization_when_sdk_shuts_down() {
     assert!(h.ctx.get::<Agents>().unwrap().list().is_empty());
     h.close().await;
 }
+
+// T3 RestartContinuation.test.ts covers repeated recovery and avoids reviving settled work.
+// Atelier closes an interrupted turn instead of automatically continuing a provider run.
+// A second restart must preserve the admitted message and the single repair, without replaying it.
+#[tokio::test]
+async fn t3_interrupted_turn_repair_and_admitted_message_survive_a_second_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "twice-reopened";
+    seeded(root.path(), id).await;
+    let h = Env::persistent(root.path()).await;
+    let persistence = h.ctx.get::<SessionPersistenceService>().unwrap();
+    let handle = persistence
+        .open(&id.into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let events = handle.read(None, None, None).await.unwrap().events;
+    let last = events.last().unwrap();
+    let mut admitted = serde_json::to_value(
+        events
+            .iter()
+            .find(|e| e.event_type() == "user/message")
+            .unwrap(),
+    )
+    .unwrap();
+    admitted["seq"] = json!(last.seq().get() + 1);
+    admitted["time"] = json!(last.time() + 1);
+    admitted["data"]["id"] = json!("pending-user");
+    admitted["data"]["content"][0]["text"] = json!("admitted before crash");
+    let mut appended = vec![Arc::new(SessionEvent::from_value(admitted))];
+    for (index, (tag, data)) in [
+        ("turn/start", json!({"turn":2})),
+        ("step/start", json!({"turn":2,"step":1})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        appended.push(Arc::new(SessionEvent::from_value(json!({
+            "type":tag,"seq":last.seq().get()+index as u64+2,"time":last.time()+index as i64+2,"data":data
+        }))));
+    }
+    handle.append(&appended, None).await.unwrap();
+    handle.flush(None).await.unwrap();
+    handle.close().await.unwrap();
+    h.initialize().await;
+    resume(&h, id).await.unwrap();
+    let first = h.agent(id).session().snapshot_events(None, None).to_vec();
+    assert!(
+        first
+            .iter()
+            .any(|e| e.event_type() == "user/message" && e.data()["id"] == "pending-user")
+    );
+    assert_eq!(
+        first
+            .iter()
+            .filter(|e| e.event_type() == "turn/end" && e.data()["reason"]["kind"] == "interrupted")
+            .count(),
+        1
+    );
+    assert!(lock(&h.model.requests).is_empty());
+    h.close().await;
+
+    let reopened = Env::persistent(root.path()).await;
+    reopened.initialize().await;
+    resume(&reopened, id).await.unwrap();
+    let second = reopened
+        .agent(id)
+        .session()
+        .snapshot_events(None, None)
+        .to_vec();
+    assert!(second.starts_with(&first));
+    assert_eq!(
+        second
+            .iter()
+            .filter(|e| e.event_type() == "turn/end" && e.data()["reason"]["kind"] == "interrupted")
+            .count(),
+        1
+    );
+    assert!(lock(&reopened.model.requests).is_empty());
+    reopened.prompt(id, "continue after recovery").await;
+    reopened.wait(id).await;
+    let events = reopened.agent(id).session().snapshot_events(None, None);
+    let last = events
+        .iter()
+        .rev()
+        .find(|e| e.event_type() == "turn/end")
+        .unwrap();
+    assert_eq!(last.data()["turn"], 3);
+    assert_eq!(last.data()["reason"]["kind"], "completed");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.event_type() == "user/message" && e.data()["id"] == "pending-user")
+            .count(),
+        1
+    );
+    reopened.close().await;
+}

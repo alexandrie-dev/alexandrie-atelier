@@ -216,7 +216,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/QueuedRunOrder.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RemoteDelegatedTask.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RestartBackgroundNote.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/RestartContinuation.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RestartContinuation.test.ts` | Direct for durable interrupted-turn repair and one preserved admitted user message across two restarts in `hoh-sdk-jsonrpc-server/tests/resume.rs`. Atelier starts the next turn after a new prompt. |
 | `orchestration-v2/RunCompletionReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RunExecutionService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RunFinalizationQueue.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
