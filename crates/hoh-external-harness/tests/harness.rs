@@ -4981,3 +4981,82 @@ async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets(
     }
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn executor_limits_reports_each_fresh_outcome_without_stale_windows_or_errors() {
+    use hoh_external_harness::ExecutorLimitWindow;
+
+    type Limits = HarnessResult<Option<Vec<ExecutorLimitWindow>>>;
+    struct LimitsHarness(Mutex<std::vec::IntoIter<Limits>>);
+
+    impl ExternalHarness for LimitsHarness {
+        fn discover(&self) -> BoxFuture<'static, HarnessResult<Discovery>> {
+            panic!("reading limits does not require discovery")
+        }
+
+        fn start_or_resume(
+            &self,
+            _params: StartParams,
+        ) -> BoxFuture<'static, HarnessResult<Started>> {
+            panic!("reading limits does not open a session")
+        }
+
+        fn rate_limits(&self) -> BoxFuture<'static, Limits> {
+            let result = self
+                .0
+                .lock()
+                .unwrap()
+                .next()
+                .expect("unexpected quota reread");
+            Box::pin(async move { result })
+        }
+    }
+
+    fn allowance(remaining_percent: u8) -> ExecutorLimitWindow {
+        ExecutorLimitWindow {
+            name: Some("Session".into()),
+            remaining_percent,
+            window_minutes: Some(300),
+            resets_at: Some(1_900_000_000),
+        }
+    }
+
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Absent, |_| {}).await;
+    let _registration = window
+        .base
+        .harnesses
+        .register(
+            &window.base.ctx,
+            "quota-stub",
+            Arc::new(LimitsHarness(Mutex::new(
+                vec![
+                    Ok(Some(vec![allowance(90)])),
+                    Err(HarnessFailure::new(
+                        code::HARNESS,
+                        "private CLI error detail",
+                    )),
+                    Ok(None),
+                    Ok(Some(vec![])),
+                    Ok(Some(vec![allowance(15)])),
+                ]
+                .into_iter(),
+            ))),
+        )
+        .unwrap();
+
+    for expected in [
+        json!({"state":"available","windows":[allowance(90)]}),
+        json!({"state":"failed","windows":[]}),
+        json!({"state":"unavailable","windows":[]}),
+        json!({"state":"available","windows":[]}),
+        json!({"state":"available","windows":[allowance(15)]}),
+    ] {
+        let response = window
+            .call("hoh/executor/limits", json!({"executor":"quota-stub"}))
+            .await
+            .unwrap();
+        assert_eq!(response, expected);
+    }
+    window.close().await;
+}

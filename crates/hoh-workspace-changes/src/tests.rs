@@ -2069,6 +2069,17 @@ async fn snapshot_discovery_reports_malformed_git_config_before_creating_scratch
     let repo = repository();
     std::fs::write(repo.path().join(".git/config"), "[malformed\n").unwrap();
     let fixture = SnapshotFixture::new().await;
+    let plain = tempfile::tempdir().unwrap();
+    let no_workspace = locate_git_workspace(
+        &fixture.runner,
+        plain.path(),
+        || async { panic!("no scratch should be allocated outside Git") },
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    assert!(no_workspace.is_none());
+
     let outcome = locate_git_workspace(
         &fixture.runner,
         repo.path(),

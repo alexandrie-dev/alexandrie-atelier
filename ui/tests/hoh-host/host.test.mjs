@@ -6289,3 +6289,127 @@ for (const failure of ['duplicate sequence', 'wrong next cursor']) {
     }
   });
 }
+
+for (const completedFirst of [true, false]) {
+  const order = completedFirst ? 'completed first' : 'stopped first';
+  test(`restart keeps completed, stopped and interrupted chats distinct (${order})`, async (t) => {
+    const engine = new FakeEngine();
+    const events = (id, end) => [
+      ['user/message', { id: `user-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] }],
+      ['turn/start', { turn: 1 }],
+      ...end,
+    ];
+    const completed = ['recovery-completed', 'Completed', events('completed', [
+      ['assistant/message', { turn: 1, message: { id: 'answer', content: [{ type: 'text', text: 'saved answer' }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ])];
+    const stopped = ['recovery-stopped', 'Stopped', events('stopped', [
+      ['turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } }],
+    ])];
+    for (const seed of completedFirst ? [completed, stopped] : [stopped, completed]) engine.seed(...seed);
+    engine.seed('recovery-interrupted', 'Interrupted', events('interrupted', [
+      ['turn/end', { turn: 1, reason: { kind: 'interrupted' } }],
+    ]));
+    const { host, client } = connect(engine);
+    t.after(() => { host.stop(); client.close(); });
+    const check = async (id, predicate) => {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      const { projection } = await stream.until(value => value.kind === 'snapshot' && value.projection.runs.length > 0);
+      assert.equal(projection.runs.length, 1);
+      predicate(projection);
+    };
+    await check('recovery-completed', projection => {
+      assert.equal(projection.runs[0].status, 'completed');
+      assert.deepEqual(projection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['saved answer']);
+    });
+    await check('recovery-stopped', projection => {
+      assert(projection.turnItems.some(item => item.type === 'run_interrupt_result'));
+    });
+    await check('recovery-interrupted', projection => {
+      assert.equal(projection.runs[0].status, 'interrupted');
+      assert(!projection.turnItems.some(item => item.type === 'run_interrupt_result'));
+    });
+    assert.equal(engine.requests.filter(call => call.method === 'session/prompt').length, 0);
+  });
+}
+
+for (const outcome of ['accepted', 'refused']) {
+  test(`a sibling completes while another chat's Stop is ${outcome}`, async (t) => {
+    const engine = new FakeEngine();
+    const stopped = 'stop-in-progress';
+    const sibling = 'stop-independent-sibling';
+    for (const id of [stopped, sibling]) engine.seed(id, id, []);
+    const request = engine.request.bind(engine);
+    const cancelEntered = Promise.withResolvers();
+    const cancelResult = Promise.withResolvers();
+    engine.request = async (method, params) => {
+      if (method === 'session/cancel' && params.sessionId === stopped) {
+        cancelEntered.resolve();
+        await cancelResult.promise;
+        if (outcome === 'refused') throw new Error('test cancel refused');
+      }
+      return request(method, params);
+    };
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    for (const id of [stopped, sibling]) {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      await stream.until(value => value.kind === 'snapshot');
+      engine.emitEvent(id, 'user/message', { id: `user-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+      engine.emitEvent(id, 'turn/start', { turn: 1 });
+    }
+    const stop = client.call('orchestration.dispatchCommand', { type: 'thread.stop', commandId: 'held-stop', threadId: stopped });
+    const stopResult = outcome === 'refused' ? assert.rejects(stop, /test cancel refused/) : stop;
+    await cancelEntered.promise;
+    engine.emitEvent(sibling, 'assistant/message', { turn: 1, message: { id: 'sibling-answer', content: [{ type: 'text', text: 'independent completion' }] } });
+    engine.emitEvent(sibling, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    host.flush();
+    const siblingEntry = () => host.home.entries().find(entry => entry.id === sibling);
+    assert.deepEqual([siblingEntry().state, siblingEntry().canComplete], ['waiting', true]);
+    cancelResult.resolve();
+    await stopResult;
+    host.flush();
+    assert.deepEqual([siblingEntry().state, siblingEntry().canComplete], ['waiting', true]);
+    assert(!host.thread(sibling).projection().turnItems.some(item => item.type === 'run_interrupt_result'));
+    if (outcome === 'refused') assert.equal(host.home.entries().find(entry => entry.id === stopped).state, 'working');
+  });
+}
+
+for (const state of ['running', 'terminal-only']) {
+  test(`repeated reconnects settle only the matching interrupted run (${state})`, async (t) => {
+    const engine = new FakeEngine();
+    const completed = 'reconnect-completed';
+    const interrupted = 'reconnect-interrupted';
+    for (const id of [completed, interrupted]) engine.seed(id, id, []);
+    const { host, client } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    for (const id of [completed, interrupted]) {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      await stream.until(value => value.kind === 'snapshot');
+      engine.emitEvent(id, 'user/message', { id: 'same-local-id', source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+      engine.emitEvent(id, 'turn/start', { turn: 1 });
+    }
+    const entry = id => host.home.entries().find(row => row.id === id);
+    engine.setStatus('restarting');
+    host.flush();
+    assert.equal(entry(completed).interrupted, true);
+    assert.equal(entry(interrupted).interrupted, true);
+
+    engine.setStatus('ready');
+    if (state === 'running') engine.emitStatus(completed, 'running');
+    const final = engine.emitEvent(completed, 'assistant/message', { turn: 1, message: { id: 'final', content: [{ type: 'text', text: 'durable result' }] } });
+    const end = engine.emitEvent(completed, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    engine.setStatus('restarting');
+    engine.setStatus('ready');
+    engine.notify('session.event', { sessionId: completed, event: final });
+    engine.notify('session.event', { sessionId: completed, event: end });
+    host.flush();
+
+    assert.deepEqual([entry(completed).state, entry(completed).interrupted, entry(completed).canComplete], ['waiting', undefined, true]);
+    assert.equal(entry(interrupted).interrupted, true);
+    const projection = host.thread(completed).projection();
+    assert.equal(projection.runs.length, 1);
+    assert.deepEqual(projection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['durable result']);
+    assert(!projection.turnItems.some(item => item.type === 'system_notice' && item.message === 'Interrupted'));
+  });
+}

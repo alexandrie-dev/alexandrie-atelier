@@ -352,6 +352,122 @@ async fn account_limits_read_real_windows_without_starting_a_thread() {
     );
 }
 
+fn write_account_limits_response(temp: &TempDir, response: &Value) {
+    fs::write(
+        temp.path().join("account-limits-home/limits-response.json"),
+        serde_json::to_vec(response).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn account_limits_accept_legacy_map_variants() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    let main = serde_json::json!({"limitId":"codex","primary":{"usedPercent":35}});
+    for map in [None, Some(Value::Null), Some(serde_json::json!({}))] {
+        let mut response = serde_json::json!({"result":{"rateLimits": main}});
+        if let Some(map) = map {
+            response["result"]["rateLimitsByLimitId"] = map;
+        }
+        write_account_limits_response(&temp, &response);
+        let windows = harness.rate_limits().await.unwrap().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].remaining_percent, 65);
+        assert_eq!(windows[0].name, None);
+    }
+}
+
+#[tokio::test]
+async fn account_limits_keyed_main_takes_precedence_and_keeps_model_windows() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"result":{
+            "rateLimits":{"limitId":"codex","primary":{"usedPercent":99}},
+            "rateLimitsByLimitId":{
+                "codex":{"limitId":"codex","primary":{"usedPercent":20}},
+                "spark":{"limitId":"spark","primary":{"usedPercent":70}}
+            }
+        }}),
+    );
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].remaining_percent, 80);
+    assert_eq!(windows[0].name, None);
+    assert_eq!(windows[1].remaining_percent, 30);
+    assert_eq!(windows[1].name.as_deref(), Some("spark"));
+}
+
+#[tokio::test]
+async fn account_limits_keep_sparse_windows_and_discard_invalid_timing() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"result":{
+            "rateLimits":{
+                "limitId":"codex",
+                "primary":{"usedPercent":0,"windowDurationMins":0,"resetsAt":0},
+                "secondary":{"usedPercent":250,"windowDurationMins":4294967296_u64,"resetsAt":8640000000001_u64}
+            },
+            "rateLimitsByLimitId":{"review":{
+                "limitId":"review",
+                "primary":{"usedPercent":"80"},
+                "secondary":{"usedPercent":100,"windowDurationMins":10080}
+            }}
+        }}),
+    );
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    let values: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            (
+                w.name.as_deref(),
+                w.remaining_percent,
+                w.window_minutes,
+                w.resets_at,
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (None, 100, None, None),
+            (None, 0, None, None),
+            (Some("review"), 0, Some(10080), None)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn account_limits_recovers_after_rpc_failure_without_changing_auth() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "account-limits");
+    let auth = temp.path().join("account-limits-home/auth.json");
+    let before = fs::read(&auth).unwrap();
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"error":{"code":-32000,"message":"temporary failure"}}),
+    );
+    assert!(harness.rate_limits().await.is_err());
+    assert_eq!(fs::read(&auth).unwrap(), before);
+    fs::remove_file(temp.path().join("account-limits-home/limits-response.json")).unwrap();
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows[0].remaining_percent, 84);
+    assert_eq!(fs::read(&auth).unwrap(), before);
+    let requests = lines(&log);
+    let methods: Vec<_> = requests
+        .iter()
+        .filter_map(|record| record["method"].as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read"].repeat(2)
+    );
+}
+
 #[tokio::test]
 async fn workspace_skills_are_listed_without_starting_a_thread() {
     let temp = TempDir::new().unwrap();
@@ -4345,4 +4461,44 @@ async fn t3_codex_workspace_skill_catalogs_are_scoped_without_creating_threads()
             .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
     );
     assert_eq!(harness.discover().await.unwrap().models[0].id, "gpt-stub");
+}
+
+#[tokio::test]
+async fn replay_ignores_stale_turn_and_invalid_usage_then_accepts_valid_usage() {
+    use serde_json::json;
+
+    let usage =
+        |data: Value| replay_notification("thread/tokenUsage/updated", json!({"tokenUsage": data}));
+    let valid = json!({"last":{"inputTokens":20,"cachedInputTokens":6,"outputTokens":5}});
+    let mut stale = usage(valid.clone());
+    stale["params"]["turnId"] = json!("stale-turn");
+    let seen = replay_codex_turn(vec![
+        stale,
+        usage(json!({"total":{"inputTokens":100,"cachedInputTokens":20,"outputTokens":25}})),
+        usage(json!({"last":{"inputTokens":2,"cachedInputTokens":3,"outputTokens":1}})),
+        usage(json!({"last":{"inputTokens":2,"cachedInputTokens":null,"outputTokens":1}})),
+        usage(valid),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::Usage {
+                    input_tokens: 14,
+                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: 6,
+                    output_tokens: 5,
+                    max_tokens: None
+                },
+                HarnessEvent::TurnCompleted { .. },
+            ]
+        ),
+        "{seen:?}"
+    );
 }

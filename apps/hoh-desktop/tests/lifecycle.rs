@@ -337,3 +337,74 @@ fn t3_unexecutable_engine_reports_failure_without_leaking_its_path() {
     assert!(!message.contains(dir.path().to_str().unwrap()));
     engine.stop();
 }
+
+fn exercise_replacement_after_broken_initialization(first_response: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"
+        read -r line
+        id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]*)".*/\1/')
+        if [ ! -f started ]; then
+            printf '%s\n' "$$" > started
+            if [ "$FIRST_RESPONSE" = incompatible ]; then
+                printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":99,"approvals":"host"}}}\n' "$id"
+                read -r ignored
+            fi
+            exit 0
+        fi
+        printf '%s\n' "$$" > replacement
+        printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}}\n' "$id"
+        while read -r line; do
+            case "$line" in
+                *'"method":"shutdown"'*) exit 0 ;;
+            esac
+        done
+    "#;
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: "/bin/bash".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![("FIRST_RESPONSE".into(), first_response.into())],
+            stderr_file: None,
+            cwd: dir.path().into(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":dir.path()}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap(), HostEvent::Status(value) if value["state"] == "ready")
+        {
+            break;
+        }
+    }
+
+    let read_pid = |file| -> i32 {
+        std::fs::read_to_string(dir.path().join(file))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let failed = read_pid("started");
+    let ready = read_pid("replacement");
+    assert_ne!(failed, ready);
+    assert!(!alive(failed));
+    assert!(alive(ready));
+    engine.stop();
+    assert!(!alive(ready));
+}
+
+#[test]
+fn an_engine_exit_before_initialize_is_replaced_without_marking_it_ready() {
+    exercise_replacement_after_broken_initialization("exit");
+}
+
+#[test]
+fn an_incompatible_engine_handshake_is_replaced_without_marking_it_ready() {
+    exercise_replacement_after_broken_initialization("incompatible");
+}

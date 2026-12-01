@@ -25,9 +25,9 @@ const MAX_MEASURED_CONTENT_HEIGHTS = 200;
 // The height each render's page last reported, so a remounted frame opens at it before its page loads.
 const measuredContentHeights = new Map<string, number>();
 
-function rememberContentHeight(attachmentId: string, height: number) {
-  measuredContentHeights.delete(attachmentId);
-  measuredContentHeights.set(attachmentId, height);
+function rememberContentHeight(key: string, height: number) {
+  measuredContentHeights.delete(key);
+  measuredContentHeights.set(key, height);
   if (measuredContentHeights.size > MAX_MEASURED_CONTENT_HEIGHTS) {
     const oldest = measuredContentHeights.keys().next().value;
     if (oldest !== undefined) measuredContentHeights.delete(oldest);
@@ -42,6 +42,7 @@ export function HtmlRenderFrame(props: {
 }) {
   const gt = useGT();
   const { attachmentId, title } = props.htmlRender;
+  const heightKey = JSON.stringify([props.environmentId, attachmentId]);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   const observeBox = (box: HTMLDivElement) => {
     setWidth(box.clientWidth);
@@ -51,7 +52,7 @@ export function HtmlRenderFrame(props: {
   };
   // Client fonts can exceed the server-measured height and cause nested scrolling.
   const [contentHeight, setContentHeight] = useState(() =>
-    measuredContentHeights.get(attachmentId),
+    measuredContentHeights.get(heightKey),
   );
   const height = htmlRenderFrameHeight(props.htmlRender, width, contentHeight);
   const fileName = htmlRenderFileName(title);
@@ -94,7 +95,7 @@ export function HtmlRenderFrame(props: {
             className="block size-full"
             containScroll
             onContentHeight={(height) => {
-              rememberContentHeight(attachmentId, height);
+              rememberContentHeight(heightKey, height);
               setContentHeight(height);
             }}
             onFullscreenChange={onFullscreenChange}

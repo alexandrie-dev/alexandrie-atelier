@@ -1070,6 +1070,42 @@ mod tests {
     }
 
     #[test]
+    fn macos_preview_uses_numeric_revision_order_in_unsorted_release_data() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let preview = |tag: &str| Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: true,
+            assets: vec![Asset {
+                id: 1,
+                name: mac.asset_name(),
+                state: "uploaded".into(),
+                size: 256,
+                digest: Some(format!("sha256:{}", "a".repeat(64))),
+            }],
+        };
+        let mut missing_target = preview("v0.1.1-macos-preview.22");
+        missing_target.assets[0].name = "HoH-linux-x86_64.tar.zst".into();
+        let newest = Version::parse("0.1.1-macos-preview.10").unwrap();
+        let older = Version::parse("0.1.1-macos-preview.2").unwrap();
+        let releases = [
+            preview("v0.1.1-macos-preview.9"),
+            preview("v0.1.1-beta.99"),
+            preview("v0.1.1-macos-preview.10"),
+            missing_target,
+            preview("v0.1.1-macos-preview.2"),
+        ];
+        assert_eq!(
+            select_macos_preview(&releases, mac, &older),
+            Some(newest.clone())
+        );
+        assert_eq!(select_macos_preview(&releases, mac, &newest), None);
+        let mut releases = releases;
+        releases.reverse();
+        assert_eq!(select_macos_preview(&releases, mac, &older), Some(newest));
+    }
+
+    #[test]
     fn installed_preview_revision_comes_from_the_bundle_with_matching_base_version() {
         let bundle = tempfile::tempdir().unwrap();
         let marker = bundle.path().join(MACOS_PREVIEW_MARKER);

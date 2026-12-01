@@ -296,6 +296,14 @@ fn main() {
                 );
             }
             Some("account/rateLimits/read") => {
+                let fixture = Path::new(&std::env::var("CODEX_STUB_SHARED_HOME").unwrap())
+                    .join("limits-response.json");
+                if let Ok(bytes) = std::fs::read(fixture) {
+                    let mut response: Value = serde_json::from_slice(&bytes).unwrap();
+                    response["id"] = id.expect("account limits request ID");
+                    send(response);
+                    continue;
+                }
                 let main = json!({
                     "limitId": "codex",
                     "primary": {"usedPercent": 16, "windowDurationMins": 300, "resetsAt": 1795672800},

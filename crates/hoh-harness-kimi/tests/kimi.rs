@@ -65,6 +65,8 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
                     "monthTotal":{"usedRatio":0.06},
                 }}},
             }
+            if self.path == "/api/v1/oauth/usage" and (root / "usage-fixture.json").exists():
+                data[self.path]["quota"]["usages"] = json.loads((root / "usage-fixture.json").read_text())
             self.send_json(data[self.path])
         def do_POST(self):
             assert self.path == "/api/v1/shutdown"
@@ -130,6 +132,9 @@ for line in sys.stdin:
         }}
     elif method == "authenticate":
         assert params["methodId"] == "login"
+        if (root / "reject-auth.json").exists():
+            send(id=request["id"], error=json.loads((root / "reject-auth.json").read_text()))
+            continue
         if Path(sys.argv[0]).name == "signed-out":
             send(id=request["id"], error={"code": -32000, "message": "Authentication required"})
             continue
@@ -1460,4 +1465,104 @@ async fn t3_exit_during_initialize_fails_startup_and_allows_a_fresh_attempt() {
         );
         started.session.terminate(Duration::from_secs(1)).await;
     }
+}
+
+#[tokio::test]
+async fn discovery_distinguishes_authentication_failures_and_recovers_without_a_session() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    let reject = dir.path().join("reject-auth.json");
+
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert!(!found.models.is_empty());
+
+    std::fs::write(
+        &reject,
+        r#"{"code":-32603,"message":"temporary probe failure"}"#,
+    )
+    .unwrap();
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.models.is_empty());
+    assert!(found.detail.is_some());
+
+    std::fs::write(
+        &reject,
+        r#"{"code":-32000,"message":"Authentication required"}"#,
+    )
+    .unwrap();
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Unauthenticated);
+    assert!(found.models.is_empty());
+    assert!(found.detail.unwrap().contains("kimi login"));
+
+    std::fs::remove_file(&reject).unwrap();
+    std::fs::write(dir.path().join("fail-models"), "").unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert!(
+        found.models.is_empty(),
+        "old authenticated models were restored"
+    );
+
+    std::fs::remove_file(dir.path().join("fail-models")).unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[0].id, "kimi-code/compact");
+
+    let log = std::fs::read_to_string(dir.path().join("acp-methods.jsonl")).unwrap();
+    let records: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let methods: Vec<_> = records
+        .iter()
+        .map(|record| record["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(methods, ["initialize", "authenticate"].repeat(5));
+}
+
+#[tokio::test]
+async fn account_limits_omit_missing_ratios_and_keep_independent_resets() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    std::fs::write(
+        dir.path().join("usage-fixture.json"),
+        r#"{
+            "limit5h":{"usedRatio":0.125,"resetAt":1893474000},
+            "limit7d":{"resetAt":"2030-01-01T05:00:00Z"},
+            "monthTotal":{"usedRatio":"0.25"},
+            "monthCode":{"usedRatio":0,"resetAt":"tomorrow"},
+            "unknown":{"usedRatio":1}
+        }"#,
+    )
+    .unwrap();
+
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].remaining_percent, 88);
+    assert_eq!(windows[0].window_minutes, Some(300));
+    assert_eq!(windows[0].resets_at, Some(1893474000));
+    assert_eq!(windows[1].name.as_deref(), Some("Monthly Kimi Code"));
+    assert_eq!(windows[1].remaining_percent, 100);
+    assert_eq!(windows[1].resets_at, None);
+}
+
+#[tokio::test]
+async fn account_limits_clamp_out_of_range_ratios() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    std::fs::write(
+        dir.path().join("usage-fixture.json"),
+        r#"{"limit5h":{"usedRatio":-0.2},"limit7d":{"usedRatio":1.1}}"#,
+    )
+    .unwrap();
+
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].remaining_percent, 100);
+    assert_eq!(windows[1].remaining_percent, 0);
 }

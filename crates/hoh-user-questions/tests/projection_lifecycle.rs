@@ -365,3 +365,52 @@ async fn a_header_without_question_timeout_support_does_not_create_new_pending_c
     );
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn interruption_repair_preserves_a_continued_question_until_a_later_replay_settles_it() {
+    let (kernel, registry, header) = registered_questions().await;
+    let mut history = vec![
+        timed_header(0),
+        event("turn/start", 1, json!({"turn":1})),
+        event("step/start", 2, json!({"turn":1,"step":1})),
+        call("before-repair", 3, "Still answerable?"),
+        pending("before-repair", 4),
+    ];
+    let before = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    let repair = [
+        event("step/end", 5, json!({"turn":1,"step":1})),
+        event(
+            "turn/end",
+            6,
+            json!({"turn":1,"reason":{"kind":"interrupted"}}),
+        ),
+    ];
+    let repaired = registry
+        .restore(&before.checkpoint, &repair, offset(5), &header, offset(0))
+        .unwrap();
+    let view = &repaired.snapshot.values["userQuestions"];
+    assert_eq!(view, &before.snapshot.values["userQuestions"]);
+    assert_eq!(view["active"][0]["state"], "continued");
+    assert_eq!(view["active"][0]["callId"], "before-repair");
+
+    let reply = [answer("before-repair", 7, "after repair")];
+    let settled = registry
+        .restore(&repaired.checkpoint, &reply, offset(7), &header, offset(0))
+        .unwrap();
+    let view = &settled.snapshot.values["userQuestions"];
+    assert!(view["active"].as_array().unwrap().is_empty());
+    assert_eq!(view["settled"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        view["settled"][0]["answers"][0]["selected"],
+        json!(["after repair"])
+    );
+    history.extend(repair);
+    history.extend(reply);
+    let replayed = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    assert_eq!(&replayed.snapshot.values["userQuestions"], view);
+    kernel.shutdown().await;
+}

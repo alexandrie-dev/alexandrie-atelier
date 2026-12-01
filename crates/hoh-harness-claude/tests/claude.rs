@@ -3819,3 +3819,62 @@ async fn t3_claude_probe_of_a_removed_workspace_fails_and_allows_next_probe() {
     let catalog = harness.commands(present).await.unwrap();
     assert_eq!(catalog.commands[0].name, "present");
 }
+
+#[tokio::test]
+async fn discovery_rejects_a_version_glued_inside_a_word() {
+    use hoh_external_harness::VersionStatus;
+
+    let mut env = Env::new();
+    env.version = Some("build2.0.3artifact");
+    let (found, status) = env.harness().discover_with_status().await.unwrap();
+    assert!(found.installed);
+    assert_eq!(found.version, None);
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(found.models.is_empty());
+    assert!(
+        !env.args_file().exists(),
+        "version discovery started the SDK"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn version_probe_times_out_when_the_child_ignores_sigterm() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = Env::new();
+    let executable = env.dir.path().join("claude");
+    let started = env.dir.path().join("ignoring-sigterm");
+    std::fs::write(
+        &executable,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import signal
+import sys
+import time
+
+assert sys.argv[1:] == ["--version"]
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(__file__).with_name("ignoring-sigterm").touch()
+time.sleep(5)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.executable = executable;
+    env.version_timeout = Duration::from_secs(1);
+
+    let found = tokio::time::timeout(Duration::from_secs(4), env.harness().discover())
+        .await
+        .expect("discovery waited for a CLI ignoring SIGTERM")
+        .unwrap();
+    assert!(started.exists());
+    assert_eq!(found.version, None);
+    assert_eq!(
+        found.failure,
+        Some(DiscoveryFailure::Timeout {
+            operation: DiscoveryOperation::Version,
+            timeout_seconds: 1,
+        })
+    );
+}

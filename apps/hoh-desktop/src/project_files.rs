@@ -1098,6 +1098,48 @@ mod unix {
         }
 
         #[test]
+        fn replacing_one_authorized_root_does_not_change_another_roots_readable_files() {
+            let fixture = Fixture::new();
+            let first = fixture.0.join("first");
+            let second = fixture.0.join("second");
+            for (root, text) in [(&first, "first contents"), (&second, "second contents")] {
+                fs::create_dir(root).unwrap();
+                fs::write(root.join("report.txt"), text).unwrap();
+            }
+            let first_identity = Fixture::identity(&first);
+            let second_identity = Fixture::identity(&second);
+            let private = PrivateDirectory::default();
+            fs::rename(&first, fixture.0.join("original-first")).unwrap();
+            fs::create_dir(&first).unwrap();
+            fs::write(first.join("report.txt"), "replacement first contents").unwrap();
+
+            for allow_missing in [false, true] {
+                assert!(
+                    read_text(
+                        &first,
+                        first_identity,
+                        "report.txt",
+                        allow_missing,
+                        &private
+                    )
+                    .is_err()
+                );
+                assert_eq!(
+                    read_text(
+                        &second,
+                        second_identity,
+                        "report.txt",
+                        allow_missing,
+                        &private
+                    )
+                    .unwrap()
+                    .contents,
+                    "second contents"
+                );
+            }
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

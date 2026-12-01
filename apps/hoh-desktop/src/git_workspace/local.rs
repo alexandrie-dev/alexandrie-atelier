@@ -2362,4 +2362,135 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn status_and_refs_reflect_repository_metadata_removal_and_restoration() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let held = Checkout::new();
+        let metadata = checkout.0.join(".git");
+        let saved = held.0.join("saved-git");
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        let refs = || checkout.read(json!({"action":"listRefs"})).unwrap();
+        let before = status();
+        assert_eq!(before["refName"], "main");
+        let initial_refs = refs();
+
+        fs::rename(&metadata, &saved).unwrap();
+        assert_eq!(status()["isRepo"], false);
+        assert_eq!(refs()["refs"], json!([]));
+        assert_eq!(
+            fs::read_to_string(checkout.0.join("tracked.txt")).unwrap(),
+            "first\n"
+        );
+
+        fs::rename(&saved, &metadata).unwrap();
+        assert_eq!(status(), before);
+        assert_eq!(refs(), initial_refs);
+    }
+
+    #[test]
+    fn a_nested_root_only_becomes_a_repo_when_its_own_metadata_appears() {
+        let parent = Checkout::new();
+        parent.init();
+        parent.git(&["branch", "-m", "parent-branch"]);
+        let project_path = parent.0.join("child");
+        fs::create_dir(&project_path).unwrap();
+        let nested = Checkout(project_path);
+        assert_eq!(
+            nested.read(json!({"action":"status"})).unwrap()["isRepo"],
+            false
+        );
+        assert_eq!(
+            nested.read(json!({"action":"listRefs"})).unwrap()["refs"],
+            json!([])
+        );
+
+        nested.git(&["init", "--template=", "-b", "child-branch"]);
+        nested.git(&["commit", "--allow-empty", "-m", "Child"]);
+        let result = nested.read(json!({"action":"listRefs"})).unwrap();
+        assert_eq!(result["totalCount"], 1);
+        assert_eq!(result["refs"][0]["name"], "child-branch");
+        assert_eq!(result["refs"][0]["current"], true);
+        assert_eq!(
+            parent.read(json!({"action":"status"})).unwrap()["refName"],
+            "parent-branch"
+        );
+    }
+
+    #[test]
+    fn desktop_git_rejects_an_actual_worktree_container_in_bare_and_nonbare_modes() {
+        let source = Checkout::new();
+        source.init();
+        let container = Checkout::new();
+        container.git(&["clone", "--bare", "--", source.0.to_str().unwrap(), ".bare"]);
+        fs::write(container.0.join(".git"), "gitdir: ./.bare\n").unwrap();
+        container.git(&["worktree", "add", "linked", "main"]);
+        let linked = Checkout(container.0.join("linked"));
+        assert_eq!(
+            fs::read_to_string(linked.0.join("tracked.txt")).unwrap(),
+            "first\n"
+        );
+        let registration = fs::read(linked.0.join(".git")).unwrap();
+
+        for bare in ["true", "false"] {
+            container.git(&["config", "core.bare", bare]);
+            assert_eq!(
+                container.read(json!({"action":"status"})).unwrap()["isRepo"],
+                false
+            );
+            assert_eq!(
+                container.read(json!({"action":"listRefs"})).unwrap()["refs"],
+                json!([])
+            );
+            assert_eq!(
+                linked.read(json!({"action":"status"})).unwrap()["isRepo"],
+                false
+            );
+            assert_eq!(fs::read(linked.0.join(".git")).unwrap(), registration);
+        }
+    }
+
+    #[test]
+    fn local_review_does_not_fetch_unseen_remote_commits_or_move_the_checkout() {
+        let remote = Checkout::new();
+        remote.init();
+        let local = Checkout::new();
+        local.git(&["clone", "--", remote.0.to_str().unwrap(), "."]);
+        local.git(&["fetch", "origin"]);
+        let original_remote_ref = local.git(&["rev-parse", "origin/main"]);
+        let fetch_head = local.0.join(".git/FETCH_HEAD");
+        let fetched = fs::read(&fetch_head).unwrap();
+        fs::write(remote.0.join("tracked.txt"), "new upstream commit\n").unwrap();
+        remote.git(&["commit", "-am", "Advance remote"]);
+        assert_ne!(remote.git(&["rev-parse", "HEAD"]), original_remote_ref);
+
+        for (branch, dirty) in [("main", false), ("topic", true)] {
+            if dirty {
+                local.git(&["switch", "-c", branch, "--track", "origin/main"]);
+                fs::write(local.0.join("tracked.txt"), "local edit\n").unwrap();
+            }
+            let index = local.0.join(".git/index");
+            let index_bytes = fs::read(&index).unwrap();
+            let status = local.read(json!({"action":"status"})).unwrap();
+            assert_eq!(status["refName"], branch);
+            assert_eq!(status["isDefaultRef"], !dirty);
+            assert_eq!(status["hasWorkingTreeChanges"], dirty);
+            assert_eq!(status["behindCount"], 0);
+            assert!(status["pr"].is_null());
+            let preview = local
+                .read(json!({
+                    "action":"diffPreview","sourceKind":"branch-range"
+                }))
+                .unwrap();
+            assert_eq!(preview["sources"][0]["baseRef"], "origin/main");
+            assert_eq!(local.git(&["rev-parse", "HEAD"]), original_remote_ref);
+            assert_eq!(
+                local.git(&["rev-parse", "origin/main"]),
+                original_remote_ref
+            );
+            assert_eq!(fs::read(&fetch_head).unwrap(), fetched);
+            assert_eq!(fs::read(index).unwrap(), index_bytes);
+        }
+    }
 }

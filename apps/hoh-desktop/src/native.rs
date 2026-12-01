@@ -1902,6 +1902,20 @@ mod tests {
     }
 
     #[test]
+    fn engine_private_directory_rejects_file_collisions_without_replacing_them() {
+        let fixture = tempfile::tempdir().unwrap();
+        let blocker = fixture.path().join("blocked");
+        std::fs::write(&blocker, "keep existing bytes").unwrap();
+        for path in [blocker.clone(), blocker.join("engine")] {
+            assert!(create_private_dir(&path).is_err(), "{path:?}");
+            assert_eq!(
+                std::fs::read_to_string(&blocker).unwrap(),
+                "keep existing bytes"
+            );
+        }
+    }
+
+    #[test]
     fn rules_folder_is_made_real_before_the_engine_and_the_person_see_it() {
         let base = std::env::temp_dir().join(format!("hoh-desktop-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

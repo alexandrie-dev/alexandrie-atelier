@@ -3,8 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use hoh_external_harness::{
-    AccessMode, ExternalHarness, HarnessAction, HarnessEvent, HarnessPolicy, NetworkAccess,
-    PromptImage, PromptParams, SandboxMode, StartParams, TitleRequest, VersionStatus, code,
+    AccessMode, AuthState, ExternalHarness, HarnessAction, HarnessEvent, HarnessPolicy,
+    NetworkAccess, PromptImage, PromptParams, SandboxMode, StartParams, TitleRequest,
+    VersionStatus, code,
 };
 use hoh_harness_pi::PiHarness;
 use tempfile::TempDir;
@@ -38,9 +39,15 @@ import sys
 def emit(record):
     print(json.dumps(record), flush=True)
 
+root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("1.6.1")
+    if (root / "slow-version").exists():
+        import time
+        (root / "version-started").touch()
+        time.sleep(27)
+    fixture = root / "version-banner"
+    print(fixture.read_text() if fixture.exists() else "1.6.1")
     sys.exit(0)
 assert {"--no-approve", "--no-extensions", "--no-mcp", "--offline"} <= set(args)
 session_id = "30ef5cde-f3d8-4a0e-a933-1308bf671102"
@@ -52,7 +59,6 @@ else:
     saved = pathlib.Path(args[args.index("--session-dir") + 1]) / "history"
     if resume:
         assert args[args.index("--session-id") + 1] == session_id
-root = pathlib.Path(__file__).parent
 endpoint = root / "endpoint"
 model = {"provider": "mock", "id": "model", "name": "Test Model", "api": "openai-completions",
          "baseUrl": endpoint.read_text() if endpoint.exists() else "https://original.example/v1"}
@@ -65,7 +71,25 @@ for line in sys.stdin:
         if (root / "unknown-active-model").exists():
             del data["model"]
     elif method == "get_available_models":
+        (root / "model-list-called").touch()
         data = {"models": [model]}
+        fixture = root / "machine-models"
+        if fixture.exists():
+            assert saved is None and "--no-skills" in args and "--no-prompt-templates" in args
+            variant = fixture.read_text()
+            if variant == "reject":
+                emit({"id":request["id"], "type":"response", "command":method, "success":False, "error":"Unable to list models"})
+                continue
+            data = {"models": {
+                "empty": [],
+                "malformed": {},
+                "missing": None,
+                "invalid-entry": [{"provider": "mock"}],
+                "mixed": [{"provider": "mock"}, model],
+            }[variant]}
+            if variant == "missing":
+                del data["models"]
+
         if (root / "model-matrix").exists():
             data["models"].extend([dict(model, provider="other"), dict(model, id="second")])
     elif method == "get_available_thinking_levels":
@@ -994,4 +1018,130 @@ async fn t3_pi_clean_process_exit_closes_an_unfinished_tool_session() {
 #[tokio::test]
 async fn t3_pi_failed_process_exit_closes_an_unfinished_tool_session() {
     assert_process_exit_interrupts_active_tool("exit-during-tool-error").await;
+}
+
+async fn verify_machine_model_discovery_recovery(variant: &str, detail: &str) {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let fixture = dir.path().join("machine-models");
+    std::fs::write(&fixture, variant).unwrap();
+
+    let (found, status) = pi.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert!(found.installed);
+    assert_eq!(found.version.as_deref(), Some("1.6.1"));
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.models.is_empty());
+    assert!(
+        found
+            .detail
+            .as_deref()
+            .is_some_and(|value| value.contains(detail)),
+        "{found:?}"
+    );
+
+    std::fs::remove_file(&fixture).unwrap();
+    let (found, status) = pi.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert!(found.detail.is_none());
+    assert_eq!(found.models.len(), 1);
+    assert_eq!(found.models[0].id, "mock/model");
+    assert!(found.models[0].is_default);
+}
+
+#[tokio::test]
+async fn machine_discovery_recovers_from_an_empty_model_catalog() {
+    verify_machine_model_discovery_recovery("empty", "no available models").await;
+}
+
+#[tokio::test]
+async fn machine_discovery_recovers_from_a_malformed_model_catalog() {
+    verify_machine_model_discovery_recovery("malformed", "did not return a model catalog").await;
+}
+
+#[tokio::test]
+async fn machine_discovery_recovers_from_a_rejected_model_catalog() {
+    verify_machine_model_discovery_recovery("reject", "Unable to list models").await;
+}
+
+#[tokio::test]
+async fn machine_discovery_keeps_auth_unknown_with_partial_model_entries() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let fixture = dir.path().join("machine-models");
+    for (variant, valid_count) in [("missing", 0), ("invalid-entry", 0), ("mixed", 1)] {
+        std::fs::write(&fixture, variant).unwrap();
+        let (found, status) = pi.discover_with_status().await.unwrap();
+        assert_eq!(status, VersionStatus::Supported);
+        assert!(found.installed);
+        assert_eq!(found.auth, AuthState::Unknown);
+        assert_eq!(found.models.len(), valid_count, "{variant}");
+        if let Some(model) = found.models.first() {
+            assert_eq!(model.id, "mock/model");
+            assert!(model.is_default);
+            assert!(found.detail.is_none());
+        } else {
+            assert!(found.detail.is_some());
+        }
+    }
+}
+
+#[tokio::test]
+async fn machine_discovery_gates_model_listing_on_the_supported_version_range() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let fixture = dir.path().join("version-banner");
+    let listed = dir.path().join("model-list-called");
+    for (banner, expected) in [
+        ("1.6.0", VersionStatus::Unsupported),
+        ("1.6.1", VersionStatus::Supported),
+        ("1.6.17", VersionStatus::Supported),
+        ("1.7.0", VersionStatus::Unsupported),
+        ("unknown version", VersionStatus::Unknown),
+    ] {
+        std::fs::write(&fixture, banner).unwrap();
+        let (found, status) = pi.discover_with_status().await.unwrap();
+        assert_eq!(status, expected, "{banner}");
+        assert_eq!(
+            found.version.as_deref(),
+            (expected != VersionStatus::Unknown).then_some(banner)
+        );
+        assert_eq!(
+            found.models.len(),
+            usize::from(expected == VersionStatus::Supported)
+        );
+        assert_eq!(listed.exists(), expected == VersionStatus::Supported);
+        if listed.exists() {
+            std::fs::remove_file(&listed).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn machine_discovery_times_out_a_slow_version_before_model_listing() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let slow = dir.path().join("slow-version");
+    std::fs::write(&slow, "").unwrap();
+
+    let (found, status) = tokio::time::timeout(Duration::from_secs(25), pi.discover_with_status())
+        .await
+        .expect("version probe exceeded its expected bound")
+        .unwrap();
+    assert!(dir.path().join("version-started").is_file());
+    assert!(!dir.path().join("model-list-called").exists());
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(found.installed);
+    assert_eq!(found.version, None);
+    assert!(found.models.is_empty());
+    assert_eq!(
+        found.detail.as_deref(),
+        Some("Pi CLI did not answer --version.")
+    );
+
+    std::fs::remove_file(slow).unwrap();
+    let (found, status) = pi.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.models[0].id, "mock/model");
+    assert!(dir.path().join("model-list-called").is_file());
 }

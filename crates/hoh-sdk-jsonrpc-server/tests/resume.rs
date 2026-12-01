@@ -978,3 +978,78 @@ async fn one_failed_restore_does_not_hold_an_independent_session_or_lose_the_fai
     assert_eq!(lock(&h.model.requests).len(), 2);
     h.close().await;
 }
+
+#[tokio::test]
+async fn restart_repairs_only_the_unfinished_session_and_preserves_a_user_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let completed = seeded(root.path(), "recovery-complete").await;
+    seeded(root.path(), "recovery-stopped").await;
+    seeded(root.path(), "recovery-unfinished").await;
+
+    let env = Env::persistent(root.path()).await;
+    let persistence = env.ctx.get::<SessionPersistenceService>().unwrap();
+    for (id, stop_reason) in [
+        (
+            "recovery-stopped",
+            Some(json!({"kind":"aborted","reason":{"kind":"user"}})),
+        ),
+        ("recovery-unfinished", None),
+    ] {
+        let handle = persistence
+            .open(&id.into(), SessionAccess::Write, None)
+            .await
+            .unwrap();
+        let log = handle.read(None, None, None).await.unwrap();
+        let last = log.events.last().unwrap();
+        let event = |offset, kind: &str, data: Value| {
+            Arc::new(SessionEvent::from_value(json!({
+                "type":kind,"seq":last.seq().get()+offset,"time":last.time()+offset as i64,"data":data
+            })))
+        };
+        let mut tail = vec![event(1, "turn/start", json!({"turn":2}))];
+        if let Some(reason) = stop_reason {
+            tail.push(event(2, "turn/end", json!({"turn":2,"reason":reason})));
+        }
+        handle.append(&tail, None).await.unwrap();
+        handle.flush(None).await.unwrap();
+        handle.close().await.unwrap();
+    }
+    env.close().await;
+
+    let mut previous: Vec<Vec<Arc<SessionEvent>>> = Vec::new();
+    for _ in 0..2 {
+        let env = Env::persistent(root.path()).await;
+        env.initialize().await;
+        let mut snapshots = Vec::new();
+        for (index, (id, last_reason)) in [
+            ("recovery-complete", json!({"kind":"completed"})),
+            (
+                "recovery-stopped",
+                json!({"kind":"aborted","reason":{"kind":"user"}}),
+            ),
+            ("recovery-unfinished", json!({"kind":"interrupted"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            resume(&env, id).await.unwrap();
+            let snapshot = env.agent(id).session().snapshot_events(None, None).to_vec();
+            let ends: Vec<_> = snapshot
+                .iter()
+                .filter(|event| event.event_type() == "turn/end")
+                .collect();
+            assert_eq!(ends.len(), if index == 0 { 1 } else { 2 }, "{id}");
+            assert_eq!(ends.last().unwrap().data()["reason"], last_reason, "{id}");
+            if index == 0 {
+                assert!(snapshot.starts_with(&completed));
+            }
+            if let Some(prior) = previous.get(index) {
+                assert!(snapshot.starts_with(prior), "{id}");
+            }
+            snapshots.push(snapshot);
+        }
+        assert!(lock(&env.model.requests).is_empty());
+        previous = snapshots;
+        env.close().await;
+    }
+}

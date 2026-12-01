@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { searchForWorkspaceRoot } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
 import tailwindcss from '@tailwindcss/vite';
@@ -8,7 +11,22 @@ export default defineConfig({
   // Match Atelier's production T3 React Compiler transform.
   plugins: [react({ compiler: true }), tailwindcss()],
   cacheDir: './node_modules/.vite-t3-browser',
-  optimizeDeps: { include: ['@base-ui/react/dialog', '@base-ui/react/scroll-area', '@base-ui/react/toast'] },
+  server: {
+    fs: {
+      allow: [
+        searchForWorkspaceRoot(process.cwd()),
+        realpathSync(fileURLToPath(new URL('../../node_modules/pdfjs-dist/', import.meta.url))),
+      ],
+    },
+  },
+  optimizeDeps: {
+    include: [
+      '@base-ui/react/dialog',
+      '@base-ui/react/scroll-area',
+      '@base-ui/react/toast',
+      'pdfjs-dist/legacy/build/pdf.mjs',
+    ],
+  },
   resolve: {
     dedupe: ['react', 'react-dom'],
     alias: [
