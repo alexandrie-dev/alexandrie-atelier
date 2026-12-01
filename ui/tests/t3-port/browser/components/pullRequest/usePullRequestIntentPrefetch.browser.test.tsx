@@ -33,8 +33,8 @@ const row = {
   number: 7,
 };
 
-function Rows() {
-  const prefetch = usePullRequestIntentPrefetch(() => true);
+function Rows({ listed = true }: { listed?: boolean }) {
+  const prefetch = usePullRequestIntentPrefetch(() => listed);
   return (
     <>
       <button type="button" onClick={() => prefetch(row)}>
@@ -83,3 +83,37 @@ it("reads the panel's detail and activity once intent rests on a row for 150 ms"
   await act(() => leave.click());
   expect(state.reads.slice(-2)).toEqual([null, null]);
 });
+
+it.each(["before", "after"] as const)(
+  "stops reading an unlisted row removed %s the intent delay",
+  async (removed) => {
+    state.reads = [];
+    await using screen = await render(<Rows />, { router: false });
+    using _timers = fakeTimers({ now: 0 });
+    const rest = screen.getByRole("button", { name: "rest" }).element() as HTMLElement;
+
+    await act(() => rest.click());
+    await act(() => vi.advanceTimersByTime(removed === "before" ? 149 : 150));
+    if (removed === "before") {
+      expect(state.reads).toEqual([]);
+    } else {
+      expect(state.reads).toHaveLength(2);
+    }
+
+    await screen.rerender(<Rows listed={false} />);
+    await act(() => vi.advanceTimersByTime(1));
+    if (removed === "before") {
+      expect(state.reads).toEqual([]);
+    } else {
+      expect(state.reads.slice(-2)).toEqual([null, null]);
+    }
+
+    state.reads = [];
+    await screen.rerender(<Rows />);
+    await act(() => vi.advanceTimersByTime(150));
+    expect(state.reads).toEqual([]);
+    await act(() => rest.click());
+    await act(() => vi.advanceTimersByTime(150));
+    expect(state.reads).toHaveLength(2);
+  },
+);

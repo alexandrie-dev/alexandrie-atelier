@@ -1596,3 +1596,65 @@ async fn a_throwing_rule_withholds_the_record_fail_closed_without_disturbing_the
     assert_eq!(session.snapshot_events(None, None).len(), 1);
     env.kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn capture_logs_only_rejected_records_and_keeps_each_session_progressing() {
+    let env = setup(SessionTelemetryCapture::Live, false).await;
+    let first = live(&env, "first");
+    let second = live(&env, "second");
+    let logger = env.ctx.logger();
+    *lock(&env.backend.reject_seq) = Some(0);
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"value":"rejected first"}),
+    );
+    append(
+        &second,
+        "telemetry-test/opaque",
+        json!({"value":"rejected second"}),
+    );
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"value":"accepted first"}),
+    );
+    append(
+        &second,
+        "telemetry-test/opaque",
+        json!({"value":"accepted second"}),
+    );
+
+    let actual: Vec<_> = env
+        .backend
+        .ledger()
+        .iter()
+        .map(|record| {
+            (
+                attr_str(record.attributes.get("session.id")).unwrap(),
+                attr_u64(record.attributes.get("event.seq")).unwrap(),
+                record.body["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("first".to_owned(), 1, "accepted first".to_owned()),
+            ("second".to_owned(), 1, "accepted second".to_owned()),
+        ]
+    );
+    let errors: Vec<_> = logger
+        .buffer()
+        .iter()
+        .filter(|record| record.message.starts_with("telemetry: capture step failed"))
+        .map(|record| record.message.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        ["telemetry: capture step failed: Error: backend rejected seq 0"; 2]
+    );
+    assert_eq!(first.snapshot_events(None, None).len(), 2);
+    assert_eq!(second.snapshot_events(None, None).len(), 2);
+    env.kernel.shutdown().await;
+}

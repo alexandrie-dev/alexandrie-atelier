@@ -420,6 +420,54 @@ mod tests {
     }
 
     #[test]
+    fn startup_restores_exact_saved_paths_after_temporary_unavailability() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        for (index, (name, similar_name)) in [
+            ("docs#draft?view", "docs"),
+            ("read%20me", "read me"),
+            ("notes_é", "notes_e"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let profile = base.join(format!("profile-{index}"));
+            std::fs::create_dir(&profile).unwrap();
+            let config = profile.join("config");
+            let fallback = profile.join("fallback");
+            let selected = profile.join(name);
+            let similar = profile.join(similar_name);
+            let unavailable = profile.join("temporarily-away");
+            std::fs::create_dir(&selected).unwrap();
+            std::fs::create_dir(&similar).unwrap();
+            std::fs::write(selected.join("identity"), "selected").unwrap();
+            std::fs::write(similar.join("identity"), "other project").unwrap();
+            save(&config, &selected).unwrap();
+            let saved = std::fs::read(config.join(FILE)).unwrap();
+            assert_eq!(startup_folder(&config, &fallback).unwrap(), selected);
+            assert!(!fallback.exists());
+
+            std::fs::rename(&selected, &unavailable).unwrap();
+            assert_eq!(load(&config), None);
+            assert_eq!(startup_folder(&config, &fallback).unwrap(), fallback);
+            assert_eq!(std::fs::read(config.join(FILE)).unwrap(), saved);
+
+            std::fs::rename(&unavailable, &selected).unwrap();
+            let restored = startup_folder(&config, &fallback).unwrap();
+            assert_eq!(restored, selected);
+            assert_eq!(
+                std::fs::read_to_string(restored.join("identity")).unwrap(),
+                "selected"
+            );
+            assert_eq!(
+                std::fs::read_to_string(similar.join("identity")).unwrap(),
+                "other project"
+            );
+            assert_eq!(std::fs::read(config.join(FILE)).unwrap(), saved);
+        }
+    }
+
+    #[test]
     fn startup_reads_the_most_recent_saved_workspace_without_changing_the_previous_one() {
         let base = scratch("reselected");
         let config = base.join("config");

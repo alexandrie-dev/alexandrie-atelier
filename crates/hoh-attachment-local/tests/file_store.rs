@@ -647,3 +647,53 @@ async fn cancelling_before_end_of_stream_does_not_publish_even_a_complete_prefix
         expected
     );
 }
+
+#[tokio::test]
+async fn cancelling_one_download_preserves_other_readers_and_same_named_versions() {
+    let home = tempfile::tempdir().unwrap();
+    let root = root(&home);
+    let name = "report.bin";
+    let old_data = vec![3; (1 << 17) + 1];
+    let new_data = vec![7; old_data.len()];
+    let old = save_file_verbatim(&root, &file(old_data.clone(), name))
+        .await
+        .unwrap();
+    let new = save_file_verbatim(&root, &file(new_data.clone(), name))
+        .await
+        .unwrap();
+    assert_ne!(old.attachment_id, new.attachment_id);
+    let controller = AbortController::new();
+    let signal = controller.signal();
+    let mut cancelled = read_file_stream_verbatim(&root, &old, Some(&signal));
+    let mut surviving = read_file_stream_verbatim(&root, &old, None);
+    let mut replacement = read_file_stream_verbatim(&root, &new, None);
+    let first = cancelled.next().await.unwrap().unwrap();
+    let mut old_read = surviving.next().await.unwrap().unwrap();
+    let mut new_read = replacement.next().await.unwrap().unwrap();
+    assert!(!first.is_empty() && first.len() < old_data.len());
+    assert_eq!(first, old_read);
+    assert_eq!(new_read, new_data[..new_read.len()]);
+
+    let reason = SharedError::new(std::io::Error::other("one download cancelled"));
+    controller.abort_with(reason.clone());
+    let error = cancelled.next().await.unwrap().unwrap_err();
+    assert!(SharedError::of(error.as_ref()).unwrap().ptr_eq(&reason));
+    drop(cancelled);
+    while let Some(chunk) = surviving.next().await {
+        old_read.extend(chunk.unwrap());
+    }
+    while let Some(chunk) = replacement.next().await {
+        new_read.extend(chunk.unwrap());
+    }
+    assert_eq!(old_read, old_data);
+    assert_eq!(new_read, new_data);
+    for (reference, expected) in [(&old, old_data), (&new, new_data)] {
+        assert_eq!(
+            collect(read_file_stream_verbatim(&root, reference, None))
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    empty_tmp(&root).await;
+}

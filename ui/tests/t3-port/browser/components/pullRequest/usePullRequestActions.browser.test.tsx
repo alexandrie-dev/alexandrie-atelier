@@ -31,9 +31,15 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function MergeButton({ reference }: { reference: PullRequestRef }) {
+function MergeButton({
+  reference,
+  environmentId = EnvironmentId.make("environment"),
+}: {
+  reference: PullRequestRef;
+  environmentId?: EnvironmentId;
+}) {
   const { actionPending, pendingAction, perform } = usePullRequestActionRunner({
-    environmentId: EnvironmentId.make("environment"),
+    environmentId,
     reference,
     terminology: sourceControlClients.get(undefined).changeRequest,
   });
@@ -97,6 +103,49 @@ it("keeps pending merges with their pull request when navigating between threads
     await secondResult.promise;
   });
   await expect.element(button).toHaveTextContent("Merge");
+});
+
+it("keeps the same pull request number independent across two environments", async () => {
+  setup();
+  const reference: PullRequestRef = {
+    projectId: ProjectId.make("same-project"),
+    repository: "owner/repo",
+    number: 7,
+  };
+  const firstEnvironment = EnvironmentId.make("first");
+  const secondEnvironment = EnvironmentId.make("second");
+  type Result = { _tag: "Success"; value: void };
+  const first = deferred<Result>();
+  const second = deferred<Result>();
+  const done: Result = { _tag: "Success", value: undefined };
+  state.runAction.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await using screen = await render(
+    <MergeButton reference={reference} environmentId={firstEnvironment} />,
+  );
+  const button = screen.getByRole("button");
+  try {
+    await userEvent.click(button);
+    await expect.element(button).toBeDisabled();
+    await screen.rerender(<MergeButton reference={reference} environmentId={secondEnvironment} />);
+    await expect.element(button).toBeEnabled();
+    await userEvent.click(button);
+    expect(state.runAction.mock.calls.map(([request]) => request)).toEqual([
+      { environmentId: firstEnvironment, input: { ...reference, action: "merge" } },
+      { environmentId: secondEnvironment, input: { ...reference, action: "merge" } },
+    ]);
+
+    await act(() => second.resolve(done));
+    await expect.element(button).toBeEnabled();
+    await screen.rerender(<MergeButton reference={reference} environmentId={firstEnvironment} />);
+    await expect.element(button).toHaveTextContent("Merging...");
+    await expect.element(button).toBeDisabled();
+  } finally {
+    await act(() => {
+      first.resolve(done);
+      second.resolve(done);
+    });
+  }
+  await expect.element(button).toBeEnabled();
 });
 
 function FixChecksButton() {

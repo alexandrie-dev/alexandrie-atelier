@@ -156,3 +156,34 @@ async fn an_older_cli_without_the_code_mode_host_feature_can_start() {
     let started = harness.start_or_resume(start_params(&temp)).await.unwrap();
     started.session.terminate(Duration::ZERO).await;
 }
+
+#[tokio::test]
+async fn local_installation_probe_recovers_after_a_missing_runtime_companion_is_restored() {
+    let _serial = INSTALLATION_TESTS.lock().await;
+    let temp = TempDir::new().unwrap();
+    let executable = temp.path().join("codex");
+    let companion = temp.path().join(HOST);
+    fs::copy(STUB, &executable).unwrap();
+    fs::hard_link(&executable, &companion).unwrap();
+    let home = temp.path().join("codex-home");
+    let harness = harness(temp.path(), &home);
+
+    let (initial, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(initial.models[0].id, "gpt-stub");
+
+    let log_file = home.with_extension("log");
+    let initial_log = fs::read(&log_file).unwrap();
+    fs::remove_file(&companion).unwrap();
+    let incomplete = harness.discover().await.unwrap();
+    assert!(incomplete.models.is_empty());
+    assert!(incomplete.detail.unwrap().contains(HOST));
+    assert_eq!(fs::read(&log_file).unwrap(), initial_log);
+
+    fs::hard_link(executable, companion).unwrap();
+    let (restored, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(restored.auth, AuthState::Authenticated);
+    assert_eq!(restored.models[0].id, "gpt-stub");
+    assert!(fs::read(&log_file).unwrap().len() > initial_log.len());
+}
