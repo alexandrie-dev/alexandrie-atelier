@@ -19,6 +19,7 @@ use crate::permissions::{ModeSettings, Requirements, permission_override_failure
 use crate::title::{self, TitleLauncher, TitleRoute};
 
 mod goal;
+mod subagents;
 use goal::{GoalState, PendingGoalObservation};
 
 const METHOD_NOT_FOUND: &str = "method-not-found";
@@ -205,6 +206,7 @@ struct State {
     /// name only the item id, so retain the relationship for the whole item lifecycle.
     item_parents: HashMap<String, String>,
     items_seen: HashSet<String>,
+    subagents: subagents::Subagents,
     thread_id: String,
     hoh_turn: Option<String>,
     native_turn: Option<String>,
@@ -1286,8 +1288,12 @@ async fn finish_close(
     for request_id in requests.into_keys() {
         emit_event(inner, HarnessEvent::RequestResolved { request_id }).await;
     }
+    let subagent_updates = lock(&inner.state).subagents.interrupt_active();
     let sender = lock(&inner.events).take();
     if let Some(sender) = sender {
+        for update in subagent_updates {
+            let _ = sender.send(HarnessEvent::SubagentUpdated { update }).await;
+        }
         if let Some(terminal) = terminal {
             let _ = sender.send(terminal).await;
         }
@@ -1657,6 +1663,22 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
 }
 
 async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
+    if matches!(method, "item/started" | "item/completed")
+        && subagents::item_notification(inner, &params, method == "item/completed").await
+    {
+        return;
+    }
+    if matches!(
+        method,
+        "thread/started"
+            | "thread/name/updated"
+            | "thread/status/changed"
+            | "thread/closed"
+            | "turn/started"
+            | "turn/completed"
+    ) {
+        subagents::thread_notification(inner, method, &params).await;
+    }
     let turn_scoped = matches!(
         method,
         "item/agentMessage/delta"

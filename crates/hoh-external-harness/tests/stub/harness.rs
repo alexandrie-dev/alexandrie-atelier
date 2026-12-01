@@ -474,8 +474,12 @@ impl Stub {
                 }
                 self.event(json!({"type": "turn-completed", "turnId": turn_id}));
             }
-            "long command" | "stubborn command" => {
-                self.stubborn = text == "stubborn command";
+            "long command" | "stubborn command" | "stubborn command with subagent" => {
+                self.stubborn = text.starts_with("stubborn");
+                if text == "stubborn command with subagent" {
+                    self.event(json!({"type": "subagent-updated",
+                        "update": {"id": "test-subagent", "status": "running"}}));
+                }
                 self.event(json!({"type": "item-started", "itemId": "c1",
                     "action": {"kind": "command", "command": "sleep 1000"}}));
                 let child: Option<Child> = std::process::Command::new("sh")

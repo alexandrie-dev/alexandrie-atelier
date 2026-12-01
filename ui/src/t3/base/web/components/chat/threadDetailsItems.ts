@@ -50,7 +50,8 @@ export function resolveThreadDetailsVisibility(
   return Object.fromEntries(
     THREAD_DETAILS_ITEMS.map((item) => [
       item.id,
-      item.id === "context" && (settings.threadDetailsItems[item.id] ?? defaultVisible(item, settings)),
+      (item.id === "context" || item.id === "lineage") &&
+        (settings.threadDetailsItems[item.id] ?? defaultVisible(item, settings)),
     ]),
   ) as Record<ThreadDetailsItemId, boolean>;
 }

@@ -19,7 +19,8 @@ use hoh_error::SharedError;
 use hoh_external_harness::{
     BINDING_RECORD, Discovery, ExternalHarness, ExternalHarnessPlugin, ExternalHarnesses,
     HarnessFailure, HarnessResult, HarnessSession, ProcessSpec, PromptParams, RespondParams,
-    StartParams, Started, StdioHarness, StdioHarnessConfig, TELEMETRY_RECORD, code,
+    SUBAGENT_RECORD, StartParams, Started, StdioHarness, StdioHarnessConfig, TELEMETRY_RECORD,
+    code,
 };
 use hoh_kernel::{Context, Disposer, Kernel, Plugin, Service};
 use hoh_llm::{ContentBlock, MessageSource, NewUserMessage, UserMessage, create_user_message};
@@ -1359,7 +1360,7 @@ async fn production_stop_for_a_process_ending_harness_reaps_the_group_and_resume
         ..AgentOptions::default()
     };
     let agent = env.create_with("s-stop-process", options).await;
-    say(&agent, "stubborn command");
+    say(&agent, "stubborn command with subagent");
     until_event(&agent, "tool/call").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let pid = grandchild(&dirs);
@@ -1372,6 +1373,12 @@ async fn production_stop_for_a_process_ending_harness_reaps_the_group_and_resume
         .await
         .expect("production Stop finished");
     assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    assert_eq!(
+        of_type(&agent, SUBAGENT_RECORD),
+        ["running", "interrupted"].map(|status| json!({
+            "harness": STOP_HARNESS, "update": {"id": "test-subagent", "status": status}
+        })),
+    );
     assert!(
         until_dead(pid).await,
         "process-group child {pid} survived Stop"
@@ -2406,6 +2413,57 @@ fn of_type_stored(events: &[Arc<SessionEvent>], event_type: &str) -> Vec<Value> 
         .filter(|event| event.event_type() == event_type)
         .map(|event| event.data().clone())
         .collect()
+}
+
+#[tokio::test]
+async fn resuming_settles_subagents_left_active_in_the_journal() {
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let agent = env.create("s-subagent-recovery").await;
+    turn(&agent, "hello").await;
+    // Reproduce a process loss after a completed parent turn by seeding the journal without
+    // delivering the updates to the live driver, whose graceful teardown would settle them.
+    for (id, status) in [("active", "running"), ("done", "completed")] {
+        hoh_session::append_plugin_record(
+            agent.session(),
+            SUBAGENT_RECORD,
+            json!({"harness": HARNESS, "update": {"id": id, "status": status}}),
+        )
+        .unwrap();
+    }
+    drop(agent);
+    env.close().await;
+
+    let env = env_with(&dirs, quick(), STUB).await;
+    let settled = Arc::new(tokio::sync::Notify::new());
+    let listener = settled.clone();
+    env.ctx
+        .on_contained::<SessionEventEmitted>(move |emitted| {
+            if emitted.event.event_type() == SUBAGENT_RECORD
+                && emitted.event.data()["update"]["status"] == "interrupted"
+            {
+                listener.notify_one();
+            }
+            Ok(())
+        })
+        .expect("listener");
+    let agent = env.resume("s-subagent-recovery").await;
+    tokio::time::timeout(Duration::from_secs(30), settled.notified())
+        .await
+        .expect("interrupted subagent recorded before another prompt");
+    assert_eq!(
+        of_type(&agent, SUBAGENT_RECORD)
+            .into_iter()
+            .map(|record| record["update"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!({"id": "active", "status": "running"}),
+            json!({"id": "done", "status": "completed"}),
+            json!({"id": "active", "status": "interrupted"}),
+        ],
+    );
+    assert_eq!(last_turn_end(&agent)["kind"], "completed");
+    env.close().await;
 }
 
 #[tokio::test]

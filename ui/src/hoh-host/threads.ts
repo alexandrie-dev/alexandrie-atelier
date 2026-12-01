@@ -35,6 +35,20 @@ function argumentsOf(value: unknown): Record<string, any> {
 
 type Status = 'idle' | 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 const itemIsOpen = (status: Status) => status === 'running' || status === 'waiting' || status === 'pending';
+const NATIVE_SUBAGENT_STATUSES = ['pending', 'running', 'waiting', 'completed', 'failed', 'interrupted'] as const;
+interface NativeSubagent {
+  id: string;
+  runId: string | null;
+  status: Status;
+  title: string | null;
+  model: string | null;
+  prompt: string;
+  result: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
 type RunStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'failed' | 'cancelled';
 interface TokenUsage { usedTokens: number; maxTokens?: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; updatedAt: string }
 const GOAL_STATUSES = ['active', 'paused', 'blocked', 'usage_limited', 'budget_limited', 'complete'] as const;
@@ -254,6 +268,7 @@ export class ThreadModel {
   private readonly itemsById = new Map<string, Item>();
   private readonly itemsByRun = new Map<string, Set<Item>>();
   private readonly childrenByParent = new Map<string, Set<Item>>();
+  private readonly codexSubagents = new Map<string, NativeSubagent>();
   private readonly openItems = new Set<Item>();
   private visibleItems = 0;
   private readonly messages: Message[] = [];
@@ -641,6 +656,31 @@ export class ThreadModel {
     }
   }
 
+  private updateCodexSubagent(value: unknown, at: number): boolean {
+    const update = record(value);
+    const id = text(update.id);
+    if (!id || id.length > 256) return false;
+    const previous = this.codexSubagents.get(id);
+    const status = NATIVE_SUBAGENT_STATUSES.find(status => status === update.status) ?? previous?.status;
+    if (!status) return false;
+    const time = iso(at);
+    const reopened = previous !== undefined && !itemIsOpen(previous.status) && itemIsOpen(status);
+    const prompt = text(update.prompt).trim().slice(0, 4_096) || previous?.prompt || '';
+    this.codexSubagents.set(id, {
+      id: 'subagent-codex-' + id,
+      runId: reopened || !previous ? this.currentRun()?.id ?? null : previous.runId,
+      status,
+      title: text(update.title).trim().slice(0, 300) || previous?.title || prompt.split('\n')[0].slice(0, 100) || null,
+      model: text(update.model).trim() || previous?.model || null,
+      prompt,
+      result: text(update.result).trim().slice(0, 4_096) || (reopened ? null : previous?.result ?? null),
+      startedAt: reopened || !previous ? time : previous.startedAt,
+      completedAt: itemIsOpen(status) ? null : previous?.completedAt ?? time,
+      updatedAt: time,
+    });
+    return true;
+  }
+
   private toolCall(data: Record<string, any>, at: number, runId: string | null) {
     const rawId = text(data.callId); if (!rawId) return;
     const callId = String(data.turn ?? '') + ':' + rawId;
@@ -849,6 +889,20 @@ export class ThreadModel {
       if (this.nativeSessionId === null || data.nativeSessionId !== this.nativeSessionId) return false;
       this.goal = readGoal(data.goal);
       return true;
+    }
+    if (event.type === 'plugin:hoh-external-harness/subagent') {
+      return data.harness === 'codex' && this.updateCodexSubagent(data.update, at);
+    }
+    if (event.type === 'session/end-seed' && data.inherited === true) {
+      // The seed describes work in the source chat. The new chat has no live child processes yet.
+      let changed = false;
+      for (const agent of this.codexSubagents.values()) {
+        if (!itemIsOpen(agent.status)) continue;
+        agent.status = 'interrupted';
+        agent.completedAt = agent.updatedAt = iso(at);
+        changed = true;
+      }
+      return changed;
     }
     if (event.type === 'plugin:external-harness/session') {
       const nativeSessionId = text(data.nativeSessionId) || null;
@@ -1414,6 +1468,38 @@ export class ThreadModel {
     return { parentThreadId: null, relationshipToParent: null, rootThreadId: this.id };
   }
 
+  private subagentProjection() {
+    const projectNative = (agent: NativeSubagent, harness: 'codex' | 'claude') => ({
+      ...agent, threadId: this.id, parentNodeId: NODE_ID, origin: 'provider_native' as const,
+      createdBy: 'agent' as const, driver: harness === 'codex' ? 'codex' as const : 'claudeAgent' as const,
+      providerInstanceId: EXECUTOR_INSTANCES[harness],
+      providerThreadId: null, childThreadId: null, nativeTaskRef: null,
+    });
+    const codex = [...this.codexSubagents.values()].map(agent => projectNative(agent, 'codex'));
+    if (this.executor !== 'claude') return codex;
+    const claude = this.items.filter(item => item.parentItemId === null && isSubagentCall(item)).map(item => {
+      const input = record(item.input);
+      const prompt = text(input.prompt).trim().slice(0, 4_096);
+      const children = [...(this.childrenByParent.get(item.id) ?? [])];
+      const status = !itemIsOpen(item.status) && children.some(child => itemIsOpen(child.status)) ? 'running' : item.status;
+      const latestChild = children.at(-1);
+      const updatedAt = latestChild && latestChild.updatedAt > item.updatedAt ? latestChild.updatedAt : item.updatedAt;
+      return projectNative({
+        id: 'subagent-claude-' + item.id,
+        runId: item.runId,
+        status,
+        title: text(input.description).trim() || prompt.split('\n')[0].slice(0, 100) || text(input.subagent_type) || null,
+        model: text(input.model) || null,
+        prompt,
+        result: visibleSubagentResult(item.subagentResult).slice(0, 4_096) || null,
+        startedAt: item.startedAt,
+        completedAt: itemIsOpen(status) ? null : updatedAt,
+        updatedAt,
+      }, 'claude');
+    });
+    return [...codex, ...claude];
+  }
+
   projection() {
     const updatedAt = iso(this.updatedAt);
     const pendingCommands = new Set(this.executor === 'codex' ? this.requests.filter(request => request.status === 'pending').map(request => this.approvalDetails.get(request.id)).filter(detail => detail?.requestKind === 'command' && detail.itemId).map(detail => detail!.itemId!) : []);
@@ -1440,7 +1526,7 @@ export class ThreadModel {
         startedAt: run.startedAt === null ? null : iso(run.startedAt), completedAt: run.completedAt === null ? null : iso(run.completedAt),
         checkpointId: null, contextHandoffId: null,
       })),
-      attempts: [], nodes: [], subagents: [], providerSessions: [], providerThreads: [],
+      attempts: [], nodes: [], subagents: this.subagentProjection(), providerSessions: [], providerThreads: [],
       providerTurns: this.runs.filter(run => run.tokenUsage).map(run => ({
         id: 'provider-turn-' + run.id, providerThreadId: 'hoh-' + this.id, nodeId: NODE_ID, runAttemptId: null,
         nativeTurnRef: null, ordinal: run.ordinal, status: run.status === 'waiting' ? 'running' : run.status, startedAt: run.startedAt === null ? null : iso(run.startedAt),

@@ -143,6 +143,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           {goal ? row("Goal", goal) : null}
           {plan && plan.kind === "proposed_plan" && plan.markdown ? row("Plan", plan.markdown) : null}
         </ThreadDetailsSection> : null}
+        {props.isServerThread && visible.lineage ? (
+          <ThreadRelationshipsPanel
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            showLineage={visible.lineage}
+            showSideChats={visible.sideChats}
+          />
+        ) : null}
         {rows.length ? <ThreadDetailsSection headingId="chat-details-tokens-heading" title="Tokens">
           <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 px-2.5 text-xs">
             <span>Type</span><span>Last turn</span><span>Total</span>

@@ -833,6 +833,28 @@ fn main() {
                     continue;
                 }
                 if scenario == "subagent-notifications" {
+                    let parent_item = |item: Value| {
+                        send(json!({"method":"item/completed","params":{
+                            "threadId":"thread-stub","turnId":"turn-stub","item":item
+                        }}));
+                    };
+                    parent_item(json!({
+                        "type":"collabAgentToolCall", "id":"spawn", "tool":"spawnAgent",
+                        "senderThreadId":"thread-stub", "status":"completed",
+                        "receiverThreadIds":["child-thread"], "prompt":"Check the protocol",
+                        "agentsStates":{"child-thread":{"status":"running","message":null}}
+                    }));
+                    send(json!({"method":"thread/started","params":{"thread":{
+                        "id":"child-thread", "parentThreadId":"thread-stub", "name":"Backend Protocol"
+                    }}}));
+                    send(json!({"method":"thread/started","params":{"thread":{
+                        "id":"unrelated-thread", "parentThreadId":"other-parent", "name":"Unrelated"
+                    }}}));
+                    parent_item(json!({
+                        "type":"subAgentActivity","id":"activity-start","kind":"started",
+                        "agentThreadId":"modern-child","agentPath":"/root/frontend_chat",
+                        "model":"gpt-fixture"
+                    }));
                     for (thread, turn, input, cached) in [
                         ("child-thread", "child-turn", 900, 200),
                         ("thread-stub", "stale-turn", 900, 200),
@@ -860,7 +882,19 @@ fn main() {
                     send(
                         json!({"method":"turn/completed","params":{"threadId":"child-thread","turn":{"id":"child-turn","status":"completed"}}}),
                     );
+                    parent_item(json!({
+                        "type":"collabAgentToolCall", "id":"wait", "tool":"wait", "status":"completed",
+                        "senderThreadId":"thread-stub", "receiverThreadIds":["child-thread","unrelated-thread"],
+                        "agentsStates":{
+                            "child-thread":{"status":"completed","message":"Protocol checked"},
+                            "unrelated-thread":{"status":"running","message":null}
+                        }
+                    }));
                     finish_turn("completed");
+                    parent_item(json!({
+                        "type":"subAgentActivity","id":"activity-end","kind":"completed",
+                        "agentThreadId":"modern-child","agentPath":"/root/frontend_chat"
+                    }));
                     continue;
                 }
                 if scenario == "nested-parent" {

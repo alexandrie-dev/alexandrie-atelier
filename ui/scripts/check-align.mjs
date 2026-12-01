@@ -488,9 +488,13 @@ const scenarios = [
       const engine = completedEngine();
       const session = engine.sessions.get(CHAT.id);
       session.events.at(-1).data.usage = { inputTokens: 1000, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 20, maxTokens: 200000 };
+      for (const update of [
+        { id: 'previous', title: 'Review notes', status: 'completed' },
+        { id: 'active', title: '/root/backend_protocol', status: 'running' },
+      ]) engine.append(session, 'plugin:hoh-external-harness/subagent', { harness: 'codex', update });
       return engine;
     }, path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
-    prepare: async (page, _engine, sidebar) => {
+    prepare: async (page, engine, sidebar) => {
       await page.getByText('The measured conversation lane is ready.').waitFor();
       await setSidebar(page, sidebar);
       const panel = page.locator('[data-thread-details-card]');
@@ -498,8 +502,29 @@ const scenarios = [
       if (!(await panel.isVisible())) await toggle.click();
       await panel.getByText('Context', { exact: true }).waitFor();
       await panel.getByText('Used', { exact: true }).waitFor();
-      // Close the docked card or popover with the same control before measuring the lane.
-      await toggle.click();
+      const lineage = panel.locator('[data-thread-relationships-panel]');
+      await lineage.getByText('Lineage · 1 running', { exact: true }).waitFor();
+      await lineage.getByText('Backend Protocol', { exact: true }).waitFor();
+      if (QA) {
+        const { width, height } = page.viewportSize();
+        await lineage.screenshot({ path: join(QA, 'lineage-' + width + 'x' + height + '-' + sidebar + '.png') });
+      }
+      const previous = lineage.getByRole('button', { name: /Previous agents/ });
+      assert.equal(await previous.getAttribute('aria-expanded'), 'false');
+      await previous.press('Enter');
+      await lineage.getByText('Review notes', { exact: true }).waitFor();
+      const event = engine.append(engine.sessions.get(CHAT.id), 'plugin:hoh-external-harness/subagent', {
+        harness: 'codex', update: { id: 'active', status: 'completed', result: 'Schema checked' },
+      });
+      engine.emit('session.event', { sessionId: CHAT.id, event });
+      await lineage.getByText('Lineage · 1 running', { exact: true }).waitFor({ state: 'hidden' });
+      await lineage.getByLabel('Backend Protocol · Done', { exact: true }).waitFor();
+      // Dismiss the popover from its focused row. The docked card uses the header control.
+      if (await page.locator('[data-thread-details-panel="popover"]').isVisible()) {
+        await page.keyboard.press('Escape');
+      } else {
+        await toggle.click();
+      }
       await panel.waitFor({ state: 'hidden' });
     }, blocks: ['conversation'],
   },
@@ -511,7 +536,8 @@ const scenarios = [
       await page.getByRole('button', { name: /Chat details: .* of .* on/ }).click();
       const menu = page.getByRole('menu').last();
       await menu.getByText('Context window', { exact: true }).waitFor();
-      if (await menu.getByRole('menuitemcheckbox').count() !== 1) throw new Error('Thread details must expose only Context window');
+      await menu.getByText('Lineage', { exact: true }).waitFor();
+      assert.equal(await menu.getByRole('menuitemcheckbox').count(), 2);
     }, blocks: ['settings'],
   },
   {

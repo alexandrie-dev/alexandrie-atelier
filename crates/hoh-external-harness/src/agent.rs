@@ -40,10 +40,11 @@ use tokio_util::sync::CancellationToken;
 use crate::contract::{
     AccessMode, ApprovalDecision, ApprovalMode, EndReason, FileChange, FileChangeKind,
     HarnessAction, HarnessBackgroundTask, HarnessEvent, HarnessFailure, HarnessGoal,
-    HarnessGoalStatus, HarnessPolicy, HarnessQuestion, HarnessResponse, HarnessTelemetry,
-    HarnessTelemetryRecord, HarnessWorkflowProgress, InteractionMode, ItemOutcome, NativeSessionId,
-    NetworkAccess, PromptImage, PromptParams, QuestionAnswer, RespondParams, SandboxMode,
-    StartParams, TELEMETRY_RECORD, code,
+    HarnessGoalStatus, HarnessPolicy, HarnessQuestion, HarnessResponse, HarnessSubagentStatus,
+    HarnessSubagentUpdate, HarnessTelemetry, HarnessTelemetryRecord, HarnessWorkflowProgress,
+    InteractionMode, ItemOutcome, NativeSessionId, NetworkAccess, PromptImage, PromptParams,
+    QuestionAnswer, RespondParams, SUBAGENT_RECORD, SandboxMode, StartParams, TELEMETRY_RECORD,
+    code,
 };
 use crate::executor::{BINDING_RECORD, Launched, Shared};
 use crate::harness::HarnessSession;
@@ -269,6 +270,8 @@ struct State {
     recorded_model: Option<String>,
     /// The running native session, for teardown.
     control: Option<Arc<dyn HarnessSession>>,
+    /// Subagents whose latest journal update is still active in the live process.
+    active_subagents: HashSet<String>,
     /// The open turn.
     abort: Option<Arc<AbortController>>,
     cause: Option<AgentCancelCause>,
@@ -301,6 +304,39 @@ pub(crate) struct NewAgent {
     pub native: Option<NativeSessionId>,
 }
 
+fn track_subagent_status(active: &mut HashSet<String>, update: HarnessSubagentUpdate) {
+    match update.status {
+        Some(
+            HarnessSubagentStatus::Pending
+            | HarnessSubagentStatus::Running
+            | HarnessSubagentStatus::Waiting,
+        ) => {
+            active.insert(update.id);
+        }
+        Some(_) => {
+            active.remove(&update.id);
+        }
+        None => {}
+    }
+}
+
+fn recorded_active_subagents(session: &Session, harness: &str) -> HashSet<String> {
+    let mut active = HashSet::new();
+    for event in session.snapshot_events(None, None).iter() {
+        let data = event.data();
+        if event.event_type() == "session/end-seed" && data["inherited"] == true {
+            active.clear();
+        }
+        if event.event_type() == SUBAGENT_RECORD
+            && data["harness"].as_str() == Some(harness)
+            && let Ok(update) = serde_json::from_value(data["update"].clone())
+        {
+            track_subagent_status(&mut active, update);
+        }
+    }
+    active
+}
+
 impl ExternalAgent {
     pub(crate) fn new(init: NewAgent) -> Arc<ExternalAgent> {
         init.shared
@@ -312,6 +348,11 @@ impl ExternalAgent {
             model: Mutex::new(init.model.clone()),
             restart: AtomicBool::new(false),
             log: init.ctx.logger(),
+        };
+        let active_subagents = if init.native.is_some() {
+            recorded_active_subagents(&init.session, &init.shared.name)
+        } else {
+            HashSet::new()
         };
         Arc::new_cyclic(|me| ExternalAgent {
             me: me.clone(),
@@ -331,6 +372,7 @@ impl ExternalAgent {
                 native: init.native,
                 recorded_model: init.model,
                 access,
+                active_subagents,
                 ..State::default()
             }),
             revision: AtomicU64::new(0),
@@ -473,6 +515,52 @@ impl ExternalAgent {
         }
     }
 
+    fn record_subagent(&self, mut update: HarnessSubagentUpdate) {
+        if update.id.is_empty() || update.id.len() > 256 {
+            return;
+        }
+        for field in [
+            &mut update.title,
+            &mut update.model,
+            &mut update.prompt,
+            &mut update.result,
+        ] {
+            *field = field.as_deref().map(telemetry_text);
+        }
+        let data = json!({"harness": self.shared.name, "update": update});
+        if let Err(error) = append_plugin_record(&self.session, SUBAGENT_RECORD, data) {
+            self.ctx
+                .logger()
+                .warn(format_args!("cannot record subagent update: {error}"));
+            return;
+        }
+        track_subagent_status(&mut lock(&self.state).active_subagents, update);
+    }
+
+    fn interrupt_subagents(&self) {
+        let active = std::mem::take(&mut lock(&self.state).active_subagents);
+        for id in active {
+            self.record_subagent(HarnessSubagentUpdate {
+                id,
+                status: Some(HarnessSubagentStatus::Interrupted),
+                ..Default::default()
+            });
+        }
+    }
+
+    async fn terminate_harness(&self, session: &LiveSession) {
+        session.control.terminate(self.terminate_grace()).await;
+        // Stop may discard the receiver with terminal native events still queued.
+        self.interrupt_subagents();
+    }
+
+    fn forget_harness(&self, session: &mut LiveSession) {
+        session.dead = true;
+        self.shared
+            .forget_launch(self.id.as_ref(), &session.control);
+        self.interrupt_subagents();
+    }
+
     fn record_goal(&self, mut goal: Option<HarnessGoal>) {
         let Some(native) = lock(&self.state).native.clone() else {
             return;
@@ -538,6 +626,9 @@ impl ExternalAgent {
     }
 
     pub(crate) async fn drive(self: Arc<Self>, token: CancellationToken) {
+        // The session store is attached by now. A restored agent has no live
+        // process, so settle any active subagents left in the journal by a crash.
+        self.interrupt_subagents();
         let mut live: Option<LiveSession> = None;
         loop {
             let notified = self.wake.notified();
@@ -560,13 +651,13 @@ impl ExternalAgent {
                         if let Some(session) = live.as_mut() {
                             match event {
                                 None | Some(HarnessEvent::SessionEnded { .. }) => {
-                                    session.dead = true;
-                                    self.shared.forget_launch(self.id.as_ref(), &session.control);
+                                    self.forget_harness(session);
                                 }
                                 Some(HarnessEvent::NativeSession { native_session_id }) => {
                                     self.record_native(&native_session_id, None);
                                 }
                                 Some(HarnessEvent::GoalChanged { goal }) => self.record_goal(goal),
+                                Some(HarnessEvent::SubagentUpdated { update }) => self.record_subagent(update),
                                 Some(HarnessEvent::ApprovalRequested { request_id, .. })
                                 | Some(HarnessEvent::QuestionAsked { request_id, .. }) => {
                                     let withdrawn = respond(&self, &session.control, request_id, HarnessResponse::Cancelled);
@@ -587,7 +678,7 @@ impl ExternalAgent {
             self.end_turn();
         }
         if let Some(live) = live.take() {
-            live.control.terminate(self.terminate_grace()).await;
+            self.terminate_harness(&live).await;
         }
         lock(&self.state).control = None;
         self.emit_status(AgentStatus::Idle);
@@ -823,7 +914,7 @@ impl ExternalAgent {
                         .then_some(&mut prompt);
                     let pause = self.pause_goal_on_stop(session, pending_prompt).await;
                     drop(prompt);
-                    session.control.terminate(self.terminate_grace()).await;
+                    self.terminate_harness(session).await;
                     *live = None;
                     lock(&self.state).control = None;
                     return match pause {
@@ -843,10 +934,9 @@ impl ExternalAgent {
                         Ok(used_branch_context) => session.needs_branch_context &= !used_branch_context,
                         Err(failure) => {
                             if supports_goals {
-                                self.drain_goal_updates(session);
+                                self.drain_status_updates(session);
                             }
-                            session.dead = true;
-                            self.shared.forget_launch(self.id.as_ref(), &session.control);
+                            self.forget_harness(session);
                             return if signal.aborted() {
                                 TurnOutcome::Aborted
                             } else {
@@ -871,24 +961,21 @@ impl ExternalAgent {
                         // Restart with the queued command intact if the active process cannot
                         // yield. The error belongs to the turn that could not hand off.
                         session.control.terminate(self.terminate_grace()).await;
-                        self.drain_goal_updates(session);
-                        session.dead = true;
-                        self.shared.forget_launch(self.id.as_ref(), &session.control);
+                        self.drain_status_updates(session);
+                        self.forget_harness(session);
                         return TurnOutcome::Failed(error);
                     }
                 }
                 event = session.events.recv() => {
                     let Some(event) = event else {
-                        session.dead = true;
-                        self.shared.forget_launch(self.id.as_ref(), &session.control);
+                        self.forget_harness(session);
                         return TurnOutcome::Failed(HarnessFailure::new(
                             code::CLOSED,
                             "the harness event stream ended",
                         ));
                     };
                     if let HarnessEvent::SessionEnded { .. } = &event {
-                        session.dead = true;
-                        self.shared.forget_launch(self.id.as_ref(), &session.control);
+                        self.forget_harness(session);
                     }
                     if stopping && !prompted && is_goal_command
                         && matches!(&event, HarnessEvent::TurnStarted { .. })
@@ -906,11 +993,10 @@ impl ExternalAgent {
                         if log.broken {
                             // It broke the contract: it does not run on (the next turn starts
                             // a new process, asking for a wider policy again).
-                            session.control.terminate(self.terminate_grace()).await;
+                            self.terminate_harness(session).await;
                         }
                         if log.broken || !session.control.is_running() {
-                            session.dead = true;
-                            self.shared.forget_launch(self.id.as_ref(), &session.control);
+                            self.forget_harness(session);
                         }
                         return outcome;
                     }
@@ -926,9 +1012,8 @@ impl ExternalAgent {
                 }
                 () = expiry, if stopping => {
                     // The native interrupt did not end the turn in time: stop the process.
-                    session.control.terminate(self.terminate_grace()).await;
-                    session.dead = true;
-                    self.shared.forget_launch(self.id.as_ref(), &session.control);
+                    self.terminate_harness(session).await;
+                    self.forget_harness(session);
                     return TurnOutcome::Aborted;
                 }
             }
@@ -956,10 +1041,12 @@ impl ExternalAgent {
         })
     }
 
-    fn drain_goal_updates(&self, session: &mut LiveSession) {
+    fn drain_status_updates(&self, session: &mut LiveSession) {
         for _ in 0..session.events.len() {
-            if let Ok(HarnessEvent::GoalChanged { goal }) = session.events.try_recv() {
-                self.record_goal(goal);
+            match session.events.try_recv() {
+                Ok(HarnessEvent::GoalChanged { goal }) => self.record_goal(goal),
+                Ok(HarnessEvent::SubagentUpdated { update }) => self.record_subagent(update),
+                _ => {}
             }
         }
     }
@@ -978,7 +1065,7 @@ impl ExternalAgent {
             tokio::select! {
                 biased;
                 result = &mut pause => {
-                    self.drain_goal_updates(session);
+                    self.drain_status_updates(session);
                     self.record_goal(result?);
                     return Ok(());
                 }
@@ -989,8 +1076,10 @@ impl ExternalAgent {
                     code::PROTOCOL, "The goal pause timed out",
                 )),
                 event = session.events.recv(), if !session.events.is_closed() || !session.events.is_empty() => {
-                    if let Some(HarnessEvent::GoalChanged { goal }) = event {
-                        self.record_goal(goal);
+                    match event {
+                        Some(HarnessEvent::GoalChanged { goal }) => self.record_goal(goal),
+                        Some(HarnessEvent::SubagentUpdated { update }) => self.record_subagent(update),
+                        _ => {}
                     }
                 }
             }
@@ -1064,6 +1153,9 @@ impl ExternalAgent {
                         self.record_native(&native_session_id, None)
                     }
                     HarnessEvent::Telemetry { record } => self.record_telemetry(record),
+                    HarnessEvent::SubagentUpdated { update } if !session.dead => {
+                        self.record_subagent(update)
+                    }
                     HarnessEvent::GoalChanged { goal } => self.record_goal(goal),
                     // Outside a turn nobody can be asked: the request is withdrawn, not left
                     // waiting.
@@ -1100,7 +1192,7 @@ impl ExternalAgent {
                 || self.model.restart.swap(false, Ordering::SeqCst)
             {
                 if let Some(old) = live.take() {
-                    old.control.terminate(self.terminate_grace()).await;
+                    self.terminate_harness(&old).await;
                 }
                 lock(&self.state).control = None;
             }
@@ -1123,7 +1215,7 @@ impl ExternalAgent {
                 return Ok(());
             }
             if let Some(old) = live.take() {
-                old.control.terminate(self.terminate_grace()).await;
+                self.terminate_harness(&old).await;
             }
             lock(&self.state).control = None;
         }
@@ -2075,6 +2167,7 @@ impl TurnLog {
             }
             HarnessEvent::Status { .. } => {}
             HarnessEvent::Telemetry { record } => self.agent.record_telemetry(record),
+            HarnessEvent::SubagentUpdated { update } => self.agent.record_subagent(update),
             HarnessEvent::GoalChanged { goal } => self.agent.record_goal(goal),
             HarnessEvent::Usage {
                 input_tokens,

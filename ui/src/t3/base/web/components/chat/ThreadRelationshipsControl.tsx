@@ -147,10 +147,13 @@ type RemoteSubagent = OrchestrationV2Subagent & {
 };
 
 /** A task delegated to a linked environment has no thread here, so it gets its own row kind. */
-type LineageRow = ThreadRelationshipWalkRow | { readonly remote: RemoteSubagent };
+type LineageRow =
+  | ThreadRelationshipWalkRow
+  | { readonly remote: RemoteSubagent }
+  | { readonly native: OrchestrationV2Subagent };
 
 const lineageRowStatus = (row: LineageRow) =>
-  "remote" in row ? row.remote.status : row.edge.status;
+  "remote" in row ? row.remote.status : "native" in row ? row.native.status : row.edge.status;
 
 const isFinishedAgentStatus = (status: string | null | undefined) =>
   ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
@@ -357,6 +360,68 @@ function RemoteSubagentRow(props: {
             }
           />
         </TooltipPopup>
+      </Tooltip>
+    </li>
+  );
+}
+
+function NativeSubagentRow({
+  agent,
+  runtime,
+  providers,
+  providerEntries,
+}: {
+  readonly agent: OrchestrationV2Subagent;
+  readonly runtime: RuntimeSubagent;
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
+  readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
+}) {
+  const m = useMessages();
+  const title = formatSubagentDisplayTitle(runtime.title);
+  const provider = providers?.find((entry) => entry.instanceId === agent.providerInstanceId);
+  const statusLabel = threadRelationshipStatusLabel(agent.status, m);
+  const showElapsed = agent.status === "running" && runtime.startedAt !== null;
+  return (
+    <li className="group relative flex h-8 items-center rounded-lg">
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={
+            <ThreadDetailsControl
+              render={<span tabIndex={0} />}
+              aria-label={title + " · " + statusLabel}
+              className="cursor-default"
+            />
+          }
+        >
+          <ThreadRelationshipIcon
+            driver={agent.driver}
+            provider={provider}
+            providerEntries={providerEntries}
+            status={agent.status}
+          />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium leading-4 text-foreground/85">
+            {title}
+          </span>
+          <span className={cn("shrink-0 text-2xs text-muted-foreground", agent.status === "failed" && "text-destructive")}>
+            {showElapsed ? <AgentElapsed agent={runtime} compact /> : statusLabel}
+          </span>
+        </TooltipTrigger>
+        <ThreadHoverCardPopup side="left">
+          <SubagentTooltipContent
+            title={title}
+            origin={agent.origin}
+            model={agent.model}
+            providerInstanceId={agent.providerInstanceId}
+            driver={agent.driver}
+            provider={provider}
+            providers={providers}
+            status={agent.status}
+            elapsed={<AgentElapsed agent={runtime} />}
+            progress={agent.progress ?? agent.prompt}
+            result={agent.result}
+          />
+        </ThreadHoverCardPopup>
       </Tooltip>
     </li>
   );
@@ -635,6 +700,12 @@ export function ThreadRelationshipsPanel(props: {
       .map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
+  const { nativeActive = [], nativePrevious = [] } = groupBy(
+    projected
+      .filter((agent) => agent.origin === "provider_native" && agent.childThreadId === null && agent.remoteChild === undefined)
+      .map((native) => ({ native })),
+    ({ native }) => (isFinishedAgentStatus(native.status) ? "nativePrevious" : "nativeActive"),
+  );
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
@@ -642,11 +713,11 @@ export function ThreadRelationshipsPanel(props: {
     expanded: boolean;
   }> = [
     { id: "related", label: null, rows: related, expanded: true },
-    { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
+    { id: "active", label: null, rows: [...active, ...nativeActive, ...remoteActive], expanded: true },
     {
       id: "previous",
       label: gt("Previous agents"),
-      rows: [...previous, ...remotePrevious],
+      rows: [...previous, ...nativePrevious, ...remotePrevious],
       expanded: false,
     },
   ];
@@ -664,6 +735,8 @@ export function ThreadRelationshipsPanel(props: {
       active.length > 0 ||
       previous.length > 0 ||
       runningCount > 0 ||
+      nativeActive.length > 0 ||
+      nativePrevious.length > 0 ||
       remoteActive.length > 0 ||
       remotePrevious.length > 0 ||
       delegatedFrom !== undefined ||
@@ -1039,6 +1112,7 @@ export function ThreadRelationshipsPanel(props: {
             canDetach ||
             related.length > 0 ||
             active.length > 0 ||
+            nativeActive.length > 0 ||
             remoteActive.length > 0 ||
             delegatedFrom !== undefined
           }
@@ -1091,6 +1165,14 @@ export function ThreadRelationshipsPanel(props: {
                         .get(row.remote.remoteChild.environmentId)
                         ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
+                    />
+                  ) : "native" in row ? (
+                    <NativeSubagentRow
+                      key={row.native.id}
+                      agent={row.native}
+                      runtime={byId.get(row.native.id)!}
+                      providers={providers}
+                      providerEntries={providerEntries}
                     />
                   ) : (
                     renderRelationshipRow(row)

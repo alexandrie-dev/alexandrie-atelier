@@ -4772,6 +4772,63 @@ test('home screen subagents: Claude\'s Task (Agent) calls are the chat\'s subage
   assert.deepEqual(entry.steps, { done: 1, total: 1 });
 });
 
+test('Codex subagents update the parent projection and replay from the journal', async () => {
+  const engine = new FakeEngine();
+  const id = 'codex-parent';
+  engine.seed(id, 'Codex parent', []);
+  const { client, host } = connect(engine);
+  const thread = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await thread.until(value => value.kind === 'snapshot');
+
+  engine.emitEvent(id, 'turn/start', { turn: 1 });
+  engine.emitEvent(id, 'user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Review the protocol' }] });
+  engine.emitStatus(id, 'running');
+  const update = data => engine.emitEvent(id, 'plugin:hoh-external-harness/subagent', { harness: 'codex', update: data });
+  update({ id: 'cx-a', status: 'running', title: 'Backend Protocol', prompt: 'Check the schema' });
+  update({ id: 'cx-b', status: 'running', title: '/root/frontend_chat' });
+  const live = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents.length === 2)).projection;
+  assert.deepEqual(live.subagents.map(agent => [agent.title, agent.status, agent.runId, agent.childThreadId]), [
+    ['Backend Protocol', 'running', live.runs[0].id, null],
+    ['/root/frontend_chat', 'running', live.runs[0].id, null],
+  ]);
+  assert(live.subagents.every(agent => agent.startedAt && agent.completedAt === null));
+
+  update({ id: 'cx-a', status: 'completed', result: 'Schema checked' });
+  const liveResult = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents[0]?.status === 'completed')).projection;
+  assert.equal(liveResult.runs[0].status, 'running');
+  assert.equal(liveResult.subagents[1].status, 'running');
+
+  engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitStatus(id, 'idle');
+  const inherited = engine.store.get(id).events.map(event => [event.type, event.data]);
+  engine.seed('codex-edited', 'Edited fork', [...inherited, ['session/end-seed', { inherited: true }]]);
+
+  update({ id: 'cx-b', status: 'failed', result: 'Task failed' });
+  const settled = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents[1]?.status === 'failed')).projection;
+  assert.deepEqual(settled.subagents.map(agent => [agent.id, agent.status, agent.result]), [
+    [live.subagents[0].id, 'completed', 'Schema checked'],
+    [live.subagents[1].id, 'failed', 'Task failed'],
+  ]);
+  assert.equal(settled.runs[0].status, 'completed');
+  assert.deepEqual(settled.messages.map(message => message.text), ['Review the protocol']);
+  client.close();
+  host.stop();
+
+  const restarted = connect(engine);
+  try {
+    const history = await restarted.client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.deepEqual(history.subagents, settled.subagents);
+    const fork = await restarted.client.call('orchestration.getThreadProjection', { threadId: 'codex-edited' });
+    assert.deepEqual(fork.subagents.map(agent => [agent.title, agent.status, agent.result]), [
+      ['Backend Protocol', 'completed', 'Schema checked'],
+      ['/root/frontend_chat', 'interrupted', null],
+    ]);
+    assert(fork.subagents[1].completedAt);
+  } finally {
+    restarted.host.stop();
+  }
+});
+
 test('parallel subagent text and tools stay nested under their Task, drive each home row, and keep an approval on its original id', async () => {
   const engine = new FakeEngine();
   const { client, host } = connect(engine);
@@ -4803,6 +4860,9 @@ test('parallel subagent text and tools stay nested under their Task, drive each 
   engine.emitEvent('chat-nested', 'approval/asked', { id: 'approval-from-beta', toolName: 'Bash', callId: 'bash-beta' });
 
   const snapshot = await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests[0]?.id === 'approval-from-beta');
+  assert.deepEqual(snapshot.projection.subagents.map(agent => [agent.title, agent.status, agent.childThreadId]), [
+    ['Alpha', 'running', null], ['Beta', 'running', null],
+  ]);
   host.flush();
   const items = itemsOf(snapshot);
   const alpha = items.find(item => item.type === 'dynamic_tool' && item.toolName === 'Agent');
