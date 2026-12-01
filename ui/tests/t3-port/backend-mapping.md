@@ -73,7 +73,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `persistence/Migrations/095_TurnItemInlineWorkOutput.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/096_RepairStaleTitleRegeneration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
-| `persistence/OrchestrationEventStore.sequence.test.ts` | Indirect — JSONL append, ordering, reopen, corruption and rollback in `hoh-session-persistence-jsonl/tests/jsonl.rs`; storage models differ. |
+| `persistence/OrchestrationEventStore.sequence.test.ts` | Direct for scoped sequence independence and rejection of a gap without disturbing another journal in `hoh-session-query-sqlite/tests/t3_persistence_rebuild.rs`. Atelier journals are per-session rather than global. |
 | `persistence/OrchestrationEventStore.test.ts` | Indirect — JSONL append, ordering, reopen, corruption and rollback in `hoh-session-persistence-jsonl/tests/jsonl.rs`; storage models differ. |
 | `persistence/RepositoryErrorCorrelation.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Sqlite.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
@@ -168,7 +168,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/Adapters/KiroAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/claudeWorkflowProgress.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/AttachmentClaims.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/AttachmentClaims.test.ts` | Direct for image count and byte preflight, validation before writing, and retaining old objects after rejection in `hoh-attachment-local/tests/index.rs`. Atelier persists deduplicated objects and distinct display references rather than pending file copies. |
 | `orchestration-v2/BackgroundWorkStop.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/CheckpointCaptureService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/CheckpointRestoreSafety.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -184,7 +184,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/DispatchModeLimit.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EffectWorker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EventSink.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/FoundationPersistence.test.ts` | Direct for bounded replay across live append and reopen in `hoh-session-persistence-jsonl/tests/jsonl.rs` and independent cache replay in `hoh-session-projection-cache/tests/cache.rs`. |
+| `orchestration-v2/FoundationPersistence.test.ts` | Direct for independent writers, paginated raw/Zstd journal catch-up, and equivalent SQLite index rebuild in `hoh-session-query-sqlite/tests/t3_persistence_rebuild.rs`. Bounded replay is also covered by JSONL and session projection cache suites. |
 | `orchestration-v2/GuestShare.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/IdleCompaction.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/LiveStreamBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -213,7 +213,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProviderTurnControlService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProviderTurnStartService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/PullRequestSyncReactor.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/QueuedRunOrder.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/QueuedRunOrder.test.ts` | Direct for manual turn order across journal reconstruction and step-before-turn claim delivery in `hoh-agent-loop/tests/inbox.rs`. Atelier has independent step and turn queues. |
 | `orchestration-v2/RemoteDelegatedTask.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RestartBackgroundNote.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/RestartContinuation.test.ts` | Direct for durable interrupted-turn repair and one preserved admitted user message across two restarts in `hoh-sdk-jsonrpc-server/tests/resume.rs`. Atelier starts the next turn after a new prompt. |
@@ -226,7 +226,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/RuntimeRequestService.test.ts` | Direct for session scoping and answer validation in `hoh-sdk-jsonrpc-server/tests/{approval,user_questions}.rs`. Atelier addresses live requests directly. |
 | `orchestration-v2/SelectionRestart.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ShellStream.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/SteeringCompletion.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/SteeringCompletion.integration.test.ts` | Direct for followup admission, ordered exactly-once history after reconnect, and another session proceeding independently in `hoh-sdk-jsonrpc-server/tests/t3_queued_input.rs`. Atelier queues next-turn prompts. |
 | `orchestration-v2/SubagentProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ThreadDeletion.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadFind.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -242,7 +242,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ThreadSettlementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadStop.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadStream.test.ts` | Direct for history replay across live and cold reads in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs` and reader reconnect in `tests/window.rs`. |
-| `orchestration-v2/ThreadTitleRegenerationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadTitleRegenerationService.test.ts` | Direct for title kind precedence, idempotent retry, superseded regeneration and durable title state in `hoh-sdk-jsonrpc-server/tests/t3_title_metadata.rs`. Atelier uses title kinds and sequence preconditions. |
 | `orchestration-v2/ThreadTransportPerformance.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/TurnItemPositionStore.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/TurnStartReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -293,6 +293,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 
 | T3 test | Classification and mapping |
 | --- | --- |
+| `mcp/AcpMcpStdioBridge.test.ts` | Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal in `hoh-mcp-manager/tests/manager.rs`. Atelier covers the native MCP manager without an ACP relay. |
 | `mcp/McpInvocationContext.test.ts`, `mcp/McpToolAccess.test.ts` | Direct for caller scope isolation and visibility across scope disposal in `hoh-mcp-resources/tests/resources.rs`. Atelier uses scoped agent trees in place of T3’s thread-bound MCP credentials. |
 
 ## desktop

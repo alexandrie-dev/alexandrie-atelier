@@ -1,8 +1,9 @@
 //! Port of inbox.spec.ts.
 use futures_util::future::BoxFuture;
 use hoh_agent::{
-    Agent, AgentInboxDiscarded, AgentInboxInserted, AgentOptions, AgentStatus, CancelOptions,
-    Inbox, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection, agent_events,
+    Agent, AgentInboxClaimed, AgentInboxDiscarded, AgentInboxInserted, AgentOptions, AgentStatus,
+    CancelOptions, Inbox, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection,
+    agent_events,
 };
 use hoh_agent_loop::{ReactLoopInbox, inbox_projection_definition};
 use hoh_error::BoxError;
@@ -138,9 +139,10 @@ fn pending(text: &str) -> UserMessage {
 }
 
 struct Fixture {
-    _store: SessionStore,
+    store: SessionStore,
     _kernel: Kernel,
     ctx: Context,
+    projection: Arc<ProjectionHandle<hoh_agent::InboxState>>,
     session: Session,
     inbox: ReactLoopInbox,
 }
@@ -185,9 +187,10 @@ async fn fixture(id: &str) -> Fixture {
         .expect("session");
     let inbox = make_inbox(&ctx, &handle, id, &session);
     Fixture {
-        _store: store,
+        store,
         _kernel: kernel,
         ctx,
+        projection: handle,
         session,
         inbox,
     }
@@ -408,6 +411,94 @@ async fn projects_inherited_inbox_events_in_a_forked_session() {
         .append(InboxTarget::NextTurn, own.clone())
         .unwrap();
     assert_eq!(texts(&child_inbox.next_turn()), texts(&[inherited, own]));
+}
+
+#[tokio::test]
+async fn claims_manual_turn_order_and_next_step_priority_after_rebuilding_the_inbox() {
+    let f = fixture("delivery-order").await;
+    let original = pending("original");
+    let moved = pending("moved");
+    let later = pending("later");
+    let earlier_step = pending("earlier step");
+    let later_step = pending("later step");
+
+    f.inbox
+        .splice(
+            InboxTarget::NextTurn,
+            0.0,
+            0.0,
+            vec![original.clone(), moved.clone(), later.clone()],
+        )
+        .unwrap();
+    f.inbox
+        .splice(
+            InboxTarget::NextTurn,
+            0.0,
+            2.0,
+            vec![moved.clone(), original.clone()],
+        )
+        .unwrap();
+    f.inbox
+        .splice(
+            InboxTarget::NextStep,
+            0.0,
+            0.0,
+            vec![earlier_step.clone(), later_step.clone()],
+        )
+        .unwrap();
+
+    let claims = Arc::new(Mutex::new(Vec::new()));
+    let sink = claims.clone();
+    f.ctx
+        .on_contained::<AgentInboxClaimed>(move |event| {
+            sink.lock()
+                .unwrap()
+                .push((event.turn, event.message.id.clone()));
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        f.inbox.claim(InboxTarget::NextTurn, 5).unwrap(),
+        [earlier_step.clone(), later_step.clone(), moved.clone()]
+    );
+    assert_eq!(f.inbox.next_turn(), [original.clone(), later.clone()]);
+    assert!(f.inbox.next_step().is_empty());
+
+    // A new projection inherits the journal after the first claim. Claimed prompts
+    // must stay consumed, and the remaining manual order must survive replay.
+    let child_id = "delivery-order-replay";
+    let child = f
+        .store
+        .fork(
+            &f.ctx,
+            SessionForkSource::Session(f.session.clone()),
+            None,
+            Some(SessionId::from(child_id)),
+        )
+        .unwrap();
+    let rebuilt = make_inbox(&f.ctx, &f.projection, child_id, &child);
+    assert!(rebuilt.claim(InboxTarget::NextStep, 5).unwrap().is_empty());
+    assert_eq!(
+        rebuilt.claim(InboxTarget::NextTurn, 6).unwrap(),
+        [original.clone()]
+    );
+    assert_eq!(
+        rebuilt.claim(InboxTarget::NextTurn, 7).unwrap(),
+        [later.clone()]
+    );
+    assert!(rebuilt.claim(InboxTarget::NextTurn, 8).unwrap().is_empty());
+    assert_eq!(f.inbox.next_turn(), [original.clone(), later.clone()]);
+    assert_eq!(
+        *claims.lock().unwrap(),
+        [
+            (5, earlier_step.id),
+            (5, later_step.id),
+            (5, moved.id),
+            (6, original.id),
+            (7, later.id)
+        ]
+    );
 }
 
 #[tokio::test]

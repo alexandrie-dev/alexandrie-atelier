@@ -3,7 +3,8 @@ use std::{io::Write, time::Duration};
 use rmcp::{
     ServerHandler, ServiceExt,
     model::{
-        ErrorData, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     },
     service::{RequestContext, RoleServer},
 };
@@ -14,15 +15,29 @@ const HELPER_TOOL_ENV: &str = "HOH_MCP_MANAGER_STDIO_TOOL";
 const HELPER_START_LOG_ENV: &str = "HOH_MCP_MANAGER_STDIO_START_LOG";
 const HELPER_DELAY_MS_ENV: &str = "HOH_MCP_MANAGER_STDIO_DELAY_MS";
 const HELPER_HANG_AFTER_FIRST_ENV: &str = "HOH_MCP_MANAGER_STDIO_HANG_AFTER_FIRST";
+const HELPER_MALFORMED_ENV: &str = "HOH_MCP_MANAGER_STDIO_MALFORMED";
+const HELPER_REPLY_ENV: &str = "HOH_MCP_MANAGER_STDIO_REPLY";
 
 #[derive(Clone)]
 struct FixtureServer {
     tool_name: String,
+    reply: String,
 }
 
 impl ServerHandler for FixtureServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if request.name != self.tool_name {
+            return Err(ErrorData::invalid_params("unknown tool", None));
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(self.reply.clone())]).into())
     }
 
     async fn list_tools(
@@ -58,6 +73,12 @@ async fn main() {
         log.write_all(b"1\n").unwrap();
         log.flush().unwrap();
     }
+    if std::env::var(HELPER_MALFORMED_ENV).as_deref() == Ok("1") {
+        // Emit an invalid JSON-RPC response on the actual stdio transport.
+        println!("{{not-json}}");
+        std::io::stdout().flush().unwrap();
+        return;
+    }
     if let Ok(delay) = std::env::var(HELPER_DELAY_MS_ENV) {
         tokio::time::sleep(Duration::from_millis(delay.parse().unwrap())).await;
     }
@@ -76,7 +97,8 @@ async fn main() {
         }
         return;
     }
-    FixtureServer { tool_name }
+    let reply = std::env::var(HELPER_REPLY_ENV).unwrap_or_else(|_| tool_name.clone());
+    FixtureServer { tool_name, reply }
         .serve(rmcp::transport::stdio())
         .await
         .unwrap()

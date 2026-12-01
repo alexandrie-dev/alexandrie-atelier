@@ -25,6 +25,8 @@ const HELPER_TOOL_ENV: &str = "HOH_MCP_MANAGER_STDIO_TOOL";
 const HELPER_START_LOG_ENV: &str = "HOH_MCP_MANAGER_STDIO_START_LOG";
 const HELPER_DELAY_MS_ENV: &str = "HOH_MCP_MANAGER_STDIO_DELAY_MS";
 const HELPER_HANG_AFTER_FIRST_ENV: &str = "HOH_MCP_MANAGER_STDIO_HANG_AFTER_FIRST";
+const HELPER_MALFORMED_ENV: &str = "HOH_MCP_MANAGER_STDIO_MALFORMED";
+const HELPER_REPLY_ENV: &str = "HOH_MCP_MANAGER_STDIO_REPLY";
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(1);
 
@@ -1045,4 +1047,189 @@ fn cleanup_status_json_round_trips() {
         serde_json::from_value::<McpManagedServerStatus>(value).unwrap(),
         status
     );
+}
+
+// T3 AcpMcpStdioBridge.test.ts rejects malformed protocol input. Atelier's
+// managed stdio connections must isolate the bad peer and allow replacement.
+#[tokio::test]
+async fn malformed_stdio_peer_fails_independently_and_can_be_replaced() {
+    let _guard = live_tests().lock().await;
+    let bad_starts = StartLog::new("malformed-peer");
+    let good_starts = StartLog::new("healthy-peer");
+    let mut bad = live_entry("bad", &bad_starts);
+    bad.startup_timeout_ms = 2_000;
+    bad.env.insert(HELPER_MALFORMED_ENV.into(), "1".into());
+    let good = live_entry("healthy", &good_starts);
+    let (kernel, fiber, manager) = live_world(json!({"servers": {
+        "bad": serde_json::to_value(&bad).unwrap(),
+        "good": serde_json::to_value(&good).unwrap()
+    }}))
+    .await;
+    let root = kernel.root();
+    let good_tool = hoh_mcp_client::public_tool_name("good", "healthy");
+    let bad_tool = hoh_mcp_client::public_tool_name("bad", "bad");
+    wait_status(&manager, "good", "connected").await;
+    wait_status(&manager, "bad", "failed").await;
+    wait_until(|| has_tool(&root, &good_tool)).await;
+    assert!(!has_tool(&root, &bad_tool));
+    assert_eq!(good_starts.starts(), 1);
+
+    let replacement = live_entry("recovered", &bad_starts);
+    fiber
+        .commit_volatile(json!({"servers": {
+            "bad": serde_json::to_value(&replacement).unwrap(),
+            "good": serde_json::to_value(&good).unwrap()
+        }}))
+        .await
+        .unwrap();
+    wait_status(&manager, "bad", "connected").await;
+    let recovered_tool = hoh_mcp_client::public_tool_name("bad", "recovered");
+    wait_until(|| has_tool(&root, &recovered_tool)).await;
+    assert!(has_tool(&root, &good_tool));
+    assert!(!has_tool(&root, &bad_tool));
+    assert_eq!(good_starts.starts(), 1);
+    assert_eq!(bad_starts.starts(), 2);
+    kernel.shutdown().await;
+}
+
+// T3 MCP bridge request lifecycle tests keep unrelated requests independent.
+// A real stalled probe is separate from another server's probe and from both
+// long-lived managed connections; cancelling it must not tear those down.
+#[tokio::test]
+async fn cancelling_one_stalled_probe_leaves_sibling_probe_and_connections_live() {
+    let _guard = live_tests().lock().await;
+    let slow_starts = StartLog::new("probe-slow");
+    let fast_starts = StartLog::new("probe-fast");
+    let mut slow = live_entry("slow-tool", &slow_starts);
+    slow.env
+        .insert(HELPER_HANG_AFTER_FIRST_ENV.into(), "1".into());
+    let fast = live_entry("fast-tool", &fast_starts);
+    let (kernel, _, manager) = live_world(json!({"servers": {
+        "slow": serde_json::to_value(&slow).unwrap(),
+        "fast": serde_json::to_value(&fast).unwrap()
+    }}))
+    .await;
+    let root = kernel.root();
+    wait_status(&manager, "slow", "connected").await;
+    wait_status(&manager, "fast", "connected").await;
+    let slow_tool = hoh_mcp_client::public_tool_name("slow", "slow-tool");
+    let fast_tool = hoh_mcp_client::public_tool_name("fast", "fast-tool");
+    wait_until(|| has_tool(&root, &slow_tool) && has_tool(&root, &fast_tool)).await;
+
+    let controller = hoh_timeout::AbortController::new();
+    let probing = manager.clone();
+    let options = McpProbeOptions {
+        signal: Some(controller.signal()),
+        ..Default::default()
+    };
+    let stalled = tokio::spawn(async move { probing.probe("slow", options).await });
+    wait_until(|| slow_starts.starts() >= 2).await;
+    let fast_result = tokio::time::timeout(
+        Duration::from_secs(5),
+        manager.probe("fast", McpProbeOptions::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(fast_result.outcome, McpProbeOutcome::Success { ref tool_names, .. } if tool_names == &["fast-tool"])
+    );
+    assert!(!stalled.is_finished());
+    controller.abort_with("cancel stalled probe");
+    let slow_result = tokio::time::timeout(Duration::from_secs(5), stalled)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(slow_result.outcome, McpProbeOutcome::Failure { ref message, .. } if message == "probe aborted")
+    );
+    wait_status(&manager, "slow", "connected").await;
+    wait_status(&manager, "fast", "connected").await;
+    assert!(has_tool(&root, &slow_tool));
+    assert!(has_tool(&root, &fast_tool));
+    assert_eq!(slow_starts.starts(), 2);
+    assert_eq!(fast_starts.starts(), 2);
+    kernel.shutdown().await;
+}
+
+// T3 MCP bridge forwards independent requests to the configured endpoint.
+// This uses real stdio servers with the same tool name and checks responses,
+// including a replacement and removal of only one server.
+#[tokio::test]
+async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_routes() {
+    use hoh_tools::{ScheduledToolPreparation, ToolExecutionInput, ToolExecutionPipeline};
+    async fn invoke(ctx: &Context, name: &str) -> hoh_tools::ToolExecutionResult {
+        let pipeline = ToolExecutionPipeline::new(ctx.clone()).unwrap();
+        let prepared = pipeline
+            .prepare(ToolExecutionInput::new(
+                "call".into(),
+                name,
+                json!({}),
+                hoh_timeout::AbortController::new().signal(),
+            ))
+            .await
+            .unwrap();
+        let exec = prepared.exec().clone();
+        let ScheduledToolPreparation::Dispatch(dispatch) = prepared else {
+            panic!("expected a dispatch")
+        };
+        let outcome = pipeline.dispatch(dispatch).await;
+        pipeline.complete(&exec, outcome).await
+    }
+    let _guard = live_tests().lock().await;
+    let left_starts = StartLog::new("route-left");
+    let right_starts = StartLog::new("route-right");
+    let mut left = live_entry("echo", &left_starts);
+    left.env
+        .insert(HELPER_REPLY_ENV.into(), "left-before".into());
+    let mut right = live_entry("echo", &right_starts);
+    right.env.insert(HELPER_REPLY_ENV.into(), "right".into());
+    let (kernel, fiber, manager) = live_world(json!({"servers": {
+        "left": serde_json::to_value(&left).unwrap(), "right": serde_json::to_value(&right).unwrap()
+    }}))
+    .await;
+    let root = kernel.root();
+    let left_tool = hoh_mcp_client::public_tool_name("left", "echo");
+    let right_tool = hoh_mcp_client::public_tool_name("right", "echo");
+    wait_status(&manager, "left", "connected").await;
+    wait_status(&manager, "right", "connected").await;
+    wait_until(|| has_tool(&root, &left_tool) && has_tool(&root, &right_tool)).await;
+    assert_eq!(
+        invoke(&root, &left_tool).await.value().unwrap()["content"][0]["text"],
+        "left-before"
+    );
+    assert_eq!(
+        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        "right"
+    );
+
+    left.env
+        .insert(HELPER_REPLY_ENV.into(), "left-after".into());
+    fiber.commit_volatile(json!({"servers": {
+        "left": serde_json::to_value(&left).unwrap(), "right": serde_json::to_value(&right).unwrap()
+    }})).await.unwrap();
+    wait_until(|| left_starts.starts() >= 2).await;
+    wait_status(&manager, "left", "connected").await;
+    wait_until(|| has_tool(&root, &left_tool)).await;
+    assert_eq!(
+        invoke(&root, &left_tool).await.value().unwrap()["content"][0]["text"],
+        "left-after"
+    );
+    assert_eq!(
+        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        "right"
+    );
+    assert_eq!(right_starts.starts(), 1);
+    fiber
+        .commit_volatile(json!({"servers": {"right": serde_json::to_value(&right).unwrap()}}))
+        .await
+        .unwrap();
+    wait_until(|| !has_tool(&root, &left_tool)).await;
+    assert_eq!(
+        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        "right"
+    );
+    assert_eq!(right_starts.starts(), 1);
+    kernel.shutdown().await;
 }
