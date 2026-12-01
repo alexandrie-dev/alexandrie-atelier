@@ -1,13 +1,12 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/chat/ThreadRelationshipsControl.browser.test.tsx (MIT).
-import "~/index.css";
+import "./timeline-fixture.css";
+
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-
-import "~/index.css";
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,

@@ -21,7 +21,7 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Current migration
 
-The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 160 files and 612 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Two original ChatView scenarios are explicitly skipped with their reasons in the test file and inventory. One Chromium file is an Atelier regression for model label retention.
+The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 221 files and 1,139 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Two ChatView scenarios and one pointer-focus image-preview case are explicitly skipped with their reasons in the test files and inventory. One Chromium file is an Atelier regression for model label retention.
 
 The migration adds 66 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch.
 

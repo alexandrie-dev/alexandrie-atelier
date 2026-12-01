@@ -1,0 +1,156 @@
+// Partial upstream suite; full source is in the pending-browser scratch archive.
+// Blocked: drawer focus restoration and fallback focus select the wrong textarea.
+// The whole parameterized restoration case is omitted, including its passing variants.
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useTerminalUiStateStore } from "~/terminalUiStateStore";
+
+import {
+  consumePendingTerminalFocus,
+  focusTerminal,
+  focusTerminalOnNavigation,
+  focusTerminalViewport,
+  registerTerminalFocusTarget,
+  restoreFocusOnThreadEnter,
+} from "~/lib/terminalFocus";
+
+// The drawer's collapsed shape: a 0fr grid row that clips the viewport, which
+// stays focusable, around a surface whose input refuses focus while hidden.
+function mountClippedViewport() {
+  const drawer = document.createElement("div");
+  drawer.style.cssText = "display:grid;grid-template-rows:0fr;overflow:clip";
+  const clip = document.createElement("div");
+  clip.style.cssText = "min-height:0;overflow:clip";
+  const mount = document.createElement("div");
+  mount.tabIndex = -1;
+  const input = document.createElement("textarea");
+  mount.append(input);
+  clip.append(mount);
+  drawer.append(clip);
+  document.body.append(drawer);
+  const state = { visible: false };
+  const surface = {
+    focus() {
+      if (state.visible) input.focus({ preventScroll: true });
+    },
+  };
+  const focus = () =>
+    focusTerminalViewport({ mount, surface, canOperate: true, visible: state.visible });
+  return {
+    input,
+    state,
+    focus,
+    [Symbol.dispose]: () => drawer.remove(),
+  };
+}
+
+describe("focusTerminalViewport", () => {
+  it("keeps a request made while the drawer is hidden until it shows", () => {
+    const ref = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("hidden-drawer"));
+    using viewport = mountClippedViewport();
+    const unregister = registerTerminalFocusTarget({
+      threadRef: ref,
+      terminalId: "a",
+      focus: viewport.focus,
+    });
+    using _unregister = { [Symbol.dispose]: unregister };
+
+    focusTerminal(ref, "a");
+    viewport.state.visible = true;
+    consumePendingTerminalFocus(ref, "a");
+
+    expect(document.activeElement).toBe(viewport.input);
+  });
+});
+
+function enterOtherThread(threadId: string) {
+  restoreFocusOnThreadEnter(scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(threadId)), {
+    root: document.createElement("div"),
+    focusComposer: () => {},
+  })();
+}
+
+function mountThread(threadId: string, environmentId = "env") {
+  const ref = scopeThreadRef(EnvironmentId.make(environmentId), ThreadId.make(threadId));
+  const root = document.createElement("div");
+  const composer = document.createElement("textarea");
+  composer.ariaLabel = "Composer";
+  composer.dataset.workspaceArea = "composer";
+  root.append(composer);
+  document.body.append(root);
+  const drawerState = { visible: true };
+  const mountTerminal = (id: string) => {
+    const input = document.createElement("textarea");
+    input.ariaLabel = id;
+    root.append(input);
+    const unregister = registerTerminalFocusTarget({
+      threadRef: ref,
+      terminalId: id,
+      element: input,
+      focus: () => {
+        if (id === "drawer" && !drawerState.visible) return false;
+        input.focus();
+        return document.activeElement === input;
+      },
+    });
+    return {
+      input,
+      [Symbol.dispose]() {
+        unregister();
+        input.remove();
+      },
+    };
+  };
+  useTerminalUiStateStore.getState().ensureTerminal(ref, "drawer", { open: true, active: true });
+  useRightPanelStore.getState().openTerminal(ref, "panel");
+  return {
+    ref,
+    root,
+    composer,
+    drawerState,
+    mountTerminal,
+    enter: () => restoreFocusOnThreadEnter(ref, { root, focusComposer: () => composer.focus() }),
+    [Symbol.dispose]: () => root.remove(),
+  };
+}
+
+describe("thread focus restoration", () => {
+
+
+  it("keeps an explicit terminal navigation request ahead of remembered composer focus", () => {
+    using thread = mountThread("explicit-reveal");
+    using _drawer = thread.mountTerminal("drawer");
+    using panel = thread.mountTerminal("panel");
+    const leave = thread.enter();
+    thread.composer.focus();
+    leave();
+    enterOtherThread("before-reveal");
+
+    focusTerminalOnNavigation(thread.ref, "panel");
+    using _leave = { [Symbol.dispose]: thread.enter() };
+
+    expect(document.activeElement).toBe(panel.input);
+  });
+
+  it("keeps an explicit drawer-open request while its viewport becomes visible", () => {
+    using thread = mountThread("drawer-open");
+    using drawer = thread.mountTerminal("drawer");
+    const leave = thread.enter();
+    thread.composer.focus();
+    thread.drawerState.visible = false;
+    useTerminalUiStateStore.getState().setTerminalOpen(thread.ref, false);
+    focusTerminal(thread.ref, "drawer");
+    useTerminalUiStateStore.getState().setTerminalOpen(thread.ref, true);
+    leave();
+    using _leave = { [Symbol.dispose]: thread.enter() };
+    thread.drawerState.visible = true;
+    consumePendingTerminalFocus(thread.ref, "drawer");
+
+    expect(document.activeElement).toBe(drawer.input);
+  });
+
+
+});
