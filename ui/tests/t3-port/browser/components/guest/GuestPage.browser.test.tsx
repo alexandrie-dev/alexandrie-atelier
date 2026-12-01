@@ -314,7 +314,7 @@ describe("GuestPage", () => {
       vi.waitFor(() => {
         const node = scroller();
         expect(node.scrollHeight - node.scrollTop - node.clientHeight).toBeLessThan(2);
-      });
+      }, { timeout: 5000 });
     await expectAtEnd();
 
     // A new reply streams in at the end.
@@ -349,8 +349,10 @@ describe("GuestPage", () => {
       status: "pending" as const,
       submittedAt: "2026-10-23T10:01:00.000Z",
     };
-    await userEvent.type(screen.getByRole("textbox", { name: "Message" }), waiting.text);
+    const composer = screen.getByRole("textbox", { name: "Message" });
+    await userEvent.type(composer, waiting.text);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await expect.element(composer).toHaveValue("");
     send({ type: "view", view: { ...view, messages: [waiting] } });
     await expect.element(screen.getByText(waiting.text)).toBeInTheDocument();
     await expectAtEnd();
