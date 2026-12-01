@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check native Ctrl+V with a mixed HTML and PNG clipboard on Linux."""
+"""Check native Ctrl+V with image and text clipboard owners on Linux."""
 
 import argparse
 import base64
@@ -18,6 +18,26 @@ from run import Harness, terminate_owned, wait_until
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg=="
 )
+TEXT = "Харнесс paste survives"
+
+
+def clipboard_event(owner, event):
+    assert owner.stdout is not None
+    readable, _, _ = select.select([owner.stdout], [], [], 5)
+    if not readable or owner.stdout.readline().strip() != event:
+        raise RuntimeError(f"Clipboard helper did not report {event}")
+
+
+def clipboard_owner(executable, *args, observed=False):
+    owner = subprocess.Popen([str(executable), *map(str, args)], stdout=subprocess.PIPE, text=True)
+    try:
+        clipboard_event(owner, "clipboard-ready")
+    except Exception:
+        terminate_owned(owner)
+        raise
+    if not observed:
+        owner.stdout.close()
+    return owner
 
 
 def run_window(args):
@@ -40,28 +60,31 @@ def run_window(args):
             for label in ["Start", "Start without a project"]:
                 wait_until(lambda: harness.find(role="push button", name=label), 20, label)
                 harness.press(label, role="push button", name=label)
-            editor = wait_until(
-                lambda: harness.find(role="entry", pattern=r"^Message"), 20, "chat composer"
-            )
-            x, y, width, height = harness.extent(editor)
+            def editor():
+                return harness.find(role="entry", pattern=r"^Message")
 
-            clipboard = subprocess.Popen(
-                [str(qa / "clipboard-owner"), str(image)], stdout=subprocess.PIPE, text=True
-            )
-            assert clipboard.stdout is not None
-            readable, _, _ = select.select([clipboard.stdout], [], [], 5)
-            if not readable or clipboard.stdout.readline().strip() != "clipboard-ready":
-                raise RuntimeError("GTK did not take ownership of the mixed clipboard")
-            attachment = {"role": "push button", "name": "Remove clipboard.png"}
-            # In the Russian XKB layout the V key produces Cyrillic_em. Sending
-            # "v" there with xdotool would temporarily add a Latin keysym.
-            for layout, key in [("us", "v"), ("ru", "Cyrillic_em")]:
-                subprocess.run(["setxkbmap", "-layout", layout], check=True)
+            def submit_enabled():
+                button = harness.find(role="push button", name="Submit message")
+                if button is None:
+                    return None
+                return button.get_state_set().contains(Atspi.StateType.ENABLED)
+
+            def focus_composer():
+                node = wait_until(editor, 20, "chat composer")
+                x, y, width, height = harness.extent(node)
                 subprocess.run(
                     ["xdotool", "windowfocus", "--sync", harness.window_id(), "mousemove",
                      str(x + min(width // 2, 20)), str(y + min(height // 2, 15)), "click", "1"],
                     check=True,
                 )
+
+            clipboard = clipboard_owner(qa / "clipboard-owner", image)
+            attachment = {"role": "push button", "name": "Remove clipboard.png"}
+            # In the Russian XKB layout the V key produces Cyrillic_em. Sending
+            # "v" there with xdotool would temporarily add a Latin keysym.
+            for layout, key in [("us", "v"), ("ru", "Cyrillic_em")]:
+                subprocess.run(["setxkbmap", "-layout", layout], check=True)
+                focus_composer()
                 assert not harness.find_all(**attachment), "the draft already has a clipboard image"
                 harness.xkey(f"ctrl+{key}")
                 wait_until(
@@ -72,6 +95,43 @@ def run_window(args):
                 print(f"PASS: native Ctrl+V attached the PNG with the {layout} layout", flush=True)
                 harness.press("remove pasted image", **attachment)
                 wait_until(lambda: not harness.find_all(**attachment), 5, "pasted image removed")
+
+            terminate_owned(clipboard)
+            def clipboard_text():
+                return subprocess.check_output(
+                    [str(qa / "clipboard-owner"), "--read-text"], timeout=2, text=True
+                )
+
+            for layout, key in [("us", "v"), ("ru", "Cyrillic_em")]:
+                wait_until(lambda: submit_enabled() is False, 5, "empty composer")
+                clipboard = clipboard_owner(
+                    qa / "clipboard-owner", "--observed-text", TEXT, observed=True
+                )
+                subprocess.run(["setxkbmap", "-layout", layout], check=True)
+                focus_composer()
+                harness.xkey(f"ctrl+{key}")
+                clipboard_event(clipboard, "clipboard-text-read")
+                wait_until(submit_enabled, 5, "pasted text is ready to send")
+                # The editor may not expose its text through AT-SPI. Replace the
+                # original clipboard before copying, so a no-op cannot pass.
+                terminate_owned(clipboard)
+                clipboard = clipboard_owner(
+                    qa / "clipboard-owner", "--text", "Clipboard copy sentinel"
+                )
+                assert clipboard_text() == "Clipboard copy sentinel"
+                subprocess.run(["setxkbmap", "-layout", "us"], check=True)
+                harness.xkey("ctrl+a", "ctrl+c")
+                def copied_expected_text():
+                    copied = clipboard_text()
+                    assert copied == TEXT, f"Clipboard after Ctrl+C: {copied!r}"
+                    return True
+
+                wait_until(copied_expected_text, 10, f"copied draft with the {layout} layout")
+                assert not harness.find_all(**attachment), "text paste restored an old image"
+                print(f"PASS: native Ctrl+V pasted only text with the {layout} layout", flush=True)
+                harness.xkey("ctrl+a", "BackSpace")
+                wait_until(lambda: submit_enabled() is False, 5, "cleared composer")
+                terminate_owned(clipboard)
         finally:
             try:
                 if harness.app is not None:

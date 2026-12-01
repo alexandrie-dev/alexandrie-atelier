@@ -3347,3 +3347,83 @@ async fn turn_started_comes_before_the_first_request_of_the_turn_in_both_modes_a
         session.terminate(Duration::from_millis(500)).await;
     }
 }
+
+// T3 provider/acp/AntigravityTurnOutcome.test.ts: a failed turn must not
+// contaminate later outcomes. Exercise Claude's actual stream/result boundary.
+#[tokio::test]
+async fn t3_provider_failures_are_scoped_to_their_turn_and_next_turn_succeeds() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    for (turn, input, expected) in [
+        ("failed-execution", "failure", "boom"),
+        (
+            "failed-forbidden",
+            "forbidden",
+            "API Error: 403 Your organization has no access to this model.",
+        ),
+        ("failed-login", "login-expired", "run `claude auth login`"),
+    ] {
+        prompt(&session, turn, input);
+        let seen = until(&mut events, turn_end).await;
+        match seen.last() {
+            Some(HarnessEvent::TurnFailed { turn_id, error }) => {
+                assert_eq!(turn_id.as_str(), turn);
+                assert!(error.message.contains(expected), "{error:?}");
+            }
+            other => panic!("{turn}: {other:?}"),
+        }
+        prompt(&session, "retry", "hello");
+        let retry = until(&mut events, turn_end).await;
+        assert!(
+            matches!(retry.last(), Some(HarnessEvent::TurnCompleted { .. })),
+            "{retry:?}"
+        );
+    }
+    session.terminate(Duration::from_millis(500)).await;
+}
+
+// T3 provider/acp/AcpJsonRpcConnection.test.ts: termination closes the
+// failed connection. Claude resumes the persisted native ID in a new process.
+#[tokio::test]
+async fn t3_crashed_turn_can_reopen_native_session_and_complete_a_new_turn() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        result,
+        ..
+    } = start(&env, None).await;
+    let native = String::from(result.native_session_id);
+    prompt(&session, "crashed", "crash");
+    let seen = until(&mut events, turn_end).await;
+    assert!(
+        matches!(
+            seen.last(),
+            Some(HarnessEvent::SessionEnded {
+                reason: EndReason::Crashed,
+                exit_code: Some(3),
+                ..
+            })
+        ),
+        "{seen:?}"
+    );
+    let Started {
+        session: reopened,
+        mut events,
+        result,
+        ..
+    } = start(&env, Some(&native)).await;
+    assert!(result.resumed);
+    assert_eq!(String::from(result.native_session_id), native);
+    prompt(&reopened, "recovered", "hello");
+    let seen = until(&mut events, turn_end).await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { .. })),
+        "{seen:?}"
+    );
+    reopened.terminate(Duration::from_millis(500)).await;
+}

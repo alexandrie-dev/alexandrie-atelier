@@ -295,3 +295,94 @@ async fn a_write_outside_the_workspace_asks_the_user_and_obeys_the_answer() {
         c.kernel.shutdown().await;
     }
 }
+
+// T3 WorkspacePaths.test.ts rejects a symlink that escapes the workspace.
+// A previously observed in-root symlink must be checked again after retargeting.
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_an_observed_workspace_symlink_cannot_authorize_an_outside_write() {
+    use std::os::unix::fs::symlink;
+    let c = Composition::new().await;
+    let agent = c.agent("retargeted-link");
+    let inside = c.workspace.join("inside.txt");
+    let outside = c.outside.join("outside.txt");
+    std::fs::write(&inside, "inside original\n").unwrap();
+    std::fs::write(&outside, "outside original\n").unwrap();
+    let link = c.workspace.join("selected.txt");
+    symlink(&inside, &link).unwrap();
+    let observed = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!observed.is_error(), "{}", observed.text());
+    assert!(observed.text().contains("inside original"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&outside, &link).unwrap();
+    denied(
+        &c.write(&agent, "selected.txt", "outside replacement\n")
+            .await,
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "outside original\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&inside).unwrap(),
+        "inside original\n"
+    );
+    c.kernel.shutdown().await;
+}
+
+// T3 WorkspaceFileSystem.test.ts reads the requested workspace file rather
+// than a stale alias. Retargeting within the workspace changes the identity
+// that the caller has observed and requires a fresh read before overwriting.
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeted_in_workspace_alias_requires_observing_the_new_target() {
+    use std::os::unix::fs::symlink;
+    let c = Composition::new().await;
+    let agent = c.agent("in-workspace-retarget");
+    let first = c.workspace.join("first.txt");
+    let second = c.workspace.join("second.txt");
+    let link = c.workspace.join("selected.txt");
+    std::fs::write(&first, "first original\n").unwrap();
+    std::fs::write(&second, "second original\n").unwrap();
+    symlink(&first, &link).unwrap();
+    let first_read = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!first_read.is_error(), "{}", first_read.text());
+    assert!(first_read.text().contains("first original"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&second, &link).unwrap();
+    let refused = c.write(&agent, "selected.txt", "replacement\n").await;
+    assert!(
+        refused.starts_with("ERR Some(\"FS_NOT_OBSERVED\")"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&second).unwrap(),
+        "second original\n"
+    );
+    let second_read = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!second_read.is_error(), "{}", second_read.text());
+    assert!(second_read.text().contains("second original"));
+    let accepted = c.write(&agent, "selected.txt", "replacement\n").await;
+    assert!(!accepted.starts_with("ERR"), "{accepted}");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "replacement\n");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first original\n");
+    c.kernel.shutdown().await;
+}

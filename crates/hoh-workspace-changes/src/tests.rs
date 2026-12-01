@@ -1317,3 +1317,166 @@ async fn plugin_records_real_git_turn_and_serves_its_snapshot_comparison() {
     ));
     kernel.shutdown().await;
 }
+
+// T3 GitManager.test.ts keeps dirty worktrees separate when another checkout is
+// refreshed. Atelier snapshots use private Git indexes: exercise two linked
+// worktrees and verify their real indexes and working-tree status are untouched.
+#[tokio::test]
+async fn linked_worktree_snapshots_are_isolated_and_preserve_both_dirty_indexes() {
+    let repo = repository();
+    let linked_parent = tempfile::tempdir().unwrap();
+    let linked = linked_parent.path().join("linked");
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            linked.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(repo.path().join("a.txt"), "main staged\n").unwrap();
+    git(repo.path(), &["add", "a.txt"]);
+    std::fs::write(repo.path().join("a.txt"), "main unstaged\n").unwrap();
+    std::fs::write(linked.join("a.txt"), "feature staged\n").unwrap();
+    git(&linked, &["add", "a.txt"]);
+    std::fs::write(linked.join("a.txt"), "feature unstaged\n").unwrap();
+    std::fs::write(linked.join("feature-only.txt"), "only feature\n").unwrap();
+    let main_status = git(repo.path(), &["status", "--porcelain=v1"]);
+    let linked_status = git(&linked, &["status", "--porcelain=v1"]);
+    let main_index = git(repo.path(), &["show", ":a.txt"]);
+    let linked_index = git(&linked, &["show", ":a.txt"]);
+    let (kernel, ctx) = context_with_runtime().await;
+    let runner = GitRunner::new(
+        ctx.get::<Subprocess>().unwrap(),
+        "git".into(),
+        GitLimits {
+            timeout_ms: 30_000,
+            output_max_bytes: 1024 * 1024,
+        },
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let signal = AbortController::new().signal();
+    let main_scratch = scratch.path().join("main");
+    let linked_scratch = scratch.path().join("linked");
+    let main_workspace = locate_git_workspace(
+        &runner,
+        repo.path(),
+        || async { Ok(main_scratch) },
+        signal.clone(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let linked_workspace = locate_git_workspace(
+        &runner,
+        &linked,
+        || async { Ok(linked_scratch) },
+        signal.clone(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let main_tree = snapshot_tree(&runner, &main_workspace, signal.clone())
+        .await
+        .unwrap();
+    let linked_tree = snapshot_tree(&runner, &linked_workspace, signal.clone())
+        .await
+        .unwrap();
+    for (workspace, tree, expected) in [
+        (&main_workspace, &main_tree, "main unstaged\n"),
+        (&linked_workspace, &linked_tree, "feature unstaged\n"),
+    ] {
+        let blob = tree_blob(&runner, workspace, tree, "a.txt", signal.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            blob_text(&runner, workspace, &blob.oid, 1024, signal.clone())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(
+        tree_blob(
+            &runner,
+            &main_workspace,
+            &main_tree,
+            "feature-only.txt",
+            signal.clone()
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        tree_blob(
+            &runner,
+            &linked_workspace,
+            &linked_tree,
+            "feature-only.txt",
+            signal.clone()
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(git(repo.path(), &["status", "--porcelain=v1"]), main_status);
+    assert_eq!(git(&linked, &["status", "--porcelain=v1"]), linked_status);
+    assert_eq!(git(repo.path(), &["show", ":a.txt"]), main_index);
+    assert_eq!(git(&linked, &["show", ":a.txt"]), linked_index);
+    kernel.shutdown().await;
+}
+
+// T3 WorkspaceEntries.test.ts treats glob metacharacters in a path as literal.
+// A snapshot lookup must not resolve a different matching file from the tree.
+#[tokio::test]
+async fn snapshot_blob_lookup_treats_git_pathspec_metacharacters_as_literal_names() {
+    let repo = repository();
+    let literal = "[ab]*.txt";
+    std::fs::write(repo.path().join(literal), "literal\n").unwrap();
+    std::fs::write(repo.path().join("alpha.txt"), "not the literal file\n").unwrap();
+    let (kernel, ctx) = context_with_runtime().await;
+    let runner = GitRunner::new(
+        ctx.get::<Subprocess>().unwrap(),
+        "git".into(),
+        GitLimits {
+            timeout_ms: 30_000,
+            output_max_bytes: 1024 * 1024,
+        },
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let signal = AbortController::new().signal();
+    let workspace = locate_git_workspace(
+        &runner,
+        repo.path(),
+        || async { Ok(scratch.path().join("store")) },
+        signal.clone(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let tree = snapshot_tree(&runner, &workspace, signal.clone())
+        .await
+        .unwrap();
+    let blob = tree_blob(&runner, &workspace, &tree, literal, signal.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        blob_text(&runner, &workspace, &blob.oid, 1024, signal.clone())
+            .await
+            .unwrap(),
+        "literal\n"
+    );
+    assert!(
+        tree_blob(&runner, &workspace, &tree, "[abc]*.txt", signal)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    kernel.shutdown().await;
+}

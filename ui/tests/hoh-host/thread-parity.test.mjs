@@ -65,9 +65,15 @@ test('Find uses rendered Markdown and can select and page to an older result', a
     assert.equal((await find({ offset: -1 })).match.entryId, 'msg-question-91');
     assert.equal((await find({ query: 'hidden-address' })).totalMatches, 0);
 
+    // A rename advances the projection without changing the transcript's matches.
+    await command(client, 'thread.metadata.update', { title: 'Renamed during search' });
     const stream = await client.stream('orchestration.searchThreadStream', { threadId: 'chat', query: 'copper plate' });
-    assert.equal((await stream.until(result => result.complete === false)).match.entryId, first.match.entryId);
-    assert.deepEqual(await stream.until(result => result.totalMatches === 3), first);
+    const progress = await stream.until(result => result.complete === false);
+    assert.equal(progress.match.entryId, first.match.entryId);
+    assert(progress.snapshotSequence > first.snapshotSequence);
+    assert.deepEqual(await stream.until(result => result.totalMatches === 3), {
+      ...first, snapshotSequence: progress.snapshotSequence,
+    });
     for (let i = 0; i < 20 && !stream.exit; i++) await tick(5);
     assert.equal(stream.exit?._tag, 'Success');
 

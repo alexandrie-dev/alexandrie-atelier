@@ -17,7 +17,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `project/ProjectFaviconResolver.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/ProjectMutation.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
 | `project/ProjectService.deletion.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
-| `project/ProjectService.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/ProjectService.test.ts` | `hoh-working-directory/tests/working_directory.rs` — Comparable project-scoped recovery for a session whose cwd disappears, while another session keeps its cwd and independent history. |
 | `project/ProjectSetupScriptRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/RepositoryIdentityResolver.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
 | `project/T3ProjectFileLoader.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -29,9 +29,10 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `workspace/IgnorePatterns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `workspace/WorkspaceEntries.test.ts` | Direct for workspace RPC queries in `apps/hoh/tests/window_executor.rs`. Covers nested paths, ignored entries, symlinks, case and whitespace. The `.gitignore` cases use Atelier’s supported subset. |
-| `workspace/WorkspaceFileSystem.test.ts` | Direct for binary-read rejection without content exposure in `hoh-tool-fs/tests/integration.rs`. A rejected read does not authorize an overwrite. |
-| `workspace/WorkspacePaths.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
+| `workspace/WorkspaceEntries.test.ts` | `apps/hoh/tests/window_executor.rs` — Native workspace RPC tests cover nested, ignored, symlink and normalized queries. Native Git snapshots also verify a literal path containing pathspec metacharacters. |
+| `workspace/WorkspaceFileSystem.test.ts` | `hoh-tool-fs/tests/integration.rs` — Native file tools reject undecodable text and keep authorization scoped to observed file identity. Composition tests verify a retargeted in-workspace alias needs a fresh read before overwrite. |
+| `git/GitManager.test.ts` | `hoh-workspace-changes/src/tests.rs` — Comparable linked-worktree isolation checks that snapshotting preserves each dirty checkout, its staged changes, and its own index. |
+| `workspace/WorkspacePaths.test.ts` | `hoh-tool-fs/tests/real_composition.rs` — Comparable sandbox refusal after a previously observed symlink is retargeted outside its workspace. |
 | `workspace/WorkspaceSearchIndex.test.ts` | Direct for cached vs live traversal and invalidation after changed entries in `hoh-file-reference-local/tests/search.rs`. Atelier omits symlinks and does not implement the upstream content index here. |
 
 ## assets
@@ -49,7 +50,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `persistence/Errors.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/016_CanonicalizeModelSelections.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/024_BackfillProjectionThreadShellSummary.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `persistence/Migrations/025_CleanupInvalidProjectionPendingApprovals.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/025_CleanupInvalidProjectionPendingApprovals.test.ts` | `hoh-user-questions/tests/projection_lifecycle.rs` — Related stale state recovery: an obsolete question checkpoint is discarded and live pending requests are reconstructed. T3 uses an approval migration. |
 | `persistence/Migrations/026_CanonicalizeModelSelectionOptions.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/027_028_ProviderInstanceIdColumns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/031_AuthAuthorizationScopes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -127,14 +128,14 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/ProviderOrchestrationAdapterInfrastructure.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `provider/ProviderRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
 | `provider/TurnTokenUsage.test.ts` | Direct for cumulative usage deduplication, late prior-turn notifications and retry after malformed updates in `hoh-session-stats/tests/recorded_streams.rs`. |
-| `provider/acp/AcpJsonRpcConnection.test.ts` | Direct for session update isolation, authentication retry and idle disconnect recovery using the Kimi ACP subprocess in `hoh-harness-kimi/tests/kimi.rs`. |
+| `provider/acp/AcpJsonRpcConnection.test.ts` | `hoh-harness-kimi/tests/kimi.rs` — Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume. |
 | `provider/acp/AcpSessionRuntime.processTree.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityAcpSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityChildWork.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityEditLocation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityProtocol.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravitySessionFiles.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
-| `provider/acp/AntigravityTurnOutcome.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityTurnOutcome.test.ts` | `hoh-harness-claude/tests/claude.rs` — Comparable failed-turn isolation through three error classes followed by successful turns on the same live Claude session. Antigravity wire and auth contracts differ. |
 | `provider/antigravityAuthSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/antigravityCallback.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/antigravityCliRelease.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
@@ -180,7 +181,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/CommandPolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ContextHandoffBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ContextHandoffService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/DelegatedCompletionDelivery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/DelegatedCompletionDelivery.test.ts` | `hoh-subagent/tests/settlement_notice.rs` — Comparable exact-once parent notices for independently settled children, and Caller/Parent delivery behavior. Atelier uses session notices and returned results. |
 | `orchestration-v2/DispatchModeLimit.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EffectWorker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EventSink.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -200,7 +201,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionRecovery.test.ts` | Direct for observing a torn suffix without mutation, repair on the next write, and a fresh read of the repaired log in `hoh-session-persistence-jsonl/tests/jsonl.rs`. |
 | `orchestration-v2/ProjectionSettlement.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
-| `orchestration-v2/ProjectionStore.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProjectionStore.test.ts` | `hoh-user-questions/tests/projection_lifecycle.rs` — Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore. |
 | `orchestration-v2/ProviderAdapterRegistry.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes and disposal. |
 | `orchestration-v2/ProviderCommitBatch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProviderContinuationService.test.ts` | Indirect — native crash, retry and cold reopen preserve the session in `apps/hoh/tests/window_executor.rs`. T3 provider lookup and projection differ. |
@@ -210,7 +211,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProviderSessionManager.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProviderSessionTransitionPolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProviderSwitchService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ProviderTurnControlService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderTurnControlService.test.ts` | `hoh-user-approval/tests/host.rs` — Comparable request scoping and independent reply/cancel lifecycle. Atelier verifies authenticated host decisions on the owning session. |
 | `orchestration-v2/ProviderTurnStartService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/PullRequestSyncReactor.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/QueuedRunOrder.test.ts` | Direct for manual turn order across journal reconstruction and step-before-turn claim delivery in `hoh-agent-loop/tests/inbox.rs`. Atelier has independent step and turn queues. |
@@ -408,7 +409,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/versionProbe.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-pi/src/server/adapter.test.ts` | Direct for nested model routing, failed-turn continuation and missing-history retry through the native subprocess in `hoh-harness-pi/tests/pi.rs`. |
+| `packages/provider-pi/src/server/adapter.test.ts` | `hoh-harness-pi/tests/pi.rs` — Native subprocess checks rejected prompts, provider detail redaction, malformed RPC retirement and fresh recovery, alongside existing routing and resume cases. |
 | `packages/provider-pi/src/server/commands.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-pi/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
 | `packages/provider-pi/src/server/mcpExtensionSource.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
@@ -421,3 +422,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `packages/effect-codex-app-server/src/client.test.ts` | Direct for duplex request/notification delivery and recovery before and after malformed messages in `hoh-sdk-jsonrpc-server/tests/t3_transport_lifecycle.rs`. |
+
+## Atelier desktop regressions
+
+- `apps/hoh-desktop/src/external_ui/installation_tests.rs` exercises installing packaged UI-only plugins outside any checkout, parallel install outcomes, profile isolation, reviewed package identity, download retry and contract validation.
+- `ui/tests/e2e-t3/clipboard.py` exercises GTK clipboard owners in the packaged Linux window. The same composer pastes images and text with US and Russian keyboard layouts, then confirms exact copied text and no restored image.

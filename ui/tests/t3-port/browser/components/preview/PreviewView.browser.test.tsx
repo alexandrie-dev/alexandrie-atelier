@@ -1,7 +1,4 @@
-// Partial upstream suite; full source is in the pending-browser-wave6 scratch archive.
-// Pending case: reports rejected address mailto:alice@example.com without navigating or recording it
-// Pending case: reports rejected address http:// without navigating or recording it
-// Blocked: The two rejected-address cases find their heading hidden rather than visible.
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/preview/PreviewView.browser.test.tsx (MIT).
 import {
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
@@ -15,7 +12,7 @@ import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 import { act, render } from "../../render";
 
 import type { PreviewableServer } from "~/components/preview/useDiscoveredLocalServers";
@@ -255,6 +252,23 @@ function setup() {
 }
 
 describe("PreviewView", () => {
+  it.each(["mailto:alice@example.com", "http://"])(
+    "reports rejected address %s without navigating or recording it",
+    async (address) => {
+      setup();
+      await using _screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+      const input = page.getByPlaceholder("Search or enter URL");
+      await input.fill(address);
+      await userEvent.keyboard("{Enter}");
+
+      await expect.element(page.getByText("Could not open this address")).toBeVisible();
+      await expect.element(page.getByText("Enter an http or https URL.")).toBeVisible();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.recordVisitForThread).not.toHaveBeenCalled();
+      await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
+    },
+  );
+
 
 
   it("shows a desktop navigation before its backend status echo arrives", async () => {

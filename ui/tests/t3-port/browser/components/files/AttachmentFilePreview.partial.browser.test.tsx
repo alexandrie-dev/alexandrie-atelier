@@ -1,7 +1,7 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
 // The pinned source retains the remaining archive, Office, PDF, notebook, image, and preview cases.
 import DocumentPages, { sanitizeDocumentHtml } from "~/components/files/DocumentPages";
-import { act, render, stubGlobal } from "../../render";
+import { act, render, stubGlobal, type Screen } from "../../render";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
@@ -199,7 +199,9 @@ it("unwraps one text attachment without turning off the word wrap setting", asyn
   await screen.getByRole("button", { name: "Disable word wrap" }).click();
   await expect.element(screen.getByRole("button", { name: "Enable word wrap" })).toBeVisible();
   expect(getClientSettings().wordWrap).toBe(true);
-  expect(screen.container.querySelector("pre")?.dataset.wordWrap).toBe("false");
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector("pre")?.dataset.wordWrap).toBe("false"),
+  );
 });
 
 it.each([
@@ -216,4 +218,112 @@ it.each([
   if (result.type !== "document") throw new Error("Expected rich text document");
   const html = result.pages.map((page) => page.html).join("");
   expect(new DOMParser().parseFromString(html, "text/html").body.textContent).toBe(expected);
+});
+
+describe("attachment HTML preview recovery", () => {
+  const originalUrl = "data:text/html,original";
+  const renewedUrl = "data:text/html,renewed";
+
+  function setup() {
+    refresh.mockReset().mockResolvedValueOnce(originalUrl).mockResolvedValue(renewedUrl);
+  }
+
+  const openRemote = () =>
+    render(
+      <AttachmentFilePreview
+        name="document.html"
+        mimeType="text/html"
+        sizeBytes={100}
+        asset={{ environmentId: EnvironmentId.make("test-environment"), attachmentId: "html" }}
+      />,
+    );
+
+  const toggleMode = async (screen: Screen, label: string) => {
+    const button = screen.container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    );
+    expect(button, label).not.toBeNull();
+    await act(async () => button!.click());
+  };
+  const alert = (screen: Screen) => screen.container.querySelector('[role="alert"]');
+  // The app's connection runtime keeps polling environment discovery through the same global
+  // fetch while these tests run, so only the attachment's own requests are counted.
+  const attachmentFetches = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.map(([url]) => url)
+      .filter((url) => typeof url === "string" && url.startsWith("data:text/html"));
+
+  it("keeps a renewed URL for subsequent rendered and source views", async () => {
+    setup();
+    let now = 0;
+    using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<p>Captured HTML</p>")),
+    );
+    await using screen = await openRemote();
+    expect(screen.container.querySelector("iframe")?.getAttribute("src")).toBe(originalUrl);
+    now = 61 * 60_000;
+    await toggleMode(screen, "Show HTML source");
+    await act(async () => {
+      await import("~/components/files/ReadOnlySourcePreview");
+    });
+    expect(attachmentFetches()).toEqual([renewedUrl]);
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("pre")?.textContent).toBe("<p>Captured HTML</p>"),
+    );
+
+    await toggleMode(screen, "Show rendered page");
+    expect(screen.container.querySelector("iframe")?.getAttribute("src")).toBe(renewedUrl);
+    await toggleMode(screen, "Show HTML source");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(attachmentFetches()).toEqual([renewedUrl, renewedUrl]);
+  });
+
+  it("does not fetch or mark an expired URL fresh when reauthorization is unavailable", async () => {
+    setup();
+    let now = 0;
+    using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<p>Captured HTML</p>")),
+    );
+    await using screen = await openRemote();
+    now = 61 * 60_000;
+    refresh.mockResolvedValue(null);
+    await toggleMode(screen, "Show HTML source");
+    expect(attachmentFetches()).toEqual([]);
+    expect(alert(screen)?.textContent).toContain("Reconnect to the environment and try again.");
+
+    await toggleMode(screen, "Show rendered page");
+    await toggleMode(screen, "Show HTML source");
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(attachmentFetches()).toEqual([]);
+  });
+
+  it("can return to rendered HTML after local source decoding fails", async () => {
+    setup();
+    let now = 0;
+    using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<p>Captured HTML</p>")),
+    );
+    const file = new Blob([new Uint8Array([0x3c, 0x70, 0x3e, 0xe9])], { type: "text/html" });
+    await using screen = await render(
+      <AttachmentFilePreview
+        name="document.html"
+        mimeType="text/html"
+        sizeBytes={file.size}
+        file={file}
+      />,
+    );
+    await toggleMode(screen, "Show HTML source");
+    await vi.waitFor(() => expect(alert(screen)?.textContent).toContain("not UTF-8"));
+
+    await toggleMode(screen, "Show rendered page");
+    expect(alert(screen)).toBeNull();
+    expect(screen.container.querySelector("iframe")?.title).toBe("document.html");
+  });
 });

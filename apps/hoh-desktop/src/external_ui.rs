@@ -18,6 +18,10 @@ mod storage;
 #[path = "external_ui_tracker.rs"]
 mod tracker;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "external_ui/installation_tests.rs"]
+mod installation_tests;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PagePlugin {

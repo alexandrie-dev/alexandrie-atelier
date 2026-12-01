@@ -40,7 +40,9 @@ does not infer visual overlap from pixels.
 Run this test with the Linux desktop and engine binaries under test. It puts
 `text/html` and `image/png` on the same GTK clipboard and checks that Ctrl+V
 adds one PNG attachment in both the US and Russian keyboard layouts. It uses
-an isolated Xvfb session and a local Codex stub. No prompt is sent.
+an isolated Xvfb session and a local Codex stub. After removing the image,
+the same composer pastes UTF-8 text with both layouts and checks that the
+previous attachment stays removed. The test leaves the composer empty.
 
 In addition to the tools above, install `setxkbmap`, a C compiler, `pkg-config`
 and GTK 3 development headers. Build the stub with

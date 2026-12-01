@@ -1,5 +1,4 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: opens the next revision where the reader left the page: AssertionError: expected [] to include 1200
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx (MIT).
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   injectHtmlRenderBootstrap,
@@ -8,7 +7,7 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 import { render } from "../../render";
 
 import { BrowserDocumentFrame, HtmlRenderDocument } from "~/components/files/BrowserDocumentFrame";
@@ -394,5 +393,58 @@ describe("BrowserDocumentFrame", () => {
     await vi.waitFor(() => expect(onScreen()).toBe(third));
   });
 
+
+  it("opens the next revision where the reader left the page", async () => {
+    // The first page scrolls itself, as a reader would; the second is served without scrolling.
+    const tall = '<div style="height:5000px">report</div>';
+    using pages = (() => {
+      const urls = [
+        `${tall}<script>addEventListener("message",e=>{if(e.data==="start-scroll")scrollTo(0,1200)});parent.postMessage("ready-scroll","*")</script>`,
+        tall,
+      ].map((body) =>
+        URL.createObjectURL(new Blob([body + FILE_PREVIEW_SCROLL_SCRIPT], { type: "text/html" })),
+      );
+      return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };
+    })();
+    const [first, second] = pages.urls as [string, string];
+    const reports: Array<{ source: MessageEventSource | null; y: number }> = [];
+    let pageReady = false;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data === "ready-scroll") pageReady = true;
+      const scroll = readFilePreviewScroll(event.data);
+      if (scroll !== undefined) reports.push({ source: event.source, y: scroll.y });
+    };
+    window.addEventListener("message", onMessage);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+    const frame = (revision: string, src: string) => (
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Report"
+          pdf={false}
+          documentKey={`report:${revision}`}
+          documentId="report"
+        />
+      </div>
+    );
+    await using screen = await render(frame("1", first));
+    const iframes = () => Array.from(screen.container.querySelectorAll("iframe"));
+    // Scroll after the real frame reports that its listener is installed and it has
+    // a viewport; an onload scroll can race the initial layout in the browser runner.
+    await vi.waitFor(() => {
+      expect(pageReady).toBe(true);
+      expect(iframes()[0]?.getBoundingClientRect().height).toBeGreaterThan(0);
+    });
+    iframes()[0]!.contentWindow!.postMessage("start-scroll", "*");
+    await vi.waitFor(() => expect(reports.map((report) => report.y)).toContain(1200));
+
+    await screen.rerender(frame("2", second));
+    await vi.waitFor(() => expect(iframes().map((element) => element.src)).toEqual([second]));
+    const shown = iframes()[0]!.contentWindow;
+    expect(
+      reports.filter((report) => report.source === shown).map((report) => report.y),
+      "the next revision was uncovered before it took the reader's position",
+    ).toContain(1200);
+  });
 
 });

@@ -86,6 +86,15 @@ for line in sys.stdin:
         assert request["level"] == "high"
     elif method == "prompt":
         assert request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
+        if request["message"] in ["reject", "reject-secret"]:
+            detail = "Request rejected" if request["message"] == "reject" else "invalid key sk-ant-api03-SECRETSECRETSECRETSECRET1234567890"
+            emit({"id":request["id"], "type":"response", "command":"prompt", "success":False, "error":detail})
+            continue
+        if request["message"] in ["bad-id", "bad-command", "bad-success"]:
+            emit({"id":"unknown" if request["message"] == "bad-id" else request["id"],
+                  "type":"response", "command":"other" if request["message"] == "bad-command" else method,
+                  "success":"yes" if request["message"] == "bad-success" else True, "data":{}})
+            continue
         data = {"disposition": "handled" if request["message"] == "/handled" else "started"}
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
@@ -438,4 +447,123 @@ async fn t3_missing_pi_history_does_not_prevent_a_later_fresh_start() {
         .unwrap();
     assert!(resumed.result.resumed);
     resumed.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 packages/provider-pi/src/server/adapter.test.ts keeps a runtime usable after a rejected
+// prompt. Atelier returns the native RPC rejection to the caller and redacts its diagnostic.
+#[tokio::test]
+async fn t3_rejected_prompt_responses_do_not_poison_the_next_turn() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut started = pi
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let input = |text: &str| PromptParams {
+        text: text.into(),
+        turn_id: text.into(),
+        images: vec![PromptImage {
+            media_type: "image/png".into(),
+            data: "aW1n".into(),
+            name: None,
+        }],
+        ..Default::default()
+    };
+    for (turn, visible) in [
+        ("reject", "Request rejected"),
+        ("reject-secret", "invalid key"),
+    ] {
+        let error = started.session.prompt(input(turn)).await.unwrap_err();
+        assert_eq!(error.code, code::HARNESS);
+        assert!(error.message.contains(visible));
+        assert!(!error.message.contains("SECRETSECRETSECRETSECRET1234567890"));
+        let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, HarnessEvent::TurnStarted {turn_id} if turn_id == turn));
+    }
+    started.session.prompt(input("recovered")).await.unwrap();
+    let mut events = Vec::new();
+    for _ in 0..30 {
+        let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let done = matches!(event, HarnessEvent::TurnCompleted { .. });
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    assert!(matches!(&events[0], HarnessEvent::TurnStarted {turn_id} if turn_id == "recovered"));
+    assert!(
+        matches!(events.last(), Some(HarnessEvent::TurnCompleted {turn_id}) if turn_id == "recovered")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::TextDelta {text,..} if text == "Hello"))
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 provider-pi/adapter.test.ts retires work on transport death. Malformed RPC responses are
+// fatal to Atelier's Pi connection, but must not prevent a later fresh process from running.
+#[tokio::test]
+async fn t3_invalid_pi_responses_retire_the_process_and_allow_a_fresh_start() {
+    use hoh_external_harness::EndReason;
+    for malformed in ["bad-id", "bad-command", "bad-success"] {
+        let dir = TempDir::new().unwrap();
+        let pi = stub(dir.path());
+        let mut started = pi
+            .start_with_access(params(dir.path()), AccessMode::Full)
+            .await
+            .unwrap();
+        let make_prompt = |text: &str| PromptParams {
+            text: text.into(),
+            turn_id: text.into(),
+            images: vec![PromptImage {
+                media_type: "image/png".into(),
+                data: "aW1n".into(),
+                name: None,
+            }],
+            ..Default::default()
+        };
+        let failure = started
+            .session
+            .prompt(make_prompt(malformed))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, code::PROTOCOL, "{malformed}");
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(5), started.events.recv()).await.unwrap().unwrap(), HarnessEvent::TurnStarted {turn_id} if turn_id == malformed)
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            HarnessEvent::SessionEnded {
+                reason: EndReason::ProtocolError,
+                ..
+            }
+        ));
+        assert!(started.session.prompt(make_prompt("late")).await.is_err());
+        started.session.terminate(Duration::from_secs(1)).await;
+        let mut fresh = pi
+            .start_with_access(params(dir.path()), AccessMode::Full)
+            .await
+            .unwrap();
+        assert!(!fresh.result.resumed);
+        fresh
+            .session
+            .prompt(make_prompt("recovered"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(5), fresh.events.recv()).await.unwrap().unwrap(), HarnessEvent::TurnStarted {turn_id} if turn_id == "recovered")
+        );
+        fresh.session.terminate(Duration::from_secs(1)).await;
+    }
 }

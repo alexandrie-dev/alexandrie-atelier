@@ -21,8 +21,8 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Current migration
 
-The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 232 files and 1,203 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Four Chromium cases are explicitly skipped: two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory include their reasons. One Chromium file is an Atelier regression for model label retention.
+The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 234 files and 1,230 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Four Chromium cases are explicitly skipped: two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory include their reasons. One Chromium file is an Atelier regression for model label retention.
 
-The migration adds 80 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch.
+The migration adds 108 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
 
 The inventory includes 2,157 upstream files. Each native mapping covers specific behaviors. Candidate files with unresolved failures remain outside the default suites.

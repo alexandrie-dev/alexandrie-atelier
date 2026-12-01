@@ -552,7 +552,7 @@ apps/server/src/environment/ServerEnvironment.test.ts	pending-native-mapping	—
 apps/server/src/environment/ServerEnvironmentLabel.test.ts	pending-native-mapping	—	—
 apps/server/src/environment/staleWhileRevalidate.test.ts	pending-native-mapping	—	—
 apps/server/src/environmentTheme.test.ts	pending-native-mapping	—	—
-apps/server/src/git/GitManager.test.ts	pending-native-mapping	—	—
+apps/server/src/git/GitManager.test.ts	partly-adapted-native	crates/hoh-workspace-changes/src/tests.rs	Comparable linked-worktree isolation checks that snapshotting preserves each dirty checkout, its staged changes, and its own index.
 apps/server/src/git/GitWorkflowService.test.ts	pending-native-mapping	—	—
 apps/server/src/git/linkCreatedPullRequest.test.ts	pending-native-mapping	—	—
 apps/server/src/guest/GuestShareService.test.ts	pending-native-mapping	—	—
@@ -628,7 +628,7 @@ apps/server/src/orchestration-v2/CommandOutputHub.test.ts	pending-native-mapping
 apps/server/src/orchestration-v2/CommandPolicy.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ContextHandoffService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts	partly-adapted-native	crates/hoh-subagent/tests/settlement_notice.rs	Comparable exact-once parent notices for independently settled children, and Caller/Parent delivery behavior. Atelier uses session notices and returned results.
 apps/server/src/orchestration-v2/DispatchModeLimit.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/EffectWorker.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/EventSink.test.ts	pending-native-mapping	—	—
@@ -648,7 +648,7 @@ apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-m
 apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs	A read-only open observes a torn raw suffix without rewriting it. A writer repairs it and a fresh reader sees the full recovered log.
 apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionStore.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProjectionStore.test.ts	partly-adapted-native	crates/hoh-user-questions/tests/projection_lifecycle.rs	Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore.
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native crash and cold reopen preserve the session. A transient SDK restore hook failure releases the lease and permits a retry without rewriting the existing history.
@@ -658,7 +658,7 @@ apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts	pending-
 apps/server/src/orchestration-v2/ProviderSessionManager.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderSwitchService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts	partly-adapted-native	crates/hoh-user-approval/tests/host.rs	Comparable request scoping and independent reply/cancel lifecycle. Atelier verifies authenticated host decisions on the owning session.
 apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/QueuedRunOrder.test.ts	partly-adapted-native	crates/hoh-agent-loop/tests/inbox.rs	Direct for manual turn order across journal reconstruction and step-before-turn claim delivery. Atelier has independent step and turn queues.
@@ -741,7 +741,7 @@ apps/server/src/persistence/Errors.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/016_CanonicalizeModelSelections.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/024_BackfillProjectionThreadShellSummary.test.ts	pending-native-mapping	—	—
-apps/server/src/persistence/Migrations/025_CleanupInvalidProjectionPendingApprovals.test.ts	pending-native-mapping	—	—
+apps/server/src/persistence/Migrations/025_CleanupInvalidProjectionPendingApprovals.test.ts	partly-adapted-native	crates/hoh-user-questions/tests/projection_lifecycle.rs	Related stale state recovery: an obsolete question checkpoint is discarded and live pending requests are reconstructed. T3 uses an approval migration.
 apps/server/src/persistence/Migrations/026_CanonicalizeModelSelectionOptions.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/027_028_ProviderInstanceIdColumns.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/031_AuthAuthorizationScopes.test.ts	pending-native-mapping	—	—
@@ -801,7 +801,7 @@ apps/server/src/project/ProjectEnrichmentService.test.ts	pending-native-mapping	
 apps/server/src/project/ProjectFaviconResolver.test.ts	pending-native-mapping	—	—
 apps/server/src/project/ProjectMutation.test.ts	pending-native-mapping	—	—
 apps/server/src/project/ProjectService.deletion.test.ts	pending-native-mapping	—	—
-apps/server/src/project/ProjectService.test.ts	pending-native-mapping	—	—
+apps/server/src/project/ProjectService.test.ts	partly-adapted-native	crates/hoh-working-directory/tests/working_directory.rs	Comparable project-scoped recovery for a session whose cwd disappears, while another session keeps its cwd and independent history.
 apps/server/src/project/ProjectSetupScriptRunner.test.ts	pending-native-mapping	—	—
 apps/server/src/project/RepositoryIdentityResolver.test.ts	pending-native-mapping	—	—
 apps/server/src/project/T3ProjectFileLoader.test.ts	pending-native-mapping	—	—
@@ -850,14 +850,14 @@ apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-nativ
 apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/TurnTokenUsage.test.ts	partly-adapted-native	crates/hoh-session-stats/tests/recorded_streams.rs	Codex replay covers cumulative usage deduplication, late prior-turn reports and malformed-update recovery.
-apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi subprocess covers auth retry, session update isolation and idle resume. The SDK duplex transport also verifies EOF releases all pending requests.
+apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume.
 apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityAcpSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityChildWork.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityEditLocation.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityProtocol.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravitySessionFiles.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/acp/AntigravityTurnOutcome.test.ts	pending-native-mapping	—	—
+apps/server/src/provider/acp/AntigravityTurnOutcome.test.ts	partly-adapted-native	crates/hoh-harness-claude/tests/claude.rs	Comparable failed-turn isolation through three error classes followed by successful turns on the same live Claude session. Antigravity wire and auth contracts differ.
 apps/server/src/provider/antigravityAuthSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/antigravityCallback.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/antigravityCliRelease.test.ts	pending-native-mapping	—	—
@@ -967,9 +967,9 @@ apps/server/src/vcs/VcsStatusBroadcaster.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/gitIndexStat.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/worktreeCheckoutCache.test.ts	pending-native-mapping	—	—
 apps/server/src/workspace/IgnorePatterns.test.ts	pending-native-mapping	—	—
-apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native workspace RPC tests cover nested, ignored, symlink and normalized queries. File reference tests also cover literal metacharacters, Unicode names and independent parent/nested indexes.
-apps/server/src/workspace/WorkspaceFileSystem.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/integration.rs	Files with NUL or a truncated UTF-8 sequence are rejected without exposing the readable prefix or recording write authorization. A later text read succeeds.
-apps/server/src/workspace/WorkspacePaths.test.ts	pending-native-mapping	—	—
+apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native workspace RPC tests cover nested, ignored, symlink and normalized queries. Native Git snapshots also verify a literal path containing pathspec metacharacters.
+apps/server/src/workspace/WorkspaceFileSystem.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/integration.rs	Native file tools reject undecodable text and keep authorization scoped to observed file identity. Composition tests verify a retargeted in-workspace alias needs a fresh read before overwrite.
+apps/server/src/workspace/WorkspacePaths.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/real_composition.rs	Comparable sandbox refusal after a previously observed symlink is retargeted outside its workspace.
 apps/server/src/workspace/WorkspaceSearchIndex.test.ts	partly-adapted-native	crates/hoh-file-reference-local/tests/search.rs	A directory replaced by a symlink disappears from direct completion and both stale and live entries converge after a scoped refresh.
 apps/server/src/ws.test.ts	pending-native-mapping	—	—
 apps/web/src/appearanceFonts.browser.test.ts	ported-browser	ui/tests/t3-port/browser/appearanceFonts.browser.test.ts	—
@@ -1204,16 +1204,16 @@ apps/web/src/components/diffs/diffFileTree.logic.test.ts	ported-node	ui/tests/t3
 apps/web/src/components/diffs/useCodeViewFileReveal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/diffs/useCodeViewFileReveal.test.ts	—
 apps/web/src/components/diffs/useCodeViewScrollRestore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/diffs/useCodeViewScrollRestore.test.ts	—
 apps/web/src/components/diffs/useReviewFilePatches.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/diffs/useReviewFilePatches.browser.test.tsx	—
-apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/files/AttachmentFilePreview.partial.browser.test.tsx	21 pass. Retains HTML output, attachment retries, text/CSV/TSV counts, copying, Mermaid layout, and RTF text. Remaining cases include Office/archive, PDF assets, notebook virtualization, and previews requiring additional fixtures.
+apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/files/AttachmentFilePreview.partial.browser.test.tsx	24 pass for HTML render/source recovery, attachment authorization retries, text/CSV/TSV counts, copying, Mermaid layout, and RTF text. Remaining cases include Office/archive, PDF assets, notebook virtualization, and previews requiring additional fixtures.
 apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx	pending-browser	—	65 Office preview cases depend on the upstream JSZip writer and office preview pipeline. The shipped Atelier shim disables archive support.
-apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/files/BrowserDocumentFrame.partial.browser.test.tsx	8 pass. Remaining original cases include opens the next revision where the reader left the page
+apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/BrowserDocumentFrame.browser.test.tsx	—
 apps/web/src/components/files/FileBrowserPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/FileBrowserPanel.browser.test.tsx	—
 apps/web/src/components/files/FileExplorerPane.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/FileExplorerPane.browser.test.tsx	—
-apps/web/src/components/files/FilePreviewPanel.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/files/FilePreviewPanel.partial.browser.test.tsx	8 pass. Remaining original cases include hands panel focus to the file's editor, which owns mod+f | focuses the editor when a file row is clicked or activated with Enter | returns a file tab to where it was scrolled after another file was shown
+apps/web/src/components/files/FilePreviewPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/FilePreviewPanel.browser.test.tsx	—
 apps/web/src/components/files/FilePreviewPanel.test.ts	partly-ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/FilePreviewPanel.test.ts	14 of 39 pass for shipped text/raster routing, annotation remapping, Markdown recognition and path handling. The 25 rich-document parser cases remain in the pinned upstream file.
-apps/web/src/components/files/PdfViewer.browser.test.tsx	pending-browser	—	Four candidates failed to exercise page canvas rendering or scroll state.
+apps/web/src/components/files/PdfViewer.browser.test.tsx	pending-browser	—	The four original cases reach the PDF viewer, but shipped pdfjs-dist 6.5 requires Map.prototype.getOrInsertComputed. The local Chromium 144 test runtime lacks it, and the viewer reports the method error before rendering any page.
 apps/web/src/components/files/ProjectFilePicker.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/ProjectFilePicker.logic.test.ts	—
-apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	pending-browser	—	Eight candidates remain pending: viewport scrolling did not reach later virtualized rows and one selection drag timed out.
+apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/ReadOnlySourcePreview.browser.test.tsx	—
 apps/web/src/components/files/binaryPreview.worker.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/binaryPreview.worker.test.ts	—
 apps/web/src/components/files/fileContentRevision.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileContentRevision.test.ts	—
 apps/web/src/components/files/fileEditorDismissal.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/fileEditorDismissal.browser.test.tsx	—
@@ -1253,7 +1253,7 @@ apps/web/src/components/onboarding/WelcomePage.import.browser.test.tsx	partly-po
 apps/web/src/components/permissions/usePermissionStatus.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/permissions/usePermissionStatus.browser.test.tsx	—
 apps/web/src/components/permissions/usePermissionStatus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/permissions/usePermissionStatus.test.ts	—
 apps/web/src/components/preview/PreviewPanelShell.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/preview/PreviewPanelShell.browser.test.tsx	—
-apps/web/src/components/preview/PreviewView.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/preview/PreviewView.partial.browser.test.tsx	10 pass. The rejected-address cases could not verify the error heading is visible.
+apps/web/src/components/preview/PreviewView.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/preview/PreviewView.browser.test.tsx	—
 apps/web/src/components/preview/ThreadPreviewMiniPlayer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/preview/ThreadPreviewMiniPlayer.browser.test.tsx	—
 apps/web/src/components/preview/agentOpenedPreviews.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/agentOpenedPreviews.test.ts	—
 apps/web/src/components/preview/closePreviewSession.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/preview/closePreviewSession.test.ts	—
@@ -1347,7 +1347,7 @@ apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts	ported-node	u
 apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SnoozePresetsSettings.logic.test.ts	—
 apps/web/src/components/settings/SourceControlAccountSettings.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/SourceControlAccountSettings.logic.test.ts	—
 apps/web/src/components/settings/SourceControlWritingSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SourceControlWritingSettings.browser.test.tsx	—
-apps/web/src/components/settings/StorageSettings.browser.test.tsx	pending-browser	—	The compiled browser candidate did not complete when run individually with a 25-second deadline.
+apps/web/src/components/settings/StorageSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/StorageSettings.browser.test.tsx	—
 apps/web/src/components/settings/TelemetryExportSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TelemetryExportSettings.browser.test.tsx	—
 apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ThemeEditorPanel.browser.test.tsx	—
 apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/ThemeImportDialog.partial.browser.test.tsx	5 pass. VS Code JSONC paste and file import cases produced no installed themes.
@@ -1966,7 +1966,7 @@ packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts	pending-mapping
 packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/versionProbe.test.ts	pending-mapping	—	—
-packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks nested provider/model routing, failed-turn continuation and resume, and new work after missing history.
+packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts, provider detail redaction, malformed RPC retirement and fresh recovery, alongside existing routing and resume cases.
 packages/provider-pi/src/server/commands.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/driver.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/mcpExtensionSource.test.ts	pending-mapping	—	—

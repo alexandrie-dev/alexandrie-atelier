@@ -735,3 +735,176 @@ async fn host_mode_survives_the_replacement_of_the_service() {
     assert!(h.service().install_host_mode(&key_hex, peer).is_err());
     h.close().await;
 }
+
+// T3 ProviderTurnControlService.test.ts scopes responses to the pending
+// request. Atelier's authenticated host replies must not authorize another
+// session, even when two decisions arrive concurrently.
+#[tokio::test]
+async fn cross_session_host_decisions_fail_closed_and_do_not_poison_later_requests() {
+    let h = Harness::mounted().await;
+    let first = h.open_agent();
+    let second = h.open_agent();
+    let later = h.open_agent();
+    let (key, key_hex) = key_pair(0x29);
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let requests = Arc::new(Mutex::new(Vec::<HostApprovalRequest>::new()));
+    let peer = Peer::new({
+        let barrier = barrier.clone();
+        let requests = requests.clone();
+        move |params, _| {
+            let request: HostApprovalRequest = serde_json::from_value(params).unwrap();
+            let barrier = barrier.clone();
+            let requests = requests.clone();
+            Box::pin(async move {
+                let other = if request.tool_name == "later" {
+                    request.clone()
+                } else {
+                    lock(&requests).push(request.clone());
+                    barrier.wait().await;
+                    lock(&requests)
+                        .iter()
+                        .find(|r| r.approval_id != request.approval_id)
+                        .unwrap()
+                        .clone()
+                };
+                Ok(serde_json::to_value(HostApprovalDecision {
+                    approval_id: other.approval_id.clone(),
+                    outcome: ProtocolOutcome::AllowedOnce,
+                    mac: hoh_protocol::approval::mac(&key, &other, "allowed-once"),
+                })?)
+            })
+        }
+    });
+    h.service()
+        .install_host_mode(&key_hex, peer.clone())
+        .unwrap();
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            h.service()
+                .request(ApprovalRequest::new(first.clone(), "first")),
+            h.service()
+                .request(ApprovalRequest::new(second.clone(), "second")),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(a.unwrap(), ApprovalOutcome::Unavailable);
+    assert_eq!(b.unwrap(), ApprovalOutcome::Unavailable);
+    assert_pair(first.session(), ApprovalOutcome::Unavailable);
+    assert_pair(second.session(), ApprovalOutcome::Unavailable);
+    assert_eq!(
+        h.service()
+            .request(ApprovalRequest::new(later.clone(), "later"))
+            .await
+            .unwrap(),
+        ApprovalOutcome::AllowedOnce
+    );
+    assert_pair(later.session(), ApprovalOutcome::AllowedOnce);
+    let notifications = lock(&peer.notifications).clone();
+    assert_eq!(
+        notifications
+            .iter()
+            .filter(|(method, _)| *method == "approval.pending")
+            .count(),
+        3
+    );
+    assert_eq!(
+        notifications
+            .iter()
+            .filter(|(method, _)| *method == "approval.resolved")
+            .count(),
+        3
+    );
+    let resolved = notifications
+        .iter()
+        .filter(|(method, _)| *method == "approval.resolved")
+        .map(|(_, value)| value["outcome"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        resolved
+            .iter()
+            .filter(|outcome| **outcome == "unavailable")
+            .count(),
+        2
+    );
+    assert_eq!(
+        resolved
+            .iter()
+            .filter(|outcome| **outcome == "allowed-once")
+            .count(),
+        1
+    );
+    h.close().await;
+}
+
+// T3 ProviderTurnControlService.test.ts keeps unrelated pending requests
+// independently actionable. Cancelling one caller must not cancel another
+// session's already-authorized host request.
+#[tokio::test]
+async fn cancelling_one_host_approval_leaves_another_sessions_decision_intact() {
+    let h = Harness::mounted().await;
+    let cancelled_agent = h.open_agent();
+    let other_agent = h.open_agent();
+    let (key, key_hex) = key_pair(0x61);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let seen = entered.clone();
+    let responder = signed(key, ProtocolOutcome::AllowedOnce);
+    let peer = Peer::new(move |params, signal| {
+        if params["toolName"] == "slow" {
+            seen.notify_one();
+            Box::pin(std::future::pending())
+        } else {
+            responder(params, signal)
+        }
+    });
+    h.service()
+        .install_host_mode(&key_hex, peer.clone())
+        .unwrap();
+    let cancel = AbortController::new();
+    let mut request = ApprovalRequest::new(cancelled_agent.clone(), "slow");
+    request.signal = Some(cancel.signal());
+    let slow = tokio::spawn(h.service().request(request));
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        h.service()
+            .request(ApprovalRequest::new(other_agent.clone(), "other"))
+            .await
+            .unwrap(),
+        ApprovalOutcome::AllowedOnce
+    );
+    cancel.abort();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), slow)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        ApprovalOutcome::Cancelled
+    );
+    assert_pair(cancelled_agent.session(), ApprovalOutcome::Cancelled);
+    assert_pair(other_agent.session(), ApprovalOutcome::AllowedOnce);
+    let requests = lock(&peer.requests).clone();
+    let notifications = lock(&peer.notifications).clone();
+    let slow_id = requests
+        .iter()
+        .find(|request| request["toolName"] == "slow")
+        .unwrap()["approvalId"]
+        .clone();
+    let other_id = requests
+        .iter()
+        .find(|request| request["toolName"] == "other")
+        .unwrap()["approvalId"]
+        .clone();
+    assert_ne!(slow_id, other_id);
+    for (id, expected) in [(slow_id, "cancelled"), (other_id, "allowed-once")] {
+        let resolved = notifications
+            .iter()
+            .filter(|(method, value)| *method == "approval.resolved" && value["approvalId"] == id)
+            .collect::<Vec<_>>();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1["outcome"], expected);
+    }
+    h.close().await;
+}

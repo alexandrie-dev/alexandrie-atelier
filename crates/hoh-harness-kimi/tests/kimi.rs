@@ -99,7 +99,12 @@ for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
     params = request.get("params", {})
+    with (root / "acp-methods.jsonl").open("a") as log:
+        log.write(json.dumps({"method": method, "params": params}) + "\n")
     result = {}
+    if method in ["session/new", "session/resume"] and (root / "reject-setup.json").exists():
+        send(id=request["id"], error=json.loads((root / "reject-setup.json").read_text()))
+        continue
     if method == "initialize":
         assert params["protocolVersion"] == 1
         assert params["clientCapabilities"] == {}
@@ -157,6 +162,9 @@ for line in sys.stdin:
         if params["prompt"][0]["text"] == "wait":
             pending = request["id"]
             update("agent_message_chunk", content={"type":"text","text":"waiting"})
+            continue
+        if text == "malformed-turn":
+            print("not-json", flush=True)
             continue
         if text == "foreign":
             send(method="session/update", params={"sessionId":"other-session", "update":{
@@ -233,14 +241,14 @@ async fn discovers_installation_and_login_without_opening_a_native_session() {
 
     let signed_out = stub(dir.path(), "signed-out");
     let (found, version) = signed_out.discover_with_status().await.unwrap();
-    assert_eq!(version, VersionStatus::Supported);
+    assert_eq!(version, VersionStatus::Supported, "{found:?}");
     assert!(found.installed);
     assert_eq!(found.auth, AuthState::Unauthenticated);
     assert!(found.detail.unwrap().contains("kimi login"));
 
     let kimi = stub(dir.path(), "kimi");
     let (found, version) = kimi.discover_with_status().await.unwrap();
-    assert_eq!(version, VersionStatus::Supported);
+    assert_eq!(version, VersionStatus::Supported, "{found:?}");
     assert_eq!(found.auth, AuthState::Authenticated);
     assert_eq!(found.version.as_deref(), Some("2.5.3"));
     assert!(found.models.is_empty());
@@ -759,4 +767,242 @@ async fn t3_auth_required_session_creation_can_retry_after_login() {
         matches!(next(&mut started).await, HarnessEvent::TurnStarted {turn_id} if turn_id == "after-login")
     );
     started.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts covers setup errors for both
+// new and resumed sessions. Check the real adapter's error mapping and that retry does not
+// silently fall back from resume to a fresh native session.
+#[tokio::test]
+async fn t3_setup_error_matrix_retries_new_and_resume_without_crossing_lifecycle_routes() {
+    for (resume, native_error, expected) in [
+        (
+            false,
+            serde_json::json!({"code":-32000,"message":"Authentication required"}),
+            "kimi-auth-required",
+        ),
+        (
+            false,
+            serde_json::json!({"code":-32603,"message":"provider failure"}),
+            code::HARNESS,
+        ),
+        (
+            true,
+            serde_json::json!({"code":-32000,"message":"Authentication required"}),
+            "kimi-auth-required",
+        ),
+        (
+            true,
+            serde_json::json!({"code":-32603,"message":"provider failure"}),
+            code::HARNESS,
+        ),
+        (
+            true,
+            serde_json::json!({"code":-32602,"message":"Unknown sessionId: kimi-test-session"}),
+            code::SESSION_NOT_FOUND,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let harness = stub(dir.path(), "kimi");
+        let mut options = params(dir.path());
+        if resume {
+            std::fs::write(dir.path().join("history"), "existing native history").unwrap();
+            options.resume = Some(ID.into());
+        }
+        let flag = dir.path().join("reject-setup.json");
+        std::fs::write(&flag, native_error.to_string()).unwrap();
+        let failure = harness
+            .start_with_access(options.clone(), AccessMode::Full)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            failure.code, expected,
+            "resume={resume} error={native_error}"
+        );
+        assert!(!failure.message.contains("provider failure"));
+        std::fs::remove_file(flag).unwrap();
+        let started = harness
+            .start_with_access(options, AccessMode::Full)
+            .await
+            .unwrap();
+        assert_eq!(started.result.resumed, resume);
+        assert_eq!(started.result.native_session_id.as_str(), ID);
+        let calls: Vec<serde_json::Value> =
+            std::fs::read_to_string(dir.path().join("acp-methods.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let selected = if resume {
+            "session/resume"
+        } else {
+            "session/new"
+        };
+        let other = if resume {
+            "session/new"
+        } else {
+            "session/resume"
+        };
+        assert_eq!(calls.iter().filter(|v| v["method"] == selected).count(), 2);
+        assert!(!calls.iter().any(|v| v["method"] == other));
+        let configs: Vec<_> = calls
+            .iter()
+            .filter(|v| v["method"] == "session/set_config_option")
+            .collect();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0]["params"]["value"], "model-2");
+        assert_eq!(configs[1]["params"]["value"], "high");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|v| v["method"] == "session/set_mode")
+                .count(),
+            1
+        );
+        started.session.terminate(Duration::from_secs(1)).await;
+    }
+}
+
+// T3 ACP connection tests retire a runtime after invalid protocol output. A later fresh adapter
+// process can still resume the existing native history; a broken stream cannot admit new work.
+#[tokio::test]
+async fn t3_malformed_turn_frame_retires_only_that_process_and_history_can_reopen() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    let mut options = params(dir.path());
+    std::fs::write(dir.path().join("history"), "previous session").unwrap();
+    options.resume = Some(ID.into());
+    let mut started = harness
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(prompt("malformed-turn"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted {turn_id} if turn_id == "malformed-turn")
+    );
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded {
+            reason: EndReason::ProtocolError,
+            ..
+        }
+    ));
+    assert!(started.session.prompt(prompt("cannot-send")).await.is_err());
+    started.session.terminate(Duration::from_secs(1)).await;
+    let mut reopened = harness
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(reopened.result.resumed);
+    reopened.session.prompt(prompt("recovered")).await.unwrap();
+    assert!(
+        matches!(next(&mut reopened).await, HarnessEvent::TurnStarted {turn_id} if turn_id == "recovered")
+    );
+    assert!(
+        matches!(next(&mut reopened).await, HarnessEvent::ReasoningDelta {text,..} if text == "thinking")
+    );
+    assert!(
+        matches!(next(&mut reopened).await, HarnessEvent::TextDelta {text,..} if text == "hello")
+    );
+    reopened.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts covers cancellation and later
+// prompts; concurrent native processes must scope even identical provider session IDs locally.
+#[tokio::test]
+async fn t3_interrupting_one_native_process_leaves_another_session_usable() {
+    async fn completed(started: &mut Started, turn: &str) {
+        let mut events = Vec::new();
+        for _ in 0..12 {
+            let event = next(started).await;
+            let done = matches!(event, HarnessEvent::TurnCompleted { .. });
+            events.push(event);
+            if done {
+                break;
+            }
+        }
+        assert!(
+            matches!(events.first(), Some(HarnessEvent::TurnStarted {turn_id}) if turn_id == turn)
+        );
+        assert!(
+            matches!(events.last(), Some(HarnessEvent::TurnCompleted {turn_id}) if turn_id == turn)
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, HarnessEvent::TextDelta {text,..} if text == "hello"))
+        );
+    }
+    let one = TempDir::new().unwrap();
+    let two = TempDir::new().unwrap();
+    let first = stub(one.path(), "kimi");
+    let second = stub(two.path(), "kimi");
+    let (a, b) = tokio::join!(
+        first.start_with_access(params(one.path()), AccessMode::Full),
+        second.start_with_access(params(two.path()), AccessMode::Full)
+    );
+    let (mut a, mut b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.result.native_session_id, b.result.native_session_id);
+    a.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(next(&mut a).await, HarnessEvent::TurnStarted {turn_id} if turn_id == "wait"));
+    assert!(matches!(next(&mut a).await, HarnessEvent::TextDelta {text,..} if text == "waiting"));
+    b.session.prompt(prompt("other-before")).await.unwrap();
+    completed(&mut b, "other-before").await;
+    a.session.interrupt().await.unwrap();
+    assert!(matches!(next(&mut a).await, HarnessEvent::TurnAborted {turn_id} if turn_id == "wait"));
+    a.session.terminate(Duration::from_secs(1)).await;
+    b.session.prompt(prompt("other-after")).await.unwrap();
+    completed(&mut b, "other-after").await;
+    b.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts rejects unsupported config
+// values before they reach session/set_config_option. Check both model and effort boundaries.
+#[tokio::test]
+async fn t3_unadvertised_model_or_effort_is_rejected_before_native_config_write() {
+    for (field, invalid) in [("model", "unknown-model"), ("thinking", "unknown-effort")] {
+        let dir = TempDir::new().unwrap();
+        let harness = stub(dir.path(), "kimi");
+        let mut options = params(dir.path());
+        if field == "model" {
+            options.model = Some(invalid.into());
+        } else {
+            options.effort = Some(invalid.into());
+        }
+        let failure = harness
+            .start_with_access(options, AccessMode::Full)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.code, code::HARNESS);
+        assert!(failure.message.contains(field), "{failure:?}");
+        let calls: Vec<serde_json::Value> =
+            std::fs::read_to_string(dir.path().join("acp-methods.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call["method"] == "session/set_config_option"
+                    && call["params"]["value"] == invalid)
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call["method"] == "session/set_mode"
+                    || call["method"] == "session/prompt")
+        );
+        let started = harness
+            .start_with_access(params(dir.path()), AccessMode::Full)
+            .await
+            .unwrap();
+        assert!(!started.result.resumed);
+        started.session.terminate(Duration::from_secs(1)).await;
+    }
 }
