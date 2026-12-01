@@ -8,8 +8,7 @@ import { attachTimelineViewport } from "~/components/chat/timelineViewport";
 
 describe("attachTimelineViewport", () => {
   describe.each(["focused", "hover"] as const)("%s frame input", (mode) => {
-    // Pending hover case: Chromium in the Vitest iframe reports iframe:hover=false even
-    // when the real pointer is centered on that frame (document.elementFromPoint agrees).
+    // Chromium 144 does not expose iframe:hover over this opaque sandbox's child document.
     it.skipIf(mode === "hover")("reports an upward scroll only while input is on an embedded frame", async () => {
       // A plain scroller; the viewport needs no routes.
       await using screen = await render(

@@ -17,6 +17,13 @@ npm --prefix ui/tests/t3-port run test:window
 
 The browser suites use Chromium and the same React Compiler transform as the production T3 UI. Set `HOH_CHROMIUM` to an installed Chrome or Chromium executable as needed. The window test requires `ui/dist` from the same Atelier checkout. Use `HOH_T3_DIST` to point it at that build. The Vitest dependencies are locked separately from the shipping UI dependencies.
 
+The engine-specific browser checks exercise the actual renderer components. The first uses Firefox and GeckoDriver. Set `HOH_FIREFOX` or `HOH_GECKODRIVER` to select an executable. The second uses GTK 3, system WebKitGTK 4.1, Python GObject bindings, Xvfb, and xdotool on Linux.
+
+```sh
+node ui/tests/t3-port/firefox/run-expanded-image-dialog.mjs
+xvfb-run -a node ui/tests/t3-port/native/timeline-webkit.mjs
+```
+
 [Upstream inventory](inventory.tsv) records verified ports and work still needed. The [backend mapping](backend-mapping.md) identifies the Rust integration tests for comparable behaviors and documents the differences in their contracts. T3 suites coupled to Electron, the T3 server runtime, or a hosted service need a corresponding Atelier interface.
 
 ## Scenario audit
@@ -30,11 +37,11 @@ The [scenario ledger](backend-scenarios.tsv) audits 2,157 T3 source files across
 
 The earlier syntax audit compared 490 existing Node and browser ports by normalizing imports. All 5,653 executable cases in those matched files passed. The ledger records the 3,786 source declarations and their matching local test declarations.
 
-The inventory summarizes these statuses per upstream file. Several source scenarios can share an Atelier test. The totals for scenario rows and executable test cases count different things.
+The inventory summarizes these statuses per upstream file. The 16,027 scenario groups include 7,242 with existing coverage, 657 covered by this migration, and 8,128 requiring a T3-specific feature. Several source scenarios can share an Atelier test. The totals for scenario rows and executable test cases count different things.
 
 ## Current migration
 
-The verified Node port contains 668 files with 9,667 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 241 files and 1,450 passing tests covering chat, editor, navigation, settings, pull requests, previews, and device controls. Atelier regressions cover model label retention, invalid height reports from a real HTML iframe, and project switching from the chat composer. The three explicit skips cover the linked issue in ChatView, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory record the reasons.
+The verified Node port contains 668 files with 9,667 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 241 files and 1,450 passing tests covering chat, editor, navigation, settings, pull requests, previews, and device controls. Atelier regressions cover model label retention, invalid height reports from a real HTML iframe, and project switching from the chat composer. Chromium skips the linked-issue UI in ChatView and two engine-specific assertions. Firefox verifies the pointer and keyboard focus rings when Escape closes the expanded image preview. WebKitGTK verifies upward timeline scroll when the pointer is over opaque embedded content in an unfocused iframe.
 
 The migration adds 623 native Rust tests across the engine, adapter, and desktop suites. The backend audit covers chat history, edit forks, provider replay and settlement, MCP resource isolation, credential and question lifecycles, attachment streaming, desktop engine shutdown, preservation of real Git indexes, local file search, PTY and output lifecycle, and correlation of desktop and SDK replies during restarts. The 672 app unit and host wire checks include configuration broadcast and replay, shared preferences across restarts, bounded timeline reconstruction, and journal-backed message search. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
 

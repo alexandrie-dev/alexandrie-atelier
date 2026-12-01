@@ -71,6 +71,7 @@ describe("ExpandedImageDialog", () => {
     async (dismissal) => {
       await using screen = await render(<ImagePreviewOpener />, { router: false });
       const opener = screen.getByRole("button", { name: "Open preview" });
+      using restoreFocus = vi.spyOn(opener.element() as HTMLElement, "focus");
       await userEvent.click(opener);
       const close = page.getByRole("button", { name: "Back, close image preview" });
       await expect.element(close).toHaveFocus();
@@ -81,6 +82,7 @@ describe("ExpandedImageDialog", () => {
       }
       await expect.element(close).not.toBeInTheDocument();
       await expect.element(opener).toHaveFocus();
+      expect(restoreFocus).toHaveBeenCalledWith({ preventScroll: true, focusVisible: false });
       if (dismissal === "pointer") expect(opener.element().matches(":focus-visible")).toBe(false);
     },
   );
