@@ -1,7 +1,4 @@
-// Partial upstream suite; full source is in the pending-browser-wave6 scratch archive.
-// Pending case: shows the shared thread in the real timeline without opening an environment connection
-// Pending case: follows the end as replies stream, and shows the guest's own message even after they scrolled up
-// Blocked: Timeline click fails and the scroll-to-end button is absent.
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
 import {
   EventId,
   GUEST_COMMAND_OUTPUT_ROUTE,
@@ -22,7 +19,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 
 import { render } from "../../render";
 import { makeThreadProjectionFixture } from "~/test-fixtures";
@@ -220,7 +217,38 @@ function visit(path: string): Disposable {
 }
 
 describe("GuestPage", () => {
+  it("shows the shared thread in the real timeline without opening an environment connection", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
+    using socket = vi.spyOn(window, "WebSocket");
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
 
+    await expect.element(screen.getByText("All checks pass.")).toBeVisible();
+    // A finished turn folds its work, as it does for the owner; the command is inside.
+    await userEvent.click(screen.getByRole("button", { name: /Worked for/ }));
+    await expect.element(screen.getByText("vp run check:changed")).toBeVisible();
+    // Expanding the command shows its output, read through the guest route.
+    await userEvent.click(screen.getByText("vp run check:changed"));
+    await expect.element(screen.getByText("4 files checked")).toBeVisible();
+    await expect
+      .element(screen.getByTitle("Chart"))
+      .toHaveAttribute(
+        "src",
+        expect.stringContaining(`${GUEST_RENDER_ROUTE}?share=${SHARE_ID}&item=visual`),
+      );
+    // Guests cannot act on the thread, so no control offers to.
+    expect(screen.container.querySelector('[aria-label="Fork from this response"]')).toBeNull();
+    expect(socket).not.toHaveBeenCalled();
+    // The composer names the thread's model, as the owner's does, with nothing to pick.
+    await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
+  });
 
   it("sends attached files with the message, as form data", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
@@ -255,5 +283,121 @@ describe("GuestPage", () => {
     await expect.element(screen.getByText("notes.txt")).not.toBeInTheDocument();
   });
 
+  it("follows the end as replies stream, and shows the guest's own message even after they scrolled up", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const sources: Array<EventTarget> = [];
+    // Enough turns that the thread overflows the page.
+    const longItems = Array.from({ length: 12 }, (_, index) =>
+      reply(
+        `reply-${index}`,
+        index,
+        `Reply ${index}\n\n${"A long paragraph about the change. ".repeat(20)}`,
+      ),
+    );
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "running")], longItems), sources) as never,
+      );
+    const send = (event: GuestStreamEvent) =>
+      sources.at(-1)!.dispatchEvent(new MessageEvent("message", { data: encodeEvent(event) }));
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+    await expect.element(screen.getByText("Reply 11")).toBeInTheDocument();
+    const scroller = () =>
+      screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const expectAtEnd = () =>
+      vi.waitFor(() => {
+        const node = scroller();
+        expect(node.scrollHeight - node.scrollTop - node.clientHeight).toBeLessThan(2);
+      });
+    await expectAtEnd();
 
+    // A new reply streams in at the end.
+    send(
+      threadEvent(2, {
+        type: "turn-item.updated",
+        payload: {
+          ...reply(
+            "reply-new",
+            20,
+            `Newest reply\n\n${"More words as the agent writes. ".repeat(30)}`,
+          ),
+          streaming: true,
+        },
+      }),
+    );
+    await expect.element(screen.getByText("Newest reply")).toBeInTheDocument();
+    await expectAtEnd();
+
+    // The guest reads back a little, then sends: their message comes into view anyway, as the
+    // owner's own send does.
+    const node = scroller();
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+    node.scrollTop = node.scrollTop - 400;
+    node.dispatchEvent(new Event("scroll"));
+    await expect.element(screen.getByRole("button", { name: /scroll to/i })).toBeVisible();
+
+    // The guest sends; their message waits at the end for the owner.
+    const waiting = {
+      id: GuestMessageId.make("guest-1"),
+      text: "Can you also check the logout flow?",
+      status: "pending" as const,
+      submittedAt: "2026-10-23T10:01:00.000Z",
+    };
+    await userEvent.type(screen.getByRole("textbox", { name: "Message" }), waiting.text);
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    send({ type: "view", view: { ...view, messages: [waiting] } });
+    await expect.element(screen.getByText(waiting.text)).toBeInTheDocument();
+    await expectAtEnd();
+
+    // The owner sends it: the run ends, the message becomes a row, and a new run's reply grows.
+    const sent = { ...waiting, status: "sent" as const };
+    send(threadEvent(3, { type: "run.updated", payload: run("run-1", 1, "completed") }));
+    send({ type: "view", view: { ...view, messages: [sent] } });
+    send(threadEvent(4, { type: "run.updated", payload: run("run-2", 2, "running") }));
+    send(
+      threadEvent(5, {
+        type: "turn-item.updated",
+        payload: {
+          ...itemBase("guest-row", 30, "run-2"),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("guest-row"),
+          inputIntent: "turn_start",
+          text: `Message from guest Sam, sent by the owner: ${sent.text}`,
+          attachments: [],
+          context: {
+            version: 1,
+            guest: { guestMessageId: sent.id, name: "Sam", text: sent.text },
+            records: [],
+          },
+        },
+      }),
+    );
+    await expectAtEnd();
+    for (const [index, words] of [10, 40, 120].entries()) {
+      send(
+        threadEvent(6 + index, {
+          type: "turn-item.updated",
+          payload: {
+            ...reply(
+              "logout-reply",
+              31,
+              `Logout reply\n\n${"Checking the logout flow now. ".repeat(words)}`,
+              "run-2",
+            ),
+            streaming: true,
+          },
+        }),
+      );
+      await expectAtEnd();
+      await expect.element(screen.getByText("Logout reply")).toBeInTheDocument();
+    }
+  });
 });

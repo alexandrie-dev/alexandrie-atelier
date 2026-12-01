@@ -16,10 +16,10 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `project/ProjectEnrichmentService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/ProjectFaviconResolver.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/ProjectMutation.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
-| `project/ProjectService.deletion.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/ProjectService.deletion.test.ts` | Indirect — `hoh-workspace/tests/workspace.rs` checks independent nested registrations, failed deletion and retry after restart, and removal of a linked worktree registration while preserving the checkout. The JSON and SQLite backend suites check isolated project-record removal and recovery. Atelier owns registrations and leaves the checkout on disk. |
 | `project/ProjectService.test.ts` | `hoh-working-directory/tests/working_directory.rs` — Comparable project-scoped recovery for a session whose cwd disappears, while another session keeps its cwd and independent history. |
 | `project/ProjectSetupScriptRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `project/RepositoryIdentityResolver.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/RepositoryIdentityResolver.test.ts` | Indirect — `hoh-workspace/tests/workspace.rs` checks canonical directory identity on reopen, symlink retargeting, concurrent registration of aliases and real paths, and distinct whitespace-sensitive paths. Atelier identifies registered directories by canonical path. |
 | `project/T3ProjectFileLoader.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/WorktreeSetupTracker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `project/worktreeContainer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -196,7 +196,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/Orchestrator.migration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Orchestrator.receipt-race.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ProjectCommands.test.ts` | Direct for canonical root uniqueness after a restart in `hoh-workspace/tests/workspace.rs`. |
-| `orchestration-v2/ProjectSettingsUpgrade.integration.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectSettingsUpgrade.integration.test.ts` | Indirect — `hoh-storage-sqlite/tests/sqlite_backend.rs` and `hoh-storage-json/tests/json_backend.rs` verify independent settings updates, corruption and repair in durable project units or records across reopen. T3's service-level settings upgrade remains unmapped. |
 | `orchestration-v2/ProjectStore.test.ts` | Direct for durable rename, deletion, recreation and recovery after a failed write in `hoh-workspace/tests/workspace.rs`. |
 | `orchestration-v2/ProjectionControlReads.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
@@ -297,6 +297,17 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | --- | --- |
 | `mcp/AcpMcpStdioBridge.test.ts` | Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal in `hoh-mcp-manager/tests/manager.rs`. Atelier covers the native MCP manager without an ACP relay. |
 | `mcp/McpInvocationContext.test.ts`, `mcp/McpToolAccess.test.ts` | Direct for caller scope isolation and visibility across scope disposal in `hoh-mcp-resources/tests/resources.rs`. Atelier uses scoped agent trees in place of T3’s thread-bound MCP credentials. |
+| `mcp/threadAccess.test.ts`, `mcpApps/McpAppRequests.test.ts` | Indirect — `hoh-mcp-resources/tests/resources.rs` checks that all three resource operations admit the owning tree and reject a separate tree. |
+| `mcp/McpSessionRegistry.test.ts` | Indirect — removing a nested resource provider restores the nearest ancestor binding while preserving sibling routes. |
+| `mcp/McpToolAccess.race.test.ts` | Indirect — an in-flight resource read finishes through the provider that accepted it while a new read takes the replacement route. T3's tool permission recheck has distinct semantics. |
+
+## Scheduled tasks
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `scheduledTasks/ScheduledTaskService.schedule.test.ts` | `hoh-schedule/tests/service.rs` verifies stale edits after delete and restart, and checks paging in due-time order throughout pause and resume. It and `hoh-schedule/src/service.rs` show that equivalent fractional-second formats preserve even an already-due daily occurrence. Atelier issues fresh IDs on create and sorts active tasks by the next due time. |
+| `scheduledTasks/ScheduledTaskService.interval.test.ts` | `hoh-schedule/tests/service.rs` verifies that invalid past one-off creates and edits leave storage intact. `hoh-schedule/src/service.rs` verifies that a due one-off dispatches once and remains available as an ended task until cleanup. |
+| `scheduledTasks/ScheduledTaskService.test.ts` | `hoh-schedule/src/service.rs` exercises manual dispatch of a paused task, immutable delivery prompt history after edits, and a refused dispatch followed by a successful retry. Atelier records acknowledged delivery receipts. |
 
 ## desktop
 
@@ -419,6 +430,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-pi/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 
 ## SDK transport and fork integration
+
+- `crates/hoh-protocol/tests/t3_transport.rs` adapts request correlation, cancellation and close isolation from `apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts` and inbound frame handling from `packages/client-runtime/src/rpc/session.test.ts`. It also exercises fragmented input, frame size boundaries, and stdio output framing. Atelier's stdio reader skips malformed lines. ACP treats malformed responses as fatal.
 
 | T3 test | Classification and mapping |
 | --- | --- |

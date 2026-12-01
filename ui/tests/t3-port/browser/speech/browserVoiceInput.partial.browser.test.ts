@@ -2,7 +2,7 @@
 // Pending case: selects the destination model's processing path: {"native":true,"enabled":true,"buffered":true,"live":true}
 // Pending case: selects the destination model's processing path: {"native":false,"enabled":false,"buffered":true,"live":true}
 // Pending case: selects the destination model's processing path: {"native":false,"enabled":true,"buffered":true,"live":true}
-// Blocked: live processing variants cannot access a redacted credential; two passing variants are excluded with them.
+// Blocked: these three live-processing variants cannot access a redacted credential.
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
 import {
@@ -195,3 +195,58 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   expect(requests).toHaveLength(2);
   expect(platform.recorder.uri).toBeNull();
 });
+
+it.each([
+  { native: true, enabled: false, buffered: true, live: false },
+  { native: false, enabled: false, buffered: false, live: false },
+])(
+  "selects the destination model's processing path: %j",
+  async ({ native, enabled, buffered, live }) => {
+    const sockets: string[] = [];
+    using _socket = stubGlobal(
+      "WebSocket",
+      class extends EventTarget {
+        constructor(url: string) {
+          super();
+          sockets.push(url);
+        }
+        close() {}
+      },
+    );
+    using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/api/voice/status"))
+        return Response.json({
+          ...status,
+          supportsStreaming: native,
+          supportsBufferedStreaming: buffered,
+        });
+      if (request.url.includes("/api/auth/websocket-ticket/"))
+        return Response.json({ ticket: "stream-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+      throw new Error(`Unexpected request: ${request.url}`);
+    });
+    const abort = new AbortController();
+    using _abort = { [Symbol.dispose]: () => abort.abort() };
+    const platform = createBrowserVoiceInputPlatform({
+      prepared,
+      hasAudioConsent: () => true,
+      getStreamingEnabled: () => enabled,
+      getTranscriptionOptions: () => ({
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechTranslateToEnglish: true,
+        speechLanguage: "fr",
+      }),
+      getMicrophoneId: () => "",
+      onLevel() {},
+      onDurationLimit() {},
+      onText() {},
+      onError() {},
+    });
+    const transcription = await platform.transcriber.prepare({ signal: abort.signal });
+    expect(Boolean(transcription.streaming)).toBe(live);
+    expect(transcription.locale).toBe(native && enabled ? "fr" : "en");
+    expect(sockets).toEqual(
+      live ? ["wss://transcription.example.test/ws/voice?wsTicket=stream-ticket"] : [],
+    );
+  },
+);

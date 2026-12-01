@@ -1,6 +1,4 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: scrolls to a file asked for as the tab opens: TestTimeoutError: Test timed out in 3500ms.
-// Blocked: pages forward to a file asked for that is not loaded yet, then scrolls to it: AssertionError: expected 882 to be less than or equal to 500
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
@@ -13,7 +11,7 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { setAppearanceMode } from "~/hooks/useTheme";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -366,6 +364,43 @@ it("keeps a linked test file expanded when a refresh changes the rest of the dif
 });
 
 // Two short pages of a source and a test file each; the next page loads only through the file tree.
+it("scrolls to a file asked for as the tab opens", async () => {
+  setup({ paged: true });
+  const container = pagedContainer();
+  await using screen = await render(tab(0, { path: "early-39.ts", nonce: 1 }), { container });
+
+  await expectFileHeaderShown(screen, container, "early-39.ts");
+});
+
+it("pages forward to a file asked for that is not loaded yet, then scrolls to it", async () => {
+  setup({ paged: true });
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: true });
+  using _preferences = {
+    [Symbol.dispose]() {
+      window.localStorage.removeItem("t3code.diffHideTestFiles");
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const container = pagedContainer();
+  await using screen = await render(tab(0), { container });
+  await expect.element(screen.getByText("early-0.ts", { exact: true }).first()).toBeVisible();
+  await screen.getByRole("button", { name: "Hide test files" }).click();
+
+  const url = `${detail.url}/files#diff-${bytesToHex(sha256(new TextEncoder().encode("late.test.ts")))}R4-R5`;
+  const settled = vi.fn();
+  await screen.rerender(tab(0, null, url, settled));
+
+  await expectFileHeaderShown(screen, container, "late.test.ts");
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(url));
+  // A settled link keeps its test file past the filter, and a later click reveals it again.
+  await screen.rerender(tab(0, { path: "early-0.ts", nonce: 1 }));
+  await expectFileHeaderShown(screen, container, "early-0.ts");
+  await screen.rerender(tab(0, { path: "early-0.ts", nonce: 1 }, url, settled));
+  await expectFileHeaderShown(screen, container, "late.test.ts");
+});
+
+
 async function renderShortPages(stack: AsyncDisposableStack) {
   setup({ paged: true });
   mocks.shortPages = true;

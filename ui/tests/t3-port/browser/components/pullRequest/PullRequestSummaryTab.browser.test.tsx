@@ -1,5 +1,5 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: fixes an overview thread as its opening remark, since it has no line to attach: Error: STACK_TRACE_ERROR
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
+import "../chat/timeline-fixture.css";
 import {
   DEFAULT_CLIENT_SETTINGS,
   SourceControlProviderKind,
@@ -227,4 +227,50 @@ it("shows a comment's exact time in the chosen 24-hour clock", async () => {
   await vi.waitFor(() =>
     expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(expected),
   );
+});
+
+it("fixes an overview thread as its opening remark, since it has no line to attach", async () => {
+  setup();
+  const author = { login: "reviewer", name: null, avatarUrl: null };
+  const note = { author, createdAt: "2026-09-01T00:00:00Z", url: null };
+  const remark = {
+    ...note,
+    id: "10",
+    kind: "review-comment" as const,
+    body: "Mention the flag in the README",
+    path: null,
+    reviewState: null,
+  };
+  const onFixFinding = vi.fn();
+  const value: PullRequestDetailView = {
+    ...detail,
+    comments: [remark],
+    overviewThreads: [
+      {
+        id: "overview",
+        path: null,
+        line: null,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        comments: [{ ...note, id: "10", body: remark.body }],
+      },
+    ],
+  };
+  await using screen = await renderUi(
+    <PullRequestSummaryTab
+      scrollerRef={() => {}}
+      environmentId={EnvironmentId.make("environment")}
+      threadRef={null}
+      reference={value}
+      detail={value}
+      activityPending={false}
+      activityError={null}
+      onRefresh={() => {}}
+      onFixFinding={onFixFinding}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Fix in a chat" }));
+  expect(onFixFinding).toHaveBeenCalledWith({ kind: "comment", comment: remark });
 });

@@ -1,7 +1,4 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: updates one provider instance without sending a stale whole map: Error: STACK_TRACE_ERROR
-// Blocked: selects a provider when its row is clicked near the edge: Error: expect(element).toHaveAttribute("aria-pressed", "true") //
-// Blocked: keeps the real email until the hide blur finishes: TypeError: Cannot read properties of undefined (reading 'pause')
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
 import { RegistryContext } from "@effect/atom-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -19,7 +16,7 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 import { act, render } from "../../render";
 
 const state = vi.hoisted(() => ({
@@ -254,6 +251,31 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("updates one provider instance without sending a stale whole map", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Work",
+        },
+      },
+    };
+    await using _screen = await render(panel());
+    await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
+
+    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+      {
+        operation: "upsert",
+        instanceId: customId,
+        instance: { driver: ProviderDriverKind.make("codex"), enabled: false, displayName: "Work" },
+      },
+      {},
+    );
+  });
+
   it("does not substitute another account when the requested instance was removed", async () => {
     await setup();
     await setProviders([provider()]);
@@ -587,5 +609,48 @@ describe("EnvironmentProviderSettings health check interval", () => {
 
     await expect.element(input).toHaveValue("300");
     expect(state.updateSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("Restored provider selection", () => {
+  it("selects a provider when its row is clicked near the edge", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using _screen = await render(panel());
+    const select = page.getByRole("button", { name: "Select Claude" });
+    await expect.element(select).toHaveAttribute("aria-pressed", "false");
+    const row = page.elementLocator(select.element().closest('[data-slot="settings-row"]')!);
+
+    await userEvent.click(row, { position: { x: 3, y: 3 } });
+
+    await expect.element(select).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("EnvironmentProviderSettings account email", () => {
+  it("keeps the real email until the hide blur finishes", async () => {
+    await setup();
+    const email = "developer@example.com";
+    await setProviders([{ ...provider(), auth: { status: "authenticated", email } }]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    const toggle = page.getByRole("button", { name: "Toggle account email visibility" });
+    const button = toggle.element() as HTMLButtonElement;
+
+    await act(() => button.click());
+    for (const animation of button.getAnimations()) animation.finish();
+    await expect.element(toggle).toHaveTextContent(email);
+
+    await act(() => button.click());
+    const blur = button
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition && animation.transitionProperty === "filter",
+      )!;
+    blur.pause();
+    expect(button.textContent).toBe(email);
+
+    await act(() => blur.finish());
+    await expect.element(toggle).not.toHaveTextContent(email);
   });
 });

@@ -1055,3 +1055,194 @@ async fn disposing_scoped_owner_withdraws_its_tools_and_name() {
     );
     h.kernel.shutdown().await;
 }
+
+// T3 mcp/threadAccess.test.ts and mcpApps/McpAppRequests.test.ts refuse
+// targets outside the caller's scope. Atelier applies that boundary to each
+// resource operation, even when the caller can see other resource tools.
+#[tokio::test]
+async fn t3_all_resource_operations_reject_another_agent_trees_server() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let a_key = ScopeKey::new();
+    let b_key = ScopeKey::new();
+    let a_scope = create_scope(&h.ctx, a_key.clone(), Default::default()).unwrap();
+    let b_scope = create_scope(&h.ctx, b_key.clone(), Default::default()).unwrap();
+    let a = Probe::responding(json!({"source":"a"}));
+    let b = Probe::responding(json!({"source":"b"}));
+    runtime
+        .register(&a_scope.ctx, "private-a", Arc::new(a.clone()))
+        .unwrap();
+    runtime
+        .register(&b_scope.ctx, "private-b", Arc::new(b.clone()))
+        .unwrap();
+    let agent = TestAgent::new(&h.ctx, "agent-a", a_key);
+    for (method, extra) in [
+        ("list_mcp_resources", json!({"cursor":"next"})),
+        ("list_mcp_resource_templates", json!({"cursor":"next"})),
+        ("read_mcp_resource", json!({"uri":"docs://guide"})),
+    ] {
+        let mut args = extra;
+        args["server"] = json!("private-b");
+        let denied = call(&h.ctx, method, args.clone(), Some(agent.clone())).await;
+        assert!(denied.is_error(), "{method}");
+        assert_eq!(
+            denied.error().unwrap().info.as_ref().unwrap().code,
+            "INVALID_ARGS"
+        );
+        args["server"] = json!("private-a");
+        let allowed = call(&h.ctx, method, args, Some(agent.clone())).await;
+        assert_eq!(success_value(&allowed), &json!({"source":"a"}));
+    }
+    assert_eq!(lock(&a.calls).len(), 3);
+    assert!(lock(&b.calls).is_empty());
+    h.kernel.shutdown().await;
+}
+
+// T3 mcp/McpSessionRegistry.test.ts revocation remains scoped to its session.
+// A nested Atelier provider shadows ancestors; removing it must restore the
+// closest surviving binding without changing a sibling's route.
+#[tokio::test]
+async fn t3_nested_provider_removal_restores_nearest_binding_without_affecting_sibling() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let root = Probe::responding(json!({"source":"root"}));
+    let parent = Probe::responding(json!({"source":"parent"}));
+    let child = Probe::responding(json!({"source":"child"}));
+    runtime
+        .register(&h.ctx, "docs", Arc::new(root.clone()))
+        .unwrap();
+    let parent_key = ScopeKey::new();
+    let child_key = ScopeKey::new();
+    let sibling_key = ScopeKey::new();
+    bind_scope_parent(&child_key, parent_key.clone()).unwrap();
+    bind_scope_parent(&sibling_key, parent_key.clone()).unwrap();
+    let parent_scope = create_scope(&h.ctx, parent_key.clone(), Default::default()).unwrap();
+    let child_scope =
+        create_scope(&parent_scope.ctx, child_key.clone(), Default::default()).unwrap();
+    let parent_dispose = runtime
+        .register(&parent_scope.ctx, "docs", Arc::new(parent.clone()))
+        .unwrap();
+    let child_dispose = runtime
+        .register(&child_scope.ctx, "docs", Arc::new(child.clone()))
+        .unwrap();
+    let child_agent = TestAgent::new(&h.ctx, "child", child_key);
+    let sibling_agent = TestAgent::new(&h.ctx, "sibling", sibling_key);
+    for (agent, expected) in [
+        (child_agent.clone(), "child"),
+        (sibling_agent.clone(), "parent"),
+    ] {
+        let result = call(
+            &h.ctx,
+            "read_mcp_resource",
+            json!({"server":"docs", "uri":"docs://guide"}),
+            Some(agent),
+        )
+        .await;
+        assert_eq!(success_value(&result), &json!({"source":expected}));
+    }
+    drop(child_dispose.dispose());
+    let result = call(
+        &h.ctx,
+        "read_mcp_resource",
+        json!({"server":"docs", "uri":"docs://guide"}),
+        Some(child_agent.clone()),
+    )
+    .await;
+    assert_eq!(success_value(&result), &json!({"source":"parent"}));
+    drop(parent_dispose.dispose());
+    for agent in [child_agent, sibling_agent] {
+        let result = call(
+            &h.ctx,
+            "read_mcp_resource",
+            json!({"server":"docs", "uri":"docs://guide"}),
+            Some(agent),
+        )
+        .await;
+        assert_eq!(success_value(&result), &json!({"source":"root"}));
+    }
+    assert_eq!(lock(&child.calls).len(), 1);
+    assert_eq!(lock(&parent.calls).len(), 2);
+    assert_eq!(lock(&root.calls).len(), 2);
+    h.kernel.shutdown().await;
+}
+
+struct GatedProbe {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl McpResourceProvider for GatedProbe {
+    fn request<'a>(
+        &'a self,
+        _: McpResourceRequest,
+        _: Arc<ToolExecution>,
+    ) -> McpResourceFuture<'a> {
+        let entered = self.entered.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            Ok(json!({"source":"original"}))
+        })
+    }
+}
+
+// T3 mcp/McpToolAccess.race.test.ts exercises changes during an outstanding
+// request. Atelier's resource API binds an admitted call to its provider;
+// subsequent calls must use the replacement after the old registration ends.
+#[tokio::test]
+async fn t3_inflight_resource_call_remains_bound_while_later_calls_use_replacement() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let old = runtime
+        .register(
+            &h.ctx,
+            "docs",
+            Arc::new(GatedProbe {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let pending = tokio::spawn(async move {
+        call(
+            &ctx,
+            "read_mcp_resource",
+            json!({"server":"docs", "uri":"docs://old"}),
+            None,
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+        .await
+        .unwrap();
+    drop(old.dispose());
+    let replacement = Probe::responding(json!({"source":"replacement"}));
+    runtime
+        .register(&h.ctx, "docs", Arc::new(replacement.clone()))
+        .unwrap();
+    let later = call(
+        &h.ctx,
+        "read_mcp_resource",
+        json!({"server":"docs", "uri":"docs://new"}),
+        None,
+    )
+    .await;
+    assert_eq!(success_value(&later), &json!({"source":"replacement"}));
+    release.notify_one();
+    let earlier = tokio::time::timeout(std::time::Duration::from_secs(10), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(success_value(&earlier), &json!({"source":"original"}));
+    assert_eq!(
+        *lock(&replacement.calls),
+        vec![McpResourceRequest::Read {
+            uri: "docs://new".into()
+        }]
+    );
+    h.kernel.shutdown().await;
+}

@@ -572,8 +572,8 @@ apps/server/src/mcp/AcpMcpStdioBridge.test.ts	partly-adapted-native	crates/hoh-m
 apps/server/src/mcp/McpDeviceToolkit.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpHttpServer.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpInvocationContext.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Scopes same-named resources to separate agent trees. Calls without an agent cannot see private registrations.
-apps/server/src/mcp/McpSessionRegistry.test.ts	pending-native-mapping	—	—
-apps/server/src/mcp/McpToolAccess.race.test.ts	pending-native-mapping	—	—
+apps/server/src/mcp/McpSessionRegistry.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Removes a scoped provider, restoring the nearest binding without altering the sibling route.
+apps/server/src/mcp/McpToolAccess.race.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	A resource read stays with its admitted provider while the next read uses the replacement. T3 also rechecks tool permissions.
 apps/server/src/mcp/McpToolAccess.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Same-named registrations in sibling agent trees stay isolated through scope disposal.
 apps/server/src/mcp/OrchestratorMcpService.activity.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/OrchestratorMcpService.test.ts	pending-native-mapping	—	—
@@ -584,7 +584,7 @@ apps/server/src/mcp/TaskCancelUsageLimit.integration.test.ts	pending-native-mapp
 apps/server/src/mcp/WorktreeMcpService.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/advertisedJsonSchema.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/linkOrigin.test.ts	pending-native-mapping	—	—
-apps/server/src/mcp/threadAccess.test.ts	pending-native-mapping	—	—
+apps/server/src/mcp/threadAccess.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Native resource list, template list, and read operations enforce scope across agent trees.
 apps/server/src/mcp/toolkits/core.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/toolkits/device/handlers.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/toolkits/environment/handlers.test.ts	pending-native-mapping	—	—
@@ -597,7 +597,7 @@ apps/server/src/mcp/toolkits/project/handlers.test.ts	pending-native-mapping	—
 apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/toolkits/theme/handlers.test.ts	pending-native-mapping	—	—
 apps/server/src/mcpApps/McpAppModelContext.test.ts	pending-native-mapping	—	—
-apps/server/src/mcpApps/McpAppRequests.test.ts	pending-native-mapping	—	—
+apps/server/src/mcpApps/McpAppRequests.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Resource operations isolate unrelated agent trees. T3 MCP app API and credentials have separate semantics.
 apps/server/src/observability/DefectReporter.test.ts	pending-native-mapping	—	—
 apps/server/src/observability/EventLoopMonitor.test.ts	pending-native-mapping	—	—
 apps/server/src/observability/HeapAttribution.test.ts	pending-native-mapping	—	—
@@ -642,7 +642,7 @@ apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts	partly-adapt
 apps/server/src/orchestration-v2/Orchestrator.migration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectCommands.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Duplicate canonical roots reuse the same registration after restart.
-apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	partly-adapted-native	crates/hoh-storage-sqlite/tests/sqlite_backend.rs; crates/hoh-storage-json/tests/json_backend.rs	Project record and unit updates, corruption, and repair across reopen. Maps the storage behavior rather than the T3 service.
 apps/server/src/orchestration-v2/ProjectStore.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Rename, delete and recreation across restart, including failed-write recovery.
 apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	pending-native-mapping	—	—
@@ -800,10 +800,10 @@ apps/server/src/project/ProjectCloneTracker.test.ts	pending-native-mapping	—	�
 apps/server/src/project/ProjectEnrichmentService.test.ts	pending-native-mapping	—	—
 apps/server/src/project/ProjectFaviconResolver.test.ts	pending-native-mapping	—	—
 apps/server/src/project/ProjectMutation.test.ts	pending-native-mapping	—	—
-apps/server/src/project/ProjectService.deletion.test.ts	pending-native-mapping	—	—
+apps/server/src/project/ProjectService.deletion.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs; crates/hoh-storage-sqlite/tests/sqlite_backend.rs; crates/hoh-storage-json/tests/json_backend.rs	Registry removal preserves independent projects, linked worktrees and sibling persisted state.
 apps/server/src/project/ProjectService.test.ts	partly-adapted-native	crates/hoh-working-directory/tests/working_directory.rs	Comparable project-scoped recovery for a session whose cwd disappears, while another session keeps its cwd and independent history.
 apps/server/src/project/ProjectSetupScriptRunner.test.ts	pending-native-mapping	—	—
-apps/server/src/project/RepositoryIdentityResolver.test.ts	pending-native-mapping	—	—
+apps/server/src/project/RepositoryIdentityResolver.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Covers canonical directory identity across restart, alias retargeting, concurrent registration and whitespace-sensitive paths.
 apps/server/src/project/T3ProjectFileLoader.test.ts	pending-native-mapping	—	—
 apps/server/src/project/WorktreeSetupTracker.test.ts	pending-native-mapping	—	—
 apps/server/src/project/worktreeContainer.test.ts	pending-native-mapping	—	—
@@ -850,7 +850,7 @@ apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-nativ
 apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/TurnTokenUsage.test.ts	partly-adapted-native	crates/hoh-session-stats/tests/recorded_streams.rs	Codex replay covers cumulative usage deduplication, late prior-turn reports and malformed-update recovery.
-apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume.
+apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs; crates/hoh-protocol/tests/t3_transport.rs	Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume. Protocol tests add concurrent request correlation, cancellation, connection isolation, and stdio framing.
 apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityAcpSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityChildWork.test.ts	pending-native-mapping	—	—
@@ -893,9 +893,9 @@ apps/server/src/resourceTelemetry/ResourceTelemetry.test.ts	pending-native-mappi
 apps/server/src/resourceTelemetry/ResourceTelemetryHistory.test.ts	pending-native-mapping	—	—
 apps/server/src/review/ReviewService.test.ts	pending-native-mapping	—	—
 apps/server/src/scheduledTasks/Schedule.test.ts	pending-native-mapping	—	—
-apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts	pending-native-mapping	—	—
-apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts	pending-native-mapping	—	—
-apps/server/src/scheduledTasks/ScheduledTaskService.test.ts	pending-native-mapping	—	—
+apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts	partly-adapted-native	crates/hoh-schedule/tests/service.rs; crates/hoh-schedule/src/service.rs	Rejects past one-off changes and verifies that a due one-off dispatches once.
+apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts	partly-adapted-native	crates/hoh-schedule/tests/service.rs; crates/hoh-schedule/src/service.rs	Preserves daily occurrence on equivalent edits, rejects stale saves and concurrent versions, and pages active tasks across pause/resume.
+apps/server/src/scheduledTasks/ScheduledTaskService.test.ts	partly-adapted-native	crates/hoh-schedule/tests/service.rs; crates/hoh-schedule/src/service.rs	Manual paused delivery, immutable prompt history, retry after dispatch refusal, and ended-task cleanup.
 apps/server/src/scheduledTasks/ScheduledTaskService.webhook.test.ts	pending-native-mapping	—	—
 apps/server/src/scheduledTasks/webhookFilter.test.ts	pending-native-mapping	—	—
 apps/server/src/scheduledTasks/webhookRoute.test.ts	pending-native-mapping	—	—
@@ -1238,7 +1238,7 @@ apps/web/src/components/files/pdfLayout.test.ts	ported-node	ui/tests/t3-port/ups
 apps/web/src/components/files/projectFilesQueryState.refresh.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/projectFilesQueryState.refresh.test.tsx	—
 apps/web/src/components/files/projectFilesQueryState.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/projectFilesQueryState.test.ts	—
 apps/web/src/components/files/useDirectoryEntries.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/useDirectoryEntries.browser.test.tsx	—
-apps/web/src/components/guest/GuestPage.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/guest/GuestPage.partial.browser.test.tsx	1 pass. The real timeline action and scroll-to-end button were unavailable in the remaining shared-thread and reply-stream fixtures.
+apps/web/src/components/guest/GuestPage.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/guest/GuestPage.browser.test.tsx	3 pass with the production stylesheet and compiler.
 apps/web/src/components/guest/guestStream.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/guest/guestStream.logic.test.ts	—
 apps/web/src/components/issue/IssueLinkPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/issue/IssueLinkPreview.browser.test.tsx	—
 apps/web/src/components/issue/issueSavedViews.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/issue/issueSavedViews.test.ts	—
@@ -1267,7 +1267,7 @@ apps/web/src/components/preview/usePreviewBridge.test.ts	ported-node	ui/tests/t3
 apps/web/src/components/projectScriptEditor.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/projectScriptEditor.browser.test.tsx	—
 apps/web/src/components/pullRequest/LinkPullRequestDialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/LinkPullRequestDialog.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestActionsMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestActionsMenu.browser.test.tsx	—
-apps/web/src/components/pullRequest/PullRequestCodeTab.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestCodeTab.partial.browser.test.tsx	9 pass. Remaining original cases include scrolls to a file asked for as the tab opens | pages forward to a file asked for that is not loaded yet, then scrolls to it
+apps/web/src/components/pullRequest/PullRequestCodeTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestCodeTab.browser.test.tsx	11 pass with the production stylesheet and compiler.
 apps/web/src/components/pullRequest/PullRequestDetailPanel.permissions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestDetailPanel.permissions.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestGuideTab.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestLinkPreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestLinkPreview.browser.test.tsx	—
@@ -1276,7 +1276,7 @@ apps/web/src/components/pullRequest/PullRequestMarkdownEditor.browser.test.tsx	p
 apps/web/src/components/pullRequest/PullRequestReactions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestReactions.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestReviewForm.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestReviewForm.browser.test.tsx	—
 apps/web/src/components/pullRequest/PullRequestStackMenu.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestStackMenu.browser.test.tsx	—
-apps/web/src/components/pullRequest/PullRequestSummaryTab.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestSummaryTab.partial.browser.test.tsx	4 pass. Remaining original cases include fixes an overview thread as its opening remark, since it has no line to attach
+apps/web/src/components/pullRequest/PullRequestSummaryTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestSummaryTab.browser.test.tsx	5 pass with the production stylesheet and compiler.
 apps/web/src/components/pullRequest/PullRequestTimelineTab.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/pullRequest/PullRequestTimelineTab.browser.test.tsx	—
 apps/web/src/components/pullRequest/filesViewedStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/filesViewedStore.test.ts	—
 apps/web/src/components/pullRequest/guide/GuideExcerpt.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/pullRequest/guide/GuideExcerpt.logic.test.ts	—
@@ -1330,7 +1330,7 @@ apps/web/src/components/settings/ProviderInstanceCard.environment.browser.test.t
 apps/web/src/components/settings/ProviderInstanceCard.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderInstanceCard.test.ts	—
 apps/web/src/components/settings/ProviderModelsSection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ProviderModelsSection.browser.test.tsx	—
 apps/web/src/components/settings/ProviderSettingsForm.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderSettingsForm.test.ts	—
-apps/web/src/components/settings/ProviderSettingsPanel.environment.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/ProviderSettingsPanel.environment.partial.browser.test.tsx	11 pass. Remaining original cases include updates one provider instance without sending a stale whole map | selects a provider when its row is clicked near the edge | keeps the real email until the hide blur finishes
+apps/web/src/components/settings/ProviderSettingsPanel.environment.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ProviderSettingsPanel.environment.browser.test.tsx	14 pass with the production stylesheet and compiler.
 apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts	—
 apps/web/src/components/settings/ProviderSetupSection.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ProviderSetupSection.browser.test.tsx	—
 apps/web/src/components/settings/ResourceTelemetryDiagnostics.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ResourceTelemetryDiagnostics.logic.test.ts	—
@@ -1441,7 +1441,7 @@ apps/web/src/hooks/useDefaultTheme.test.ts	ported-node	ui/tests/t3-port/upstream
 apps/web/src/hooks/useEnvironmentDisconnectDelay.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useEnvironmentDisconnectDelay.browser.test.tsx	—
 apps/web/src/hooks/useEnvironmentTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useEnvironmentTheme.test.ts	—
 apps/web/src/hooks/useHandleNewThread.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useHandleNewThread.test.ts	—
-apps/web/src/hooks/useLegendListRef.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/hooks/useLegendListRef.partial.browser.test.tsx	1 pass. The scaled viewport case produced a different row height from the upstream expectation.
+apps/web/src/hooks/useLegendListRef.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/hooks/useLegendListRef.partial.browser.test.tsx	1 pass. The scaled viewport case expects 200px row spacing with T3 @legendapp/list 3.7.3. Atelier uses 3.7.2 and returns 195px.
 apps/web/src/hooks/useLiveRefresh.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useLiveRefresh.browser.test.tsx	—
 apps/web/src/hooks/useLocalStorage.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useLocalStorage.test.ts	—
 apps/web/src/hooks/useOrderWhileOpen.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useOrderWhileOpen.test.ts	—
@@ -1549,7 +1549,7 @@ apps/web/src/shortcuts/commandPaletteCommands.browser.test.tsx	ported-browser	ui
 apps/web/src/shortcuts/dispatcher.browser.test.ts	ported-browser	ui/tests/t3-port/browser/shortcuts/dispatcher.browser.test.ts	—
 apps/web/src/sidebarPendingFileDropStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/sidebarPendingFileDropStore.test.ts	—
 apps/web/src/speech/browserPcmCapture.browser.test.ts	ported-browser	ui/tests/t3-port/browser/speech/browserPcmCapture.browser.test.ts	—
-apps/web/src/speech/browserVoiceInput.browser.test.ts	partly-ported-browser	ui/tests/t3-port/browser/speech/browserVoiceInput.partial.browser.test.ts	1 pass. The mixed destination-path matrix still depends on a credential unavailable to the live hosted processing fixtures.
+apps/web/src/speech/browserVoiceInput.browser.test.ts	partly-ported-browser	ui/tests/t3-port/browser/speech/browserVoiceInput.partial.browser.test.ts	3 pass. Three hosted processing variants still require a live credential.
 apps/web/src/speech/pcmWorklet.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/speech/pcmWorklet.test.ts	—
 apps/web/src/speech/requestMicrophone.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/speech/requestMicrophone.test.ts	—
 apps/web/src/speech/useDictationShortcut.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/speech/useDictationShortcut.browser.test.tsx	—

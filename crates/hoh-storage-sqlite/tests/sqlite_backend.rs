@@ -746,3 +746,133 @@ async fn registers_backend_and_typed_service_then_closes_on_plugin_dispose() {
     assert_eq!(storage_error(error.as_ref()).code(), "closed");
     kernel.shutdown().await;
 }
+
+// Comparable persistence guarantees to T3 ProjectSettingsUpgrade.integration.test.ts:
+// an upgrade and edit to one project's unit must not rewrite a sibling's data.
+#[tokio::test]
+async fn project_unit_upgrade_and_deletion_leave_sibling_durable_across_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = file_path(&directory);
+    let first = backend_at(&path);
+    let mut a = descriptor();
+    a.name = "project_a".into();
+    let mut b = descriptor();
+    b.name = "project_b".into();
+    let a_unit = first.kv().unwrap().open(a.clone()).await.unwrap();
+    let b_unit = first.kv().unwrap().open(b.clone()).await.unwrap();
+    a_unit
+        .put_record("records", "prefs", json!({"theme":"dark","model":"a"}))
+        .await
+        .unwrap();
+    b_unit
+        .put_record("records", "prefs", json!({"theme":"light","model":"b"}))
+        .await
+        .unwrap();
+    b_unit
+        .set_global(json!({"selected":"thread-b"}))
+        .await
+        .unwrap();
+    first.close().await.unwrap();
+
+    let second = backend_at(&path);
+    a.version = 2;
+    a.compatible_versions = Some(vec![1]);
+    let a_unit = second.kv().unwrap().open(a.clone()).await.unwrap();
+    let b_unit = second.kv().unwrap().open(b.clone()).await.unwrap();
+    assert_eq!(
+        a_unit.load_all().await.unwrap().tables["records"]["prefs"],
+        json!({"theme":"dark","model":"a"})
+    );
+    a_unit
+        .put_record("records", "prefs", json!({"theme":"system","model":"a"}))
+        .await
+        .unwrap();
+    a_unit.delete_record("records", "prefs").await.unwrap();
+    let sibling = b_unit.load_all().await.unwrap();
+    assert_eq!(
+        sibling.tables["records"]["prefs"],
+        json!({"theme":"light","model":"b"})
+    );
+    assert_eq!(sibling.global, json!({"selected":"thread-b"}));
+    second.close().await.unwrap();
+
+    let third = backend_at(&path);
+    let a_unit = third.kv().unwrap().open(a).await.unwrap();
+    let b_unit = third.kv().unwrap().open(b).await.unwrap();
+    assert!(a_unit.load_all().await.unwrap().tables["records"].is_empty());
+    let sibling = b_unit.load_all().await.unwrap();
+    assert_eq!(
+        sibling.tables["records"]["prefs"],
+        json!({"theme":"light","model":"b"})
+    );
+    assert_eq!(sibling.global, json!({"selected":"thread-b"}));
+    third.close().await.unwrap();
+}
+
+// Similar to T3 ProjectService.deletion.test.ts, an error in one project's
+// persisted state must not prevent operations on another independent project.
+#[tokio::test]
+async fn malformed_project_unit_does_not_block_sibling_and_can_be_repaired() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = file_path(&directory);
+    let first = backend_at(&path);
+    let mut a = descriptor();
+    a.name = "project_a".into();
+    let mut b = descriptor();
+    b.name = "project_b".into();
+    let a_unit = first.kv().unwrap().open(a.clone()).await.unwrap();
+    let b_unit = first.kv().unwrap().open(b.clone()).await.unwrap();
+    a_unit
+        .put_record("records", "prefs", json!({"value":"a"}))
+        .await
+        .unwrap();
+    b_unit
+        .put_record("records", "prefs", json!({"value":"b"}))
+        .await
+        .unwrap();
+    first.close().await.unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE u_project_a_records SET value = '{broken' WHERE key = 'prefs'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let second = backend_at(&path);
+    let a_unit = second.kv().unwrap().open(a.clone()).await.unwrap();
+    let b_unit = second.kv().unwrap().open(b.clone()).await.unwrap();
+    assert_eq!(
+        storage_error(a_unit.load_all().await.unwrap_err().as_ref()).code(),
+        "malformed-medium"
+    );
+    b_unit
+        .put_record("records", "prefs", json!({"value":"updated-b"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        b_unit.load_all().await.unwrap().tables["records"]["prefs"],
+        json!({"value":"updated-b"})
+    );
+    second.close().await.unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE u_project_a_records SET value = ?1 WHERE key = 'prefs'",
+        [r#"{"value":"repaired-a"}"#],
+    )
+    .unwrap();
+    drop(db);
+
+    let third = backend_at(&path);
+    let a_unit = third.kv().unwrap().open(a).await.unwrap();
+    let b_unit = third.kv().unwrap().open(b).await.unwrap();
+    assert_eq!(
+        a_unit.load_all().await.unwrap().tables["records"]["prefs"],
+        json!({"value":"repaired-a"})
+    );
+    assert_eq!(
+        b_unit.load_all().await.unwrap().tables["records"]["prefs"],
+        json!({"value":"updated-b"})
+    );
+    third.close().await.unwrap();
+}

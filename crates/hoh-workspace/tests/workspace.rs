@@ -2964,3 +2964,384 @@ async fn t3_workspace_failed_rename_after_reopen_is_not_durable_and_can_be_retri
     assert_eq!(restored.title(), "Retried rename");
     fourth.registry.domain().close().await.unwrap();
 }
+
+// Comparable path identity and deletion contracts from T3
+// project/RepositoryIdentityResolver.test.ts and ProjectService.deletion.test.ts.
+// Atelier registers exact canonical directories, not a Git remote or repository root.
+#[tokio::test]
+async fn t3_nested_project_registrations_survive_parent_deletion_independently() {
+    let medium = Arc::new(Medium::default());
+    let root = TempDir::new().unwrap();
+    let parent = root.path().join("repo");
+    let child = parent.join("packages/web");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("keep"), "contents").unwrap();
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let a = first
+        .registry
+        .create(parent.to_str().unwrap(), Some("parent".into()))
+        .await
+        .unwrap();
+    let b = first
+        .registry
+        .create(child.to_str().unwrap(), Some("child".into()))
+        .await
+        .unwrap();
+    let (a_id, b_id) = (a.id().clone(), b.id().clone());
+    assert_ne!(a_id, b_id);
+    assert!(first.registry.delete(&a_id).await.unwrap());
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+    let reopened = Harness::with_medium(vec![], medium).await;
+    assert!(
+        reopened
+            .registry
+            .resolve_by_path(parent.to_str().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let restored = reopened
+        .registry
+        .resolve_by_path(child.to_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.id(), &b_id);
+    assert_eq!(restored.title(), "child");
+    assert_eq!(
+        std::fs::read_to_string(child.join("keep")).unwrap(),
+        "contents"
+    );
+    reopened.registry.domain().close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_project_alias_and_canonical_path_share_identity_after_reopen() {
+    use std::os::unix::fs::symlink;
+    let medium = Arc::new(Medium::default());
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    let alias = root.path().join("alias");
+    std::fs::create_dir(&project).unwrap();
+    symlink(&project, &alias).unwrap();
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let original = first
+        .registry
+        .create(alias.to_str().unwrap(), Some("chosen".into()))
+        .await
+        .unwrap();
+    let id = original.id().clone();
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+    let reopened = Harness::with_medium(vec![], medium).await;
+    for path in [&alias, &project] {
+        let found = reopened
+            .registry
+            .resolve_by_path(path.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.id(), &id);
+        assert_eq!(found.title(), "chosen");
+    }
+    let reused = reopened
+        .registry
+        .create(project.to_str().unwrap(), Some("ignored".into()))
+        .await
+        .unwrap();
+    assert_eq!(reused.id(), &id);
+    assert_eq!(reopened.registry.list().unwrap().len(), 1);
+    reopened.registry.domain().close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_retargeted_project_alias_resolves_to_new_directory_without_replacing_old_identity() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    let alias = root.path().join("alias");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    symlink(&a, &alias).unwrap();
+    let h = Harness::new(vec![]).await;
+    let original = h
+        .registry
+        .create(alias.to_str().unwrap(), Some("A".into()))
+        .await
+        .unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&b, &alias).unwrap();
+    assert!(
+        h.registry
+            .resolve_by_path(alias.to_str().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let replacement = h
+        .registry
+        .create(alias.to_str().unwrap(), Some("B".into()))
+        .await
+        .unwrap();
+    assert_ne!(original.id(), replacement.id());
+    assert_eq!(
+        h.registry
+            .resolve_by_path(a.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        original.id()
+    );
+    assert_eq!(
+        h.registry
+            .resolve_by_path(b.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        replacement.id()
+    );
+    assert_eq!(h.registry.list().unwrap().len(), 2);
+    h.registry.domain().close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_concurrent_alias_and_real_path_creates_share_one_workspace() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    let alias = root.path().join("alias");
+    std::fs::create_dir(&project).unwrap();
+    symlink(&project, &alias).unwrap();
+    let h = Harness::new(vec![]).await;
+    let (a, b) = tokio::join!(
+        h.registry.create(project.to_str().unwrap(), None),
+        h.registry.create(alias.to_str().unwrap(), None)
+    );
+    assert_eq!(a.unwrap().id(), b.unwrap().id());
+    assert_eq!(h.registry.list().unwrap().len(), 1);
+    h.registry.domain().close().await.unwrap();
+}
+
+#[tokio::test]
+async fn t3_project_paths_with_trailing_spaces_and_newlines_keep_distinct_identity_after_reopen() {
+    let medium = Arc::new(Medium::default());
+    let root = TempDir::new().unwrap();
+    let plain = root.path().join("repo");
+    let spaced = root.path().join("repo ");
+    let newline = root.path().join("repo\n");
+    for path in [&plain, &spaced, &newline] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let mut ids = Vec::new();
+    for path in [&plain, &spaced, &newline] {
+        ids.push(
+            first
+                .registry
+                .create(path.to_str().unwrap(), None)
+                .await
+                .unwrap()
+                .id()
+                .clone(),
+        );
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[0], ids[2]);
+    assert_ne!(ids[1], ids[2]);
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+    let reopened = Harness::with_medium(vec![], medium).await;
+    for (path, id) in [&plain, &spaced, &newline].into_iter().zip(&ids) {
+        let found = reopened
+            .registry
+            .resolve_by_path(path.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.id(), id);
+        assert_eq!(
+            found.path(),
+            std::fs::canonicalize(path).unwrap().to_str().unwrap()
+        );
+    }
+    reopened.registry.domain().close().await.unwrap();
+}
+
+#[tokio::test]
+async fn t3_rejected_project_deletion_preserves_both_projects_across_reopen_then_retries() {
+    let medium = Arc::new(Medium::default());
+    let root = TempDir::new().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let original = first
+        .registry
+        .create(a.to_str().unwrap(), Some("A".into()))
+        .await
+        .unwrap();
+    let sibling = first
+        .registry
+        .create(b.to_str().unwrap(), Some("B".into()))
+        .await
+        .unwrap();
+    let (a_id, b_id) = (original.id().clone(), sibling.id().clone());
+    medium.fail_next_delete();
+    assert!(first.registry.delete(&a_id).await.is_err());
+    assert_eq!(first.registry.list().unwrap().len(), 2);
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+    let second = Harness::with_medium(vec![], medium.clone()).await;
+    assert_eq!(
+        second
+            .registry
+            .resolve_by_path(a.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        &a_id
+    );
+    assert_eq!(
+        second
+            .registry
+            .resolve_by_path(b.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        &b_id
+    );
+    assert!(second.registry.delete(&a_id).await.unwrap());
+    second.registry.domain().close().await.unwrap();
+    drop(second);
+    let third = Harness::with_medium(vec![], medium).await;
+    assert!(
+        third
+            .registry
+            .resolve_by_path(a.to_str().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        third
+            .registry
+            .resolve_by_path(b.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        &b_id
+    );
+    assert!(a.is_dir());
+    assert!(b.is_dir());
+    third.registry.domain().close().await.unwrap();
+}
+
+// T3 ProjectService.deletion.test.ts covers associated worktree cleanup. Atelier
+// removes the registration only: a real linked Git worktree and its files remain.
+#[tokio::test]
+async fn t3_deleting_linked_worktree_registration_preserves_checkout_and_parent_project() {
+    let root = TempDir::new().unwrap();
+    let repo = root.path().join("repo");
+    let linked = root.path().join("linked");
+    std::fs::create_dir(&repo).unwrap();
+    let hooks_path = format!("core.hooksPath={}", root.path().join("hooks").display());
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.path().join("gitconfig"))
+            .args(["-c", &hooks_path])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&repo, &["init", "--quiet", "--template="]);
+    std::fs::write(repo.join("tracked"), "project contents").unwrap();
+    git(&repo, &["add", "tracked"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "initial",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let medium = Arc::new(Medium::default());
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let parent = first
+        .registry
+        .create(repo.to_str().unwrap(), Some("parent".into()))
+        .await
+        .unwrap();
+    let checkout = first
+        .registry
+        .create(linked.to_str().unwrap(), Some("linked".into()))
+        .await
+        .unwrap();
+    let (parent_id, linked_id) = (parent.id().clone(), checkout.id().clone());
+    assert_ne!(parent_id, linked_id);
+    assert!(first.registry.delete(&linked_id).await.unwrap());
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+    let reopened = Harness::with_medium(vec![], medium).await;
+    assert!(
+        reopened
+            .registry
+            .resolve_by_path(linked.to_str().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened
+            .registry
+            .resolve_by_path(repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        &parent_id
+    );
+    assert_eq!(
+        std::fs::read_to_string(linked.join("tracked")).unwrap(),
+        "project contents"
+    );
+    git(&linked, &["status", "--porcelain"]);
+    reopened.registry.domain().close().await.unwrap();
+}

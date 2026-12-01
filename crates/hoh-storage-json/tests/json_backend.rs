@@ -1197,3 +1197,49 @@ async fn failed_batch_publish_reinserts_removed_keys_in_removal_order() {
     );
     backend.close().await.unwrap();
 }
+
+// Comparable to T3 project deletion and upgrade persistence: damage to one
+// record must not prevent a sibling's edit from surviving the next boot.
+#[tokio::test]
+async fn malformed_project_record_does_not_block_sibling_update_or_later_repair() {
+    let (root, backend, unit) = setup(true).await;
+    unit.put_record("t", "project-a", json!({"title":"A"}))
+        .await
+        .unwrap();
+    unit.put_record("t", "project-b", json!({"title":"B"}))
+        .await
+        .unwrap();
+    unit.set_global(json!({"selected":"project-b"}))
+        .await
+        .unwrap();
+    unit.close().await.unwrap();
+    let broken = "{invalid project record";
+    fs::write(record(&root, "project-a"), broken).await.unwrap();
+    let reopened = backend.open(descriptor(true)).await.unwrap();
+    assert_eq!(
+        snapshot(&reopened).await,
+        json!({"tables":{"t":{"project-b":{"title":"B"}}},"global":{"selected":"project-b"}})
+    );
+    reopened
+        .put_record("t", "project-b", json!({"title":"Renamed B"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(record(&root, "project-a"))
+            .await
+            .unwrap(),
+        broken
+    );
+    reopened.close().await.unwrap();
+    write(
+        record(&root, "project-a"),
+        json!({"version":2,"record":{"title":"Repaired A"}}),
+    )
+    .await;
+    let restored = backend.open(descriptor(true)).await.unwrap();
+    assert_eq!(
+        snapshot(&restored).await,
+        json!({"tables":{"t":{"project-a":{"title":"Repaired A"},"project-b":{"title":"Renamed B"}}},"global":{"selected":"project-b"}})
+    );
+    backend.close().await.unwrap();
+}
