@@ -295,3 +295,164 @@ async fn a_write_outside_the_workspace_asks_the_user_and_obeys_the_answer() {
         c.kernel.shutdown().await;
     }
 }
+
+// T3 WorkspacePaths.test.ts rejects a symlink that escapes the workspace.
+// A previously observed in-root symlink must be checked again after retargeting.
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_an_observed_workspace_symlink_cannot_authorize_an_outside_write() {
+    use std::os::unix::fs::symlink;
+    let c = Composition::new().await;
+    let agent = c.agent("retargeted-link");
+    let inside = c.workspace.join("inside.txt");
+    let outside = c.outside.join("outside.txt");
+    std::fs::write(&inside, "inside original\n").unwrap();
+    std::fs::write(&outside, "outside original\n").unwrap();
+    let link = c.workspace.join("selected.txt");
+    symlink(&inside, &link).unwrap();
+    let observed = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!observed.is_error(), "{}", observed.text());
+    assert!(observed.text().contains("inside original"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&outside, &link).unwrap();
+    denied(
+        &c.write(&agent, "selected.txt", "outside replacement\n")
+            .await,
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "outside original\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&inside).unwrap(),
+        "inside original\n"
+    );
+    c.kernel.shutdown().await;
+}
+
+// T3 WorkspaceFileSystem.test.ts reads the requested workspace file rather
+// than a stale alias. Retargeting within the workspace changes the identity
+// that the caller has observed and requires a fresh read before overwriting.
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeted_in_workspace_alias_requires_observing_the_new_target() {
+    use std::os::unix::fs::symlink;
+    let c = Composition::new().await;
+    let agent = c.agent("in-workspace-retarget");
+    let first = c.workspace.join("first.txt");
+    let second = c.workspace.join("second.txt");
+    let link = c.workspace.join("selected.txt");
+    std::fs::write(&first, "first original\n").unwrap();
+    std::fs::write(&second, "second original\n").unwrap();
+    symlink(&first, &link).unwrap();
+    let first_read = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!first_read.is_error(), "{}", first_read.text());
+    assert!(first_read.text().contains("first original"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&second, &link).unwrap();
+    let refused = c.write(&agent, "selected.txt", "replacement\n").await;
+    assert!(
+        refused.starts_with("ERR Some(\"FS_NOT_OBSERVED\")"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&second).unwrap(),
+        "second original\n"
+    );
+    let second_read = call(
+        &c.ctx,
+        "read",
+        json!({"file_path":"selected.txt"}),
+        Some(agent.clone()),
+    )
+    .await;
+    assert!(!second_read.is_error(), "{}", second_read.text());
+    assert!(second_read.text().contains("second original"));
+    let accepted = c.write(&agent, "selected.txt", "replacement\n").await;
+    assert!(!accepted.starts_with("ERR"), "{accepted}");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "replacement\n");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first original\n");
+    c.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_writes_create_missing_parents_for_ordinary_git_adjacent_files() {
+    let c = Composition::new().await;
+    let agent = c.agent("write-files");
+    for relative in [
+        ".gitignore",
+        ".gitattributes",
+        ".github/workflows/ci.yml",
+        "vendor/lib.git/README.md",
+    ] {
+        let written = c.write(&agent, relative, "workspace fixture\n").await;
+        assert!(written.contains("Created file"), "{relative}: {written}");
+        assert_eq!(
+            std::fs::read_to_string(c.workspace.join(relative)).unwrap(),
+            "workspace fixture\n",
+            "{relative}"
+        );
+    }
+    c.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_file_write_preserves_explicit_utf8_bom_and_posix_filename_spelling() {
+    let c = Composition::new().await;
+    let agent = c.agent("unicode-writes");
+    for relative in ["notes.txt", r"notes\archive.txt"] {
+        let path = c.workspace.join(relative);
+        std::fs::write(&path, "\u{feff}old café\n").unwrap();
+        let read = call(
+            &c.ctx,
+            "read",
+            json!({"file_path":relative}),
+            Some(agent.clone()),
+        )
+        .await;
+        assert!(!read.is_error(), "{relative}: {}", read.text());
+        assert!(read.text().contains("old café"));
+        assert!(
+            !read.text().contains('\u{feff}'),
+            "model text omits the BOM"
+        );
+        let written = c.write(&agent, relative, "\u{feff}new café\n").await;
+        assert!(!written.starts_with("ERR"), "{relative}: {written}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            "\u{feff}new café\n".as_bytes()
+        );
+    }
+    assert!(!c.workspace.join("notes/archive.txt").exists());
+    c.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dangling_outside_alias_cannot_create_a_file_under_workspace_write() {
+    let c = Composition::new().await;
+    let agent = c.agent("dangling-alias");
+    let missing = c.outside.join("not-created.txt");
+    let alias = c.workspace.join("note-link.txt");
+    std::os::unix::fs::symlink(&missing, &alias).unwrap();
+
+    let result = c.write(&agent, "note-link.txt", "fixture note").await;
+    assert!(result.starts_with("ERR"), "{result}");
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read_link(&alias).unwrap(), missing);
+    c.kernel.shutdown().await;
+}

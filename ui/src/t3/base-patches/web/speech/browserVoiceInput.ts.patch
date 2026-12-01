@@ -1,0 +1,6 @@
+--- a/web/speech/browserVoiceInput.ts
++++ b/web/speech/browserVoiceInput.ts
+@@ -49,2 +49,3 @@
+         const pcm = new Uint8Array(await response.arrayBuffer());
++        throwIfVoiceTranscriptionAborted(transcriptionSignal);
+         const result = await runEnvironmentSpeech(

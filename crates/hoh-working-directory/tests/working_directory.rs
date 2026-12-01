@@ -789,3 +789,51 @@ async fn cancelled_queued_change_preserves_predecessor_barrier() {
     assert_eq!(f.service.get(&f.agent.session()), f.path(&["a", "c"]));
     f.shutdown().await;
 }
+
+// T3 ProjectService.test.ts keeps unrelated project state usable after a
+// project disappears. Atelier owns working directories per session.
+#[tokio::test]
+async fn missing_session_directory_does_not_block_another_sessions_change_or_recovery() {
+    let f = Fixture::new().await;
+    let missing = f.path(&["missing-project"]);
+    let sibling_dir = f.path(&["sibling-project"]);
+    let recovery = f.path(&["recovered-project"]);
+    for path in [&missing, &sibling_dir, &recovery] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let sibling = f.create("sibling-recovery", Some(&f.root_text)).await;
+    f.service.set(&f.agent.agent, &missing, None).await.unwrap();
+    f.agent.claim();
+    std::fs::remove_dir(&missing).unwrap();
+    let error = f.service.ensure(&f.agent.agent, None).await.unwrap_err();
+    assert_eq!(harness(&error).code(), "WORKING_DIRECTORY_UNAVAILABLE");
+    assert_eq!(f.service.get(&f.agent.session()), missing);
+
+    assert_eq!(
+        f.service
+            .set(&sibling.agent, &sibling_dir, None)
+            .await
+            .unwrap(),
+        sibling_dir
+    );
+    assert_eq!(
+        f.service.ensure(&sibling.agent, None).await.unwrap(),
+        sibling_dir
+    );
+    assert_eq!(change_events(&sibling.session()), [sibling_dir.clone()]);
+    assert_eq!(change_events(&f.agent.session()), [missing.clone()]);
+    assert_eq!(
+        f.service
+            .set(&f.agent.agent, &recovery, None)
+            .await
+            .unwrap(),
+        recovery
+    );
+    assert_eq!(
+        f.service.ensure(&f.agent.agent, None).await.unwrap(),
+        recovery
+    );
+    assert_eq!(f.service.get(&sibling.session()), sibling_dir);
+    assert_eq!(change_events(&f.agent.session()), [missing, recovery]);
+    f.shutdown().await;
+}

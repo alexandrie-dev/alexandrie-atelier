@@ -206,6 +206,11 @@ fn main() {
     }
     let mut supervised_cwd = None;
     let mut live_thread = false;
+    let discovery = (scenario == "discovery-fixture").then(|| {
+        let path =
+            PathBuf::from(std::env::var_os("CODEX_STUB_LOG").unwrap()).with_extension("catalog");
+        serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
+    });
     for line in BufReader::new(stdin.lock()).lines() {
         let line = line.unwrap();
         let message: Value = serde_json::from_str(&line).unwrap();
@@ -214,6 +219,17 @@ fn main() {
         let id = message.get("id").cloned();
         match method {
             Some("initialize") => {
+                if scenario == "initialize-stderr-pressure" {
+                    let mut stderr = std::io::stderr().lock();
+                    for _ in 0..128 {
+                        stderr.write_all(&[b'd'; 4096]).unwrap();
+                    }
+                    stderr.flush().unwrap();
+                }
+                if scenario == "initialize-exit" {
+                    eprintln!("synthetic startup dependency unavailable");
+                    std::process::exit(17);
+                }
                 let banner = std::env::var("CODEX_STUB_VERSION")
                     .unwrap_or_else(|_| "codex-cli 0.166.0".into());
                 let version = if scenario == "title-changing-version"
@@ -243,10 +259,29 @@ fn main() {
                 send(json!({"id":id,"result":result}));
             }
             Some("initialized") => {}
+            Some("model/list") if let Some(discovery) = &discovery => {
+                let cursor = message["params"]["cursor"].as_str().unwrap_or("");
+                if let Some(delay) = discovery["firstPageDelayMs"]
+                    .as_u64()
+                    .filter(|_| cursor.is_empty())
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                send(json!({"id":id,"result":discovery["pages"][cursor]}));
+            }
             Some("model/list") => send(json!({"id":id,"result":{"data":[
                 {"id":"gpt-stub","model":"gpt-stub","displayName":"GPT Stub","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"},{"reasoningEffort":"high","description":"Deep"}]},
                 {"id":"hidden","model":"hidden","displayName":"Hidden","hidden":true,"isDefault":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[]}
             ],"nextCursor":null}})),
+            Some("account/read") if let Some(discovery) = &discovery => {
+                if discovery["failAccount"] == true {
+                    send(
+                        json!({"id":id,"error":{"code":-32603,"message":"fixture account unavailable"}}),
+                    );
+                    continue;
+                }
+                send(json!({"id":id,"result":discovery["account"]}));
+            }
             Some("account/read") => {
                 if scenario.starts_with("title-") && !live_thread {
                     assert_ne!(title_home(), shared_home());
@@ -281,6 +316,14 @@ fn main() {
                 );
             }
             Some("account/rateLimits/read") => {
+                let fixture = Path::new(&std::env::var("CODEX_STUB_SHARED_HOME").unwrap())
+                    .join("limits-response.json");
+                if let Ok(bytes) = std::fs::read(fixture) {
+                    let mut response: Value = serde_json::from_slice(&bytes).unwrap();
+                    response["id"] = id.expect("account limits request ID");
+                    send(response);
+                    continue;
+                }
                 let main = json!({
                     "limitId": "codex",
                     "primary": {"usedPercent": 16, "windowDurationMins": 300, "resetsAt": 1795672800},
@@ -298,6 +341,19 @@ fn main() {
                         },
                     },
                 }}));
+            }
+            Some("skills/list") if scenario == "workspace-catalogs" => {
+                let cwd = message["params"]["cwds"][0].as_str().unwrap();
+                let skill = std::fs::read_to_string(Path::new(cwd).join("catalog-name")).unwrap();
+                let skills = if skill.is_empty() {
+                    json!([])
+                } else {
+                    json!([{"name":skill,"enabled":true}])
+                };
+                send(json!({"id":id,"result":{"data":[
+                    {"cwd":"/unrequested","skills":[{"name":"unrequested","enabled":true}]},
+                    {"cwd":cwd,"skills":skills}
+                ]}}));
             }
             Some("skills/list") => {
                 let cwd = message["params"]["cwds"][0].as_str().unwrap();
@@ -417,6 +473,14 @@ fn main() {
                         .args(["-c", "exec 1>&-; exec sleep 120"])
                         .exec();
                     panic!("could not close stub stdout: {error}");
+                }
+                if scenario == "resume-transient-bind"
+                    && !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists()
+                {
+                    send(
+                        json!({"id":id,"error":{"code":-32000,"message":"temporary thread bind failure"}}),
+                    );
+                    continue;
                 }
                 if scenario == "resume-missing" {
                     send(json!({"id":id,"error":{"code":-32602,"message":"No rollout found"}}));
@@ -646,6 +710,19 @@ fn main() {
                     "turn":{"id":"turn-stub","status":"completed"}}}),
                 );
                 send(json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}));
+            }
+            Some("turn/start") if scenario == "recorded-turn" => {
+                let turn = json!({"id":"turn-stub","status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}),
+                );
+                let frames: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read("recorded-codex-turn.json").unwrap())
+                        .unwrap();
+                for frame in frames {
+                    send(frame);
+                }
             }
             Some("turn/start") => {
                 if scenario == "unreported-policy" {
@@ -1119,6 +1196,12 @@ fn main() {
                 } else {
                     finish_turn("completed");
                 }
+            }
+            None if scenario == "recorded-turn" && id == Some(json!(100)) => {
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                    "turn":{"id":"turn-stub","status":"completed"}}}),
+                );
             }
             None if message.get("id") == Some(&json!(71)) => {
                 approval = 2;

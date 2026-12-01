@@ -1819,6 +1819,101 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn project_image_reads_distinguish_literal_hash_and_percent_encoded_names() {
+        let scratch = Scratch::new("literal-media-paths");
+        let project = scratch.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let fixtures = [
+            ("plot.png", png(2, 2)),
+            ("plot #2.png", png(3, 3)),
+            ("plot %232.png", png(4, 4)),
+        ];
+        for (name, bytes) in &fixtures {
+            std::fs::write(project.join(name), bytes).unwrap();
+        }
+        for (name, bytes) in &fixtures {
+            let image = read_project_image(&project, name, &scratch.0).unwrap();
+            assert_eq!(
+                Path::new(&image.source_path),
+                project.join(name).canonicalize().unwrap()
+            );
+            assert_eq!(image.data_base64, encode_base64(bytes));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn replacing_an_image_refreshes_only_the_project_with_that_relative_path() {
+        let scratch = Scratch::new("same-relative-image");
+        let first = scratch.0.join("first");
+        let sibling = scratch.0.join("sibling");
+        let path = "icons/project.png";
+        let initial = png(2, 2);
+        let other = png(3, 3);
+        for (root, bytes) in [(&first, &initial), (&sibling, &other)] {
+            std::fs::create_dir_all(root.join("icons")).unwrap();
+            std::fs::write(root.join(path), bytes).unwrap();
+        }
+        let read = |root: &Path| read_project_image(root, path, &scratch.0).unwrap();
+        let initial_image = read(&first);
+        let sibling_image = read(&sibling);
+        assert_eq!(initial_image.data_base64, encode_base64(&initial));
+        assert_eq!(sibling_image.data_base64, encode_base64(&other));
+
+        let updated = png(4, 4);
+        let staged = first.join("icons/staged.png");
+        std::fs::write(&staged, &updated).unwrap();
+        std::fs::rename(staged, first.join(path)).unwrap();
+
+        let changed = read(&first);
+        assert_eq!(changed.source_path, initial_image.source_path);
+        assert_ne!(changed.file_revision, initial_image.file_revision);
+        assert_eq!(changed.data_base64, encode_base64(&updated));
+        let unchanged = read(&sibling);
+        assert_eq!(unchanged.source_path, sibling_image.source_path);
+        assert_eq!(unchanged.file_revision, sibling_image.file_revision);
+        assert_eq!(unchanged.data_base64, sibling_image.data_base64);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn raster_revision_tracks_bytes_at_the_same_inode_size_and_mtime() {
+        let scratch = Scratch::new("same-stat-raster");
+        let project = scratch.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let name = "shot.png";
+        let path = project.join(name);
+        let first = png(2, 3);
+        let second = png(3, 4);
+        assert_eq!(first.len(), second.len());
+        std::fs::write(&path, &first).unwrap();
+        let original = std::fs::metadata(&path).unwrap();
+        let modified = original.modified().unwrap();
+        let read = || read_project_image(&project, name, &scratch.0).unwrap();
+        let before = read();
+        assert_eq!(before.data_base64, encode_base64(&first));
+
+        for bytes in [&second, &first] {
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+            let current = file.metadata().unwrap();
+            assert_eq!(current.dev(), original.dev());
+            assert_eq!(current.ino(), original.ino());
+            assert_eq!(current.len(), original.len());
+            assert_eq!(current.modified().unwrap(), modified);
+
+            let image = read();
+            assert_eq!(image.source_path, before.source_path);
+            assert_eq!(image.data_base64, encode_base64(bytes));
+            assert_eq!(image.file_revision == before.file_revision, bytes == &first);
+            assert_eq!(std::fs::read(&path).unwrap(), *bytes);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn rejects_parent_segments_and_another_projects_file() {
         let scratch = Scratch::new("scope");
         let (project, other) = (scratch.0.join("project"), scratch.0.join("other"));
@@ -2194,6 +2289,99 @@ mod tests {
         assert!(validate_remote_image(data, "image/jpeg").is_err());
         assert!(validate_remote_image(b"<svg></svg>".to_vec(), "image/svg+xml").is_err());
         assert!(validate_remote_image(png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
+    }
+
+    #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn remote_raster_validation_normalizes_mime_without_changing_content_or_size() {
+        for (declared, expected, bytes) in [
+            (" Image/PNG ; charset=binary ", "image/png", png(3, 2)),
+            ("IMAGE/JPEG; source=preview", "image/jpeg", jpeg(3, 2)),
+            ("image/GIF ; version=89a", "image/gif", gif(3, 2, 1)),
+            ("IMAGE/WEBP", "image/webp", webp_lossless(3, 2)),
+        ] {
+            let actual = validate_remote_image(bytes.clone(), declared).unwrap();
+            assert_eq!(actual.mime_type, expected);
+            assert_eq!(actual.size_bytes, bytes.len() as u64);
+            assert_eq!(actual.data_base64, encode_base64(&bytes));
+        }
+
+        for (bytes, mime) in [
+            (Vec::new(), "image/png"),
+            (png(3, 2), ""),
+            (png(3, 2), "image/png-extra"),
+            (b"not an image".to_vec(), "image/png"),
+        ] {
+            assert!(validate_remote_image(bytes, mime).is_err(), "{mime}");
+        }
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[test]
+    fn clipboard_encoding_preserves_supported_raster_bytes_and_requires_the_matching_type() {
+        for (mime, bytes) in [
+            ("image/png", png(2, 3)),
+            ("image/jpeg", jpeg(2, 3)),
+            ("image/gif", gif(2, 3, 1)),
+            ("image/webp", webp_lossless(2, 3)),
+        ] {
+            let encoded = encode_clipboard_image(&bytes, mime).unwrap();
+            use base64::Engine as _;
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+                bytes
+            );
+            for mismatch in ["text/plain", "image/svg+xml", "image/png", "image/jpeg"] {
+                if mismatch != mime {
+                    assert!(
+                        encode_clipboard_image(&bytes, mismatch).is_err(),
+                        "{mime} as {mismatch}"
+                    );
+                }
+            }
+        }
+        assert!(encode_clipboard_image(&png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn chat_image_archives_keep_first_bytes_independently_for_same_path_in_two_sessions() {
+        let scratch = Scratch::new("same-path-sessions");
+        let project = scratch.0.join("project");
+        let artifacts = scratch.0.join("artifacts");
+        for folder in [&project, &artifacts] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let external = artifacts.join("shot.png");
+        let path = external.to_str().unwrap();
+        let store = ImageSnapshots::new(&scratch.0);
+        let read = |store: &ImageSnapshots, session| {
+            read_chat_raster_with_snapshots(
+                &project,
+                project_identity(&project),
+                path,
+                &scratch.0,
+                (store, session),
+                false,
+            )
+        };
+        let bytes = |store, session| read(store, session).unwrap().unwrap().data_base64;
+        let first = png(2, 3);
+        let second = png(3, 4);
+        std::fs::write(&external, &first).unwrap();
+        assert_eq!(bytes(&store, "first"), encode_base64(&first));
+        assert!(store.load("second", path).is_none());
+        std::fs::write(&external, &second).unwrap();
+        assert_eq!(bytes(&store, "second"), encode_base64(&second));
+        assert_eq!(bytes(&store, "first"), encode_base64(&second));
+        std::fs::remove_file(&external).unwrap();
+
+        let reopened = ImageSnapshots::new(&scratch.0);
+        assert_eq!(bytes(&reopened, "first"), encode_base64(&first));
+        assert_eq!(bytes(&reopened, "second"), encode_base64(&second));
+        assert_refused(read(&reopened, "third"), "not found");
     }
 
     #[test]

@@ -44,6 +44,18 @@ struct Stub {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--fixture-descendant"
+    {
+        let mut connection = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        connection.write_all(b"R").unwrap();
+        connection
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        let _ = connection.read(&mut [0]);
+        return;
+    }
     if args.iter().any(|arg| arg == "--version") {
         println!(
             "{}",
@@ -80,10 +92,52 @@ fn main() {
         let _ = std::io::stdin().read_to_string(&mut prompt);
         if let Some(dir) = env("STUB_STATE") {
             let cwd = std::env::current_dir().unwrap();
-            let _ = std::fs::write(
-                PathBuf::from(dir).join("title-cwd"),
-                cwd.to_string_lossy().as_bytes(),
-            );
+            let root = PathBuf::from(dir);
+            let mode = env("STUB_MODE");
+            if matches!(mode.as_deref(), Some("title-retry" | "title-inspect")) {
+                let mut trace = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(root.join("title-trace.jsonl"))
+                    .unwrap();
+                writeln!(trace, "{}", json!({
+                    "args":args, "prompt":prompt, "configDir":env("CLAUDE_CONFIG_DIR"), "cwd":cwd,
+                })).unwrap();
+            }
+            if mode.as_deref() == Some("title-retry")
+                && args.iter().any(|arg| arg == "--no-session-persistence")
+            {
+                eprintln!("unknown option --no-session-persistence");
+                std::process::exit(2);
+            }
+            match mode.as_deref() {
+                Some("title-cancellation") if prompt == "hold this title" => {
+                    let marker = root.join("held-title-cwd");
+                    let staging = marker.with_extension("tmp");
+                    std::fs::write(&staging, cwd.to_string_lossy().as_bytes()).unwrap();
+                    std::fs::rename(staging, marker).unwrap();
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    return;
+                }
+                Some("title-no-response") => return,
+                Some("title-extra-response") => {
+                    println!("{}", json!({"structured_output":{"title":"extra"}}))
+                }
+                Some("title-failed") => {
+                    println!("{}", json!({"result":"private fixture output"}));
+                    std::process::exit(1);
+                }
+                Some("title-truncated") => {
+                    print!("{{");
+                    return;
+                }
+                Some("title-prompt-value") => {
+                    println!("{}", json!({"structured_output":{"title":prompt}}));
+                    return;
+                }
+                _ => {}
+            }
+            let _ = std::fs::write(root.join("title-cwd"), cwd.to_string_lossy().as_bytes());
         }
         let title = if prompt == "no recognizable subject" {
             ""
@@ -210,6 +264,16 @@ impl Stub {
                         if self.project_sources {
                             skills.push(json!({ "name": "project-skill", "description": "From .claude/skills" }));
                         }
+                        if env("STUB_MODE").as_deref() == Some("discovery-fixture")
+                            && let Ok(name) = std::fs::read_to_string("catalog-name")
+                        {
+                            skills = vec![json!({"name":format!("{name}-skill")})];
+                        }
+                        if env("STUB_MODE").as_deref() == Some("discovery-fixture")
+                            && let Ok(fixture) = std::fs::read("catalog-skills.json")
+                        {
+                            skills = serde_json::from_slice(&fixture).unwrap();
+                        }
                         self.ok(&id, json!({ "skills": skills }));
                     }
                     _ => {}
@@ -276,19 +340,50 @@ impl Stub {
                 if self.project_sources {
                     commands.push(json!({ "name": "project-command", "description": "From .claude/commands" }));
                 }
-                self.ok(
-                    id,
-                    json!({
-                        "commands": commands,
-                        "output_style": "default",
-                        "models": [
-                            { "value": "default", "displayName": "Default", "description": "x" },
-                            { "value": "sonnet", "displayName": "Sonnet", "description": "x" },
-                            { "value": "opus", "displayName": "Opus", "description": "x" }
-                        ],
-                        "account": account,
-                    }),
-                );
+                let mut response = json!({
+                    "commands": commands,
+                    "output_style": "default",
+                    "models": [
+                        { "value": "default", "displayName": "Default", "description": "x" },
+                        { "value": "sonnet", "displayName": "Sonnet", "description": "x" },
+                        { "value": "opus", "displayName": "Opus", "description": "x" }
+                    ],
+                    "account": account,
+                });
+                if mode == Some("discovery-fixture") {
+                    let state = PathBuf::from(env("STUB_STATE").unwrap());
+                    let fixture: Value = serde_json::from_slice(
+                        &std::fs::read(state.join("discovery.json")).unwrap(),
+                    )
+                    .unwrap();
+                    if let Some(delay) = fixture["delayMs"].as_u64() {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    if let Some(models) = fixture.get("models") {
+                        response["models"] = models.clone();
+                    }
+                    if let Some(account) = fixture.get("account") {
+                        response["account"] = account.clone();
+                    }
+                    if let Ok(name) = std::fs::read_to_string("catalog-name") {
+                        response["commands"] = json!([{"name":name}]);
+                    }
+                    let mut probe_log = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(state.join("probe.jsonl"))
+                        .unwrap();
+                    writeln!(
+                        probe_log,
+                        "{}",
+                        json!({
+                            "cwd": std::env::current_dir().unwrap(),
+                            "configDir": env("CLAUDE_CONFIG_DIR"),
+                        })
+                    )
+                    .unwrap();
+                }
+                self.ok(id, response);
             }
         }
     }
@@ -375,6 +470,27 @@ impl Stub {
     }
 
     fn turn(&mut self, text: &str) {
+        #[cfg(unix)]
+        if text == "launch-fixture-descendant" {
+            let socket = PathBuf::from(env("STUB_STATE").unwrap()).join("descendant.sock");
+            let _child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--fixture-descendant")
+                .arg(socket)
+                .spawn()
+                .unwrap();
+            return;
+        }
+        if text == "recorded-turn" {
+            self.system_init();
+            let frames: Vec<Value> =
+                serde_json::from_slice(&std::fs::read("recorded-claude-turn.json").unwrap())
+                    .unwrap();
+            for mut frame in frames {
+                frame["session_id"] = json!(self.session);
+                write_line(&frame);
+            }
+            return;
+        }
         if text == "wake-first" {
             // A CLI resumed after its background command was lost answers that command's
             // notification first: a result of no turn, then the prompt's own.
@@ -797,7 +913,8 @@ impl Stub {
             }));
             self.say(&message_id, 0, &["shown"]);
             self.result("success", false, "done");
-        } else if text == "parallel-subagents" {
+        } else if matches!(text, "parallel-subagents" | "parallel-subagent-failure") {
+            let beta_failed = text == "parallel-subagent-failure";
             write_line(&json!({
                 "type": "assistant", "session_id": self.session, "parent_tool_use_id": null,
                 "message": { "id": "root-agents", "role": "assistant", "content": [
@@ -830,7 +947,8 @@ impl Stub {
                 "parent_tool_use_id": "toolu_beta",
                 "message": { "role": "user", "content": [
                     { "type": "tool_result", "tool_use_id": "toolu_beta_grep",
-                      "content": "beta match" }
+                      "content": if beta_failed { "beta failed" } else { "beta match" },
+                      "is_error": beta_failed }
                 ] },
             }));
             write_line(&json!({

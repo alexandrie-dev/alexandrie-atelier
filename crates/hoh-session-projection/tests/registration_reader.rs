@@ -403,3 +403,26 @@ async fn checkpoint_omits_the_proto_key_like_the_plain_object_source() {
     );
     h.close().await;
 }
+
+#[tokio::test]
+async fn broken_projection_preserves_its_cause_without_poisoning_a_healthy_reader() {
+    let h = harness().await;
+    let sibling = h.another("healthy-sibling");
+    let failure = SharedError::new(std::io::Error::other("projection data unavailable"));
+    let cause = failure.clone();
+    let mut broken = count_unit();
+    broken.key = "test/broken-projection".into();
+    broken.init = Arc::new(move |_, _| Err(cause.clone().into()));
+    let broken = h.registry.register(&h.ctx, broken).await.unwrap();
+    let healthy = h.registry.register(&h.ctx, reader_unit()).await.unwrap();
+    let read_broken = broken.reader_for(h.session.clone());
+    let read_healthy = healthy.reader_for(h.session.clone());
+
+    assert_eq!(*read_healthy().unwrap(), 0);
+    let error = read_broken().unwrap_err();
+    assert!(SharedError::of(error.as_ref()).unwrap().ptr_eq(&failure));
+    turn(&h.session, 1);
+    assert_eq!(*read_healthy().unwrap(), 1);
+    assert_eq!(*healthy.reader_for(sibling)().unwrap(), 0);
+    h.close().await;
+}

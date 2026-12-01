@@ -123,3 +123,11 @@ op://vault/item/field.
 res://[^
 t3-context://v1/
 t3-thread://v
+# Inert URL parser feature probes and license metadata from PDF.js 6.5.438's core-js 3.51.0 compatibility builds.
+https://a
+https://a#б
+https://a/c%20d?a=1&c=3
+https://a@b
+https://x
+https://github.com/zloirock/core-js
+https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE

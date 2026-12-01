@@ -45,6 +45,7 @@
     "web/components/sidebar/SidebarProjectFolderHeader.tsx",
     "web/routeTree.gen.ts",
     "web/speech/browserPcmCapture.ts",
+    "web/speech/browserVoiceInput.ts",
     "web/speech/pcmWorklet.ts",
     "web/terminalUiStateStore.ts"
   ],

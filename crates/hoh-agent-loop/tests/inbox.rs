@@ -1,8 +1,9 @@
 //! Port of inbox.spec.ts.
 use futures_util::future::BoxFuture;
 use hoh_agent::{
-    Agent, AgentInboxDiscarded, AgentInboxInserted, AgentOptions, AgentStatus, CancelOptions,
-    Inbox, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection, agent_events,
+    Agent, AgentInboxClaimed, AgentInboxDiscarded, AgentInboxInserted, AgentOptions, AgentStatus,
+    CancelOptions, Inbox, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection,
+    agent_events,
 };
 use hoh_agent_loop::{ReactLoopInbox, inbox_projection_definition};
 use hoh_error::BoxError;
@@ -138,9 +139,10 @@ fn pending(text: &str) -> UserMessage {
 }
 
 struct Fixture {
-    _store: SessionStore,
+    store: SessionStore,
     _kernel: Kernel,
     ctx: Context,
+    projection: Arc<ProjectionHandle<hoh_agent::InboxState>>,
     session: Session,
     inbox: ReactLoopInbox,
 }
@@ -185,9 +187,10 @@ async fn fixture(id: &str) -> Fixture {
         .expect("session");
     let inbox = make_inbox(&ctx, &handle, id, &session);
     Fixture {
-        _store: store,
+        store,
         _kernel: kernel,
         ctx,
+        projection: handle,
         session,
         inbox,
     }
@@ -411,6 +414,94 @@ async fn projects_inherited_inbox_events_in_a_forked_session() {
 }
 
 #[tokio::test]
+async fn claims_manual_turn_order_and_next_step_priority_after_rebuilding_the_inbox() {
+    let f = fixture("delivery-order").await;
+    let original = pending("original");
+    let moved = pending("moved");
+    let later = pending("later");
+    let earlier_step = pending("earlier step");
+    let later_step = pending("later step");
+
+    f.inbox
+        .splice(
+            InboxTarget::NextTurn,
+            0.0,
+            0.0,
+            vec![original.clone(), moved.clone(), later.clone()],
+        )
+        .unwrap();
+    f.inbox
+        .splice(
+            InboxTarget::NextTurn,
+            0.0,
+            2.0,
+            vec![moved.clone(), original.clone()],
+        )
+        .unwrap();
+    f.inbox
+        .splice(
+            InboxTarget::NextStep,
+            0.0,
+            0.0,
+            vec![earlier_step.clone(), later_step.clone()],
+        )
+        .unwrap();
+
+    let claims = Arc::new(Mutex::new(Vec::new()));
+    let sink = claims.clone();
+    f.ctx
+        .on_contained::<AgentInboxClaimed>(move |event| {
+            sink.lock()
+                .unwrap()
+                .push((event.turn, event.message.id.clone()));
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        f.inbox.claim(InboxTarget::NextTurn, 5).unwrap(),
+        [earlier_step.clone(), later_step.clone(), moved.clone()]
+    );
+    assert_eq!(f.inbox.next_turn(), [original.clone(), later.clone()]);
+    assert!(f.inbox.next_step().is_empty());
+
+    // A new projection inherits the journal after the first claim. Claimed prompts
+    // must stay consumed, and the remaining manual order must survive replay.
+    let child_id = "delivery-order-replay";
+    let child = f
+        .store
+        .fork(
+            &f.ctx,
+            SessionForkSource::Session(f.session.clone()),
+            None,
+            Some(SessionId::from(child_id)),
+        )
+        .unwrap();
+    let rebuilt = make_inbox(&f.ctx, &f.projection, child_id, &child);
+    assert!(rebuilt.claim(InboxTarget::NextStep, 5).unwrap().is_empty());
+    assert_eq!(
+        rebuilt.claim(InboxTarget::NextTurn, 6).unwrap(),
+        [original.clone()]
+    );
+    assert_eq!(
+        rebuilt.claim(InboxTarget::NextTurn, 7).unwrap(),
+        [later.clone()]
+    );
+    assert!(rebuilt.claim(InboxTarget::NextTurn, 8).unwrap().is_empty());
+    assert_eq!(f.inbox.next_turn(), [original.clone(), later.clone()]);
+    assert_eq!(
+        *claims.lock().unwrap(),
+        [
+            (5, earlier_step.id),
+            (5, later_step.id),
+            (5, moved.id),
+            (6, original.id),
+            (7, later.id)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn rejects_invalid_durable_coordinates_and_duplicate_identities_during_reconstruction() {
     let kernel = Kernel::start();
     let ctx = kernel.root();
@@ -463,4 +554,80 @@ async fn rejects_invalid_durable_coordinates_and_duplicate_identities_during_rec
             message.id
         )
     );
+}
+
+#[tokio::test]
+async fn claiming_an_inherited_message_in_one_branch_does_not_consume_its_siblings_copy() {
+    let f = fixture("shared-inbox-parent").await;
+    let inherited = pending("shared message");
+    f.inbox
+        .append(InboxTarget::NextTurn, inherited.clone())
+        .unwrap();
+    let fork = |id: &str| {
+        f.store
+            .fork(
+                &f.ctx,
+                SessionForkSource::Session(f.session.clone()),
+                None,
+                Some(SessionId::from(id)),
+            )
+            .unwrap()
+    };
+    let left = fork("shared-inbox-left");
+    let right = fork("shared-inbox-right");
+    let left_inbox = make_inbox(&f.ctx, &f.projection, "shared-inbox-left", &left);
+    let right_inbox = make_inbox(&f.ctx, &f.projection, "shared-inbox-right", &right);
+    let left_only = pending("left continuation");
+    let right_only = pending("right continuation");
+    left_inbox
+        .append(InboxTarget::NextTurn, left_only.clone())
+        .unwrap();
+    right_inbox
+        .append(InboxTarget::NextTurn, right_only.clone())
+        .unwrap();
+
+    assert_eq!(
+        left_inbox.claim(InboxTarget::NextTurn, 1).unwrap(),
+        [inherited.clone()]
+    );
+    assert_eq!(left_inbox.next_turn(), [left_only.clone()]);
+    assert_eq!(
+        right_inbox.next_turn(),
+        [inherited.clone(), right_only.clone()]
+    );
+
+    let fresh = projection(&f.ctx).await;
+    let left_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-left", &left);
+    let right_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-right", &right);
+    assert_eq!(
+        left_replayed.claim(InboxTarget::NextTurn, 2).unwrap(),
+        [left_only]
+    );
+    assert!(
+        left_replayed
+            .claim(InboxTarget::NextTurn, 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        right_replayed.claim(InboxTarget::NextTurn, 1).unwrap(),
+        [inherited.clone()]
+    );
+    assert_eq!(right_replayed.next_turn(), [right_only.clone()]);
+
+    let fresh = projection(&f.ctx).await;
+    let left_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-left", &left);
+    let right_replayed = make_inbox(&f.ctx, &fresh, "shared-inbox-right", &right);
+    assert!(left_replayed.next_turn().is_empty());
+    assert_eq!(
+        right_replayed.claim(InboxTarget::NextTurn, 2).unwrap(),
+        [right_only]
+    );
+    assert!(
+        right_replayed
+            .claim(InboxTarget::NextTurn, 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(f.inbox.next_turn(), [inherited]);
 }

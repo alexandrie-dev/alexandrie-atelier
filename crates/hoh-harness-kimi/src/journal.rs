@@ -117,6 +117,94 @@ mod tests {
     use crate::quota::quota_failure;
     use tokio::io::AsyncWriteExt;
 
+    fn terminal_record(
+        turn_id: u32,
+        agent: &str,
+        time: i64,
+        duration: i64,
+        reason: &str,
+    ) -> String {
+        format!(
+            r#"{{"type":"turn.ended","turnId":{turn_id},"agentId":"{agent}","time":{time},"durationMs":{duration},"reason":"{reason}","error":{{"code":"provider.overloaded","message":"upstream overloaded","retryable":true}}}}"#
+        )
+    }
+
+    async fn journal_file() -> (tempfile::TempDir, PathBuf, Journal) {
+        let home = tempfile::tempdir().unwrap();
+        let agent = home
+            .path()
+            .join("sessions/wd_project/session_test/agents/main");
+        fs::create_dir_all(&agent).await.unwrap();
+        let path = agent.join("wire.jsonl");
+        let journal = Journal::find(home.path(), "session_test").await.unwrap();
+        (home, path, journal)
+    }
+
+    #[tokio::test]
+    async fn journal_outcome_waits_for_a_complete_current_line_and_ignores_prior_failure() {
+        let (_home, path, journal) = journal_file().await;
+        let past = terminal_record(1, "main", 980, 20, "failed");
+        fs::write(&path, format!("{past}\n")).await.unwrap();
+        let before_success = journal.size().await;
+        let success = terminal_record(2, "main", 1_040, 30, "completed");
+        let mut file = OpenOptions::new().append(true).open(path).await.unwrap();
+        file.write_all(format!("{success}\n").as_bytes())
+            .await
+            .unwrap();
+        file.flush().await.unwrap();
+        let completed = journal.outcome(before_success, 1_000, 1_050).await.unwrap();
+        assert_eq!(completed["turnId"], 2);
+        assert_eq!(completed["reason"], "completed");
+
+        let offset = journal.size().await;
+        let failed = terminal_record(3, "main", 1_110, 30, "failed");
+        let (prefix, suffix) = failed.split_at(failed.len() / 2);
+        file.write_all(prefix.as_bytes()).await.unwrap();
+        file.flush().await.unwrap();
+        assert!(journal.read_outcome(offset, 1_060, 1_120).await.is_none());
+        file.write_all(format!("{suffix}\n").as_bytes())
+            .await
+            .unwrap();
+        file.flush().await.unwrap();
+        let event = journal.outcome(offset, 1_060, 1_120).await.unwrap();
+        assert_eq!(event["turnId"], 3);
+        assert_eq!(event["reason"], "failed");
+        assert_eq!(event["error"]["code"], "provider.overloaded");
+        assert_eq!(event["error"]["retryable"], true);
+    }
+
+    #[tokio::test]
+    async fn journal_outcome_skips_other_agents_and_records_outside_the_prompt_window() {
+        let (_home, path, journal) = journal_file().await;
+        let candidates = [
+            terminal_record(1, "main", 1_070, 30, "failed"),
+            terminal_record(2, "main", 1_085, -1, "failed"),
+            terminal_record(3, "worker", 1_090, 10, "failed"),
+            terminal_record(4, "main", 1_150, 30, "failed"),
+            terminal_record(5, "main", 1_100, 30, "completed"),
+        ];
+        fs::write(&path, candidates.join("\n") + "\n")
+            .await
+            .unwrap();
+        let event = journal.outcome(0, 1_060, 1_120).await.unwrap();
+        assert_eq!(event["turnId"], 5);
+        assert_eq!(event["reason"], "completed");
+    }
+
+    #[tokio::test]
+    async fn journal_outcome_reads_a_current_record_after_the_file_shrinks() {
+        let (_home, path, journal) = journal_file().await;
+        fs::write(&path, b"old journal line\n".repeat(128))
+            .await
+            .unwrap();
+        let prior_size = journal.size().await;
+        let record = terminal_record(7, "main", 1_100, 30, "completed");
+        fs::write(&path, record + "\n").await.unwrap();
+        assert!(journal.size().await < prior_size);
+        let event = journal.outcome(prior_size, 1_060, 1_120).await.unwrap();
+        assert_eq!(event["turnId"], 7);
+    }
+
     #[test]
     fn journal_discovery_times_out_when_filesystem_work_is_stalled() {
         let runtime = tokio::runtime::Builder::new_current_thread()

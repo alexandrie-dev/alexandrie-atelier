@@ -140,3 +140,144 @@ fn a_link_opens_in_the_system_browser_only_after_a_click_and_only_http() {
         assert_eq!(clicked(bad), None, "{bad}");
     }
 }
+
+// T3 apps/desktop/src/ipc/methods/fileDrag.test.ts verifies that only existing
+// local paths are handed to the native operation. Atelier opens/reveals paths
+// within a session's folder instead of exposing T3's environment-scoped drag IPC.
+#[test]
+fn native_file_targets_keep_spaces_and_recheck_existence_for_each_operation() {
+    let base = scratch("native-target");
+    let folder = base.join("work");
+    let file = folder.join("sub/file with spaces.txt");
+    fs::write(&file, "content").unwrap();
+    let canonical = fs::canonicalize(&file).unwrap();
+    for target in ["sub/file with spaces.txt", file.to_str().unwrap()] {
+        assert_eq!(
+            PathBuf::from(resolve(Kind::File, target, &folder).unwrap()),
+            canonical
+        );
+        assert_eq!(
+            PathBuf::from(resolve(Kind::Reveal, target, &folder).unwrap()),
+            canonical.parent().unwrap()
+        );
+    }
+    assert!(resolve(Kind::File, &format!("{}:12", file.display()), &folder).is_err());
+    fs::remove_file(&file).unwrap();
+    for kind in [Kind::File, Kind::Reveal] {
+        assert!(resolve(kind, file.to_str().unwrap(), &folder).is_err());
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn native_reveal_uses_the_directory_itself_and_rejects_a_missing_root() {
+    let base = scratch("native-directory");
+    let folder = base.join("work");
+    let child = fs::canonicalize(folder.join("sub")).unwrap();
+    assert_eq!(
+        PathBuf::from(resolve(Kind::File, "sub", &folder).unwrap()),
+        child
+    );
+    assert_eq!(
+        PathBuf::from(resolve(Kind::Reveal, "sub", &folder).unwrap()),
+        child
+    );
+    fs::rename(&folder, base.join("moved-work")).unwrap();
+    assert!(resolve(Kind::File, "sub", &folder).is_err());
+    assert!(resolve(Kind::Reveal, "sub", &folder).is_err());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn reopening_a_restored_relative_file_uses_its_current_project_root() {
+    let base = scratch("restored-relative");
+    let folder = base.join("work");
+    let former = base.join("former-work");
+    let relative = "sub/notes with spaces.txt";
+    fs::write(folder.join(relative), "previous").unwrap();
+    let opened = PathBuf::from(resolve(Kind::File, relative, &folder).unwrap());
+    assert_eq!(fs::read_to_string(opened).unwrap(), "previous");
+
+    fs::rename(&folder, &former).unwrap();
+    for kind in [Kind::File, Kind::Reveal] {
+        assert!(resolve(kind, relative, &folder).is_err());
+    }
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    fs::write(folder.join(relative), "current").unwrap();
+    let opened = PathBuf::from(resolve(Kind::File, relative, &folder).unwrap());
+    assert_eq!(fs::read_to_string(&opened).unwrap(), "current");
+    assert_eq!(
+        PathBuf::from(resolve(Kind::Reveal, relative, &folder).unwrap()),
+        opened.parent().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(former.join(relative)).unwrap(),
+        "previous"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
+// T3 apps/desktop/src/electron/ElectronShell.test.ts enumerates editor, SSH and bot deep links.
+// Atelier's browser-link action permits only HTTP(S), including when a real user clicked.
+#[test]
+fn t3_editor_and_bot_deep_links_never_escape_the_browser_link_policy() {
+    for url in [
+        "vscode://vscode-remote/ssh-remote+user%40example.com/home/user/project",
+        "jetbrains://gateway/ssh/environment?h=example.com&launchIde=true",
+        "grokbot://app/v1/prompt?text=hello",
+        "cursor://file/Users/me/repo/file.md:186",
+        "vscode://file/Users/me/repo/file.md:3:7",
+        "VSCode://file/Users/me/repo/file.md:3",
+        "cursor://user@file/Users/me/repo/file.md",
+        "cursor://:secret@file/Users/me/repo/file.md",
+        "vscode://vscode.git/clone?url=https%3A%2F%2Fexample.com%2Frepo.git",
+        "zed://extension/attacker",
+        "jetbrains://user@gateway/ssh/environment?h=example.com",
+        "grokbot://app",
+        "grokbot://app/v1/prompt?id=bot&text=hi",
+        "grokbot://app/v1/prompt?text=a&text=b",
+        "grokbot://app/v1/other?text=hi",
+        "grokbot://app/v1/prompt?text=hi#x",
+        "grokbot://:secret@app/v1/prompt?text=hi",
+        "grokbot://user@app/v1/prompt?text=hi",
+        "grokbot://other/v1/prompt?text=hi",
+        "other://app/v1/prompt?text=hi",
+        "cursor://file:8080/Users/me/repo/file.md",
+        "cursor://anysphere.cursor-deeplink/prompt?text=hi",
+        "cursor://file",
+        "cursor://file/",
+        "cursor:file/Users/me/repo/file.md",
+        "foo://file/Users/me/repo/file.md",
+        "zed://file/Users/me/repo/file.md",
+        "jetbrains://file/Users/me/repo/file.md",
+        "javascript:alert(1)",
+        "vscode://ssh/example.com/home/user/project",
+        "jetbrains://idea/navigate/reference?project=x&path=y",
+        "jetbrains://gateway/ssh/environment?launchIde=true",
+        "jetbrains://gateway/com.example.provider/connect?h=x",
+        "vscode://user@vscode-remote/ssh-remote+example.com/home/user/project",
+        "vscode://:secret@vscode-remote/ssh-remote+example.com/home/user/project",
+        "zed://ssh/user:secret@example.com/home/user/project",
+    ] {
+        assert!(check_url(url).is_err(), "{url}");
+        assert_eq!(clicked_link(url, true), None, "{url}");
+        assert_eq!(clicked_link(url, false), None, "{url}");
+    }
+}
+
+#[test]
+fn t3_clicked_http_links_preserve_the_exact_address_and_obey_the_length_limit() {
+    for url in [
+        "https://Example.COM/path?x=1&y=two#part",
+        "http://localhost:3000/a%20b",
+        "https://[::1]:443/",
+    ] {
+        assert_eq!(check_url(url).unwrap(), url);
+        assert_eq!(clicked_link(url, true), Some(url.into()));
+        assert_eq!(clicked_link(url, false), None);
+    }
+    let prefix = "https://example.com/";
+    let at_limit = format!("{prefix}{}", "x".repeat(2048 - prefix.len()));
+    assert!(check_url(&at_limit).is_ok());
+    assert!(check_url(&(at_limit + "x")).is_err());
+}

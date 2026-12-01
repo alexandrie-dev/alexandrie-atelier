@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+use tokio::io::AsyncWriteExt;
 
 const TERMINATE_GRACE_MS: f64 = 2_000.0;
 const STDERR_TAIL_BYTES: u64 = 16 * 1_024;
@@ -264,8 +265,16 @@ pub async fn snapshot_tree(
     let scratch = unique_directory(&workspace.scratch, "index-").await?;
     let result = async {
         let index = scratch.join("index");
-        match tokio::fs::copy(workspace.git_dir.join("index"), &index).await {
-            Ok(_) => {}
+        match tokio::fs::File::open(workspace.git_dir.join("index")).await {
+            Ok(mut original) => {
+                let metadata = original.metadata().await?;
+                let mut private = tokio::fs::File::create(&index).await?;
+                tokio::io::copy(&mut original, &mut private).await?;
+                private.flush().await?;
+                private.set_permissions(metadata.permissions()).await?;
+                // Git uses the index mtime to detect edits that match cached file stats.
+                private.set_modified(metadata.modified()?).await?;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -274,7 +283,18 @@ pub async fn snapshot_tree(
             "GIT_INDEX_FILE".into(),
             Some(index.to_string_lossy().into_owned()),
         );
-        let mut arguments = vec!["add".to_owned(), "--all".into(), "--ignore-errors".into()];
+        // Reading a split index still resolves its shared base. Private index writes must
+        // use a full index so Git cannot expire the real index's shared base.
+        let private_index_config = "core.splitIndex=false";
+        let mut arguments = [
+            "-c",
+            private_index_config,
+            "add",
+            "--all",
+            "--ignore-errors",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         if !workspace.excludes.is_empty() {
             arguments.extend(["--".into(), ".".into()]);
             arguments.extend(
@@ -295,7 +315,10 @@ pub async fn snapshot_tree(
             ok(&added, &format!("git add in {}", workspace.root.display()))?;
         }
         let written = git
-            .run(&["write-tree"], run_options(&workspace.root, env, signal))
+            .run(
+                &["-c", private_index_config, "write-tree"],
+                run_options(&workspace.root, env, signal),
+            )
             .await?;
         Ok::<_, BoxError>(ok(&written, "git write-tree")?.stdout.trim().to_owned())
     }

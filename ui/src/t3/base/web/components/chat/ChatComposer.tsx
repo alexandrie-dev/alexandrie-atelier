@@ -1422,7 +1422,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerDraftTarget,
     attachmentDraftTarget,
     attachmentTargetKey,
-    attachmentTargetKeyRef,
+    isCurrentAttachmentTarget: (key) =>
+      composerMountedRef.current && attachmentTargetKeyRef.current === key,
     questionAttachmentTarget,
     pendingUserInputs,
     composerContextRecords,

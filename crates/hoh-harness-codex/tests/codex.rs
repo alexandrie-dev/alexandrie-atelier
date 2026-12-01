@@ -25,6 +25,11 @@ fn harness_with_executable(
     scenario: &str,
     executable: PathBuf,
 ) -> (CodexHarness, PathBuf) {
+    let (config, log) = stub_config(temp, scenario, executable);
+    (CodexHarness::new(config), log)
+}
+
+fn stub_config(temp: &TempDir, scenario: &str, executable: PathBuf) -> (CodexConfig, PathBuf) {
     let log = temp.path().join(format!("{scenario}.jsonl"));
     let release = log.with_extension("release");
     let home = temp.path().join(format!("{scenario}-home"));
@@ -62,7 +67,7 @@ fn harness_with_executable(
             .extra_env
             .push(("CODEX_API_KEY".into(), "stub-override".into()));
     }
-    (CodexHarness::new(config), log)
+    (config, log)
 }
 
 #[tokio::test]
@@ -344,6 +349,122 @@ async fn account_limits_read_real_windows_without_starting_a_thread() {
     assert_eq!(
         methods,
         ["initialize", "initialized", "account/rateLimits/read"]
+    );
+}
+
+fn write_account_limits_response(temp: &TempDir, response: &Value) {
+    fs::write(
+        temp.path().join("account-limits-home/limits-response.json"),
+        serde_json::to_vec(response).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn account_limits_accept_legacy_map_variants() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    let main = serde_json::json!({"limitId":"codex","primary":{"usedPercent":35}});
+    for map in [None, Some(Value::Null), Some(serde_json::json!({}))] {
+        let mut response = serde_json::json!({"result":{"rateLimits": main}});
+        if let Some(map) = map {
+            response["result"]["rateLimitsByLimitId"] = map;
+        }
+        write_account_limits_response(&temp, &response);
+        let windows = harness.rate_limits().await.unwrap().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].remaining_percent, 65);
+        assert_eq!(windows[0].name, None);
+    }
+}
+
+#[tokio::test]
+async fn account_limits_keyed_main_takes_precedence_and_keeps_model_windows() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"result":{
+            "rateLimits":{"limitId":"codex","primary":{"usedPercent":99}},
+            "rateLimitsByLimitId":{
+                "codex":{"limitId":"codex","primary":{"usedPercent":20}},
+                "spark":{"limitId":"spark","primary":{"usedPercent":70}}
+            }
+        }}),
+    );
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].remaining_percent, 80);
+    assert_eq!(windows[0].name, None);
+    assert_eq!(windows[1].remaining_percent, 30);
+    assert_eq!(windows[1].name.as_deref(), Some("spark"));
+}
+
+#[tokio::test]
+async fn account_limits_keep_sparse_windows_and_discard_invalid_timing() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"result":{
+            "rateLimits":{
+                "limitId":"codex",
+                "primary":{"usedPercent":0,"windowDurationMins":0,"resetsAt":0},
+                "secondary":{"usedPercent":250,"windowDurationMins":4294967296_u64,"resetsAt":8640000000001_u64}
+            },
+            "rateLimitsByLimitId":{"review":{
+                "limitId":"review",
+                "primary":{"usedPercent":"80"},
+                "secondary":{"usedPercent":100,"windowDurationMins":10080}
+            }}
+        }}),
+    );
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    let values: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            (
+                w.name.as_deref(),
+                w.remaining_percent,
+                w.window_minutes,
+                w.resets_at,
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (None, 100, None, None),
+            (None, 0, None, None),
+            (Some("review"), 0, Some(10080), None)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn account_limits_recovers_after_rpc_failure_without_changing_auth() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "account-limits");
+    let auth = temp.path().join("account-limits-home/auth.json");
+    let before = fs::read(&auth).unwrap();
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"error":{"code":-32000,"message":"temporary failure"}}),
+    );
+    assert!(harness.rate_limits().await.is_err());
+    assert_eq!(fs::read(&auth).unwrap(), before);
+    fs::remove_file(temp.path().join("account-limits-home/limits-response.json")).unwrap();
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows[0].remaining_percent, 84);
+    assert_eq!(fs::read(&auth).unwrap(), before);
+    let requests = lines(&log);
+    let methods: Vec<_> = requests
+        .iter()
+        .filter_map(|record| record["method"].as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read"].repeat(2)
     );
 }
 
@@ -1168,6 +1289,51 @@ async fn discovery_uses_app_server_models_and_account() {
 }
 
 #[tokio::test]
+async fn initialize_drains_large_stderr_before_discovery_can_continue() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "initialize-stderr-pressure");
+    let (found, status) = harness.discover_with_status().await.unwrap();
+
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[0].id, "gpt-stub");
+    let wire = lines(&log);
+    let methods: Vec<_> = wire
+        .iter()
+        .filter_map(|entry| entry["method"].as_str())
+        .collect();
+    assert!(methods.starts_with(&["initialize", "initialized"]));
+    assert!(methods.contains(&"model/list"));
+    assert!(methods.contains(&"account/read"));
+}
+
+#[tokio::test]
+async fn initialize_reports_stderr_and_exit_status_before_thread_start() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "initialize-exit");
+    let error = harness
+        .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+        .await
+        .err()
+        .expect("an exited server cannot start a thread");
+
+    assert_eq!(error.code, code::CLOSED);
+    assert!(error.message.contains("exit code 17"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("synthetic startup dependency unavailable"),
+        "{error}"
+    );
+    let wire = lines(&log);
+    let methods: Vec<_> = wire
+        .iter()
+        .filter_map(|entry| entry["method"].as_str())
+        .collect();
+    assert_eq!(methods, ["initialize"]);
+}
+
+#[tokio::test]
 async fn folder_trust_is_explicit_in_thread_start_and_retained_for_turn() {
     for trusted in [false, true] {
         let temp = TempDir::new().unwrap();
@@ -1862,11 +2028,17 @@ async fn resume_uses_the_same_native_thread_with_large_history() {
         == Some(&Value::String("thread/resume".into()))
         && line.pointer("/params/threadId").and_then(Value::as_str) == Some("thread-stub")));
     let wire = lines(&log);
-    let resumed_turn = wire
+    let turns: Vec<_> = wire
         .iter()
-        .rev()
-        .find(|line| line.get("method") == Some(&Value::String("turn/start".into())))
-        .unwrap();
+        .filter(|line| line["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1, "resume must not replay historical prompts");
+    let resumed_turn = turns[0];
+    assert_eq!(resumed_turn["params"]["threadId"], "thread-stub");
+    assert_eq!(
+        resumed_turn["params"]["input"],
+        serde_json::json!([{"type":"text","text":"continue"}])
+    );
     assert_eq!(
         resumed_turn
             .pointer("/params/approvalPolicy")
@@ -3797,4 +3969,903 @@ async fn stop_reconciles_after_codex_rejects_a_pending_turn_start() {
             .any(|entry| entry["method"] == "turn/interrupt")
     );
     started.session.terminate(Duration::ZERO).await;
+}
+
+// T3 orchestration-v2/RestartContinuation.test.ts covers retry after failed
+// continuation starts. Atelier requires an explicit caller-initiated retry.
+#[tokio::test]
+async fn t3_transient_thread_bind_error_allows_retry_of_the_same_native_id() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "resume-transient-bind");
+    let params = || start_params(&temp, Some("thread-stub".into()));
+    let error = match harness.start_or_resume(params()).await {
+        Ok(_) => panic!("the first bind should fail"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("temporary thread bind failure"),
+        "{error}"
+    );
+    assert!(
+        !lines(&log)
+            .iter()
+            .any(|entry| entry["method"] == "turn/start")
+    );
+    fs::write(log.with_extension("release"), "retry").unwrap();
+    let mut resumed = harness.start_or_resume(params()).await.unwrap();
+    assert!(resumed.result.resumed);
+    assert_eq!(
+        String::from(resumed.result.native_session_id.clone()),
+        "thread-stub"
+    );
+    resumed
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "after-retry".into(),
+            text: "continue".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut resumed.events).await {
+            HarnessEvent::ApprovalRequested { request_id, .. } => {
+                resumed
+                    .session
+                    .respond(RespondParams {
+                        session_id: "hoh-session".into(),
+                        request_id,
+                        response: HarnessResponse::Approval {
+                            decision: ApprovalDecision::Allow,
+                        },
+                    })
+                    .await
+                    .unwrap();
+            }
+            HarnessEvent::TurnCompleted { .. } => break,
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("resumed process ended"),
+            _ => {}
+        }
+    }
+    resumed.session.terminate(Duration::from_millis(100)).await;
+    let requests = lines(&log);
+    let resumes: Vec<_> = requests
+        .iter()
+        .filter(|line| line["method"] == "thread/resume")
+        .collect();
+    assert_eq!(resumes.len(), 2);
+    assert!(
+        resumes
+            .iter()
+            .all(|line| line["params"]["threadId"] == "thread-stub")
+    );
+    let turn = requests
+        .iter()
+        .find(|line| line["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(turn["params"]["threadId"], "thread-stub");
+}
+
+// T3 textGeneration/CodexTextGeneration.test.ts covers Codex image inputs;
+// this additionally verifies Atelier sends those inputs on a resumed thread.
+#[tokio::test]
+async fn t3_resumed_codex_turn_keeps_text_and_images_in_order() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
+    for text in ["describe", ""] {
+        let temp = TempDir::new().unwrap();
+        let (harness, log) = harness(&temp, "trust");
+        let started = harness
+            .start_or_resume(start_params(&temp, Some("thread-stub".into())))
+            .await
+            .unwrap();
+        assert!(started.result.resumed);
+        started
+            .session
+            .prompt(PromptParams {
+                session_id: "hoh-session".into(),
+                turn_id: "after-resume".into(),
+                text: text.into(),
+                images: vec![PromptImage {
+                    media_type: "image/png".into(),
+                    data: PNG.into(),
+                    name: Some("screen.png".into()),
+                }],
+            })
+            .await
+            .unwrap();
+        started.session.terminate(Duration::from_millis(100)).await;
+        let requests = lines(&log);
+        let turn = requests
+            .iter()
+            .find(|line| line["method"] == "turn/start")
+            .unwrap();
+        assert_eq!(turn["params"]["threadId"], "thread-stub");
+        let mut expected = Vec::new();
+        if !text.is_empty() {
+            expected.push(serde_json::json!({"type":"text", "text":text}));
+        }
+        expected.push(
+            serde_json::json!({"type":"image", "url":format!("data:image/png;base64,{PNG}")}),
+        );
+        assert_eq!(turn["params"]["input"], serde_json::json!(expected));
+    }
+}
+
+fn replay_notification(method: &str, params: Value) -> Value {
+    let mut params = params;
+    params["threadId"] = serde_json::json!("thread-stub");
+    params["turnId"] = serde_json::json!("turn-stub");
+    serde_json::json!({"method":method,"params":params})
+}
+
+async fn start_recorded_codex_turn(temp: &TempDir, frames: Vec<Value>) -> (Started, PathBuf) {
+    fs::write(
+        temp.path().join("recorded-codex-turn.json"),
+        serde_json::to_vec(&frames).unwrap(),
+    )
+    .unwrap();
+    let (harness, log) = harness(temp, "recorded-turn");
+    let started = harness
+        .start_or_resume(start_params(temp, Some("thread-stub".into())))
+        .await
+        .unwrap();
+    assert!(started.result.resumed);
+    started
+        .session
+        .prompt(goal_test_prompt("replay", "recorded-turn"))
+        .await
+        .unwrap();
+    (started, log)
+}
+
+async fn replay_codex_turn(frames: Vec<Value>) -> Vec<HarnessEvent> {
+    let temp = TempDir::new().unwrap();
+    let (mut started, _) = start_recorded_codex_turn(&temp, frames).await;
+    let mut received = Vec::new();
+    for _ in 0..32 {
+        let next = event(&mut started.events).await;
+        // A resumed thread reports its current goal before admitting a prompt.
+        if received.is_empty() && matches!(next, HarnessEvent::GoalChanged { .. }) {
+            continue;
+        }
+        let terminal = matches!(
+            next,
+            HarnessEvent::TurnCompleted { .. }
+                | HarnessEvent::TurnFailed { .. }
+                | HarnessEvent::SessionEnded { .. }
+        );
+        received.push(next);
+        if terminal {
+            started.session.terminate(Duration::from_millis(100)).await;
+            return received;
+        }
+    }
+    panic!("turn did not settle: {received:?}");
+}
+
+#[tokio::test]
+async fn t3_codex_replay_accepts_unknown_error_info_and_preserves_provider_failure() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![replay_notification(
+        "turn/completed",
+        json!({"turn":{"id":"turn-stub","status":"failed","error":{
+            "message":"fixture provider failed", "codexErrorInfo":{"futureVariant":"opaque"}
+        }}}),
+    )])
+    .await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
+        if turn_id == "replay" && error.message == "fixture provider failed")
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replay_uses_a_generic_reason_when_failure_has_no_message() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![replay_notification(
+        "turn/completed",
+        json!({"turn":{"id":"turn-stub","status":"failed","error":{"detail":"not a message"}}}),
+    )])
+    .await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
+        if turn_id == "replay" && error.message == "Codex turn failed")
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replay_delivers_text_delta_and_snapshot_before_turn_completion() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"Hi "}),
+        ),
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"🦊"}),
+        ),
+        replay_notification(
+            "item/completed",
+            json!({"item":{"type":"agentMessage","id":"answer","text":"Hi 🦊"}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::TextDelta { message_id: first, text: a, .. },
+                HarnessEvent::TextDelta { message_id: second, text: b, .. },
+                HarnessEvent::TextFinal { message_id: summary, text: final_text, .. },
+                HarnessEvent::TurnCompleted { turn_id },
+            ] if first == "answer" && first == second && second == summary && a == "Hi " && b == "🦊"
+                && final_text == "Hi 🦊" && turn_id == "replay"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replayed_completed_patch_preserves_all_paths_in_one_item() {
+    use hoh_external_harness::{FileChangeKind, HarnessAction, ItemOutcome};
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/completed",
+            json!({"item":{"type":"fileChange","id":"patch","status":"completed","changes":[
+                {"path":"two words.txt","kind":{"type":"add"}},
+                {"path":"existing.txt","kind":{"type":"update","move_path":"renamed.txt"}},
+                {"path":"gone.txt","kind":{"type":"delete"}},
+                {"path":"legacy-create.txt","kind":"create"},
+                {"path":"legacy-move.txt","kind":{"move":{"path":"legacy-target.txt"}}},
+                {"path":"existing-edit.txt","kind":{"type":"update","move_path":null},"diff":"fixture"}
+            ]}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    let Some(HarnessEvent::ItemStarted {
+        item_id,
+        action: HarnessAction::FileChange { changes },
+        ..
+    }) = seen.get(1)
+    else {
+        panic!("missing projected patch: {seen:?}");
+    };
+    assert_eq!(item_id, "patch");
+    let got: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            (
+                change.path.as_str(),
+                change.kind,
+                change.move_path.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("two words.txt", FileChangeKind::Add, None),
+            ("existing.txt", FileChangeKind::Update, Some("renamed.txt")),
+            ("gone.txt", FileChangeKind::Delete, None),
+            ("legacy-create.txt", FileChangeKind::Add, None),
+            (
+                "legacy-move.txt",
+                FileChangeKind::Update,
+                Some("legacy-target.txt")
+            ),
+            ("existing-edit.txt", FileChangeKind::Update, None),
+        ]
+    );
+    assert!(
+        matches!(seen.get(2), Some(HarnessEvent::ItemCompleted { item_id, outcome: ItemOutcome::Completed, .. }) if item_id == "patch")
+    );
+    assert!(matches!(
+        seen.last(),
+        Some(HarnessEvent::TurnCompleted { .. })
+    ));
+}
+
+#[tokio::test]
+async fn t3_codex_replay_uses_latest_request_usage_and_ignores_other_threads() {
+    use serde_json::json;
+    let mut foreign = replay_notification(
+        "thread/tokenUsage/updated",
+        json!({
+            "tokenUsage":{"last":{"inputTokens":99,"cachedInputTokens":0,"outputTokens":0}}
+        }),
+    );
+    foreign["params"]["threadId"] = json!("other-thread");
+    let seen = replay_codex_turn(vec![
+        foreign,
+        replay_notification(
+            "thread/tokenUsage/updated",
+            json!({
+                "tokenUsage":{
+                    "total":{"inputTokens":1000,"cachedInputTokens":600,"outputTokens":200},
+                    "last":{"inputTokens":100,"cachedInputTokens":60,"outputTokens":20},
+                    "modelContextWindow":200000
+                }
+            }),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::Usage {
+                    input_tokens: 40,
+                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: 60,
+                    output_tokens: 20,
+                    max_tokens: Some(200000)
+                },
+                HarnessEvent::TurnCompleted { .. },
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_question_answer_preserves_the_native_question_id_verbatim() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let mut question = replay_notification(
+        "item/tool/requestUserInput",
+        json!({"itemId":"question-item","isBlocking":true,"questions":[
+            {"id":" choice ","header":"Choice","question":"Which option?",
+                "options":[{"label":"A","description":"Option A"}]}
+        ]}),
+    );
+    question["id"] = json!(100);
+    let (mut started, log) = start_recorded_codex_turn(&temp, vec![question]).await;
+    let request_id = loop {
+        match event(&mut started.events).await {
+            HarnessEvent::GoalChanged { .. } | HarnessEvent::TurnStarted { .. } => {}
+            HarnessEvent::QuestionAsked {
+                request_id,
+                questions,
+                ..
+            } => {
+                assert_eq!(questions.len(), 1);
+                assert_eq!(questions[0].id, " choice ");
+                assert_eq!(questions[0].options[0].label, "A");
+                break request_id;
+            }
+            other => panic!("unexpected event before question: {other:?}"),
+        }
+    };
+    started
+        .session
+        .respond(RespondParams {
+            session_id: "hoh-session".into(),
+            request_id,
+            response: HarnessResponse::Answer {
+                answers: vec![
+                    QuestionAnswer {
+                        id: " choice ".into(),
+                        selected: vec!["A".into()],
+                        custom: None,
+                    },
+                    QuestionAnswer {
+                        id: "choice".into(),
+                        selected: vec!["ignore".into()],
+                        custom: None,
+                    },
+                ],
+            },
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::RequestResolved { .. } => {}
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "replay");
+                break;
+            }
+            other => panic!("unexpected event after answer: {other:?}"),
+        }
+    }
+    started.session.terminate(Duration::from_millis(100)).await;
+    let answers: Vec<_> = lines(&log)
+        .into_iter()
+        .filter(|line| line["id"] == 100)
+        .collect();
+    assert_eq!(
+        answers,
+        [json!({"id":100,"result":{"answers":{" choice ":{"answers":["A"]}}}})]
+    );
+}
+
+fn discovery_fixture(temp: &TempDir, value: &Value, deadline: Duration) -> (CodexHarness, PathBuf) {
+    let (mut config, log) = stub_config(temp, "discovery-fixture", stub());
+    config.request_timeout = deadline;
+    write_discovery_fixture(&log, value);
+    (CodexHarness::new(config), log)
+}
+
+fn write_discovery_fixture(log: &Path, value: &Value) {
+    fs::write(
+        log.with_extension("catalog"),
+        serde_json::to_vec(value).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn check_discovery_account(requires: bool, expected: AuthState) {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":null,"requiresOpenaiAuth":requires},
+            "pages":{"":{"data":[]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let found = harness.discover().await.unwrap();
+    assert!(found.installed);
+    assert_eq!(found.auth, expected);
+    assert_eq!(found.detail.is_some(), requires);
+    let account = lines(&log)
+        .into_iter()
+        .find(|line| line["method"] == "account/read")
+        .unwrap();
+    assert_eq!(account["params"]["refreshToken"], false);
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_reports_missing_required_sign_in() {
+    check_discovery_account(true, AuthState::Unauthenticated).await;
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_keeps_optional_auth_unknown_without_login_hint() {
+    check_discovery_account(false, AuthState::Unknown).await;
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_follows_model_pages_without_rewriting_reported_ids() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true},
+            "pages":{
+                "":{"data":[
+                    {"id":"legacy-id","model":"provider/gpt-a","displayName":"Catalog A","isDefault":true,
+                        "defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"}]},
+                    {"model":"hidden","hidden":true},
+                    {"model":" "}
+                ],"nextCursor":"page-2"},
+                "page-2":{"models":[{"id":"fallback-id"}, {"model":7}, {}],"nextCursor":null}
+            }
+        }),
+        Duration::from_secs(3),
+    );
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["provider/gpt-a", "fallback-id"]);
+    assert_eq!(found.models[0].display_name.as_deref(), Some("Catalog A"));
+    assert!(found.models[0].is_default);
+    assert!(!found.models[1].is_default);
+    assert_eq!(found.models[0].default_effort.as_deref(), Some("high"));
+    assert_eq!(
+        found.models[0].effort_levels[0].description.as_deref(),
+        Some("High")
+    );
+    let wire = lines(&log);
+    let cursors: Vec<_> = wire
+        .iter()
+        .filter(|line| line["method"] == "model/list")
+        .map(|line| line["params"]["cursor"].clone())
+        .collect();
+    assert_eq!(cursors, [Value::Null, json!("page-2")]);
+    assert!(
+        !wire
+            .iter()
+            .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_uses_the_configured_budget_for_slow_model_results() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = discovery_fixture(
+        &temp,
+        &json!({
+            "firstPageDelayMs":80,
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"slow but valid"}]}}
+        }),
+        Duration::from_secs(2),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[0].id, "slow but valid");
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_times_out_then_retries_on_a_fresh_process() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "firstPageDelayMs":5000,
+            "pages":{"":{"data":[]}}
+        }),
+        Duration::from_millis(400),
+    );
+    let failed = tokio::time::timeout(Duration::from_secs(3), harness.discover())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(failed.installed);
+    assert!(failed.models.is_empty());
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("model/list"))
+    );
+    let first = lines(&log);
+    assert!(first.iter().any(|line| line["method"] == "model/list"));
+    assert!(!first.iter().any(|line| line["method"] == "account/read"));
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"recovered"}]}}
+        }),
+    );
+    let recovered = harness.discover().await.unwrap();
+    assert_eq!(recovered.models[0].id, "recovered");
+    assert_eq!(recovered.auth, AuthState::Authenticated);
+}
+
+#[tokio::test]
+async fn t3_codex_discovery_does_not_launch_a_version_fallback_when_executable_is_absent() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) =
+        harness_with_executable(&temp, "missing-binary", temp.path().join("missing"));
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert!(!found.installed);
+    assert_eq!(status, VersionStatus::Unknown);
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.version.is_none());
+    assert!(found.models.is_empty());
+    assert!(!log.exists());
+}
+
+#[tokio::test]
+async fn t3_codex_workspace_skill_catalogs_are_scoped_without_creating_threads() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "workspace-catalogs");
+    for name in ["repo-a", "repo-b"] {
+        let cwd = temp.path().join(name);
+        fs::create_dir(&cwd).unwrap();
+        fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd).await.unwrap();
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, name);
+    }
+    let wire = lines(&log);
+    let calls: Vec<_> = wire
+        .iter()
+        .filter(|line| line["method"] == "skills/list")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0]["params"]["cwds"], calls[1]["params"]["cwds"]);
+    assert!(
+        !wire
+            .iter()
+            .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
+    assert_eq!(harness.discover().await.unwrap().models[0].id, "gpt-stub");
+}
+
+#[tokio::test]
+async fn empty_codex_workspace_skills_replace_previous_results_for_only_that_workspace() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "workspace-catalogs");
+    let left = temp.path().join("left");
+    let right = temp.path().join("right");
+    for (cwd, skill) in [(&left, "before"), (&right, "neighbor")] {
+        fs::create_dir(cwd).unwrap();
+        fs::write(cwd.join("catalog-name"), skill).unwrap();
+        let catalog = harness.commands(cwd.clone()).await.unwrap();
+        assert_eq!(catalog.skills[0].name, skill);
+    }
+
+    fs::write(left.join("catalog-name"), "").unwrap();
+    let empty = harness.commands(left.clone()).await.unwrap();
+    assert!(empty.skills.is_empty());
+    assert_eq!(empty.commands[0].name, "goal");
+    let neighbor = harness.commands(right).await.unwrap();
+    assert_eq!(neighbor.skills[0].name, "neighbor");
+
+    fs::write(left.join("catalog-name"), "after").unwrap();
+    let refreshed = harness.commands(left).await.unwrap();
+    assert_eq!(refreshed.skills.len(), 1);
+    assert_eq!(refreshed.skills[0].name, "after");
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|request| request["method"] == "skills/list")
+            .count(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn replay_ignores_stale_turn_and_invalid_usage_then_accepts_valid_usage() {
+    use serde_json::json;
+
+    let usage =
+        |data: Value| replay_notification("thread/tokenUsage/updated", json!({"tokenUsage": data}));
+    let valid = json!({"last":{"inputTokens":20,"cachedInputTokens":6,"outputTokens":5}});
+    let mut stale = usage(valid.clone());
+    stale["params"]["turnId"] = json!("stale-turn");
+    let seen = replay_codex_turn(vec![
+        stale,
+        usage(json!({"total":{"inputTokens":100,"cachedInputTokens":20,"outputTokens":25}})),
+        usage(json!({"last":{"inputTokens":2,"cachedInputTokens":3,"outputTokens":1}})),
+        usage(json!({"last":{"inputTokens":2,"cachedInputTokens":null,"outputTokens":1}})),
+        usage(valid),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::Usage {
+                    input_tokens: 14,
+                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: 6,
+                    output_tokens: 5,
+                    max_tokens: None
+                },
+                HarnessEvent::TurnCompleted { .. },
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn ordinary_failure_looking_assistant_text_does_not_fail_a_native_turn() {
+    use serde_json::json;
+    let text = "Error: connection interrupted is the diagnostic on the help screen.";
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":text}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text: output, .. },
+        HarnessEvent::TurnCompleted { .. },
+    ] if output == text),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn structured_native_failure_remains_a_terminal_after_assistant_text() {
+    use serde_json::json;
+    let text = "Error: temporarily unavailable";
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":text}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"failed",
+            "error":{"message":text}}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text: output, .. },
+        HarnessEvent::TurnFailed { error, .. },
+    ] if output == text && error.message == text),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_catalog() {
+    use serde_json::json;
+
+    let first = TempDir::new().unwrap();
+    let second = TempDir::new().unwrap();
+    let (a, a_log) = discovery_fixture(
+        &first,
+        &json!({
+            "firstPageDelayMs":3000, "pages":{"":{"data":[]}}
+        }),
+        Duration::from_millis(750),
+    );
+    let (b, b_log) = discovery_fixture(
+        &second,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"owned-b"}]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let (failed, healthy) = tokio::join!(a.discover(), b.discover());
+    let failed = failed.unwrap();
+    let healthy = healthy.unwrap();
+    assert!(failed.models.is_empty());
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|s| s.contains("model/list"))
+    );
+    assert_eq!(healthy.auth, AuthState::Authenticated);
+    assert_eq!(healthy.models[0].id, "owned-b");
+    assert!(!lines(&a_log).iter().any(|e| e["method"] == "account/read"));
+    assert!(lines(&b_log).iter().any(|e| e["method"] == "account/read"));
+    write_discovery_fixture(
+        &a_log,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"recovered-a"}]}}
+        }),
+    );
+    assert_eq!(a.discover().await.unwrap().models[0].id, "recovered-a");
+    assert_eq!(b.discover().await.unwrap().models[0].id, "owned-b");
+}
+
+#[tokio::test]
+async fn a_failed_account_refresh_does_not_publish_previously_discovered_models() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"previous"}]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.models[0].id, "previous");
+    assert_eq!(found.auth, AuthState::Authenticated);
+
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "failAccount":true,
+            "pages":{"":{"data":[{"model":"unverified"}]}}
+        }),
+    );
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unknown);
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.models.is_empty());
+    assert!(found.detail.is_some());
+
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "account":{"account":null,"requiresOpenaiAuth":true},
+            "pages":{"":{"data":[{"model":"recovered"}]}}
+        }),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Unauthenticated);
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["recovered"]
+    );
+    let calls = lines(&log);
+    let account: Vec<_> = calls
+        .iter()
+        .filter(|e| e["method"] == "account/read")
+        .collect();
+    assert_eq!(account.len(), 3);
+    assert!(account.iter().all(|e| e["params"]["refreshToken"] == false));
+}
+
+#[tokio::test]
+async fn unknown_native_frame_does_not_suppress_known_output_or_terminal() {
+    use serde_json::json;
+
+    let seen = replay_codex_turn(vec![
+        replay_notification("future/item", json!({"state":"future"})),
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"visible"}),
+        ),
+        replay_notification(
+            "future/turn",
+            json!({"turn":{"id":"turn-stub","status":"unknown"}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text, .. },
+        HarnessEvent::TurnCompleted { .. },
+    ] if text == "visible"),
+        "{seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_non_executable_configured_codex_path_does_not_probe_a_healthy_sibling() {
+    let absent = TempDir::new().unwrap();
+    let healthy = TempDir::new().unwrap();
+    let denied = absent.path().join("codex");
+    fs::write(&denied, "#!/bin/sh\nexit 0\n").unwrap();
+    let (bad, bad_log) = harness_with_executable(&absent, "path-without-execute", denied);
+    let (good, good_log) = harness(&healthy, "discovery");
+    let (left, right) = tokio::join!(bad.discover(), good.discover());
+    assert!(!left.unwrap().installed);
+    assert!(right.unwrap().installed);
+    assert!(!bad_log.exists());
+    assert!(
+        lines(&good_log)
+            .iter()
+            .any(|e| e["method"] == "account/read")
+    );
 }

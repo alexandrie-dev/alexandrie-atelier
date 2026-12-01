@@ -222,6 +222,35 @@ mod guarded_deployment {
         t.kernel.shutdown().await;
     }
 
+    // T3 WorkspaceFileSystem.test.ts rejects NUL and malformed UTF-8 without
+    // returning an otherwise readable text prefix.
+    #[tokio::test]
+    async fn binary_read_with_a_text_prefix_does_not_expose_contents_or_authorize_a_write() {
+        let t = guarded().await;
+        for (name, suffix) in [
+            ("embedded-nul.txt", &[0, b'x'][..]),
+            ("truncated-utf8.txt", &[0xf0, 0x9f, 0x93][..]),
+        ] {
+            let original = [b"marked fixture prefix\n".as_slice(), suffix].concat();
+            std::fs::write(t.path(name), &original).unwrap();
+            let rejected = t.call("read", json!({ "file_path": name })).await;
+            assert_eq!(code(&rejected).as_deref(), Some("FS_NOT_TEXT"), "{name}");
+            assert!(!rejected.text().contains("marked fixture prefix"), "{name}");
+
+            let write = t
+                .call("write", json!({ "file_path": name, "content": "replacement" }))
+                .await;
+            assert_eq!(code(&write).as_deref(), Some("FS_NOT_OBSERVED"), "{name}");
+            assert_eq!(std::fs::read(t.path(name)).unwrap(), original);
+
+            std::fs::write(t.path(name), "recovered text 📎").unwrap();
+            let read = t.call("read", json!({ "file_path": name })).await;
+            assert!(!read.is_error(), "{name}: {}", read.text());
+            assert!(read.text().contains("recovered text 📎"), "{name}");
+        }
+        t.kernel.shutdown().await;
+    }
+
     #[tokio::test]
     async fn read_paginates_a_multi_line_file_with_offset_and_limit() {
         let t = guarded().await;

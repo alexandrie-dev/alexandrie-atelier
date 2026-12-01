@@ -744,3 +744,101 @@ async fn parent_disposal_during_setup_prevents_every_publication_notification() 
     assert!(lock(&published).is_empty());
     h.close().await;
 }
+
+#[tokio::test]
+async fn separate_child_results_preserve_distinct_repeated_unicode_and_long_text() {
+    let long = "x".repeat(12_000);
+    let first = "first child report";
+    let results = ["another report", first, "😀", long.as_str()];
+    let h = Harness::new(
+        std::iter::once(first)
+            .chain(results)
+            .map(|report| Entry::Chunks(text_response(report)))
+            .collect(),
+    )
+    .await;
+    let mut previous = None;
+    for report in std::iter::once(first).chain(results) {
+        let run = h.start().await.unwrap();
+        assert_ne!(previous.as_ref(), Some(&run.child_id));
+        previous = Some(run.child_id.clone());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), run.result)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.stop_reason, SubagentStopReason::Completed);
+        assert_eq!(result.output, vec![ContentBlock::text(report)]);
+        assert!(h.agents().get(&run.child_id).is_none());
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn draining_one_owned_tree_quiesces_its_children_and_leaves_other_roots_running() {
+    let h = Harness::new(vec![Entry::Hang, Entry::Hang, Entry::Hang]).await;
+    let mut options = CreateAgentOptions::new("other-root".into());
+    options.agent_options = Some(AgentOptions {
+        provider: Some(Live::Value("mock".into())),
+        model: Some(Live::Value("mock".into())),
+        ..Default::default()
+    });
+    let other = h.agents().create(&h.ctx, options).await.unwrap();
+    let mut other_spec = h.spec(AbortController::new().signal(), None, None, None);
+    other_spec.request.parent = other.agent.clone();
+    other_spec.request.cwd = Some("/tmp".into());
+
+    let runtime = h.runtime();
+    let first = h.start().await.unwrap();
+    let second = h.start().await.unwrap();
+    let sibling = runtime.start_activation(other_spec).await.unwrap();
+    let timeout = std::time::Duration::from_secs(10);
+    tokio::time::timeout(timeout, async {
+        while lock(&h.adapter.requests).len() != 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("all three children should enter their model turn");
+
+    let error = runtime
+        .interrupt(
+            &sibling.child_id,
+            hoh_subagent::SubagentInterruptAuthority::Ancestor(h.parent.clone()),
+        )
+        .unwrap_err();
+    assert_eq!(
+        HarnessError::of(error.as_ref()).unwrap().code(),
+        "UNAUTHORIZED"
+    );
+
+    tokio::time::timeout(
+        timeout,
+        runtime.drain_descendants(std::slice::from_ref(&h.parent)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for child in [first, second] {
+        let result = tokio::time::timeout(timeout, child.result)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.stop_reason, SubagentStopReason::Aborted);
+        assert!(h.agents().get(&child.child_id).is_none());
+    }
+    let sibling_result = sibling.result;
+    tokio::pin!(sibling_result);
+    assert!(futures_util::poll!(&mut sibling_result).is_pending());
+    assert!(h.agents().get(&sibling.child_id).is_some());
+
+    runtime
+        .drain_descendants(std::slice::from_ref(&other.agent))
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(timeout, sibling_result)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.stop_reason, SubagentStopReason::Aborted);
+    h.close().await;
+}

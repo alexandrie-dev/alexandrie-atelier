@@ -1363,3 +1363,96 @@ async fn real_missing_and_ordinary_field_writes_are_refused() {
     );
     fixture.kernel.shutdown().await;
 }
+
+// Ported behavior from T3 serverSettings.test.ts: a settings write must reload
+// the file on disk and must not overwrite data it cannot parse.
+#[tokio::test]
+async fn external_settings_edit_is_preserved_by_next_live_update() {
+    let fixture = runtime_fixture().await;
+    let path = fixture.profile.join("cordis.patch.yml");
+    std::fs::write(
+        &path,
+        "- id: first\n  config: {ordinary: fixed, count: 5, token: external}\n",
+    )
+    .unwrap();
+
+    fixture
+        .settings
+        .update("first", json!({"count": 7}), None)
+        .await
+        .unwrap();
+    let descriptor = fixture
+        .settings
+        .describe(SettingsDescribeOptions::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.ns == "first")
+        .unwrap();
+    assert_eq!(descriptor.value["count"], 7);
+    assert_eq!(descriptor.value["token"], "external");
+    let on_disk = std::fs::read_to_string(path).unwrap();
+    assert!(on_disk.contains("external"));
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_external_settings_are_not_overwritten() {
+    let fixture = runtime_fixture().await;
+    let path = fixture.profile.join("cordis.patch.yml");
+    let initial_revision = fixture
+        .settings
+        .describe(SettingsDescribeOptions::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.ns == "first")
+        .unwrap()
+        .revision;
+    let malformed = "- update: [unterminated\n";
+    std::fs::write(&path, malformed).unwrap();
+
+    assert!(
+        fixture
+            .settings
+            .update("first", json!({"count": 7}), None)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+    let entry = fixture
+        .loader
+        .entries()
+        .into_iter()
+        .find(|entry| entry.options.id == "first")
+        .unwrap();
+    assert_eq!(entry.fiber.unwrap().effective_config().unwrap()["count"], 2);
+
+    // Repairing the file makes the editor usable again, but an old revision
+    // must not overwrite the repaired external change.
+    let repaired = "- id: first\n  config: {ordinary: fixed, count: 5, token: external}\n";
+    std::fs::write(&path, repaired).unwrap();
+    let error = fixture
+        .settings
+        .update("first", json!({"count": 7}), Some(initial_revision))
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<SettingsConflictError>().is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), repaired);
+    fixture
+        .settings
+        .update("first", json!({"count": 7}), None)
+        .await
+        .unwrap();
+    let descriptor = fixture
+        .settings
+        .describe(SettingsDescribeOptions::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.ns == "first")
+        .unwrap();
+    assert_eq!(descriptor.value["count"], 7);
+    assert_eq!(descriptor.value["token"], "external");
+    fixture.kernel.shutdown().await;
+}

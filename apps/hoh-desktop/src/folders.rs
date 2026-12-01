@@ -141,3 +141,138 @@ fn compare_names(left: &str, right: &str) -> Ordering {
         .cmp(&right.to_lowercase())
         .then_with(|| left.cmp(right))
 }
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_browse_resolves_basenames_at_home_and_explicit_relatives_at_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        for folder in [home.path().join("Docs-home"), project.join("Docs-project")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+
+        let from_home = list_folders("docs", project.to_str(), home.path()).unwrap();
+        assert_eq!(from_home.parent_path, home.path().to_str().unwrap());
+        assert_eq!(from_home.entries.len(), 1);
+        assert_eq!(from_home.entries[0].name, "Docs-home");
+        let from_project = list_folders("./docs", project.to_str(), home.path()).unwrap();
+        assert_eq!(from_project.parent_path, project.to_str().unwrap());
+        assert_eq!(from_project.entries.len(), 1);
+        assert_eq!(from_project.entries[0].name, "Docs-project");
+        assert!(list_folders("./docs", None, home.path()).is_err());
+    }
+
+    #[test]
+    fn folder_browse_preserves_punctuation_and_spaces_in_selected_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("Bob's Board");
+        let child = project.join("My Notes");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let matches = list_folders("~/Bob's B", None, home.path()).unwrap();
+        assert_eq!(
+            matches.entries,
+            [FolderEntry {
+                name: "Bob's Board".into(),
+                full_path: project.to_str().unwrap().into(),
+            }]
+        );
+
+        let nested = list_folders("~/Bob's Board/", None, home.path()).unwrap();
+        assert_eq!(nested.parent_path, project.to_str().unwrap());
+        assert_eq!(
+            nested.entries,
+            [FolderEntry {
+                name: "My Notes".into(),
+                full_path: child.to_str().unwrap().into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn folder_completion_distinguishes_dot_prefixes_from_explicit_directory_listings() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        for name in [".docs", "docs", "extra"] {
+            std::fs::create_dir_all(project.join(name)).unwrap();
+        }
+        std::fs::write(project.join(".draft"), "regular file").unwrap();
+        for (query, expected) in [
+            ("./d", vec!["docs"]),
+            ("./.d", vec![".docs"]),
+            ("./", vec![".docs", "docs", "extra"]),
+        ] {
+            let listing = list_folders(query, project.to_str(), home.path()).unwrap();
+            let names: Vec<_> = listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(names, expected, "{query}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_completion_rechecks_entry_type_without_losing_sibling_matches() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        let selected = project.join("guide");
+        let sibling = project.join("guide-notes");
+        let archived = home.path().join("archived-guide");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(selected.join("draft.txt"), "preserve draft").unwrap();
+
+        let completion = || list_folders("./gui", project.to_str(), home.path()).unwrap();
+        let original = completion();
+        assert_eq!(
+            original
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["guide", "guide-notes"],
+        );
+        let sibling_only = &original.entries[1..];
+        std::fs::rename(&selected, &archived).unwrap();
+
+        std::os::unix::fs::symlink(&archived, &selected).unwrap();
+        assert_eq!(completion().entries, sibling_only);
+        std::fs::remove_file(&selected).unwrap();
+        std::fs::write(&selected, "ordinary replacement").unwrap();
+        assert_eq!(completion().entries, sibling_only);
+        std::fs::remove_file(&selected).unwrap();
+
+        std::fs::rename(&archived, &selected).unwrap();
+        assert_eq!(completion(), original);
+        assert_eq!(
+            std::fs::read_to_string(selected.join("draft.txt")).unwrap(),
+            "preserve draft",
+        );
+    }
+
+    #[test]
+    fn folder_browse_failures_name_the_requested_parent_without_os_details() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("notes.txt"), "file, not a folder").unwrap();
+        for (query, parent) in [
+            ("./missing/", "missing"),
+            ("./missing/typed", "missing"),
+            ("./notes.txt/", "notes.txt"),
+        ] {
+            let error = list_folders(query, home.path().to_str(), home.path()).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "Unable to read folder '{}'.",
+                    home.path().join(parent).display()
+                ),
+                "{query}"
+            );
+        }
+    }
+}

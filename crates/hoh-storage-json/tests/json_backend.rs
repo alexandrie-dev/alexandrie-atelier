@@ -1197,3 +1197,100 @@ async fn failed_batch_publish_reinserts_removed_keys_in_removal_order() {
     );
     backend.close().await.unwrap();
 }
+
+// Comparable to T3 project deletion and upgrade persistence: damage to one
+// record must not prevent a sibling's edit from surviving the next boot.
+#[tokio::test]
+async fn malformed_project_record_does_not_block_sibling_update_or_later_repair() {
+    let (root, backend, unit) = setup(true).await;
+    unit.put_record("t", "project-a", json!({"title":"A"}))
+        .await
+        .unwrap();
+    unit.put_record("t", "project-b", json!({"title":"B"}))
+        .await
+        .unwrap();
+    unit.set_global(json!({"selected":"project-b"}))
+        .await
+        .unwrap();
+    unit.close().await.unwrap();
+    let broken = "{invalid project record";
+    fs::write(record(&root, "project-a"), broken).await.unwrap();
+    let reopened = backend.open(descriptor(true)).await.unwrap();
+    assert_eq!(
+        snapshot(&reopened).await,
+        json!({"tables":{"t":{"project-b":{"title":"B"}}},"global":{"selected":"project-b"}})
+    );
+    reopened
+        .put_record("t", "project-b", json!({"title":"Renamed B"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(record(&root, "project-a"))
+            .await
+            .unwrap(),
+        broken
+    );
+    reopened.close().await.unwrap();
+    write(
+        record(&root, "project-a"),
+        json!({"version":2,"record":{"title":"Repaired A"}}),
+    )
+    .await;
+    let restored = backend.open(descriptor(true)).await.unwrap();
+    assert_eq!(
+        snapshot(&restored).await,
+        json!({"tables":{"t":{"project-a":{"title":"Repaired A"},"project-b":{"title":"Renamed B"}}},"global":{"selected":"project-b"}})
+    );
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn migrated_records_keep_scoped_deletions_and_newer_edits_without_rewriting_the_legacy_source()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("recs.json");
+    let legacy = js_json_stringify(&json!({
+        "unit":{"name":"recs","version":3},
+        "global":null,
+        "tables":{"t":{"removed":{"title":"Old draft"},"kept":{"title":"Saved draft"}}}
+    }));
+    fs::write(&source, &legacy).await.unwrap();
+    let mut desc = descriptor(true);
+    desc.version = 4;
+    desc.compatible_versions = Some(vec![3]);
+    let backend = JsonStorageBackend::new(root.path().to_str().unwrap());
+    let migrated = backend.open(desc.clone()).await.unwrap();
+    assert_eq!(
+        snapshot(&migrated).await,
+        json!({
+            "tables":{"t":{"removed":{"title":"Old draft"},"kept":{"title":"Saved draft"}}},
+            "global":null
+        })
+    );
+    migrated.delete_record("t", "removed").await.unwrap();
+    migrated
+        .put_record("t", "kept", json!({"title":"Edited after migration"}))
+        .await
+        .unwrap();
+    migrated.close().await.unwrap();
+    backend.close().await.unwrap();
+
+    let backend = JsonStorageBackend::new(root.path().to_str().unwrap());
+    let reopened = backend.open(desc).await.unwrap();
+    assert_eq!(
+        snapshot(&reopened).await,
+        json!({
+            "tables":{"t":{"kept":{"title":"Edited after migration"}}},
+            "global":null
+        })
+    );
+    assert_eq!(names(root.path().join("recs/t")).await, ["kept.json"]);
+    assert_eq!(
+        read(record(&root, "kept")).await,
+        json!({
+            "version":4,"record":{"title":"Edited after migration"}
+        })
+    );
+    assert_eq!(fs::read_to_string(source).await.unwrap(), legacy);
+    backend.close().await.unwrap();
+}

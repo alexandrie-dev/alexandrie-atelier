@@ -10,11 +10,12 @@ use hoh_agent::{
     EXECUTOR_BINDING_RECORD, Live,
 };
 use hoh_error::BoxError;
+use hoh_llm::MessageId;
 use hoh_protocol::{
     KimiStopGeneration, SessionChatTitle, SessionChatTitleKind, SessionChatTitleSetParams,
     SessionChatTitleSetResult, SessionEventsParams, SessionEventsResult, SessionForkForEditParams,
-    SessionForkForEditResult, SessionForkSideChatParams, SessionForkSideChatResult, SessionListParams,
-    SessionListResult, SessionSideChat, SessionSummary, SessionWaitParams,
+    SessionForkForEditResult, SessionForkSideChatParams, SessionForkSideChatResult,
+    SessionListParams, SessionListResult, SessionSideChat, SessionSummary, SessionWaitParams,
 };
 use hoh_session::{
     AgentCancelCause, MAX_SAFE_INTEGER, SessionEvent, SessionId, SessionLogOffset, SessionSeq,
@@ -431,12 +432,20 @@ impl HarnessSdkJsonRpcServer {
                 )
             })
             .ok_or_else(|| error("Branching requires a Claude, Codex, Pi or Kimi conversation."))?;
-        let (prefix, attachments) = match boundary {
-            ForkBoundary::Edit(message_id) => edit_boundary(&events, &message_id)?,
+        let (prefix, attachments, edited_message) = match boundary {
+            ForkBoundary::Edit(message_id) => {
+                let (prefix, attachments) = edit_boundary(&events, &message_id)?;
+                (
+                    prefix,
+                    attachments,
+                    Some(MessageId::from(message_id.as_str())),
+                )
+            }
             ForkBoundary::SideChat => (
                 latest_stable_boundary(&events)
                     .ok_or_else(|| error("Start the first message before opening a side chat."))?,
                 Vec::new(),
+                None,
             ),
         };
         let inherited_event_count = SessionLogOffset::new(u64::from(prefix.seq()) + 1)?;
@@ -491,7 +500,16 @@ impl HarnessSdkJsonRpcServer {
             }),
             setup: Some(Arc::new(move |_ctx, agent| {
                 let data = json!({"cwd": cwd, "identity": {"path": cwd, "dev": dev, "ino": ino}});
+                let edited_message = edited_message.clone();
                 Box::pin(async move {
+                    // Enqueue precedes turn/start, so the copied prefix can still contain
+                    // pending source input. An edit replaces one ID. A side chat starts
+                    // independently and must not run pending input from the parent.
+                    if let Some(message_id) = edited_message {
+                        agent.inbox().remove(&message_id)?;
+                    } else {
+                        agent.inbox().clear()?;
+                    }
                     agent
                         .session()
                         .append(WORKING_DIRECTORY_CHANGE, data, None)?;

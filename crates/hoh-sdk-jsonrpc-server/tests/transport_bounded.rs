@@ -200,6 +200,33 @@ async fn slow_client_gets_gap_response_durable_message_and_end_from_a_bounded_qu
         frame["method"] == "session.assistant-stream" && frame["params"]["frame"]["type"] == "chunk"
     }));
 
+    for (kind, index) in [("start", 0), ("chunk", 0), ("chunk", 1), ("end", 2)] {
+        let mut frame = stream_frame(kind, index);
+        frame["frame"]["attemptId"] = json!("slow:2");
+        transport
+            .notify("session.assistant-stream", Some(frame))
+            .unwrap();
+    }
+    transport.flush().await.unwrap();
+    let recovered = output.frames();
+    let next: Vec<_> = recovered[frames.len()..]
+        .iter()
+        .map(|record| {
+            let frame = &record["params"]["frame"];
+            assert_eq!(frame["attemptId"], "slow:2");
+            (frame["type"].as_str().unwrap(), frame["index"].as_u64())
+        })
+        .collect();
+    assert_eq!(
+        next,
+        [
+            ("start", None),
+            ("chunk", Some(0)),
+            ("chunk", Some(1)),
+            ("end", Some(2))
+        ]
+    );
+
     transport.close();
     kernel.shutdown().await;
 }
@@ -272,4 +299,120 @@ async fn write_failure_releases_a_queued_flush_with_an_error() {
             || result.to_string().contains("transport closed")
     );
     kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn overloaded_streams_with_the_same_attempt_label_keep_independent_gaps_and_ends() {
+    let kernel = Kernel::start();
+    let output = SlowCapture::default();
+    let transport = JsonRpcLineTransport::prepare(&kernel.root(), output.clone()).unwrap();
+    let emit = |session: &str, kind: &str, index, outcome: Option<&str>| {
+        let mut frame = stream_frame(kind, index);
+        frame["sessionId"] = json!(session);
+        frame["frame"]["attemptId"] = json!("shared-label");
+        if let Some(outcome) = outcome {
+            frame["frame"]["outcome"] = json!(outcome);
+        }
+        transport
+            .notify("session.assistant-stream", Some(frame))
+            .unwrap();
+    };
+    for session in ["left", "right"] {
+        emit(session, "start", 0, None);
+    }
+    let count = OUTPUT_QUEUE_MAX_FRAMES as u64 * 2;
+    for index in 0..count {
+        for session in ["left", "right"] {
+            emit(session, "chunk", index, None);
+        }
+    }
+    emit("left", "end", count, Some("abandoned"));
+    transport
+        .notify(
+            "session.event",
+            Some(json!({
+                "sessionId":"right",
+                "event":{"type":"assistant/message","seq":8,"data":{"message":{"id":"right-only","content":[{"type":"text","text":"completed"}]}}}
+            })),
+        )
+        .unwrap();
+    emit("right", "end", count, Some("committed"));
+    output.open();
+    transport.flush().await.unwrap();
+
+    let frames = output.frames();
+    let markers = |session: &str| {
+        frames
+            .iter()
+            .filter(|f| f["params"]["sessionId"] == session)
+            .map(|f| {
+                f["params"]["frame"]["type"]
+                    .as_str()
+                    .unwrap_or_else(|| f["params"]["event"]["type"].as_str().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(markers("left"), ["start", "gap", "end"]);
+    assert_eq!(
+        markers("right"),
+        ["start", "gap", "assistant/message", "end"]
+    );
+    let outcomes: Vec<_> = frames
+        .iter()
+        .filter(|f| f["params"]["frame"]["type"] == "end")
+        .map(|f| (&f["params"]["sessionId"], &f["params"]["frame"]["outcome"]))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (&json!("left"), &json!("abandoned")),
+            (&json!("right"), &json!("committed"))
+        ]
+    );
+    assert!(
+        frames
+            .iter()
+            .filter(|f| f["params"]["frame"]["type"] == "gap")
+            .all(|f| f["params"]["frame"]["index"] == 0)
+    );
+    transport.close();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn critical_queue_overflow_releases_each_pending_request_and_refuses_new_work() {
+    let kernel = Kernel::start();
+    let output = SlowCapture::default();
+    let transport = JsonRpcLineTransport::prepare(&kernel.root(), output.clone()).unwrap();
+    let one = transport.request("one", json!({}), None);
+    let two = transport.request("two", json!({}), None);
+    let overflow = transport
+        .notify(
+            "critical",
+            Some(json!({"value":"x".repeat(OUTPUT_QUEUE_MAX_BYTES + 1)})),
+        )
+        .unwrap_err();
+    assert!(overflow.to_string().contains("output queue overflow"));
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(one, two)
+    })
+    .await
+    .unwrap();
+    for answer in [first, second] {
+        assert_eq!(answer.unwrap_err().to_string(), overflow.to_string());
+    }
+    let fallback = transport
+        .request("after-failure", json!({}), None)
+        .await
+        .unwrap_err();
+    assert_eq!(fallback.to_string(), overflow.to_string());
+    output.open();
+    transport.close();
+    kernel.shutdown().await;
+    assert!(
+        !output
+            .frames()
+            .iter()
+            .any(|frame| frame["method"] == "after-failure")
+    );
 }

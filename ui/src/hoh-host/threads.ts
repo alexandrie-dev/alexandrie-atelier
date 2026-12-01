@@ -275,6 +275,8 @@ export class ThreadModel {
   private readonly messagesById = new Map<string, Message>();
   private userMessages = 0;
   private readonly requests: Request[] = [];
+  // A live request is immediately answerable, but older replayed turn/end events must not close it.
+  private readonly deferredRequestIds = new Set<string>();
   private readonly plans: Record<string, any>[] = [];
   private readonly live = new Map<string, Live>();
   private readonly retired = new Set<string>();
@@ -840,7 +842,7 @@ export class ThreadModel {
     if (answerMessage) answerMessage.updatedAt = at;
     const subagents = new Set<string>();
     for (const item of this.openItems) {
-      if (item.type === 'user_message' && item.inputIntent === 'queued_turn') continue;
+      if ((item.type === 'user_message' && item.inputIntent === 'queued_turn') || this.deferredRequestIds.has(item.requestId)) continue;
       if (item.type === 'secret_request' && item.secretStatus === 'pending') item.secretStatus = 'cancelled';
       this.settleItem(item, item.type === 'assistant_message' || status === 'completed' ? 'completed' : 'interrupted', at);
       if (isSubagentCall(item)) subagents.add(item.id);
@@ -850,7 +852,7 @@ export class ThreadModel {
     for (const live of this.live.values()) this.retired.add(live.attemptId);
     // Keep settled parts until their durable assistant/message replaces them. Stop may
     // publish turn/end before that message; discarding the mapping duplicates the answer.
-    for (const request of this.requests) if (request.status === 'pending') { request.status = 'cancelled'; request.resolvedAt = at; }
+    for (const request of this.requests) if (request.status === 'pending' && !this.deferredRequestIds.has(request.id)) { request.status = 'cancelled'; request.resolvedAt = at; }
     // Mark only an explicit Stop: the click supplies it live and the engine's user cause
     // reconstructs it from the journal after a restart.
     if (status === 'interrupted' && userStopped && run && !this.item('item-stop-' + run.id)) {
@@ -1222,9 +1224,10 @@ export class ThreadModel {
    * A permission request of the assistant (`approval.pending`), answered in the chat. Its visible text is
    * the engine's `humanText` for this approval id; the durable `approval/asked` only supplies the card kind.
    */
-  approvalPending(params: { approvalId: string; humanText?: string; risk?: string }, at = Date.now()) {
+  approvalPending(params: { approvalId: string; humanText?: string; risk?: string }, at = Date.now(), deferAttribution = false) {
     if (!text(params.approvalId) || this.requests.some(request => request.id === params.approvalId)) return false;
-    const run = this.currentRun();
+    if (deferAttribution) this.deferredRequestIds.add(params.approvalId);
+    const run = deferAttribution ? undefined : this.currentRun();
     // Access changes can ask for confirmation between turns, before the next
     // user message exists. Such a request does not belong to the previous run.
     const runId = run && (run.status === 'running' || run.status === 'waiting') ? run.id : null;
@@ -1248,10 +1251,11 @@ export class ThreadModel {
     if (!request || request.status !== 'pending') return false;
     const allowed = params.outcome === 'allowed-once';
     request.status = allowed || params.outcome === 'rejected' ? 'resolved' : 'cancelled';
+    if (request.status === 'cancelled') this.deferredRequestIds.delete(params.approvalId);
     request.resolvedAt = at;
     if (request.status === 'resolved') request.decision = allowed ? 'accept' : 'decline';
     const item = this.item('item-approval-' + params.approvalId);
-    if (item?.runId === null) this.removeItem(item);
+    if (item?.runId === null && !this.deferredRequestIds.has(params.approvalId)) this.removeItem(item);
     else if (item) this.settleItem(item, request.status === 'resolved' ? 'completed' : 'cancelled', at);
     this.approvalDetails.delete(params.approvalId);
     const run = this.currentRun();
@@ -1261,13 +1265,14 @@ export class ThreadModel {
   }
 
   /** The engine asks either an ordinary question or for a credential in a T3 card. */
-  questionAsked(question: EngineQuestion, at = Date.now()) {
+  questionAsked(question: EngineQuestion, at = Date.now(), deferAttribution = false) {
     if (this.requests.some(request => request.id === question.requestId)) return false;
+    if (deferAttribution) this.deferredRequestIds.add(question.requestId);
     const [entry] = question.questions;
     const secret = question.questions.length === 1 && entry?.intent?.kind === 'secret-file';
     this.requests.push({ id: question.requestId, kind: secret ? 'secret' : 'user_input', status: 'pending', createdAt: at, resolvedAt: null });
     if (secret) this.addItem({
-      ...this.base('item-question-' + question.requestId, 'secret_request', 'waiting', at),
+      ...this.base('item-question-' + question.requestId, 'secret_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
       label: nonBlank(text(entry.header), 'Credential'),
       reason: entry.question,
@@ -1275,7 +1280,7 @@ export class ThreadModel {
       secretStatus: 'pending',
     });
     else this.addItem({
-      ...this.base('item-question-' + question.requestId, 'user_input_request', 'waiting', at),
+      ...this.base('item-question-' + question.requestId, 'user_input_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
       questions: question.questions.map((entry, index) => ({
         id: nonBlank(entry.id, 'q' + index),
@@ -1288,7 +1293,7 @@ export class ThreadModel {
         allowCustomAnswer: true,
       })),
     });
-    const run = this.currentRun();
+    const run = deferAttribution ? undefined : this.currentRun();
     if (run && run.status === 'running') run.status = 'waiting';
     this.touch(at);
     return true;
@@ -1300,6 +1305,7 @@ export class ThreadModel {
     if (!request || (request.status !== 'pending'
       && !(request.kind === 'secret' && request.status === 'cancelled' && secretStatus))) return false;
     const resolved = request.kind === 'secret' ? !!secretStatus : !!answers;
+    if (!resolved) this.deferredRequestIds.delete(requestId);
     request.status = resolved ? 'resolved' : 'cancelled'; request.resolvedAt = at;
     if (request.kind !== 'secret' && answers) request.answers = answers;
     const item = this.item('item-question-' + requestId);
@@ -1311,6 +1317,39 @@ export class ThreadModel {
     if (run && run.status === 'waiting' && !this.requests.some(entry => entry.status === 'pending')) run.status = 'running';
     this.touch(at);
     return true;
+  }
+
+  attributeDeferredRequest(id: string) {
+    if (!this.deferredRequestIds.delete(id)) return false;
+    const pending = this.pendingRequest(id);
+    const runId = this.activeRunId();
+    const item = this.item('item-approval-' + id) ?? this.item('item-question-' + id);
+    if (!item) return false;
+    if (runId === null) {
+      if (!pending && item.type === 'approval_request') {
+        this.removeItem(item);
+        return true;
+      }
+      return false;
+    }
+    this.linkItemToRun(item, runId);
+    const run = this.runsById.get(runId);
+    if (pending && run?.status === 'running') run.status = 'waiting';
+    return true;
+  }
+
+  cancelDeferredRequests(at: number) {
+    let changed = false;
+    for (const id of this.deferredRequestIds) {
+      const request = this.pendingRequest(id);
+      if (!request) continue;
+      const closed = request.kind === 'user_input' || request.kind === 'secret'
+        ? this.questionClosed(id, null, at)
+        : this.approvalResolved({ approvalId: id }, at);
+      if (closed) changed = true;
+    }
+    this.deferredRequestIds.clear();
+    return changed;
   }
 
   pendingRequest(id: string) { return this.requests.find(request => request.id === id && request.status === 'pending'); }

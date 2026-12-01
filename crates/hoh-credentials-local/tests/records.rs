@@ -567,3 +567,280 @@ async fn refuses_record_writes_once_disposed() {
     assert!(failure.to_string().contains("disposed"), "{failure}");
     booted.kernel.shutdown().await;
 }
+
+// T3 apps/server/src/provider/ProviderCredentialStore.test.ts: provider bindings
+// remain isolated across removal. Exercise the durable record store across boots.
+#[tokio::test]
+async fn deleting_one_provider_binding_survives_restart_without_touching_other_bindings() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let first = boot(config(&path)).await;
+    let opaque = grant(json!({"bytes": [0, 255, 128, 1], "nested": {"refresh": "private"}}));
+    put(&first, &codex(), opaque.clone()).await.unwrap();
+    put(&first, &other_owner(), grant(json!({"owner": "other"})))
+        .await
+        .unwrap();
+    put(&first, &bedrock(), api_key(Some("bedrock-secret"), &[]))
+        .await
+        .unwrap();
+    first.shutdown().await;
+
+    let second = boot(config(&path)).await;
+    assert_eq!(
+        second.credentials().read_record(&codex()).await.unwrap(),
+        Some(opaque)
+    );
+    second.credentials().delete_record(&codex()).await.unwrap();
+    second.shutdown().await;
+
+    let third = boot(config(&path)).await;
+    assert_eq!(
+        third.credentials().read_record(&codex()).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        third
+            .credentials()
+            .read_record(&other_owner())
+            .await
+            .unwrap(),
+        Some(grant(json!({"owner": "other"})))
+    );
+    assert_eq!(
+        third.credentials().read_record(&bedrock()).await.unwrap(),
+        Some(api_key(Some("bedrock-secret"), &[]))
+    );
+    let metadata =
+        serde_json::to_string(&third.credentials().list_records().await.unwrap()).unwrap();
+    assert!(!metadata.contains("bedrock-secret"));
+    assert!(!metadata.contains("private"));
+    third.shutdown().await;
+}
+
+#[tokio::test]
+async fn simultaneous_creators_of_one_record_both_get_the_committed_value() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let first = boot(config(&path)).await;
+    let second = boot(config(&path)).await;
+    let (a, b) = (first.credentials(), second.credentials());
+    let key = codex();
+    let candidate = |value: &str| {
+        let value = grant(json!({"value":value}));
+        Box::new(move |existing: Option<CredentialRecord>| {
+            let result = existing.is_none().then_some(value);
+            let future: hoh_credentials::CredentialFuture<'static, Option<CredentialRecord>> =
+                Box::pin(async move { Ok(result) });
+            future
+        }) as hoh_credentials::CredentialMutator
+    };
+    let (left, right) = tokio::join!(
+        a.modify_record(&key, candidate("synthetic-one")),
+        b.modify_record(&key, candidate("synthetic-two")),
+    );
+    let (left, right) = (left.unwrap().unwrap(), right.unwrap().unwrap());
+    assert_eq!(left, right);
+    assert!(
+        [
+            grant(json!({"value":"synthetic-one"})),
+            grant(json!({"value":"synthetic-two"}))
+        ]
+        .contains(&left)
+    );
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(left)
+    );
+    assert_eq!(mode(&path), 0o600);
+    reopened.shutdown().await;
+    second.shutdown().await;
+    first.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_record_refresh_preserves_the_committed_snapshot_and_allows_retry() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let booted = boot(config(&path)).await;
+    let credential = codex();
+    let original = grant(json!({"value":"synthetic-old","revision":1}));
+    put(&booted, &credential, original.clone()).await.unwrap();
+    put(
+        &booted,
+        &bedrock(),
+        grant(json!({"value":"synthetic-sibling"})),
+    )
+    .await
+    .unwrap();
+    let before = read(&path);
+    let seen = record_updates(&booted.ctx);
+    let provider = booted.credentials();
+    let captured = original.clone();
+    let error = provider
+        .modify_record(
+            &credential,
+            Box::new(move |existing| {
+                assert_eq!(existing, Some(captured));
+                Box::pin(async { Err("synthetic refresh failure".into()) })
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "synthetic refresh failure");
+    assert_eq!(read(&path), before);
+    assert_eq!(
+        provider.read_record(&credential).await.unwrap(),
+        Some(original)
+    );
+    assert!(snapshot(&seen).is_empty());
+
+    let new = grant(json!({"value":"synthetic-new","revision":2}));
+    put(&booted, &credential, new.clone()).await.unwrap();
+    assert_eq!(snapshot(&seen), [credential.to_string()]);
+    assert_eq!(provider.read_record(&credential).await.unwrap(), Some(new));
+    assert_eq!(
+        provider.read_record(&bedrock()).await.unwrap(),
+        Some(grant(json!({"value":"synthetic-sibling"})))
+    );
+    booted.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_observer_reads_the_new_record_without_receiving_its_secret() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let booted = boot(config(&path)).await;
+    let key = codex();
+    let value = "synthetic-exact\r\nbytes # with punctuation  ";
+    let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = updates.clone();
+    booted
+        .ctx
+        .on_contained::<hoh_credentials::CredentialsRecordUpdated>(move |event| {
+            sink.lock().unwrap().push(json!(event));
+            Ok(())
+        })
+        .unwrap();
+    let record = grant(json!({"secret":value}));
+    put(&booted, &key, record.clone()).await.unwrap();
+    assert_eq!(*updates.lock().unwrap(), [json!({"key":key})]);
+    let provider = booted.credentials();
+    assert_eq!(
+        provider.read_record(&key).await.unwrap(),
+        Some(record.clone())
+    );
+    let listing = provider.list_records().await.unwrap();
+    assert_eq!(listing[0].key, key);
+    assert!(!json!(listing).to_string().contains("synthetic-exact"));
+    booted.shutdown().await;
+
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(record)
+    );
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_file_commit_does_not_publish_a_new_credential_and_can_retry() {
+    use hoh_atomic_write::{WriteFileAtomicOptions, write_file_atomic};
+    use hoh_credentials_local::{DocumentWriter, Seams};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let initial = boot(config(&path)).await;
+    let key = codex();
+    let prior = grant(json!({"value":"synthetic-prior"}));
+    put(&initial, &key, prior.clone()).await.unwrap();
+    initial.shutdown().await;
+    let original = read(&path);
+
+    let fail = Arc::new(AtomicBool::new(true));
+    let writer: DocumentWriter = Arc::new(move |path, text| {
+        let fail = fail.clone();
+        Box::pin(async move {
+            if fail.swap(false, Ordering::SeqCst) {
+                return Err(std::io::Error::other("synthetic commit failure").into());
+            }
+            write_file_atomic(
+                path,
+                text,
+                WriteFileAtomicOptions {
+                    mode: 0o600,
+                    dir_mode: Some(0o700),
+                },
+            )
+            .await
+        })
+    });
+    let booted = boot_seamed(
+        config(&path),
+        Seams {
+            writer: Some(writer),
+            watcher: None,
+        },
+    )
+    .await;
+    let events = record_updates(&booted.ctx);
+    let new = grant(json!({"value":"synthetic-replacement"}));
+    let error = put(&booted, &key, new.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("synthetic commit failure"));
+    assert_eq!(read(&path), original);
+    assert!(snapshot(&events).is_empty());
+    assert_eq!(
+        booted.credentials().read_record(&key).await.unwrap(),
+        Some(prior)
+    );
+
+    assert_eq!(
+        put(&booted, &key, new.clone()).await.unwrap(),
+        Some(new.clone())
+    );
+    assert_eq!(snapshot(&events), [key.to_string()]);
+    assert_eq!(mode(&path), 0o600);
+    booted.shutdown().await;
+
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(new)
+    );
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn replacing_one_provider_grant_preserves_neighboring_opaque_unicode_and_bytes() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let primary = codex();
+    let sibling = other_owner();
+    let old = grant(json!({"text":" leading\tline\n末尾 ", "bytes":[0,255,128,1]}));
+    let untouched = grant(json!({"text":" side\t👋 ", "bytes":[1,128,255,0]}));
+    let next = grant(json!({"text":" leading\tline\r\n末尾 ", "bytes":[255,0,1,128]}));
+
+    let writer = boot(config(&path)).await;
+    put(&writer, &primary, old.clone()).await.unwrap();
+    put(&writer, &sibling, untouched.clone()).await.unwrap();
+    let credentials = writer.credentials();
+    assert_eq!(credentials.read_record(&primary).await.unwrap(), Some(old));
+    put(&writer, &primary, next.clone()).await.unwrap();
+    writer.shutdown().await;
+
+    let reader = boot(config(&path)).await;
+    let credentials = reader.credentials();
+    assert_eq!(credentials.read_record(&primary).await.unwrap(), Some(next));
+    assert_eq!(
+        credentials.read_record(&sibling).await.unwrap(),
+        Some(untouched)
+    );
+    let metadata = serde_json::to_string(&credentials.list_records().await.unwrap()).unwrap();
+    assert!(!metadata.contains("末尾"));
+    assert!(!metadata.contains("👋"));
+    reader.shutdown().await;
+}

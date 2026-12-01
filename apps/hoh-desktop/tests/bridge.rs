@@ -695,12 +695,17 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
     );
     // 47 methods before the executor ones, the ten executor ones, `hoh/workspace/entries` and
     // `hoh/workspace/add` (HOH-41), delete, two folder-rebinding methods, plugin inventory,
-    // dictation and side-chat forks.
+    // dictation, side-chat forks and persisted chat titles.
     assert_eq!(
         bridge::WINDOW_METHODS.len(),
-        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1
+        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1 + 1
     );
     assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    let title_method = "session/chat-title/set";
+    let title = json!({"sessionId":"chat","chatTitle":{"kind":"manual","title":"Notes"}});
+    assert!(bridge::check_main("main", title_method, &title).is_ok());
+    assert!(bridge::check_main("other", title_method, &title).is_err());
+    assert!(bridge::check_main("main", title_method, &json!({"sessionId":"chat"})).is_err());
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/status"));
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/rebind"));
     assert!(bridge::needs_approval(
@@ -1038,4 +1043,477 @@ fn kimi_stop_generation_is_accepted_only_with_a_prompt_model_or_with_cancel() {
         cancel["kimiStopGeneration"] = bad;
         assert!(bridge::check_main("main", "session/cancel", &cancel).is_err());
     }
+}
+
+// T3 apps/desktop/src/app/DesktopAppActivation.test.ts keeps a newer app's socket when an older
+// one quits. Atelier replaces engine transports instead; late frames and disconnects from the old
+// generation must not affect its successor.
+#[test]
+fn t3_old_engine_generation_cannot_deliver_or_disconnect_after_restart() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames,
+            launches: launches.clone(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (old_generation, old_inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    old_inbox
+        .send(Message::Disconnected(old_generation))
+        .unwrap();
+    wait_memory_ready(&event_rx);
+    let (generation, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(generation > old_generation);
+    old_inbox
+        .send(Message::Incoming(
+            old_generation,
+            classify(framing::notification(
+                "approval.resolved",
+                json!({"approvalId":"stale","outcome":"rejected"}),
+            ))
+            .unwrap(),
+        ))
+        .unwrap();
+    old_inbox
+        .send(Message::Disconnected(old_generation))
+        .unwrap();
+    inbox
+        .send(Message::Incoming(
+            generation,
+            classify(framing::notification(
+                "approval.resolved",
+                json!({"approvalId":"current","outcome":"rejected"}),
+            ))
+            .unwrap(),
+        ))
+        .unwrap();
+    let mut notifications = Vec::new();
+    loop {
+        let event = event_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        if let HostEvent::Notification(value) = event {
+            let current = value["params"]["approvalId"] == "current";
+            notifications.push(value);
+            if current {
+                break;
+            }
+        }
+    }
+    assert_eq!(notifications.len(), 1, "{notifications:?}");
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    assert!(
+        bridge::request(
+            &engine,
+            "main",
+            "session/cancel",
+            json!({"sessionId":"current"})
+        )
+        .is_ok()
+    );
+    engine.stop();
+}
+
+// T3 DesktopAppActivation.test.ts cancels a queued request when its client disconnects.
+// Atelier fails in-flight engine requests on transport loss and never replays their effects.
+#[test]
+fn t3_disconnect_fails_inflight_request_without_replaying_it_after_reconnect() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: launches.clone(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (generation, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (reply, response) = mpsc::channel();
+    let (sent, sent_rx) = mpsc::channel();
+    inbox.send(Message::Request {
+        method:"hoh/executor/title/generate".into(),
+        params:json!({"executor":"pi","sessionId":"held","prompt":"Title","cancellationId":"once"}),
+        reply,
+        on_send:Some(Box::new(move |g, id| {let _ = sent.send((g, id.to_owned()));})),
+    }).unwrap();
+    assert_eq!(
+        sent_rx.recv_timeout(Duration::from_secs(3)).unwrap().0,
+        generation
+    );
+    inbox.send(Message::Disconnected(generation)).unwrap();
+    let error = response
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, hoh_desktop::errors::CONNECTION_INTERRUPTED);
+    wait_memory_ready(&event_rx);
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|frame| frame["method"] == "hoh/executor/title/generate")
+            .count(),
+        1
+    );
+    assert!(
+        bridge::request(
+            &engine,
+            "main",
+            "session/cancel",
+            json!({"sessionId":"still-live"})
+        )
+        .is_ok()
+    );
+    engine.stop();
+}
+
+#[test]
+fn t3_host_answers_cannot_cross_the_engine_generation_boundary() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (old, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    inbox.send(Message::Disconnected(old)).unwrap();
+    wait_memory_ready(&event_rx);
+    let (current, _) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let old_answer = framing::success(json!("old-request"), json!({"value":"stale"}));
+    let new_answer = framing::success(json!("new-request"), json!({"value":"current"}));
+    engine.respond(old, old_answer.clone()).unwrap();
+    engine.respond(current, new_answer.clone()).unwrap();
+    // The following response is a barrier: earlier messages have been handled by the supervisor.
+    bridge::request(
+        &engine,
+        "main",
+        "session/cancel",
+        json!({"sessionId":"current"}),
+    )
+    .unwrap();
+    let sent = frames.lock().unwrap();
+    assert!(!sent.contains(&old_answer));
+    assert!(sent.contains(&new_answer));
+    drop(sent);
+    engine.stop();
+}
+
+struct ManualConnection {
+    generation: u64,
+    inbox: mpsc::Sender<Message>,
+    outgoing: mpsc::Receiver<Value>,
+}
+
+struct ManualConnector(mpsc::Sender<ManualConnection>);
+
+struct ManualTransport {
+    output: mpsc::Sender<Value>,
+    exited: bool,
+}
+
+impl Connector for ManualConnector {
+    fn connect(
+        &self,
+        generation: u64,
+        inbox: mpsc::Sender<Message>,
+    ) -> Result<Box<dyn Transport>, String> {
+        let (output, outgoing) = mpsc::channel();
+        self.0
+            .send(ManualConnection {
+                generation,
+                inbox,
+                outgoing,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Box::new(ManualTransport {
+            output,
+            exited: false,
+        }))
+    }
+}
+
+impl Transport for ManualTransport {
+    fn send(&mut self, frame: Value) -> Result<(), String> {
+        let shutdown = frame["method"] == "shutdown";
+        self.output.send(frame).map_err(|error| error.to_string())?;
+        self.exited = shutdown;
+        Ok(())
+    }
+
+    fn exited(&mut self) -> bool {
+        self.exited
+    }
+
+    fn close(&mut self) {
+        self.exited = true;
+    }
+}
+
+impl ManualConnection {
+    fn next(&self) -> Value {
+        self.outgoing.recv_timeout(Duration::from_secs(3)).unwrap()
+    }
+
+    fn incoming(&self, frame: Value) {
+        self.inbox
+            .send(Message::Incoming(self.generation, classify(frame).unwrap()))
+            .unwrap();
+    }
+
+    fn ready(&self, initialize: &Value) {
+        assert_eq!(initialize["method"], "initialize");
+        self.incoming(framing::success(
+            initialize["id"].clone(),
+            json!({"serverInfo":{"name":"synthetic-sdk","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}),
+        ));
+    }
+
+    fn notice(&self, id: &str) {
+        self.incoming(framing::notification(
+            "approval.resolved",
+            json!({"approvalId":id,"outcome":"rejected"}),
+        ));
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> (Value, mpsc::Receiver<Result<Value, String>>) {
+        let (reply, result) = mpsc::channel();
+        self.inbox
+            .send(Message::Request {
+                method: method.into(),
+                params,
+                reply,
+                on_send: None,
+            })
+            .unwrap();
+        let request = self.next();
+        assert_eq!(request["method"], method);
+        (request, result)
+    }
+}
+
+fn manual_engine(
+    initialize: Value,
+) -> (
+    Arc<Engine>,
+    mpsc::Receiver<ManualConnection>,
+    mpsc::Receiver<HostEvent>,
+) {
+    let (connections, connected) = mpsc::channel();
+    let (events, received) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ManualConnector(connections)),
+        initialize,
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    (engine, connected, received)
+}
+
+#[test]
+fn t3_ready_handshake_refuses_early_actions_and_forwards_only_current_notices() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = connection.next();
+    connection.notice("before-ready");
+    let (reply, result) = mpsc::channel();
+    connection
+        .inbox
+        .send(Message::Request {
+            method: "session/cancel".into(),
+            params: json!({"sessionId":"early"}),
+            reply,
+            on_send: None,
+        })
+        .unwrap();
+    assert_eq!(
+        result.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(hoh_desktop::errors::CONNECTING.into())
+    );
+    assert!(connection.outgoing.try_recv().is_err());
+
+    connection.ready(&initialize);
+    wait_memory_ready(&events);
+    connection.notice("after-ready");
+    assert!(
+        matches!(events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            HostEvent::Notification(frame) if frame["params"]["approvalId"] == "after-ready")
+    );
+    let (request, result) = connection.request("session/cancel", json!({"sessionId":"available"}));
+    assert_eq!(request["params"]["sessionId"], "available");
+    connection.incoming(framing::success(request["id"].clone(), json!({})));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({})
+    );
+    engine.stop();
+}
+
+#[test]
+fn repeated_stop_does_not_restart_the_host_before_or_after_initialization() {
+    for initialized in [false, true] {
+        let (engine, connections, events) = manual_engine(json!({}));
+        let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+        let initialize = connection.next();
+        assert_eq!(initialize["method"], "initialize");
+        if initialized {
+            connection.ready(&initialize);
+            wait_memory_ready(&events);
+        }
+
+        engine.stop();
+        engine.stop();
+
+        let sent: Vec<_> = connection.outgoing.try_iter().collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["method"], "shutdown");
+        assert!(connections.try_recv().is_err());
+        assert!(!events.try_iter().any(|event| matches!(event,
+            HostEvent::Status(value) if value["state"] == "ready"
+        )));
+        assert!(connection.inbox.send(Message::Restart).is_err());
+    }
+}
+
+#[test]
+fn t3_invalid_initialize_result_does_not_make_an_engine_generation_ready() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let first = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = first.next();
+    first.incoming(framing::success(
+        initialize["id"].clone(),
+        json!({"serverInfo":{"name":false,"version":"1"}}),
+    ));
+    let next = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(next.generation > first.generation);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, HostEvent::Status(value) if value["state"] == "ready"));
+    }
+    next.ready(&next.next());
+    wait_memory_ready(&events);
+    engine.stop();
+}
+
+#[test]
+fn t3_reversed_native_replies_keep_validation_scoped_to_the_matching_call() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    connection.ready(&connection.next());
+    wait_memory_ready(&events);
+    let (first, failed) =
+        connection.request("session/events", json!({"sessionId":"left","limit":1}));
+    let (second, healthy) = connection.request("session/list", json!({}));
+    assert_ne!(first["id"], second["id"]);
+    connection.incoming(framing::success(
+        second["id"].clone(),
+        json!({"sessions":[]}),
+    ));
+    connection.incoming(framing::success(
+        first["id"].clone(),
+        json!({"events":false,"nextSeq":0}),
+    ));
+    assert_eq!(
+        healthy
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    assert!(
+        failed
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .is_err()
+    );
+
+    let (retry, result) =
+        connection.request("session/events", json!({"sessionId":"left","limit":1}));
+    connection.incoming(framing::success(
+        retry["id"].clone(),
+        json!({"events":[],"nextSeq":-1}),
+    ));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap()["nextSeq"],
+        -1
+    );
+    engine.stop();
+}
+
+#[test]
+fn t3_restart_in_new_directory_fails_each_old_waiter_and_initializes_only_the_new_config() {
+    let (engine, connections, events) = manual_engine(json!({"cwd":"/synthetic/old"}));
+    let old = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let old_init = old.next();
+    assert_eq!(old_init["params"]["cwd"], "/synthetic/old");
+    old.ready(&old_init);
+    wait_memory_ready(&events);
+    let (_, a) = old.request("session/list", json!({}));
+    let (_, b) = old.request("session/events", json!({"sessionId":"old","limit":1}));
+    engine
+        .restart_in(std::path::Path::new("/synthetic/new"))
+        .unwrap();
+    for waiting in [a, b] {
+        assert_eq!(
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(hoh_desktop::errors::CONNECTION_INTERRUPTED.into())
+        );
+    }
+
+    let current = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = current.next();
+    assert_eq!(initialize["params"]["cwd"], "/synthetic/new");
+    assert!(current.generation > old.generation);
+    current.ready(&initialize);
+    wait_memory_ready(&events);
+    let (request, result) = current.request("session/list", json!({}));
+    current.incoming(framing::success(
+        request["id"].clone(),
+        json!({"sessions":[]}),
+    ));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    engine.stop();
 }

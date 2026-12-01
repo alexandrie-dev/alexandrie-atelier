@@ -261,7 +261,7 @@ interface JournalRead {
   pending?: Promise<void>;
   retryTimer?: ReturnType<typeof setTimeout>;
   legacyChatTitle?: ChatTitleEvent;
-  notifications: { notification: EngineNotification; at: number }[];
+  notifications: ({ notification: EngineNotification; at: number } | { requestId: string })[];
   watermarks: { index: number; seq: number }[];
   delivered: number;
   watermark: number;
@@ -1944,10 +1944,20 @@ export class HohHost {
     return !this.stopped && journal.generation === this.accessProcessGeneration && this.threads.get(thread.id) === thread;
   }
 
-  private deliverJournalNotifications(journal: JournalRead, end: number) {
+  private pendingJournal(thread: ThreadModel) {
+    if (thread.loaded && !this.kimiHistoryRecovery.has(thread)) return;
+    const journal = this.journalFor(thread);
+    return !journal.ready && this.currentJournal(thread, journal) ? journal : undefined;
+  }
+
+  private deliverJournalNotifications(thread: ThreadModel, journal: JournalRead, end: number) {
     while (journal.delivered < end) {
-      const { notification, at } = journal.notifications[journal.delivered++];
-      this.onNotification(notification, at, true);
+      const delivery = journal.notifications[journal.delivered++];
+      if ('requestId' in delivery) {
+        if (thread.attributeDeferredRequest(delivery.requestId)) this.changed(thread.id);
+      } else {
+        this.onNotification(delivery.notification, delivery.at, true);
+      }
     }
   }
 
@@ -1974,7 +1984,7 @@ export class HohHost {
         // notifications at their durable sequence, including the frames preceding that event.
         for (const event of events) {
           while (journal.watermarks[journal.watermark]?.seq <= event.seq) {
-            this.deliverJournalNotifications(journal, journal.watermarks[journal.watermark++].index + 1);
+            this.deliverJournalNotifications(thread, journal, journal.watermarks[journal.watermark++].index + 1);
           }
           if (event.type === 'plugin:hoh-window/chat-title') {
             if (event.data?.sessionId === thread.id) latestChatTitle = event;
@@ -1996,7 +2006,7 @@ export class HohHost {
           journal.legacyChatTitle = undefined;
         }
         journal.ready = true;
-        this.deliverJournalNotifications(journal, journal.notifications.length);
+        this.deliverJournalNotifications(thread, journal, journal.notifications.length);
         journal.notifications = [];
         journal.watermarks = [];
         journal.delivered = 0;
@@ -2314,7 +2324,12 @@ export class HohHost {
       }
       case 'approval.pending': {
         const thread = this.threadFor(params.sessionId);
-        if (thread?.approvalPending(params, at)) this.changed(thread.id);
+        if (!thread) return;
+        const journal = this.pendingJournal(thread);
+        if (thread.approvalPending(params, at, journal !== undefined)) {
+          journal?.notifications.push({ requestId: params.approvalId });
+          this.changed(thread.id);
+        }
         return;
       }
       case 'approval.resolved':
@@ -2332,7 +2347,12 @@ export class HohHost {
   private onQuestion(question: EngineQuestion) {
     this.questions.set(question.requestId, question);
     const thread = this.threadFor(question.sessionId);
-    if (thread?.questionAsked(question, this.now())) this.changed(thread.id);
+    if (!thread) return;
+    const journal = this.pendingJournal(thread);
+    if (thread.questionAsked(question, this.now(), journal !== undefined)) {
+      journal?.notifications.push({ requestId: question.requestId });
+      this.changed(thread.id);
+    }
   }
 
   /** The engine process ended: no turn of it is still running. */
@@ -2358,6 +2378,7 @@ export class HohHost {
     // replacement engine has not answered access/get yet.
     this.configChanged();
     for (const thread of this.threads.values()) {
+      if (thread.cancelDeferredRequests(this.now())) this.changed(thread.id);
       thread.savedChatTitleSeq = -1;
       if (thread.loaded && thread.executor === 'kimi') this.kimiHistoryRecovery.add(thread);
       const discarded = thread.executor === 'kimi' && thread.discardLostKimiPrompts();

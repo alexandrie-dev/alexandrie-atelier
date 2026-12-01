@@ -3347,3 +3347,1110 @@ async fn turn_started_comes_before_the_first_request_of_the_turn_in_both_modes_a
         session.terminate(Duration::from_millis(500)).await;
     }
 }
+
+// T3 provider/acp/AntigravityTurnOutcome.test.ts: a failed turn must not
+// contaminate later outcomes. Exercise Claude's actual stream/result boundary.
+#[tokio::test]
+async fn t3_provider_failures_are_scoped_to_their_turn_and_next_turn_succeeds() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    for (turn, input, expected) in [
+        ("failed-execution", "failure", "boom"),
+        (
+            "failed-forbidden",
+            "forbidden",
+            "API Error: 403 Your organization has no access to this model.",
+        ),
+        ("failed-login", "login-expired", "run `claude auth login`"),
+    ] {
+        prompt(&session, turn, input);
+        let seen = until(&mut events, turn_end).await;
+        match seen.last() {
+            Some(HarnessEvent::TurnFailed { turn_id, error }) => {
+                assert_eq!(turn_id.as_str(), turn);
+                assert!(error.message.contains(expected), "{error:?}");
+            }
+            other => panic!("{turn}: {other:?}"),
+        }
+        prompt(&session, "retry", "hello");
+        let retry = until(&mut events, turn_end).await;
+        assert!(
+            matches!(retry.last(), Some(HarnessEvent::TurnCompleted { .. })),
+            "{retry:?}"
+        );
+    }
+    session.terminate(Duration::from_millis(500)).await;
+}
+
+// T3 provider/acp/AcpJsonRpcConnection.test.ts: termination closes the
+// failed connection. Claude resumes the persisted native ID in a new process.
+#[tokio::test]
+async fn t3_crashed_turn_can_reopen_native_session_and_complete_a_new_turn() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        result,
+        ..
+    } = start(&env, None).await;
+    let native = String::from(result.native_session_id);
+    prompt(&session, "crashed", "crash");
+    let seen = until(&mut events, turn_end).await;
+    assert!(
+        matches!(
+            seen.last(),
+            Some(HarnessEvent::SessionEnded {
+                reason: EndReason::Crashed,
+                exit_code: Some(3),
+                ..
+            })
+        ),
+        "{seen:?}"
+    );
+    let Started {
+        session: reopened,
+        mut events,
+        result,
+        ..
+    } = start(&env, Some(&native)).await;
+    assert!(result.resumed);
+    assert_eq!(String::from(result.native_session_id), native);
+    prompt(&reopened, "recovered", "hello");
+    let seen = until(&mut events, turn_end).await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { .. })),
+        "{seen:?}"
+    );
+    reopened.terminate(Duration::from_millis(500)).await;
+}
+
+fn replay_command(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type":"assistant", "message":{
+            "id":format!("message-{id}"),"role":"assistant",
+            "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"printf fixture"}}]
+        }
+    })
+}
+
+async fn replay_claude_turn(frames: Vec<serde_json::Value>) -> Vec<HarnessEvent> {
+    let env = Env::new();
+    std::fs::write(
+        env.dir.path().join("recorded-claude-turn.json"),
+        serde_json::to_vec(&frames).unwrap(),
+    )
+    .unwrap();
+    let Started {
+        session,
+        mut events,
+        result,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "recorded", "recorded-turn");
+    let received = until(&mut events, turn_end).await;
+    session.terminate(Duration::from_millis(100)).await;
+    assert!(!String::from(result.native_session_id).is_empty());
+    received
+}
+
+async fn check_replayed_non_execution(kind: Option<&str>, expected: ItemOutcome) {
+    use serde_json::json;
+    let mut result = json!({
+        "type":"user",
+        "message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"first","is_error":true,"content":"STOP and wait for the user."},
+            {"type":"tool_result","tool_use_id":"second","is_error":false,"content":"OK"}
+        ]}
+    });
+    if let Some(kind) = kind {
+        result["tool_result_meta"] = json!([{"id":"second","non_execution_kind":null},
+            {"id":"first","non_execution_kind":kind}]);
+    }
+    let seen = replay_claude_turn(vec![
+        replay_command("first"),
+        replay_command("second"),
+        result,
+        json!({"type":"result","subtype":"success","result":"Done", "is_error":false}),
+    ])
+    .await;
+    let settled: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                outcome,
+                output,
+                ..
+            } => Some((item_id.as_str(), *outcome, output.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            ("first", expected, Some("STOP and wait for the user.")),
+            ("second", ItemOutcome::Completed, Some("OK")),
+        ]
+    );
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+macro_rules! replay_non_execution_case {
+    ($name:ident, $kind:expr, $expected:ident) => {
+        #[tokio::test]
+        async fn $name() {
+            check_replayed_non_execution($kind, ItemOutcome::$expected).await;
+        }
+    };
+}
+
+replay_non_execution_case!(
+    t3_claude_replayed_cancelled_tool_is_interrupted,
+    Some("cancelled"),
+    Interrupted
+);
+replay_non_execution_case!(
+    t3_claude_replayed_interrupted_tool_is_interrupted,
+    Some("interrupted"),
+    Interrupted
+);
+replay_non_execution_case!(
+    t3_claude_replayed_denied_metadata_is_a_failed_tool_result,
+    Some("denied"),
+    Failed
+);
+replay_non_execution_case!(
+    t3_claude_replayed_permission_denied_metadata_is_a_failed_tool_result,
+    Some("permission_denied"),
+    Failed
+);
+replay_non_execution_case!(t3_claude_replayed_error_text_is_not_a_denial, None, Failed);
+
+#[tokio::test]
+async fn t3_claude_replay_projects_multi_block_command_result_in_order() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        replay_command("command"),
+        json!({"type":"user","message":{"role":"user","content":[{
+            "type":"tool_result","tool_use_id":"command","content":[
+                {"type":"text","text":"stdout"},
+                {"type":"image","source":{"type":"base64","data":"unused"}},
+                {"type":"text","text":"stderr"}
+            ]
+        }]}}),
+        json!({"type":"result","subtype":"success","result":"Done", "is_error":false}),
+    ])
+    .await;
+    assert!(seen.iter().any(|event| matches!(event,
+        HarnessEvent::ItemCompleted { item_id, outcome: ItemOutcome::Completed, output: Some(output), .. }
+            if item_id == "command" && output == "stdout\nstderr")), "{seen:?}");
+}
+
+#[tokio::test]
+async fn t3_claude_replay_ends_open_command_before_reporting_provider_failure() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        replay_command("open-command"),
+        json!({"type":"result","subtype":"error_during_execution","result":"provider failed", "is_error":true}),
+    ]).await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::ItemStarted { item_id: open, .. },
+                HarnessEvent::ItemCompleted { item_id: closed, outcome: ItemOutcome::Interrupted, output: None, .. },
+                HarnessEvent::TurnFailed { error, .. },
+            ] if open == "open-command" && open == closed && error.message == "provider failed"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_zero_start_usage_takes_final_root_counts_and_ignores_child_counts() {
+    use serde_json::json;
+
+    let seen = replay_claude_turn(vec![
+        json!({"type":"stream_event","event":{
+            "type":"message_start","message":{"id":"message","usage":{
+                "input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0
+            }}
+        }}),
+        json!({"type":"stream_event","parent_tool_use_id":"child-tool","event":{
+            "type":"message_delta","usage":{"input_tokens":999999,"output_tokens":9}
+        }}),
+        json!({"type":"stream_event","event":{
+            "type":"message_delta","usage":{"input_tokens":37939,"output_tokens":184}
+        }}),
+        json!({"type":"result","subtype":"success","result":"Done","is_error":false,
+            "usage":{"input_tokens":999999,"output_tokens":999999},
+            "modelUsage":{"stub":{"contextWindow":200000}}
+        }),
+    ]).await;
+    let usage: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Usage {
+                input_tokens,
+                output_tokens,
+                max_tokens,
+                ..
+            } => Some((*input_tokens, *output_tokens, *max_tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage,
+        [
+            (0, 0, None),
+            (37_939, 184, None),
+            (37_939, 184, Some(200_000))
+        ]
+    );
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_claude_session_close_releases_its_owned_descendant() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+        time::timeout,
+    };
+
+    let env = Env::new();
+    let socket = UnixListener::bind(env.dir.path().join("descendant.sock")).unwrap();
+    let started = start(&env, None).await;
+    prompt(&started.session, "descendant", "launch-fixture-descendant");
+    let (mut child, _) = timeout(Duration::from_secs(3), socket.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), child.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        b'R'
+    );
+    timeout(
+        Duration::from_secs(3),
+        started.session.terminate(Duration::from_millis(200)),
+    )
+    .await
+    .unwrap();
+    let mut byte = [0];
+    let landed = timeout(Duration::from_secs(2), child.read(&mut byte)).await;
+    if landed.is_err() {
+        // Release this finite test child even if the supervisor did not end it.
+        let _ = child.write_all(b"Q").await;
+    }
+    assert_eq!(
+        landed.unwrap().unwrap(),
+        0,
+        "descendant connection survived session closure"
+    );
+}
+
+fn discovery_fixture(value: &serde_json::Value) -> Env {
+    let mut env = Env::new();
+    env.mode = Some("discovery-fixture");
+    std::fs::write(
+        env.dir.path().join("discovery.json"),
+        serde_json::to_vec(value).unwrap(),
+    )
+    .unwrap();
+    env
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_keeps_opaque_catalog_ids_on_the_native_launch_wire() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"models":[
+        {"value":"default","displayName":"Duplicate default pointer"},
+        {"value":"custom/gateway.region:v5","displayName":"Gateway build"},
+        {"value":"  "},
+        {"value":7}
+    ]}));
+    let harness = env.harness();
+    let found = harness.discover().await.unwrap();
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "custom/gateway.region:v5"]);
+    assert_eq!(
+        found.models[1].display_name.as_deref(),
+        Some("Gateway build")
+    );
+    assert!(found.models[0].is_default);
+    assert!(!found.models[1].is_default);
+    let mut input = params(env.dir.path(), None, HarnessPolicy::default());
+    input.model = Some(found.models[1].id.clone().into());
+    let started = harness.start_or_resume(input).await.unwrap();
+    let args = env.args();
+    let model = args.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(args[model + 1], "custom/gateway.region:v5");
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_uses_aliases_when_no_native_model_is_usable() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"models":[{"value":""},{"value":"default"},{}]}));
+    let found = env.harness().discover().await.unwrap();
+    let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "opus", "sonnet", "haiku"]);
+    assert_eq!(
+        found.models.iter().filter(|model| model.is_default).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_accepts_an_api_key_account_without_a_token_source() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({
+        "account":{"apiKeySource":"environment","tokenSource":"none","apiProvider":"firstParty"}
+    }));
+    assert_eq!(
+        env.harness().discover().await.unwrap().auth,
+        AuthState::Authenticated
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_accepts_a_native_account_with_unreported_fields() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"account":{}}));
+    assert_eq!(
+        env.harness().discover().await.unwrap().auth,
+        AuthState::Authenticated
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_keeps_auth_unknown_when_the_account_is_missing() {
+    use serde_json::json;
+
+    let env = discovery_fixture(&json!({"account":null}));
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.detail.is_none());
+}
+
+#[tokio::test]
+async fn t3_claude_discovery_waits_for_a_slow_initialize_within_its_budget() {
+    use serde_json::json;
+
+    let mut env = discovery_fixture(&json!({"delayMs":80, "models":[{"value":"gateway-model"}]}));
+    env.init_timeout = Duration::from_secs(2);
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(found.models[1].id, "gateway-model");
+    assert!(found.failure.is_none());
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[tokio::test]
+async fn t3_claude_machine_probe_runs_outside_project_and_preserves_config_directory() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let trace: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(env.dir.path().join("probe.jsonl"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    assert_eq!(trace["cwd"].as_str(), cwd.to_str());
+    assert_eq!(trace["configDir"], "/synthetic/Claude config");
+}
+
+#[tokio::test]
+async fn t3_claude_workspace_catalogs_keep_commands_and_skills_under_the_requested_directory() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    for name in ["repo-a", "repo-b"] {
+        let cwd = env.dir.path().join(name);
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd).await.unwrap();
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].name, name);
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, format!("{name}-skill"));
+    }
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.models[1].id, "sonnet");
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[tokio::test]
+async fn t3_claude_probe_of_a_removed_workspace_fails_and_allows_next_probe() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    let removed = env.dir.path().join("removed");
+    std::fs::create_dir(&removed).unwrap();
+    std::fs::remove_dir(&removed).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(3), harness.commands(removed.clone()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, code::IO);
+    assert!(error.message.contains(removed.to_str().unwrap()));
+    assert!(!env.dir.path().join("probe.jsonl").exists());
+
+    let present = env.dir.path().join("present");
+    std::fs::create_dir(&present).unwrap();
+    std::fs::write(present.join("catalog-name"), "present").unwrap();
+    let catalog = harness.commands(present).await.unwrap();
+    assert_eq!(catalog.commands[0].name, "present");
+}
+
+#[tokio::test]
+async fn discovery_rejects_a_version_glued_inside_a_word() {
+    use hoh_external_harness::VersionStatus;
+
+    let mut env = Env::new();
+    env.version = Some("build2.0.3artifact");
+    let (found, status) = env.harness().discover_with_status().await.unwrap();
+    assert!(found.installed);
+    assert_eq!(found.version, None);
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(found.models.is_empty());
+    assert!(
+        !env.args_file().exists(),
+        "version discovery started the SDK"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn version_probe_times_out_when_the_child_ignores_sigterm() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = Env::new();
+    let executable = env.dir.path().join("claude");
+    let started = env.dir.path().join("ignoring-sigterm");
+    std::fs::write(
+        &executable,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import signal
+import sys
+import time
+
+assert sys.argv[1:] == ["--version"]
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(__file__).with_name("ignoring-sigterm").touch()
+time.sleep(5)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.executable = executable;
+    env.version_timeout = Duration::from_secs(1);
+
+    let found = tokio::time::timeout(Duration::from_secs(4), env.harness().discover())
+        .await
+        .expect("discovery waited for a CLI ignoring SIGTERM")
+        .unwrap();
+    assert!(started.exists());
+    assert_eq!(found.version, None);
+    assert_eq!(
+        found.failure,
+        Some(DiscoveryFailure::Timeout {
+            operation: DiscoveryOperation::Version,
+            timeout_seconds: 1,
+        })
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discovery_invokes_the_configured_wrapper_for_version_and_initialize() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let mut env = Env::new();
+    let wrapper = env.dir.path().join("configured claude");
+    let trace = env.dir.path().join("wrapper-trace.jsonl");
+    symlink(STUB, env.dir.path().join("packaged-claude")).unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import json
+import os
+import sys
+
+root = Path(__file__).parent
+with (root / "wrapper-trace.jsonl").open("a") as out:
+    print(json.dumps(sys.argv[1:]), file=out)
+os.execv(root / "packaged-claude", sys.argv)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.executable = wrapper;
+
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.version.as_deref(), Some("2.0.31"));
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let invocations: Vec<Vec<String>> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(invocations[0], ["--version"]);
+    assert!(
+        invocations[1]
+            .windows(2)
+            .any(|args| args == ["--output-format", "stream-json"])
+    );
+}
+
+fn title_trace(env: &Env) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(env.dir.path().join("title-trace.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn title_retry_after_unsupported_persistence_uses_an_isolated_config() {
+    let mut env = Env::new();
+    env.mode = Some("title-retry");
+    let prompt = "Name this thread.\n\nUse the actual topic: UTF-8 🌿.";
+    let result = env
+        .harness()
+        .generate_title(TitleRequest {
+            prompt: prompt.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, "Context Window Indicator");
+    let trace = title_trace(&env);
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0]["configDir"], "/synthetic/Claude config");
+    assert_eq!(trace[0]["cwd"], trace[1]["cwd"]);
+    let cwd = Path::new(trace[1]["cwd"].as_str().unwrap());
+    assert_eq!(
+        Path::new(trace[1]["configDir"].as_str().unwrap()),
+        cwd.with_file_name("config")
+    );
+    assert!(!cwd.parent().unwrap().exists());
+    for (record, persistence) in trace.iter().zip([true, false]) {
+        assert_eq!(record["prompt"], prompt);
+        let args = record["args"].as_array().unwrap();
+        assert_eq!(
+            args.iter().any(|arg| arg == "--no-session-persistence"),
+            persistence
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--tools" && pair[1] == "")
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_started_native_title_releases_its_workspace_and_title_slot() {
+    let mut env = Env::new();
+    env.mode = Some("title-cancellation");
+    let held = env.harness();
+    let pending = tokio::spawn(async move {
+        held.generate_title(TitleRequest {
+            prompt: "hold this title".into(),
+            ..Default::default()
+        })
+        .await
+    });
+    let marker = env.dir.path().join("held-title-cwd");
+    let cwd = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(path) = std::fs::read_to_string(&marker) {
+                break std::path::PathBuf::from(path);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("title helper must reach its native request");
+    assert!(cwd.is_dir());
+    let sibling = env.harness();
+    let next = sibling.generate_title(TitleRequest {
+        prompt: "title the sibling".into(),
+        ..Default::default()
+    });
+    tokio::pin!(next);
+    assert!(matches!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(next.as_mut().poll(cx))).await,
+        std::task::Poll::Pending
+    ));
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .expect("sibling title must finish")
+            .unwrap(),
+        "Context Window Indicator"
+    );
+    assert!(
+        !cwd.exists(),
+        "cancelled private title workspace still exists"
+    );
+}
+
+async fn check_title_failure(mode: &'static str, expected_code: &str, expected_message: &str) {
+    let mut env = Env::new();
+    env.mode = Some(mode);
+    let error = env
+        .harness()
+        .generate_title(TitleRequest {
+            prompt: "title this conversation".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, expected_code);
+    assert_eq!(error.message.trim_end(), expected_message);
+    assert!(!error.message.contains("private fixture output"));
+}
+
+#[tokio::test]
+async fn title_rejects_an_empty_transport_and_multiple_responses() {
+    check_title_failure(
+        "title-no-response",
+        code::PROTOCOL,
+        "Claude returned no title response",
+    )
+    .await;
+    check_title_failure(
+        "title-extra-response",
+        code::PROTOCOL,
+        "Claude returned more than one title response",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_rejects_an_incomplete_response_at_eof() {
+    check_title_failure(
+        "title-truncated",
+        code::PROTOCOL,
+        "Claude returned a truncated title response",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_nonzero_exit_does_not_echo_the_raw_result() {
+    check_title_failure(
+        "title-failed",
+        code::HARNESS,
+        "Claude title request exited unsuccessfully:",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_keeps_internal_quotes_and_rejects_over_limit_unicode_whole() {
+    let mut env = Env::new();
+    env.mode = Some("title-prompt-value");
+    let call = |prompt: String| {
+        env.harness().generate_title(TitleRequest {
+            prompt,
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        call("  Open \"Find\" menu 🌿  ".into()).await.unwrap(),
+        "Open \"Find\" menu 🌿"
+    );
+    let fits = format!("{}🌿", "x".repeat(252));
+    assert_eq!(call(fits.clone()).await.unwrap(), fits);
+    let error = call(format!("x{fits}")).await.unwrap_err();
+    assert_eq!(error.code, code::PROTOCOL);
+    assert_eq!(error.message, "Claude returned an invalid title");
+}
+
+#[tokio::test]
+async fn native_text_deltas_preserve_markdown_split_across_frames() {
+    use serde_json::json;
+    let stream = |event| json!({"type":"stream_event","parent_tool_use_id":null,"event":event});
+    let chunks = ["## Sum", "mary\n\n``", "`rust\n", "let x = 1;\n", "```\n"];
+    let mut frames = vec![
+        stream(json!({"type":"message_start","message":{"id":"split-root","role":"assistant"}})),
+        stream(
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+    ];
+    frames.extend(chunks.iter().map(|text| {
+        stream(json!({
+            "type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}
+        }))
+    }));
+    frames.extend([
+        stream(json!({"type":"content_block_stop","index":0})),
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{
+            "id":"split-root","role":"assistant","content":[{"type":"text","text":chunks.concat()}]
+        }}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ]);
+    let seen = replay_claude_turn(frames).await;
+    let deltas: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::TextDelta {
+                message_id, text, ..
+            } => Some((message_id, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas.iter().map(|(_, text)| *text).collect::<Vec<_>>(),
+        chunks
+    );
+    assert!(deltas.iter().all(|(id, _)| *id == deltas[0].0));
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+#[tokio::test]
+async fn workflow_telemetry_filters_malformed_entries_and_preserves_sparse_attempt_frames() {
+    use serde_json::json;
+    let progress = |id, entries| {
+        json!({
+            "type":"system","subtype":"task_progress","uuid":id,"task_id":"workflow","run_id":"run",
+            "workflow_progress":entries
+        })
+    };
+    let seen = replay_claude_turn(vec![
+        progress(
+            "initial",
+            json!([
+                {"type":"agent","agentId":"member","state":"started","startedAt":7,
+                    "phaseIndex":0,"phaseTitle":"work","attempt":1,"durationMs":0},
+                "bad entry",
+                {"agentId":"missing-type"}
+            ]),
+        ),
+        progress(
+            "sparse",
+            json!([
+                {"type":"agent","agentId":"member","state":"future-state","attempt":2}
+            ]),
+        ),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ])
+    .await;
+    let records: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Telemetry { record } => match &record.payload {
+                HarnessTelemetry::BackgroundTask { update } => Some((&record.provenance, update)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].0.source_id.as_deref(), Some("initial"));
+    assert_eq!(records[1].0.source_id.as_deref(), Some("sparse"));
+    for (source, update) in &records {
+        assert!(source.turn_id.is_none());
+        assert_eq!(update.task.run_id.as_deref(), Some("run"));
+        assert_eq!(update.workflow_progress.len(), 1);
+        assert_eq!(
+            update.workflow_progress[0].agent_id.as_deref(),
+            Some("member")
+        );
+    }
+    let initial = &records[0].1.workflow_progress[0];
+    assert_eq!(
+        (
+            initial.started_at,
+            initial.phase_index,
+            initial.duration_ms,
+            initial.attempt
+        ),
+        (Some(7), Some(0), Some(0), Some(1))
+    );
+    assert_eq!(initial.phase_title.as_deref(), Some("work"));
+    let sparse = &records[1].1.workflow_progress[0];
+    assert_eq!(sparse.state.as_deref(), Some("future-state"));
+    assert_eq!(
+        (sparse.started_at, sparse.phase_index, sparse.attempt),
+        (None, None, Some(2))
+    );
+}
+
+#[tokio::test]
+async fn repeated_native_workspace_probe_observes_changed_commands_and_skills() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    let cwd = env.dir.path().join("catalog workspace");
+    std::fs::create_dir(&cwd).unwrap();
+    for name in ["before", "after"] {
+        std::fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd.clone()).await.unwrap();
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].name, name);
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, format!("{name}-skill"));
+    }
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_discovery_uses_the_current_version_and_skips_unsupported_sdk_launches() {
+    use hoh_external_harness::VersionStatus;
+
+    let env = Env::new();
+    let executable = env.dir.path().join("version fixture");
+    let fixture = env.dir.path().join("version-current");
+    std::os::unix::fs::symlink(STUB, env.dir.path().join("packaged-claude")).unwrap();
+    std::fs::write(
+        &executable,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import os
+import sys
+root = Path(__file__).parent
+if sys.argv[1:] == ["--version"]:
+    print((root / "version-current").read_text())
+else:
+    os.execv(root / "packaged-claude", sys.argv)
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = env;
+    env.executable = executable;
+    let harness = env.harness();
+    for (banner, expected) in [
+        ("1.99.99", VersionStatus::Unsupported),
+        ("2.0.0", VersionStatus::Supported),
+        ("2.99.99", VersionStatus::Supported),
+        ("3.0.0", VersionStatus::Unsupported),
+    ] {
+        std::fs::write(&fixture, banner).unwrap();
+        let (found, status) = harness.discover_with_status().await.unwrap();
+        assert_eq!(status, expected, "{banner}");
+        assert_eq!(found.version.as_deref(), Some(banner));
+        assert_eq!(
+            env.args_file().exists(),
+            expected == VersionStatus::Supported
+        );
+        if env.args_file().exists() {
+            std::fs::remove_file(env.args_file()).unwrap();
+            assert!(!found.models.is_empty());
+        } else {
+            assert!(found.models.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_child_tool_keeps_its_own_parent_and_does_not_fail_its_sibling_or_root() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "parallel-failure", "parallel-subagent-failure");
+    let seen = until(&mut events, turn_end).await;
+    let completions: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                parent_item_id: Some(parent),
+                outcome,
+                output,
+                ..
+            } => Some((
+                item_id.as_str(),
+                parent.as_str(),
+                *outcome,
+                output.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completions,
+        [
+            (
+                "toolu_beta_grep",
+                "toolu_beta",
+                ItemOutcome::Failed,
+                Some("beta failed")
+            ),
+            (
+                "toolu_alpha_read",
+                "toolu_alpha",
+                ItemOutcome::Completed,
+                Some("alpha contents")
+            )
+        ]
+    );
+    assert!(seen.iter().any(|e| matches!(e, HarnessEvent::TextFinal { text, parent_item_id: None, .. } if text == "combined")));
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "parallel-failure")
+    );
+    session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn mixed_native_tool_result_projects_its_own_text_without_media() {
+    use serde_json::json;
+
+    let seen = replay_claude_turn(vec![
+        replay_command("mixed"),
+        replay_command("other"),
+        json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"mixed","content":[
+                {"type":"text","text":"first line"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1n"}},
+                {"type":"text","text":"second line"}
+            ]},
+            {"type":"tool_result","tool_use_id":"other","content":"independent line"}
+        ]}}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ])
+    .await;
+    let outputs: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                output,
+                outcome,
+                ..
+            } => Some((item_id.as_str(), output.as_deref(), *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs,
+        [
+            (
+                "mixed",
+                Some("first line\nsecond line"),
+                ItemOutcome::Completed
+            ),
+            ("other", Some("independent line"), ItemOutcome::Completed),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unreadable_version_detail_bounds_unicode_by_complete_characters() {
+    use hoh_external_harness::VersionStatus;
+    let mut env = Env::new();
+    static BANNER: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{}界after-boundary", "🌿".repeat(79)));
+    env.version = Some(&BANNER);
+    let (found, status) = env.harness().discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(found.version.is_none());
+    let detail = found.detail.unwrap();
+    assert!(detail.contains(&format!("{}界", "🌿".repeat(79))));
+    assert!(!detail.contains("after-boundary"));
+    assert!(!detail.contains('�'));
+    assert!(!env.args_file().exists());
+}
+
+#[tokio::test]
+async fn named_and_unnamed_background_task_progress_keeps_distinct_native_identity() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        json!({"type":"system","subtype":"task_progress","uuid":"first","task_id":"task-a","description":"Index files"}),
+        json!({"type":"system","subtype":"task_progress","uuid":"second","task_id":"task-b"}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ]).await;
+    let tasks: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Telemetry { record } => match &record.payload {
+                HarnessTelemetry::BackgroundTask { update } => Some((
+                    record.provenance.source_id.as_deref(),
+                    update.task.task_id.as_str(),
+                    update.task.description.as_deref(),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            (Some("first"), "task-a", Some("Index files")),
+            (Some("second"), "task-b", None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn native_skill_probe_deduplicates_names_and_fills_missing_metadata_in_wire_order() {
+    use serde_json::json;
+    let env = discovery_fixture(&json!({}));
+    let cwd = env.dir.path().join("skills-fixture");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("catalog-name"), "workspace").unwrap();
+    std::fs::write(
+        cwd.join("catalog-skills.json"),
+        json!([
+            null, {"name":" "}, {"name":7},
+            {"name":" Plugin:Read "},
+            {"name":"another","description":"  First  "},
+            {"name":"plugin:read","description":"  Read record  ","argumentHint":"  filename "},
+            {"name":"Another","description":"Replacement"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let found = env.harness().commands(cwd).await.unwrap();
+    let skills: Vec<_> = found
+        .skills
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.description.as_deref(),
+                s.argument_hint.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        skills,
+        [
+            ("Plugin:Read", Some("Read record"), Some("filename")),
+            ("another", Some("First"), None),
+        ]
+    );
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}

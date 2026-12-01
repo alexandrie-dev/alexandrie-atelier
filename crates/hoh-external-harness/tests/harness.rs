@@ -23,7 +23,9 @@ use hoh_external_harness::{
     code,
 };
 use hoh_kernel::{Context, Disposer, Kernel, Plugin, Service};
-use hoh_llm::{ContentBlock, MessageSource, NewUserMessage, UserMessage, create_user_message};
+use hoh_llm::{
+    ContentBlock, MessageSource, NewUserMessage, StreamChunk, UserMessage, create_user_message,
+};
 use hoh_session::{
     AgentCancelCause, SessionEvent, SessionEventEmitted, SessionId, SessionStore, Sessions,
 };
@@ -4074,6 +4076,8 @@ async fn host_trust_reaches_each_native_start_and_changed_settings_revoke_it() {
     assert_eq!(&*lock(&decisions), &[false, true, false]);
     assert!(!of_type(&first, "plugin:external-harness/folder-trust-changed").is_empty());
     turn(&first, "exit after turn").await;
+    assert_eq!(last_answer(&first), "finished");
+    assert_eq!(last_turn_end(&first)["kind"], "completed");
     let before_exit = window
         .call(
             "hoh/executor/access/get",
@@ -4105,6 +4109,10 @@ async fn host_trust_reaches_each_native_start_and_changed_settings_revoke_it() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    turn(&first, "hello").await;
+    assert_eq!(last_answer(&first), "Hello from native-1 turn 4");
+    assert_eq!(last_turn_end(&first)["kind"], "completed");
+    assert_eq!(&*lock(&decisions), &[false, true, false, false]);
     window.close().await;
 }
 
@@ -4907,4 +4915,902 @@ async fn del3_failed_close_tail_rejects_delete_and_retry_until_saved() {
         "the recovered tail must reach trash"
     );
     window.close().await;
+}
+
+// T3 apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts checks the selected
+// boundary and independent fork history. Atelier creates a seeded conversation and starts a
+// fresh native session on its first turn, rather than asking the provider to clone its thread.
+#[tokio::test]
+async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, full_access_args).await;
+    let ctx = &window.base.ctx;
+    let _claude = window
+        .base
+        .harnesses
+        .register(
+            ctx,
+            "claude",
+            Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                program: PathBuf::from(STUB),
+                args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                ..ProcessSpec::default()
+            }))),
+        )
+        .unwrap();
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext": false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory": dirs.work}))
+        .await;
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor":"claude","model":"stub-small"}),
+        )
+        .await
+        .unwrap();
+    let send = |id: &'static str, text: &'static str| {
+        let window = &window;
+        async move {
+            let receipt = window
+                .call(
+                    "session/prompt",
+                    json!({"sessionId":id,"contentBlocks":[{"type":"text","text":text}]}),
+                )
+                .await
+                .unwrap();
+            window
+                .call("session/wait", json!({"sessionId":id}))
+                .await
+                .unwrap();
+            receipt
+        }
+    };
+    send("source", "echo first context").await;
+    let edited = send("source", "echo edit boundary").await;
+    send("source", "echo later source").await;
+    for params in [
+        json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"source"}),
+        json!({"sessionId":"source","messageId":"not-a-message","targetSessionId":"missing-boundary"}),
+        json!({"sessionId":"missing-source","messageId":edited["messageId"],"targetSessionId":"missing-source-branch"}),
+    ] {
+        assert!(
+            window
+                .call("session/fork-for-edit", params.clone())
+                .await
+                .is_err(),
+            "{params}"
+        );
+    }
+    let branch = window.call("session/fork-for-edit", json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"edited"})).await.unwrap();
+    assert_eq!(branch, json!({"sessionId":"edited","attachments":[]}));
+    assert!(window.call("session/fork-for-edit", json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"edited"})).await.is_err());
+    let side = window
+        .call(
+            "session/fork-side-chat",
+            json!({"sessionId":"source","targetSessionId":"side"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(side["sessionId"], "side");
+    assert!(side["seedEndSeq"].as_u64().is_some());
+    assert!(
+        window
+            .call(
+                "session/fork-side-chat",
+                json!({"sessionId":"side","targetSessionId":"nested-side"})
+            )
+            .await
+            .is_err()
+    );
+    send("edited", "echo edited continuation").await;
+    send("side", "echo side continuation").await;
+    send("source", "echo newest source").await;
+    let mut pages = Vec::new();
+    for id in ["source", "edited", "side"] {
+        pages.push(
+            window
+                .call("session/events", json!({"sessionId":id,"limit":1000}))
+                .await
+                .unwrap()
+                .to_string(),
+        );
+    }
+    for page in &pages {
+        assert!(page.contains("echo first context"));
+    }
+    assert!(pages[0].contains("echo newest source"));
+    assert!(!pages[0].contains("echo edited continuation"));
+    assert!(!pages[1].contains("echo edit boundary"));
+    assert!(!pages[1].contains("echo later source"));
+    assert!(pages[1].contains("echo edited continuation"));
+    assert!(pages[2].contains("echo later source"));
+    assert!(pages[2].contains("echo side continuation"));
+    assert!(!pages[2].contains("echo newest source"));
+    assert!(!pages[2].contains("echo edited continuation"));
+    window.close().await;
+
+    let reopened = crate::window(&dirs, quick(), Host::Allows, full_access_args).await;
+    for (id, must_include, must_exclude) in [
+        ("source", "echo newest source", "echo edited continuation"),
+        ("edited", "echo edited continuation", "echo later source"),
+        ("side", "echo side continuation", "echo newest source"),
+    ] {
+        let history = reopened
+            .call("session/events", json!({"sessionId":id,"limit":1000}))
+            .await
+            .unwrap()
+            .to_string();
+        assert!(history.contains("echo first context"), "{id}");
+        assert!(history.contains(must_include), "{id}");
+        assert!(!history.contains(must_exclude), "{id}");
+    }
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn executor_limits_reports_each_fresh_outcome_without_stale_windows_or_errors() {
+    use hoh_external_harness::ExecutorLimitWindow;
+
+    type Limits = HarnessResult<Option<Vec<ExecutorLimitWindow>>>;
+    struct LimitsHarness(Mutex<std::vec::IntoIter<Limits>>);
+
+    impl ExternalHarness for LimitsHarness {
+        fn discover(&self) -> BoxFuture<'static, HarnessResult<Discovery>> {
+            panic!("reading limits does not require discovery")
+        }
+
+        fn start_or_resume(
+            &self,
+            _params: StartParams,
+        ) -> BoxFuture<'static, HarnessResult<Started>> {
+            panic!("reading limits does not open a session")
+        }
+
+        fn rate_limits(&self) -> BoxFuture<'static, Limits> {
+            let result = self
+                .0
+                .lock()
+                .unwrap()
+                .next()
+                .expect("unexpected quota reread");
+            Box::pin(async move { result })
+        }
+    }
+
+    fn allowance(remaining_percent: u8) -> ExecutorLimitWindow {
+        ExecutorLimitWindow {
+            name: Some("Session".into()),
+            remaining_percent,
+            window_minutes: Some(300),
+            resets_at: Some(1_900_000_000),
+        }
+    }
+
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Absent, |_| {}).await;
+    let _registration = window
+        .base
+        .harnesses
+        .register(
+            &window.base.ctx,
+            "quota-stub",
+            Arc::new(LimitsHarness(Mutex::new(
+                vec![
+                    Ok(Some(vec![allowance(90)])),
+                    Err(HarnessFailure::new(
+                        code::HARNESS,
+                        "private CLI error detail",
+                    )),
+                    Ok(None),
+                    Ok(Some(vec![])),
+                    Ok(Some(vec![allowance(15)])),
+                ]
+                .into_iter(),
+            ))),
+        )
+        .unwrap();
+
+    for expected in [
+        json!({"state":"available","windows":[allowance(90)]}),
+        json!({"state":"failed","windows":[]}),
+        json!({"state":"unavailable","windows":[]}),
+        json!({"state":"available","windows":[]}),
+        json!({"state":"available","windows":[allowance(15)]}),
+    ] {
+        let response = window
+            .call("hoh/executor/limits", json!({"executor":"quota-stub"}))
+            .await
+            .unwrap();
+        assert_eq!(response, expected);
+    }
+    window.close().await;
+}
+
+#[tokio::test]
+async fn work_queued_during_a_native_handshake_shares_one_session_start() {
+    let dirs = dirs();
+    std::fs::write(dirs.state.join("hold-start"), "").unwrap();
+    let env = env_full(&dirs, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "5000".into()]);
+    })
+    .await;
+    let agent = env.create("queued-handshake").await;
+    say(&agent, "first");
+    until_file(&dirs.state.join("slow")).await;
+    say(&agent, "second");
+    assert_eq!(counter(&dirs, "starts"), 0);
+    std::fs::write(dirs.state.join("release-start"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(counter(&dirs, "counter"), 1);
+    assert_eq!(
+        events(&agent)
+            .iter()
+            .filter(|(kind, data)| kind == "turn/end" && data["reason"]["kind"] == "completed")
+            .count(),
+        2
+    );
+    env.close().await;
+}
+
+#[cfg(unix)]
+fn supervised_shell(script: &str, cwd: &Path) -> hoh_external_harness::Supervisor {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+    Supervisor::spawn(
+        &ProcessSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                "fixture".into(),
+                "literal * with spaces".into(),
+            ],
+            cwd: Some(cwd.into()),
+            env: vec![("HOH_TEST_SCOPED_VALUE".into(), "fixture scope".into())],
+            ..ProcessSpec::default()
+        },
+        SupervisorLimits::default(),
+        None,
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+async fn next_process_frame(
+    frames: &mut tokio::sync::mpsc::Receiver<hoh_external_harness::Frame>,
+) -> hoh_external_harness::Frame {
+    tokio::time::timeout(Duration::from_secs(5), frames.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_preserves_literal_argv_cwd_env_and_stdin_across_exec() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("workspace with spaces");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("working-marker"), "").unwrap();
+    let child = supervised_shell(
+        r#"
+        test "$1" = 'literal * with spaces' || exit 10
+        test "$HOH_TEST_SCOPED_VALUE" = 'fixture scope' || exit 11
+        test -f working-marker || exit 12
+        IFS= read -r line || exit 13
+        test "$line" = 'native input with spaces' || exit 14
+        printf '%s\n' '{"checked":true}'
+    "#,
+        &cwd,
+    );
+    let mut frames = child.take_frames().unwrap();
+    child
+        .send_input_and_close(b"native input with spaces\n", 1024)
+        .await
+        .unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"checked":true}))
+    );
+    assert!(matches!(
+        next_process_frame(&mut frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_short_supervised_child_reaches_eof_while_its_sibling_stays_writable() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sibling = supervised_shell(
+        r#"
+        printf '%s\n' '{"ready":true}'
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+    "#,
+        dir.path(),
+    );
+    let mut sibling_frames = sibling.take_frames().unwrap();
+    assert!(
+        matches!(next_process_frame(&mut sibling_frames).await, Frame::Message(reply) if reply == json!({"ready":true}))
+    );
+
+    let short = supervised_shell("exit 7", dir.path());
+    let mut short_frames = short.take_frames().unwrap();
+    assert!(matches!(
+        next_process_frame(&mut short_frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert_eq!(
+        short
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .code,
+        Some(7)
+    );
+    sibling.send(&json!({"stillLive":true})).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut sibling_frames).await, Frame::Message(reply) if reply == json!({"stillLive":true}))
+    );
+    assert!(
+        sibling
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_can_start_a_new_child_after_an_unavailable_program() {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = ProcessSpec {
+        program: dir.path().join("not-installed"),
+        ..ProcessSpec::default()
+    };
+    let error = Supervisor::spawn(&missing, SupervisorLimits::default(), None)
+        .err()
+        .expect("unavailable program");
+    assert_eq!(error.code, code::NOT_INSTALLED);
+    let child = supervised_shell("exit 0", dir.path());
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn registered_instances_of_the_same_native_adapter_keep_discovery_and_starts_isolated() {
+    let primary = dirs();
+    let secondary = dirs();
+    let env = env_full(&primary, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--discover-state".into(), "ok".into()]);
+    })
+    .await;
+    let secondary_config = StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec![
+            "--state".into(),
+            secondary.state.to_str().unwrap().into(),
+            "--discover-state".into(),
+            "unknown-version".into(),
+        ],
+        ..ProcessSpec::default()
+    });
+    let _registration = env
+        .harnesses
+        .register(
+            &env.ctx,
+            "second-stub",
+            Arc::new(StdioHarness::new(secondary_config)),
+        )
+        .unwrap();
+    let (a_found, b_found) = tokio::join!(
+        env.harnesses.discover(HARNESS),
+        env.harnesses.discover("second-stub")
+    );
+    assert_eq!(a_found.unwrap().version.as_deref(), Some("2.1.0"));
+    assert_eq!(b_found.unwrap().version.as_deref(), Some("9.9.9-dev"));
+
+    let a = env.create("owned-primary").await;
+    let b = env
+        .create_with(
+            "owned-secondary",
+            AgentOptions {
+                provider: Some(Live::Value("second-stub".into())),
+                model: Some(Live::Value("stub-large".into())),
+                ..AgentOptions::default()
+            },
+        )
+        .await;
+    tokio::join!(turn(&a, "one"), turn(&b, "two"));
+    assert_eq!(counter(&primary, "starts"), 1);
+    assert_eq!(counter(&secondary, "starts"), 1);
+    assert_eq!(started_with(&primary)["sessionId"], "owned-primary");
+    assert_eq!(started_with(&secondary)["sessionId"], "owned-secondary");
+    assert_eq!(started_with(&primary)["model"], "stub-small");
+    assert_eq!(started_with(&secondary)["model"], "stub-large");
+    assert_eq!(last_turn_end(&a)["kind"], "completed");
+    assert_eq!(last_turn_end(&b)["kind"], "completed");
+    env.close().await;
+}
+
+#[tokio::test]
+async fn stopping_a_held_native_start_discards_queued_work_before_a_later_fresh_start() {
+    let dirs = dirs();
+    let hold = dirs.state.join("hold-start");
+    std::fs::write(&hold, "").unwrap();
+    let env = env_full(&dirs, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "5000".into()]);
+    })
+    .await;
+    let agent = env.create("stop-before-ready").await;
+    say(&agent, "start");
+    let slow = dirs.state.join("slow");
+    until_file(&slow).await;
+    let first_pid: u32 = std::fs::read_to_string(slow).unwrap().parse().unwrap();
+    say(&agent, "queued");
+    agent
+        .cancel(AgentCancelCause::User, CancelOptions::default())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .unwrap();
+    assert!(until_dead(first_pid).await);
+    assert_eq!(counter(&dirs, "starts"), 0);
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    std::fs::write(dirs.state.join("release-start"), "").unwrap();
+    turn(&agent, "later").await;
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(last_answer(&agent), "Hello from native-1 turn 1");
+    assert_eq!(
+        events(&agent)
+            .iter()
+            .filter(|(kind, data)| kind == "turn/end" && data["reason"]["kind"] == "completed")
+            .count(),
+        1
+    );
+    env.close().await;
+}
+
+#[tokio::test]
+async fn native_assistant_burst_is_ordered_before_its_committed_end() {
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let agent = env.create("ordered-burst").await;
+    let received = frames(&env, &agent);
+    turn(&agent, "flood").await;
+    {
+        let frames = lock(&received);
+        let Some(AssistantStreamFrame::Start { attempt_id, .. }) = frames.first() else {
+            panic!("missing attempt start");
+        };
+        let Some(AssistantStreamFrame::End {
+            attempt_id: ended,
+            index: 2000,
+            outcome:
+                AssistantStreamOutcome::Committed {
+                    event_type: "assistant/message",
+                    seq,
+                },
+            ..
+        }) = frames.last()
+        else {
+            panic!("missing committed terminal frame");
+        };
+        assert_eq!(attempt_id, ended);
+        assert_eq!(frames.len(), 2002);
+        for (index, frame) in frames[1..2001].iter().enumerate() {
+            let AssistantStreamFrame::Chunk {
+                attempt_id: id,
+                index: actual,
+                chunk: StreamChunk::TextDelta { text, .. },
+                ..
+            } = frame
+            else {
+                panic!("expected text chunk {index}: {frame:?}");
+            };
+            assert_eq!(id, attempt_id);
+            assert_eq!(*actual, index as u64);
+            assert_eq!(text.as_str(), format!("{} ", index % 10));
+        }
+        let stored = agent.session().snapshot_events(None, None);
+        assert!(
+            stored
+                .iter()
+                .any(|event| event.seq() == *seq && event.event_type() == "assistant/message")
+        );
+    }
+    env.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_one_native_inbox_does_not_consume_a_sibling_continuation() {
+    let dirs = dirs();
+    let peer = self::dirs();
+    let env = env(&dirs).await;
+    let harness = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), peer.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "kimi", Arc::new(harness))
+        .unwrap();
+    let driver = AgentOptions {
+        provider: Some(Live::Value("kimi".into())),
+        ..env.options()
+    };
+    let stopped = env.create_with("stopped-inbox", driver).await;
+    let other = env.create("other-inbox").await;
+    say(&stopped, "long command");
+    until_event(&stopped, "tool/call").await;
+    let cancelled = message("cancelled echo");
+    let cancelled_id = cancelled.id.clone();
+    stopped.followup(cancelled).unwrap();
+    say(&other, "sibling echo");
+    stopped
+        .cancel(AgentCancelCause::User, CancelOptions::default())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(stopped.when_idle(), other.when_idle());
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        of_type(&stopped, "plugin:external-harness/kimi-inbox-cancelled"),
+        [json!({"messageIds":[cancelled_id]})]
+    );
+    assert_eq!(of_type(&stopped, "user/message").len(), 1);
+    assert_eq!(of_type(&other, "user/message").len(), 1);
+    assert_eq!(last_answer(&other), "sibling echo");
+    assert_eq!(last_turn_end(&other)["kind"], "completed");
+    env.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_child_stderr_does_not_end_protocol_stdout() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let child = supervised_shell(
+        r#"
+        printf '%s' 'diagnostic before EOF' >&2
+        exec 2>&-
+        printf '%s\n' '{"ready":true}'
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+    "#,
+        dir.path(),
+    );
+    let mut frames = child.take_frames().unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"ready":true}))
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "diagnostic before EOF");
+    child.send(&json!({"afterStderrClose":true})).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"afterStderrClose":true}))
+    );
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oversized_stderr_line_leaves_later_diagnostics_and_protocol_frames_intact() {
+    use hoh_external_harness::{Frame, Supervisor, SupervisorLimits};
+
+    let child = Supervisor::spawn(
+        &ProcessSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"
+            printf '%s\n' 'prefix abcdefghijklmnopqrstuvwxyz' >&2
+            printf '%s\n' '{"phase":1}'
+            printf '%s\n' 'follow-up' >&2
+            printf '%s\n' '{"phase":2}'
+        "#
+                .into(),
+            ],
+            ..ProcessSpec::default()
+        },
+        SupervisorLimits {
+            stderr_line_bytes: 12,
+            ..SupervisorLimits::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut frames = child.take_frames().unwrap();
+    for phase in [1, 2] {
+        assert!(
+            matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"phase":phase}))
+        );
+    }
+    assert!(matches!(
+        next_process_frame(&mut frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "prefix…\nfollow-up");
+}
+
+#[tokio::test]
+async fn a_second_native_launch_completes_while_the_first_handshake_is_held() {
+    let first = dirs();
+    let second = dirs();
+    std::fs::write(first.state.join("hold-start"), "").unwrap();
+    let env = env_full(&first, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "8000".into()]);
+    })
+    .await;
+    let sibling_harness = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), second.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "independent-launch", Arc::new(sibling_harness))
+        .unwrap();
+    let blocked = env.create("held-native").await;
+    let ready = env
+        .create_with(
+            "independent-native",
+            AgentOptions {
+                provider: Some(Live::Value("independent-launch".into())),
+                ..env.options()
+            },
+        )
+        .await;
+
+    say(&blocked, "first echo");
+    until_file(&first.state.join("slow")).await;
+    say(&ready, "second echo");
+    tokio::time::timeout(Duration::from_secs(4), ready.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_answer(&ready), "second echo");
+    assert_eq!(last_turn_end(&ready)["kind"], "completed");
+    assert_eq!(started_with(&second)["sessionId"], "independent-native");
+    assert_eq!(counter(&first, "starts"), 0);
+
+    std::fs::write(first.state.join("release-start"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(4), blocked.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_answer(&blocked), "first echo");
+    assert_eq!(started_with(&first)["sessionId"], "held-native");
+    assert_eq!(counter(&first, "starts"), 1);
+    assert_eq!(counter(&second, "starts"), 1);
+    env.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn per_process_environment_keeps_empty_values_and_removals_local() {
+    use hoh_external_harness::{Frame, Supervisor, SupervisorLimits};
+
+    let launch = |home: Option<&str>, remove: bool| {
+        let spec = ProcessSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"
+                if test -z "${HOME+x}"; then state=absent
+                elif test -z "$HOME"; then state=empty
+                elif test "$HOME" = "fixture home"; then state=override
+                else state=inherited
+                fi
+                printf '{"home":"%s"}\n' "$state"
+            "#
+                .into(),
+            ],
+            env: home
+                .map(|value| vec![("HOME".into(), value.into())])
+                .unwrap_or_default(),
+            env_remove: if remove {
+                vec!["HOME".into()]
+            } else {
+                Vec::new()
+            },
+            ..ProcessSpec::default()
+        };
+        Supervisor::spawn(&spec, SupervisorLimits::default(), None).unwrap()
+    };
+    let inherited = match std::env::var_os("HOME") {
+        None => "absent",
+        Some(value) if value.is_empty() => "empty",
+        Some(value) if value == "fixture home" => "override",
+        Some(_) => "inherited",
+    };
+    let cases = [
+        (launch(Some(""), false), "empty"),
+        (launch(None, true), "absent"),
+        (launch(Some("fixture home"), false), "override"),
+        (launch(None, false), inherited),
+    ];
+    for (child, expected) in cases {
+        let mut frames = child.take_frames().unwrap();
+        assert!(
+            matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"home":expected}))
+        );
+        assert!(
+            child
+                .wait_timeout(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervised_siblings_receive_their_own_multiline_environment_verbatim() {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("route-one.txt", " first line\n中 and *\nlast line  "),
+        ("route-two.txt", " second value\r\nactual tab\t\n"),
+    ];
+    let children: Vec<_> = cases
+        .into_iter()
+        .map(|(filename, value)| {
+            let output = dir.path().join(filename);
+            let spec = ProcessSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"printf '%s' "$HOH_TEST_LITERAL_VALUE" > "$1""#.into(),
+                    "fixture".into(),
+                    output.to_str().unwrap().into(),
+                ],
+                env: vec![("HOH_TEST_LITERAL_VALUE".into(), value.into())],
+                ..ProcessSpec::default()
+            };
+            let child = Supervisor::spawn(&spec, SupervisorLimits::default(), None).unwrap();
+            (child, output, value)
+        })
+        .collect();
+    for (child, output, expected) in children {
+        assert!(
+            child
+                .wait_timeout(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .success()
+        );
+        assert_eq!(std::fs::read(output).unwrap(), expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_does_not_copy_ordinary_protocol_payloads_into_the_diagnostic_sink() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let child = supervised_shell(
+        r#"
+        printf '%s\n' 'launcher notice' >&2
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+        printf '%s\n' 'completion notice' >&2
+    "#,
+        dir.path(),
+    );
+    let mut frames = child.take_frames().unwrap();
+    let protocol = json!({"method":"echo","params":{"note":"ordinary private prompt fixture"}});
+    child.send(&protocol).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == protocol)
+    );
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "launcher notice\ncompletion notice");
+}
+
+#[tokio::test]
+async fn changing_one_native_route_restarts_only_its_own_process_and_keeps_both_sessions() {
+    let primary = dirs();
+    let sibling = dirs();
+    let env = env(&primary).await;
+    let other = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), sibling.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "peer", Arc::new(other))
+        .unwrap();
+    let changed = env.create("switch-owner").await;
+    let stable = env
+        .create_with(
+            "stay-owner",
+            AgentOptions {
+                provider: Some(Live::Value("peer".into())),
+                ..env.options()
+            },
+        )
+        .await;
+    tokio::join!(turn(&changed, "hello"), turn(&stable, "hello"));
+    assert_eq!(counter(&primary, "starts"), 1);
+    assert_eq!(counter(&sibling, "starts"), 1);
+
+    changed
+        .model()
+        .select(&ModelSelection {
+            provider: HARNESS.into(),
+            model: "stub-large".into(),
+            reasoning_effort: None,
+        })
+        .unwrap();
+    tokio::join!(turn(&changed, "hello"), turn(&stable, "hello"));
+    assert_eq!(counter(&primary, "starts"), 2);
+    assert_eq!(counter(&sibling, "starts"), 1);
+    assert_eq!(counter(&primary, "counter"), 1);
+    assert_eq!(counter(&sibling, "counter"), 1);
+    assert_eq!(started_with(&primary)["model"], "stub-large");
+    assert_eq!(started_with(&sibling)["model"], "stub-small");
+    assert_eq!(last_answer(&changed), "Hello from native-1 turn 2");
+    assert_eq!(last_answer(&stable), "Hello from native-1 turn 2");
+    env.close().await;
 }

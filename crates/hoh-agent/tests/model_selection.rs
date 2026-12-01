@@ -548,3 +548,75 @@ fn the_wire_view_schema_requires_both_keys_too() {
     );
     assert!(view(None).is_err());
 }
+
+#[tokio::test]
+async fn restored_model_choices_acknowledge_only_their_own_effort_without_changing_the_source() {
+    fn restore(id: &str, source: &Session) -> Session {
+        Session::create(
+            SessionId::from(id),
+            Some(&source.snapshot_events(None, None)),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+    fn acknowledge(session: &Session, choice: &ModelSelection) {
+        session
+            .append(
+                "request/header",
+                json!({"header":{"config":choice},"reason":"initial"}),
+                None,
+            )
+            .unwrap();
+    }
+
+    let h = harness(Some(("alpha", "a0"))).await;
+    h.header(&initial(), None);
+    let inherited = with_effort(selection("beta", "b1"), "high");
+    let newer = with_effort(selection("beta", "b1"), "low");
+    h.record(&inherited);
+    let source_before = h.state();
+    let left = restore("selection-left", &h.session);
+    let right = restore("selection-right", &h.session);
+    let handle = h.projection.clone();
+    let right_model = AgentModel::new(
+        Arc::new({
+            let right = right.clone();
+            move || handle.state_of(&right).unwrap()
+        }),
+        right.clone(),
+        AgentOptions::default(),
+    );
+    right_model.select(&newer).unwrap();
+    acknowledge(&left, &inherited);
+    acknowledge(&right, &inherited);
+
+    assert_eq!(
+        *h.projection.state_of(&left).unwrap(),
+        ModelSelectionProjectionState {
+            last_used: Some(inherited.clone()),
+            pending: None
+        },
+    );
+    let right_replayed = restore("selection-right-replayed", &right);
+    assert_eq!(
+        *h.projection.state_of(&right_replayed).unwrap(),
+        ModelSelectionProjectionState {
+            last_used: Some(inherited.clone()),
+            pending: Some(newer.clone())
+        },
+    );
+    assert_eq!(right_model.current(), Some(newer.clone()));
+    acknowledge(&right_replayed, &newer);
+    assert_eq!(
+        *h.projection.state_of(&right_replayed).unwrap(),
+        ModelSelectionProjectionState {
+            last_used: Some(newer),
+            pending: None
+        },
+    );
+    assert_eq!(*h.state(), *source_before);
+    assert_eq!(h.current(), Some(inherited));
+    h.kernel.shutdown().await;
+}

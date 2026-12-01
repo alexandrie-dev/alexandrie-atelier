@@ -246,6 +246,200 @@ async fn session_events_pages_by_seq_and_matches_the_live_notifications() {
     env.close().await;
 }
 
+// T3 threadHistoryPaging.test.ts: a cursor must remain stable when newer items append.
+// Atelier exposes an exclusive sequence cursor rather than T3's timeline identity cursor.
+#[tokio::test]
+async fn session_events_cursor_survives_new_turn_and_store_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let env = Env::persistent(root.path()).await;
+    env.initialize().await;
+    chat(&env, "history", "first turn").await;
+    let first = env
+        .server
+        .handle_request(
+            "session/events",
+            json!({
+                "sessionId": "history", "limit": 2
+            }),
+        )
+        .await
+        .unwrap();
+    let prefix = first["events"].as_array().unwrap().clone();
+    assert_eq!(prefix.len(), 2);
+    let cursor = first["nextSeq"].clone();
+    chat(&env, "history", "newer turn").await;
+    let full = env
+        .server
+        .handle_request(
+            "session/events",
+            json!({
+                "sessionId": "history", "limit": 1000
+            }),
+        )
+        .await
+        .unwrap();
+    let expected = full["events"].as_array().unwrap().clone();
+    assert!(expected.len() > prefix.len());
+    env.close().await;
+
+    let reopened = Env::persistent(root.path()).await;
+    reopened.initialize().await;
+    let mut actual = prefix;
+    let mut after = cursor;
+    loop {
+        let page = reopened
+            .server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId": "history", "limit": 2, "afterSeq": after
+                }),
+            )
+            .await
+            .unwrap();
+        let events = page["events"].as_array().unwrap();
+        if events.is_empty() {
+            assert_eq!(page["nextSeq"], after);
+            break;
+        }
+        assert_eq!(page["nextSeq"], events.last().unwrap()["seq"]);
+        assert!(page["nextSeq"].as_i64().unwrap() > after.as_i64().unwrap());
+        after = page["nextSeq"].clone();
+        actual.extend(events.iter().cloned());
+        assert!(
+            actual.len() <= expected.len(),
+            "paging exceeded the stored event count"
+        );
+    }
+    assert_eq!(actual, expected);
+    reopened.close().await;
+}
+
+// T3 ThreadStream.test.ts handles a client cursor ahead of the stored history.
+// Atelier's pull API returns an empty page retaining that cursor instead of a snapshot.
+#[tokio::test]
+async fn session_events_boundary_cursors_match_live_and_cold_history() {
+    let root = tempfile::tempdir().unwrap();
+    let env = Env::persistent(root.path()).await;
+    env.initialize().await;
+    chat(&env, "boundary", "first reply").await;
+    let full = env
+        .server
+        .handle_request(
+            "session/events",
+            json!({
+                "sessionId": "boundary", "limit": 1000
+            }),
+        )
+        .await
+        .unwrap();
+    let events = full["events"].as_array().unwrap();
+    assert!(events.len() > 2);
+    let last = full["nextSeq"].as_i64().unwrap();
+    env.ctx
+        .get::<SessionPersistenceService>()
+        .unwrap()
+        .flush()
+        .await
+        .unwrap();
+    for cold in [false, true] {
+        let h = if cold {
+            let reopened = Env::persistent(root.path()).await;
+            reopened.initialize().await;
+            Some(reopened)
+        } else {
+            None
+        };
+        let server = h.as_ref().map_or(&env.server, |h| &h.server);
+        let initial = server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId": "boundary", "limit": 1000, "afterSeq": -1
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(initial, full);
+        let tail = server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId": "boundary", "limit": 1000, "tail": true
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tail, full);
+        for cursor in [last, last + 100] {
+            let page = server
+                .handle_request(
+                    "session/events",
+                    json!({
+                        "sessionId": "boundary", "limit": 2, "afterSeq": cursor
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(page, json!({"events": [], "nextSeq": cursor}));
+        }
+        if let Some(h) = h {
+            h.close().await;
+        }
+    }
+    env.close().await;
+}
+
+// T3 ThreadLaunchService.test.ts checks durable initial messages and launch replay.
+// A cold reader must keep the first exchange and later turns scoped to their session.
+#[tokio::test]
+async fn stored_histories_keep_first_exchange_and_do_not_mix_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let env = Env::persistent(root.path()).await;
+    env.initialize().await;
+    chat(&env, "one", "one first").await;
+    chat(&env, "two", "two first").await;
+    chat(&env, "one", "one second").await;
+    let mut saved = Vec::new();
+    for id in ["one", "two"] {
+        saved.push(
+            env.server
+                .handle_request(
+                    "session/events",
+                    json!({
+                        "sessionId": id, "limit": 1000
+                    }),
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    env.close().await;
+    let reopened = Env::persistent(root.path()).await;
+    reopened.initialize().await;
+    for (id, expected, present, absent) in [
+        ("one", &saved[0], "one first", "two first"),
+        ("two", &saved[1], "two first", "one first"),
+    ] {
+        let page = reopened
+            .server
+            .handle_request(
+                "session/events",
+                json!({
+                    "sessionId": id, "limit": 1000
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(&page, expected);
+        let text = page.to_string();
+        assert!(text.contains(present));
+        assert!(text.contains("answer"));
+        assert!(!text.contains(absent));
+    }
+    reopened.close().await;
+}
+
 #[tokio::test]
 async fn session_events_rejects_bad_arguments_and_unknown_sessions() {
     let env = Env::new().await;
@@ -262,6 +456,11 @@ async fn session_events_rejects_bad_arguments_and_unknown_sessions() {
     for params in [
         json!({"sessionId": "s1", "limit": 0}),
         json!({"sessionId": "s1", "limit": 1001}),
+        json!({"sessionId": "s1", "limit": 1.5}),
+        json!({"sessionId": "s1", "limit": "2"}),
+        json!({"sessionId": "s1", "limit": 5, "afterSeq": 1.5}),
+        json!({"sessionId": "s1", "limit": 5, "afterSeq": "1"}),
+        json!({"sessionId": "s1", "limit": 5, "tail": "true"}),
         json!({"sessionId": "s1", "limit": 5, "afterSeq": -2}),
         json!({"sessionId": "s1", "limit": 5, "afterSeq": 0, "tail": true}),
         json!({"sessionId": "s1"}),

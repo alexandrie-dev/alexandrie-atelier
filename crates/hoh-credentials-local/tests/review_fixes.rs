@@ -92,6 +92,43 @@ async fn creates_the_credentials_directory_owner_only() {
 }
 
 #[tokio::test]
+async fn replacing_a_credential_keeps_both_private_store_modes_and_peer_values() {
+    let dir = temp_dir();
+    let first_home = dir.path().join("first-account");
+    let second_home = dir.path().join("second-account");
+    let first_path = first_home.join(".credentials.yaml");
+    let second_path = second_home.join(".credentials.yaml");
+    let first = boot(config(&first_path)).await;
+    let second = boot(config(&second_path)).await;
+    let name = "DSH_STORE_TEST";
+    let key = reference(name);
+    first.credentials().set(&key, "first value").await.unwrap();
+    second.credentials().set(&key, "peer value").await.unwrap();
+    let second_original = std::fs::read(&second_path).unwrap();
+    first.credentials().set(&key, "replacement").await.unwrap();
+    first.shutdown().await;
+    second.shutdown().await;
+
+    assert_eq!(mode(&first_home), 0o700);
+    assert_eq!(mode(&second_home), 0o700);
+    assert_eq!(mode(&first_path), 0o600);
+    assert_eq!(mode(&second_path), 0o600);
+    assert_eq!(std::fs::read(&second_path).unwrap(), second_original);
+    let first_reopened = boot(config(&first_path)).await;
+    let second_reopened = boot(config(&second_path)).await;
+    assert_eq!(
+        resolved(&*first_reopened.credentials(), name).await,
+        Some(("replacement".into(), "file".into())),
+    );
+    assert_eq!(
+        resolved(&*second_reopened.credentials(), name).await,
+        Some(("peer value".into(), "file".into())),
+    );
+    first_reopened.shutdown().await;
+    second_reopened.shutdown().await;
+}
+
+#[tokio::test]
 async fn holds_every_writer_of_the_document_to_the_record_mutation_lock_wait() {
     let dir = temp_dir();
     let path = doc(&dir);

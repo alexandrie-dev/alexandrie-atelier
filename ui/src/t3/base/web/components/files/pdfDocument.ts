@@ -1,19 +1,20 @@
-import { getDocument, GlobalWorkerOptions, PDFWorker } from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+// Use PDF.js compatibility builds in both the webview and its worker.
+import { getDocument, GlobalWorkerOptions, PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import fallbackUrl from "pdfjs-dist/wasm/openjpeg_nowasm_fallback.js?url";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 const standardFonts = import.meta.glob<string>(
-  "../../../node_modules/pdfjs-dist/standard_fonts/*",
+  "../../../../../../node_modules/pdfjs-dist/standard_fonts/*",
   { query: "?url", import: "default", eager: true },
 );
-const cMaps = import.meta.glob<string>("../../../node_modules/pdfjs-dist/cmaps/*.bcmap", {
+const cMaps = import.meta.glob<string>("../../../../../../node_modules/pdfjs-dist/cmaps/*.bcmap", {
   query: "?url",
   import: "default",
   eager: true,
 });
-const wasm = import.meta.glob<string>("../../../node_modules/pdfjs-dist/wasm/*.{wasm,js}", {
+const wasm = import.meta.glob<string>("../../../../../../node_modules/pdfjs-dist/wasm/*.{wasm,js}", {
   query: "?url",
   import: "default",
   eager: true,
@@ -22,7 +23,7 @@ export class BinaryDataFactory {
   async fetch({ kind, filename }: { kind: string; filename: string }) {
     const assets = kind === "cMapUrl" ? cMaps : kind === "wasmUrl" ? wasm : standardFonts;
     const directory = kind === "cMapUrl" ? "cmaps" : kind === "wasmUrl" ? "wasm" : "standard_fonts";
-    const url = assets[`../../../node_modules/pdfjs-dist/${directory}/${filename}`];
+    const url = assets[`../../../../../../node_modules/pdfjs-dist/${directory}/${filename}`];
     if (!url) throw new Error(`Unsupported PDF ${directory} asset.`);
     const response = await fetch(url);
     if (!response.ok || response.headers.get("content-type")?.startsWith("text/html"))

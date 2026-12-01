@@ -65,9 +65,15 @@ test('Find uses rendered Markdown and can select and page to an older result', a
     assert.equal((await find({ offset: -1 })).match.entryId, 'msg-question-91');
     assert.equal((await find({ query: 'hidden-address' })).totalMatches, 0);
 
+    // A rename advances the projection without changing the transcript's matches.
+    await command(client, 'thread.metadata.update', { title: 'Renamed during search' });
     const stream = await client.stream('orchestration.searchThreadStream', { threadId: 'chat', query: 'copper plate' });
-    assert.equal((await stream.until(result => result.complete === false)).match.entryId, first.match.entryId);
-    assert.deepEqual(await stream.until(result => result.totalMatches === 3), first);
+    const progress = await stream.until(result => result.complete === false);
+    assert.equal(progress.match.entryId, first.match.entryId);
+    assert(progress.snapshotSequence > first.snapshotSequence);
+    assert.deepEqual(await stream.until(result => result.totalMatches === 3), {
+      ...first, snapshotSequence: progress.snapshotSequence,
+    });
     for (let i = 0; i < 20 && !stream.exit; i++) await tick(5);
     assert.equal(stream.exit?._tag, 'Success');
 
@@ -255,4 +261,952 @@ test('a side chat leaves its running parent alone and uses a separate durable co
   } finally {
     connection.close();
   }
+});
+
+for (const completionOrder of ['during replay', 'after rewind']) {
+  test(`a cold unread watermark survives a newer completion ${completionOrder} and reopens independently`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Cold unread', turn(1, 'First prompt', 'First answer'));
+    const sibling = engine.seed('sibling', 'Sibling', turn(1, 'Sibling prompt', 'Sibling answer'));
+    const firstCompletedAt = chat.events.at(-1).time;
+    const siblingCompletedAt = sibling.events.at(-1).time;
+    const options = { storage: storage(), now: () => engine.clock + 60_000 };
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'chat') {
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    let connection = connect(engine, options);
+    try {
+      const shell = await connection.client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+      await entered.promise;
+      await command(connection.client, 'thread.visit', { threadId: 'sibling', visitedAt: iso(siblingCompletedAt) });
+      const markingUnread = command(connection.client, 'thread.mark-unread');
+      const complete = () => {
+        for (const [type, data] of turn(2, 'Second prompt', 'Second answer')) engine.emitEvent('chat', type, data);
+        return chat.events.at(-1).time;
+      };
+      let secondCompletedAt;
+      if (completionOrder === 'during replay') secondCompletedAt = complete();
+      release.resolve();
+      await markingUnread;
+      if (completionOrder === 'after rewind') secondCompletedAt = complete();
+
+      const expected = iso((completionOrder === 'during replay' ? secondCompletedAt : firstCompletedAt) - 1);
+      await command(connection.client, 'thread.visit', { commandId: 'stale-visit', visitedAt: iso(firstCompletedAt - 10) });
+      assert.equal((await project(connection.client)).thread.lastVisitedAt, expected);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.equal(restored.thread.lastVisitedAt, expected);
+      assert.deepEqual(restored.runs.map(run => run.completedAt), [iso(firstCompletedAt), iso(secondCompletedAt)]);
+      const restoredSibling = await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' });
+      assert.equal(restoredSibling.thread.lastVisitedAt, iso(siblingCompletedAt));
+    } finally {
+      release.resolve();
+      connection.close();
+    }
+  });
+}
+
+for (const legacy of [true, false]) {
+  test(`cold native metadata normalizes legacy settledOverride=${legacy} without changing a canonical sibling`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Legacy metadata', turn(1, 'First', 'Done.'));
+    const sibling = engine.seed('sibling', 'Canonical metadata', turn(1, 'Second', 'Done.'));
+    const kv = storage();
+    const key = 'hoh-host.thread-metadata.v1';
+    const siblingMetadata = { settledOverride: 'active', unsettledAt: sibling.updatedAt, tags: ['Review'] };
+    kv.setItem(key, JSON.stringify({
+      chat: { settledOverride: legacy, settledAt: 'invalid-date', snoozedUntil: 'invalid-wake', tags: [' Old ', 'Old'] },
+      sibling: siblingMetadata,
+    }));
+    const options = { storage: kv, now: () => engine.clock + 60_000 };
+    let connection = connect(engine, options);
+    try {
+      const initial = await project(connection.client);
+      assert.deepEqual([initial.thread.settledOverride, initial.thread.settledAt, initial.thread.snoozedUntil, initial.thread.tags], [null, null, null, ['Old']]);
+      await command(connection.client, 'thread.settle', { expectedLatestRunId: initial.runs[0].id });
+      assert.equal(JSON.parse(kv.getItem(key)).chat.settledOverride, 'settled');
+      assert.deepEqual(JSON.parse(kv.getItem(key)).sibling, siblingMetadata);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.equal(restored.thread.settledOverride, 'settled');
+      assert(Date.parse(restored.thread.settledAt) > chat.updatedAt);
+      const canonical = await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' });
+      assert.deepEqual([canonical.thread.settledOverride, canonical.thread.unsettledAt, canonical.thread.tags],
+        ['active', iso(sibling.updatedAt), ['Review']]);
+    } finally { connection.close(); }
+  });
+}
+
+test('a chat archived during an in-flight cold search stays excluded until unarchived after reopening', { timeout: 5000 }, async () => {
+  const match = 'Watchtower codename';
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Archived search', turn(1, 'First question', match));
+  engine.seed('sibling', 'Active search', turn(1, match, 'Second answer'));
+  const kv = storage();
+  const options = { storage: kv };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'session/events' && params.sessionId === 'chat') {
+      entered.resolve();
+      await release.promise;
+    }
+    return result;
+  };
+  let connection = connect(engine, options);
+  const search = async () => {
+    const { matches } = await connection.client.call('orchestration.searchThreads', { query: match });
+    return matches.map(hit => [hit.threadId, hit.messageId]).sort(([a], [b]) => a.localeCompare(b));
+  };
+  const archived = async () => (await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id);
+  try {
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const pending = search();
+    await entered.promise;
+    await command(connection.client, 'thread.archive');
+    release.resolve();
+    assert.deepEqual(await pending, [['sibling', 'msg-question-1']]);
+    assert.deepEqual(await archived(), ['chat']);
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual(await archived(), ['chat']);
+    assert.deepEqual(await search(), [['sibling', 'msg-question-1']]);
+    await command(connection.client, 'thread.unarchive');
+    assert.deepEqual(await archived(), []);
+    assert.deepEqual(await search(), [['chat', 'msg-a-reply-1'], ['sibling', 'msg-question-1']]);
+  } finally { release.resolve(); connection.close(); }
+});
+
+test('progressive Find locates the same older occurrence after a matching turn is appended', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Moving search cursor', [
+    ...turn(1, 'First', 'Marble design, another marble design.'),
+    ...Array.from({ length: 95 }, (_, index) => turn(index + 2, 'Filler', 'Other content.')).flat(),
+  ]);
+  const { client, host, close } = connect(engine);
+  try {
+    const initial = await host.readTimeline('chat');
+    assert(initial.hasMoreHistory);
+    assert(!initial.projection.messages.some(message => message.id === 'msg-a-reply-1'));
+    const query = 'marble design';
+    const start = { entryId: 'msg-a-reply-1', occurrence: 1 };
+    const previous = await client.call('orchestration.searchThread', { threadId: 'chat', query, start });
+    assert.equal(previous.totalMatches, 2);
+    assert.deepEqual(previous.match, { ...start, runId: 'run-msg-question-1' });
+
+    for (const [type, data] of turn(97, 'Another marble design', 'Finished.')) engine.emitEvent('chat', type, data);
+    host.flush();
+    const stream = await client.stream('orchestration.searchThreadStream', { threadId: 'chat', query, start });
+    const final = await stream.until(result => result.complete !== false && result.totalMatches === 3);
+    assert.deepEqual(final.match, previous.match);
+    assert(final.snapshotSequence > previous.snapshotSequence);
+    assert.equal((await client.call('orchestration.searchThread', { threadId: 'chat', query, offset: -1 })).match.entryId, 'msg-question-97');
+
+    let cursor = initial.historyCursor;
+    let seen = false;
+    for (let page = 0; cursor !== null && page < 10; page++) {
+      const earlier = await host.readTimeline('chat', Number(cursor));
+      seen ||= earlier.items.some(row => row.item.messageId === previous.match.entryId);
+      cursor = earlier.nextCursor;
+    }
+    assert(seen);
+  } finally { close(); }
+});
+
+for (const outcome of ['completed', 'failed']) {
+  test(`paged active tools preserve order and their retained output after a live ${outcome} result`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const tool = (callId, command) => ['tool/call', { turn: 1, callId, name: 'Bash', arguments: { command } }];
+    const result = (toolCallId, text, isError = false) => ['tool/result', {
+      turn: 1, message: { toolCallId, isError, content: [{ type: 'text', text }] },
+    }];
+    const begin = [['turn/start', { turn: 1 }], user('question-1', 'Run two tools')];
+    engine.seed('chat', 'Paged active tools', [
+      ...begin,
+      tool('first', 'cat first.txt'),
+      result('first', 'first output'),
+      ...Array.from({ length: 996 }, () => ['padding', {}]),
+      tool('second', 'cat second.txt'),
+    ]);
+    engine.seed('sibling', 'Sibling with its own call', [
+      ...begin,
+      tool('second', 'cat sibling.txt'),
+      result('second', 'sibling output'),
+    ]);
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const response = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'chat' && params.afterSeq === 999) {
+        engine.emitStatus('chat', 'running');
+      }
+      return response;
+    };
+    const options = { storage: storage() };
+    let connection = connect(engine, options);
+    const detail = async (itemId, threadId = 'chat') => (await connection.client.call('orchestration.getTurnItem', { threadId, itemId })).item;
+    const tools = projection => projection.turnItems.filter(item => item.type === 'command_execution');
+    try {
+      const initial = tools(await project(connection.client));
+      assert.deepEqual(initial.map(item => [item.input, item.status]), [
+        ['cat first.txt', 'completed'], ['cat second.txt', 'running'],
+      ]);
+      assert(engine.requests.some(call => call.method === 'session/events' && call.params.sessionId === 'chat' && call.params.afterSeq === 999));
+      const [first, second] = initial.map(item => item.id);
+      assert.equal((await detail(second, 'sibling')).output, 'sibling output');
+      assert.equal((await detail(second)).status, 'running');
+
+      const output = 'Retained second report.\n'.repeat(1600) + 'End of second report.';
+      engine.emitEvent('chat', ...result('second', output, outcome === 'failed'));
+      engine.emitEvent('chat', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+      connection.host.flush();
+      const resolved = await project(connection.client);
+      assert.deepEqual(tools(resolved).map(item => [item.id, item.status]), [[first, 'completed'], [second, outcome]]);
+      assert.equal(resolved.visibleTurnItems.find(row => row.sourceItemId === second).item.outputOmitted, true);
+      assert.equal((await detail(second)).output, output);
+      assert.equal((await detail(second, 'sibling')).output, 'sibling output');
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      assert.deepEqual(tools(await project(connection.client)).map(item => [item.id, item.status]), [[first, 'completed'], [second, outcome]]);
+      assert.equal((await detail(second)).output, output);
+      assert.equal((await detail(first)).output, 'first output');
+    } finally { connection.close(); }
+  });
+}
+
+for (const wakeAction of ['expiry', 'manual']) {
+  test(`${wakeAction === 'expiry' ? 'an expired' : 'a manually cleared'} snooze records a wake for only the selected chat across reopen`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Snoozed', turn(1, 'One', 'Completed.'));
+    engine.seed('sibling', 'Still snoozed', turn(1, 'Two', 'Completed.'));
+    let now = engine.clock + 60_000;
+    const expectedCompletion = chat.events.at(-1).time;
+    const earlierWake = now + 60_000;
+    const siblingWake = now + 120_000;
+    const options = { storage: storage(), now: () => now };
+    let connection = connect(engine, options);
+    try {
+      await command(connection.client, 'thread.snooze', { snoozedUntil: iso(earlierWake) });
+      await command(connection.client, 'thread.snooze', { threadId: 'sibling', commandId: 'snooze-sibling', snoozedUntil: iso(siblingWake) });
+      assert.equal((await project(connection.client)).thread.snoozedUntil, iso(earlierWake));
+      now = wakeAction === 'expiry' ? earlierWake + 10_000 : earlierWake - 10_000;
+      if (wakeAction === 'expiry') await command(connection.client, 'thread.mark-unread');
+      else await command(connection.client, 'thread.unsnooze');
+      const observed = (await project(connection.client)).thread;
+      const expectedWake = iso(wakeAction === 'expiry' ? earlierWake : now);
+      assert.deepEqual([observed.snoozedUntil, observed.lastSnoozeWakeAt, observed.lastVisitedAt],
+        [null, expectedWake, wakeAction === 'expiry' ? iso(expectedCompletion - 1) : null]);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.deepEqual([restored.thread.snoozedUntil, restored.thread.lastSnoozeWakeAt, restored.thread.lastVisitedAt, restored.runs[0].completedAt],
+        [null, expectedWake, observed.lastVisitedAt, iso(expectedCompletion)]);
+      const sibling = (await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' })).thread;
+      assert.deepEqual([sibling.snoozedUntil, sibling.lastSnoozeWakeAt], [iso(siblingWake), null]);
+    } finally { connection.close(); }
+  });
+}
+
+for (const staleField of ['snapshot', 'run']) {
+  test(`automatic settlement rejects a stale ${staleField} without rewriting a manual sibling timestamp`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Automatic', turn(1, 'First', 'Done.'));
+    const sibling = engine.seed('sibling', 'Manual', turn(1, 'Other', 'Done.'));
+    const before = chat.updatedAt;
+    const manualAt = sibling.updatedAt + 100;
+    const options = { storage: storage(), now: () => engine.clock + 60_000 };
+    let connection = connect(engine, options);
+    const siblingState = async () => (await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' })).thread;
+    try {
+      const first = await project(connection.client);
+      await command(connection.client, 'thread.settle', { threadId: 'sibling', settledAt: iso(manualAt) });
+      for (const [type, data] of turn(2, 'Second', 'New completion')) engine.emitEvent('chat', type, data);
+      const current = await project(connection.client);
+      const latest = current.runs.at(-1);
+      const stale = {
+        snapshotAt: iso(staleField === 'snapshot' ? before : chat.updatedAt),
+        expectedLatestRunId: staleField === 'run' ? first.runs[0].id : latest.id,
+      };
+      await assert.rejects(command(connection.client, 'thread.auto-settle', stale), staleField === 'snapshot' ? /changed before/ : /another run/);
+      assert.equal((await project(connection.client)).thread.settledAt, null);
+      assert.equal((await siblingState()).settledAt, iso(manualAt));
+
+      await command(connection.client, 'thread.auto-settle', {
+        commandId: 'fresh-auto-settle', snapshotAt: iso(chat.updatedAt), settledAt: latest.completedAt, expectedLatestRunId: latest.id,
+      });
+      assert.equal((await project(connection.client)).thread.settledAt, latest.completedAt);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.equal(restored.thread.settledAt, latest.completedAt);
+      assert.equal(restored.runs.at(-1).id, latest.id);
+      assert.equal((await siblingState()).settledAt, iso(manualAt));
+    } finally { connection.close(); }
+  });
+}
+
+test('repeated manual settlement preserves its initial timestamp until explicitly restored to active', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const chat = engine.seed('chat', 'Manual timestamp', turn(1, 'First', 'Done.'));
+  const firstAt = chat.updatedAt + 100;
+  const restoration = firstAt + 200;
+  const options = { storage: storage(), now: () => engine.clock + 60_000 };
+  let connection = connect(engine, options);
+  try {
+    await command(connection.client, 'thread.settle', { settledAt: iso(firstAt) });
+    await command(connection.client, 'thread.settle', { commandId: 'retry-manual', settledAt: iso(firstAt + 100) });
+    assert.equal((await project(connection.client)).thread.settledAt, iso(firstAt));
+    await assert.rejects(command(connection.client, 'thread.unsettle', { restoreUnsettledAt: 'impossible' }), /Invalid chat unsettle time/);
+    assert.equal((await project(connection.client)).thread.settledAt, iso(firstAt));
+    await command(connection.client, 'thread.unsettle', { commandId: 'restore-manual', restoreUnsettledAt: iso(restoration) });
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    const restored = await project(connection.client);
+    assert.deepEqual([restored.thread.settledOverride, restored.thread.settledAt, restored.thread.unsettledAt],
+      ['active', null, iso(restoration)]);
+    assert.equal(restored.runs[0].completedAt, iso(chat.events.at(-1).time));
+  } finally { connection.close(); }
+});
+
+for (const restoreSnooze of ['unexpired', 'expired']) {
+  test(`settlement restoration preserves pin scope and handles an ${restoreSnooze} prior snooze`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    engine.seed('chat', 'Restore', turn(1, 'First', 'Done.'));
+    engine.seed('sibling', 'Other pin', turn(1, 'Other', 'Done.'));
+    let now = engine.clock + 60_000;
+    const wake = now + 30_000;
+    const options = { storage: storage(), now: () => now };
+    let connection = connect(engine, options);
+    try {
+      await command(connection.client, 'thread.pin', { orderKey: 'b1' });
+      await command(connection.client, 'thread.pin', { commandId: 'pin-other', threadId: 'sibling', orderKey: 'b2' });
+      await command(connection.client, 'thread.snooze', { snoozedUntil: iso(wake) });
+      const original = (await project(connection.client)).thread;
+      assert.deepEqual([original.pinOrderKey, original.snoozedUntil], ['b1', iso(wake)]);
+
+      await command(connection.client, 'thread.settle');
+      const settled = (await project(connection.client)).thread;
+      assert.deepEqual([settled.pinOrderKey, settled.snoozedUntil], [null, null]);
+      if (restoreSnooze === 'expired') now = wake + 1;
+      await command(connection.client, 'thread.unsettle', { restoreUnsettledAt: null });
+      await command(connection.client, 'thread.pin', { commandId: 'restore-pin', orderKey: original.pinOrderKey });
+      const snooze = command(connection.client, 'thread.snooze', { commandId: 'restore-snooze', snoozedUntil: original.snoozedUntil });
+      if (restoreSnooze === 'expired') await assert.rejects(snooze, /snooze time in the future/);
+      else await snooze;
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = (await project(connection.client)).thread;
+      assert.deepEqual([restored.settledOverride, restored.pinOrderKey, restored.snoozedUntil],
+        ['active', 'b1', restoreSnooze === 'expired' ? null : iso(wake)]);
+      const sibling = (await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' })).thread;
+      assert.deepEqual([sibling.pinOrderKey, sibling.snoozedUntil, sibling.settledOverride], ['b2', null, null]);
+    } finally { connection.close(); }
+  });
+}
+
+test('a refused delete preserves an independently archived chat in shell deltas and a cold snapshot', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Refused delete', turn(1, 'First', 'Done.'));
+  engine.seed('sibling', 'To archive', turn(1, 'Second', 'Done.'));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/delete' && params.sessionId === 'chat') {
+      entered.resolve();
+      await release.promise;
+      throw new Error('test deletion refused');
+    }
+    return request(method, params);
+  };
+  const options = { storage: storage() };
+  let connection = connect(engine, options);
+  try {
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const rejected = assert.rejects(command(connection.client, 'thread.delete'), /test deletion refused/);
+    await entered.promise;
+    await command(connection.client, 'thread.archive', { threadId: 'sibling' });
+    const moved = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'sibling' && value.location === 'archive');
+    release.resolve();
+    await rejected;
+    assert.equal(shell.values.some(value => value.kind === 'thread.removed' && value.threadId === 'chat'), false);
+    assert.deepEqual((await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id), ['sibling']);
+    assert.equal((await project(connection.client)).runs.length, 1);
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    const reopened = await connection.client.stream('orchestration.subscribeShell', {});
+    const { snapshot } = await reopened.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 1);
+    assert.deepEqual(snapshot.threads.map(row => row.id), ['chat']);
+    assert.deepEqual(snapshot.archivedThreads.map(row => [row.id, row.archivedAt]), [['sibling', moved.thread.archivedAt]]);
+  } finally { release.resolve(); connection.close(); }
+});
+
+for (const [attention, resolution] of [
+  ['approval', 'pending'], ['question', 'pending'],
+  ['approval', 'answered before replay'], ['question', 'answered before replay'],
+  ['approval', 'lost'], ['question', 'lost'],
+  ['approval', 'answered before engine loss'], ['question', 'answered before engine loss'],
+]) {
+  const lostGeneration = resolution === 'lost' || resolution === 'answered before engine loss';
+  const answeredEarly = resolution.startsWith('answered');
+  const title = resolution === 'pending'
+    ? `a live ${attention} stays pending in its current run while older pages replay`
+    : `a live ${attention} ${resolution} is not revived by the held history page`;
+  test(title, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const earlier = turn(1, 'Earlier prompt', 'Earlier answer');
+    engine.seed('chat', 'Pending attention', [
+      ...earlier.slice(0, -1),
+      ...Array.from({ length: 997 }, () => ['padding', {}]),
+      earlier.at(-1),
+      ['turn/start', { turn: 2 }],
+      user('question-2', 'Current prompt'),
+    ]);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'chat' && params.afterSeq === 999) {
+        engine.emitStatus('chat', 'running');
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const { host, client, close } = connect(engine);
+    try {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: 'chat' });
+      await entered.promise;
+      engine.emitEvent('chat', ...assistant('reply-2', 'Current live answer'));
+      const requestId = attention === 'approval' ? 'approval-2' : 'question-card-2';
+      const itemType = attention === 'approval' ? 'approval_request' : 'user_input_request';
+      const cards = projection => projection.turnItems.filter(item => item.type === itemType);
+      const requests = projection => projection.runtimeRequests.map(item => [item.id, item.status]);
+      const respond = () => command(client, 'runtime-request.respond', {
+        requestId, ...(attention === 'approval' ? { decision: 'decline' } : { answers: { color: 'blue' } }),
+      });
+      if (attention === 'approval') {
+        engine.emitEvent('chat', 'tool/call', { turn: 2, callId: 'tool-current', name: 'Bash', arguments: { command: 'cat notes.txt' } });
+        engine.emitEvent('chat', 'approval/asked', { turn: 2, id: requestId, callId: 'tool-current', toolName: 'Bash' });
+        engine.askApproval('chat', requestId, 'Read notes?');
+        engine.askApproval('chat', requestId, 'Read notes?');
+      } else {
+        const question = { sessionId: 'chat', requestId, questions: [{ id: 'color', question: 'Choose a color' }] };
+        engine.askQuestion(question);
+        engine.askQuestion(question);
+      }
+      const stillLoading = host.thread('chat').projection();
+      assert.equal(stillLoading.runs.length, 1);
+      assert.deepEqual(requests(stillLoading), [[requestId, 'pending']]);
+      assert.deepEqual(cards(stillLoading).map(card => [card.requestId, card.runId]), [[requestId, null]]);
+
+      if (answeredEarly) {
+        await respond();
+        assert.deepEqual(requests(host.thread('chat').projection()), [[requestId, 'resolved']]);
+      }
+      const finalStatus = resolution === 'pending' ? 'pending' : answeredEarly ? 'resolved' : 'cancelled';
+      if (lostGeneration) {
+        engine.setStatus('unavailable');
+        assert.deepEqual(requests(host.thread('chat').projection()), [[requestId, finalStatus]]);
+      }
+      release.resolve();
+      if (lostGeneration) engine.setStatus('ready');
+      const { projection } = lostGeneration
+        ? { projection: await project(client) }
+        : await stream.until(value => value.kind === 'snapshot' && value.projection.runs.length === 2);
+      assert.deepEqual(requests(projection), [[requestId, finalStatus]]);
+      const [old, current] = projection.runs;
+      assert.deepEqual([old.status, current.status], ['completed', resolution === 'pending' ? 'waiting' : 'running']);
+      if (resolution !== 'lost') {
+        assert.deepEqual(projection.turnItems.filter(item => item.type === 'assistant_message').map(item => [item.runId, item.text]),
+          [[old.id, 'Earlier answer'], [current.id, 'Current live answer']]);
+      }
+      if (resolution === 'pending') {
+        assert.deepEqual(cards(projection).map(card => [card.requestId, card.runId]), [[requestId, current.id]]);
+        await respond();
+        assert.deepEqual(requests(await project(client)), [[requestId, 'resolved']]);
+      } else if (answeredEarly) {
+        assert.deepEqual(cards(projection).map(card => [card.requestId, card.runId, card.status]),
+          [[requestId, lostGeneration ? null : current.id, 'completed']]);
+      } else {
+        assert.deepEqual(cards(projection).map(card => [card.requestId, card.runId, card.status]),
+          attention === 'approval' ? [] : [[requestId, null, 'cancelled']]);
+      }
+      const repliedIds = () => attention === 'approval' ? engine.decisions.map(item => item.approvalId) : engine.answers.map(item => item.requestId);
+      assert.deepEqual(repliedIds(), resolution === 'lost' ? [] : [requestId]);
+
+      if (answeredEarly && lostGeneration) {
+        const freshId = 'replacement-request';
+        if (attention === 'approval') engine.askApproval('chat', freshId, 'Allow replacement action?');
+        else engine.askQuestion({ sessionId: 'chat', requestId: freshId, questions: [{ id: 'value', question: 'Choose a new value' }] });
+        const afterFresh = await project(client);
+        assert.deepEqual(requests(afterFresh), [[requestId, 'resolved'], [freshId, 'pending']]);
+        const original = afterFresh.runtimeRequests[0];
+        if (attention === 'approval') assert.equal(original.decision, 'decline');
+        else assert.deepEqual(original.answers, { color: 'blue' });
+        assert.deepEqual(cards(afterFresh).map(card => [card.requestId, card.runId, card.status]),
+          [[requestId, null, 'completed'], [freshId, current.id, 'waiting']]);
+        await command(client, 'runtime-request.respond', {
+          requestId: freshId, commandId: 'answer-replacement',
+          ...(attention === 'approval' ? { decision: 'accept' } : { answers: { value: 'fresh' } }),
+        });
+        assert.deepEqual(requests(await project(client)), [[requestId, 'resolved'], [freshId, 'resolved']]);
+        assert.deepEqual(repliedIds(), [requestId, freshId]);
+      }
+    } finally { release.resolve(); close(); }
+  });
+}
+
+for (const stage of ['before the first read', 'after a failed read']) {
+  test(`cold approval arriving ${stage} joins the current run without closing on the older turn`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    engine.seed('chat', 'Cold approval', [
+      ...turn(1, 'Earlier prompt', 'Earlier answer'),
+      ['turn/start', { turn: 2 }],
+      user('question-2', 'Current prompt'),
+      ['tool/call', { turn: 2, callId: 'native-tool', name: 'Bash', arguments: { command: 'cat notes.txt' } }],
+      ['approval/asked', { turn: 2, id: 'cold-approval', callId: 'native-tool', toolName: 'Bash' }],
+    ]);
+    const failFirst = stage === 'after a failed read';
+    let reads = 0;
+    let refuseReads = failFirst;
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      if (method === 'session/events' && params.sessionId === 'chat') {
+        reads++;
+        if (refuseReads) throw new Error('test journal read refused');
+      }
+      return request(method, params);
+    };
+    const { host, client, close } = connect(engine, { loadRetries: 0 });
+    try {
+      await host.start();
+      const awaitingReplay = () => host.thread('chat').projection();
+      if (failFirst) {
+        await assert.rejects(project(client), /test journal read refused|Could not read conversation/i);
+        assert(reads > 0);
+      } else {
+        assert.equal(reads, 0);
+      }
+      const priorReads = reads;
+      engine.askApproval('chat', 'cold-approval', 'Read notes?');
+      assert.deepEqual(awaitingReplay().runtimeRequests.map(item => [item.id, item.status]), [['cold-approval', 'pending']]);
+      refuseReads = false;
+      engine.emitStatus('chat', 'running');
+      const projection = await project(client);
+      assert(reads > priorReads);
+      const [old, current] = projection.runs;
+      assert.deepEqual([old.status, current.status], ['completed', 'waiting']);
+      assert.deepEqual(projection.turnItems.filter(item => item.type === 'approval_request').map(item => [item.requestId, item.runId]),
+        [['cold-approval', current.id]]);
+      await command(client, 'runtime-request.respond', { requestId: 'cold-approval', decision: 'accept' });
+      assert.deepEqual(engine.decisions, [{ approvalId: 'cold-approval', outcome: 'allowed-once' }]);
+    } finally { close(); }
+  });
+}
+
+test('cold auto-settle preference remains disabled only for the selected chat until explicitly enabled', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const disabled = engine.seed('chat', 'Disabled', turn(1, 'First', 'Done.'));
+  const omitted = engine.seed('sibling', 'Default preference', turn(1, 'Second', 'Done.'));
+  const now = engine.clock + 60_000;
+  const options = { storage: storage(), now: () => now };
+  let connection = connect(engine, options);
+  const preference = async threadId => (await connection.client.call('orchestration.getThreadProjection', { threadId })).thread;
+  try {
+    await command(connection.client, 'thread.auto-settle.set', { enabled: false });
+    assert.equal((await preference('chat')).autoSettleDisabledAt, iso(now));
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual([(await preference('chat')).autoSettleDisabledAt, (await preference('sibling')).autoSettleDisabledAt], [iso(now), null]);
+    await assert.rejects(command(connection.client, 'thread.auto-settle', { snapshotAt: iso(disabled.updatedAt) }), /changed before/);
+    await command(connection.client, 'thread.auto-settle', { threadId: 'sibling', snapshotAt: iso(omitted.updatedAt) });
+    assert.deepEqual([(await preference('chat')).settledAt, (await preference('sibling')).settledAt], [null, iso(now)]);
+    await command(connection.client, 'thread.auto-settle.set', { commandId: 'enable-again', enabled: true });
+    await command(connection.client, 'thread.auto-settle', { commandId: 'settle-with-enabled-preference', snapshotAt: iso(disabled.updatedAt) });
+    assert.deepEqual([(await preference('chat')).autoSettleDisabledAt, (await preference('chat')).settledAt], [null, iso(now)]);
+  } finally { connection.close(); }
+});
+
+test('interleaved visits reject older watermarks independently and preserve explicit active order after reopen', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const a = engine.seed('chat', 'Manual order', turn(1, 'First', 'Done.'));
+  const b = engine.seed('sibling', 'Default order', turn(1, 'Second', 'Done.'));
+  const options = { storage: storage() };
+  let connection = connect(engine, options);
+  const state = async threadId => (await connection.client.call('orchestration.getThreadProjection', { threadId })).thread;
+  try {
+    await command(connection.client, 'thread.active.reorder', { orderKey: 'a2' });
+    for (const [threadId, at] of [['chat', a.updatedAt], ['sibling', b.updatedAt], ['chat', a.updatedAt - 50], ['sibling', b.updatedAt - 50]]) {
+      await command(connection.client, 'thread.visit', { commandId: `${threadId}-visit-${at}`, threadId, visitedAt: iso(at) });
+    }
+    const before = await Promise.all(['chat', 'sibling'].map(state));
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    for (const [index, [threadId, session, order]] of [['chat', a, 'a2'], ['sibling', b, null]].entries()) {
+      const after = await state(threadId);
+      assert.equal(after.updatedAt, before[index].updatedAt);
+      assert.deepEqual([after.lastVisitedAt, after.activeOrderKey], [iso(session.updatedAt), order]);
+    }
+  } finally { connection.close(); }
+});
+
+test('bounded wire retains exact multibyte failed tool output in its own session only', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const output = 'héritage 日本語 🌿\n'.repeat(1600) + '[Command finished with exit code 7]';
+  for (const [id, text, failed] of [['chat', output, true], ['sibling', 'independent sibling output', false]]) {
+    engine.seed(id, id, [
+      ['turn/start', { turn: 1 }],
+      user('question-1', 'Run the command'),
+      ['tool/call', { turn: 1, callId: 'tool', name: 'Bash', arguments: { command: 'cat report.txt' } }],
+      ['tool/result', { turn: 1, message: { toolCallId: 'tool', isError: failed, content: [{ type: 'text', text }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+  }
+  const { client, close } = connect(engine);
+  try {
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: 'chat', acceptBoundedSnapshot: true });
+    const { projection } = await stream.until(value => value.kind === 'snapshot' && value.projection.visibleTurnItems.some(row => row.item.type === 'command_execution'));
+    const row = projection.visibleTurnItems.find(entry => entry.item.type === 'command_execution');
+    assert.deepEqual([row.item.outputOmitted, row.item.output, row.item.exitCode, row.item.status], [true, undefined, 7, 'failed']);
+    const get = async threadId => (await client.call('orchestration.getTurnItem', { threadId, itemId: row.sourceItemId })).item;
+    assert.deepEqual([(await get('chat')).output, (await get('chat')).outputIndicatesFailure], [output, true]);
+    assert.deepEqual([(await get('sibling')).output, (await get('sibling')).status], ['independent sibling output', 'completed']);
+  } finally { close(); }
+});
+
+test('cold shell summarizes completed history without reviving approval details beside a live request', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const answer = 'Visible preview. '.repeat(60) + 'private-tail-marker';
+  const complete = engine.seed('chat', 'Earlier completed', [
+    ['turn/start', { turn: 1 }],
+    user('question-1', 'Finished prompt'),
+    ['approval/asked', { turn: 1, id: 'expired-approval', toolName: 'Bash' }],
+    assistant('reply-1', answer),
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  engine.seed('sibling', 'Waiting now', []);
+  const { host, client, close } = connect(engine, { throttleMs: 0 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const parsed = await project(client);
+    assert.deepEqual(parsed.runtimeRequests, []);
+    engine.emitEvent('sibling', ...user('question-1', 'Current sibling prompt'));
+    engine.emitEvent('sibling', 'turn/start', { turn: 1 });
+    engine.askApproval('sibling', 'current-approval', 'Allow current action?');
+    host.flush();
+    const [closed, live] = await Promise.all([
+      shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'chat' && value.thread.status === 'completed'),
+      shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'sibling' && value.thread.pendingRuntimeRequest?.id === 'current-approval'),
+    ]);
+    assert.deepEqual([closed.thread.pendingRuntimeRequest, closed.thread.latestUserMessageAt, closed.thread.latestRunCompletedAt],
+      [null, iso(complete.events[1].time), iso(complete.events.at(-1).time)]);
+    assert.deepEqual([closed.thread.latestVisibleMessage.id, closed.thread.latestVisibleMessage.text], ['msg-a-reply-1', answer.slice(0, 400)]);
+    assert.equal(JSON.stringify(closed).includes('private-tail-marker'), false);
+    assert.equal(live.thread.pendingRuntimeRequest.blocking, true);
+    assert.equal((await project(client)).messages.at(-1).text, answer);
+  } finally { close(); }
+});
+
+test('shell consumers agree on ordered archive and removal deltas and a later sibling update', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Main', turn(1, 'First', 'Done.'));
+  engine.seed('sibling', 'Sibling', turn(1, 'Other', 'Done.'));
+  const { host, client, close } = connect(engine, { throttleMs: 600000 });
+  const slowClient = new WireClient(HohWebSocket, new WireServer(host.handlers()));
+  try {
+    const fast = await client.stream('orchestration.subscribeShell', {});
+    const slow = await slowClient.stream('orchestration.subscribeShell', {});
+    const bootstrap = value => value.kind === 'snapshot' && value.snapshot.threads.length === 2;
+    await Promise.all([fast.until(bootstrap), slow.until(bootstrap)]);
+    const baseline = fast.values.length;
+    const slowBaseline = slow.values.length;
+    const operations = [
+      ['thread.metadata.update', { title: 'Before archive' }],
+      ['thread.archive', {}],
+      ['thread.delete', {}],
+      ['thread.metadata.update', { threadId: 'sibling', title: 'Still active' }],
+    ];
+    for (const [type, fields] of operations) {
+      await command(client, type, { ...fields, commandId: fields.title ?? type });
+      host.flush();
+    }
+    const last = value => value.kind === 'thread.updated' && value.thread.id === 'sibling' && value.thread.title === 'Still active';
+    await Promise.all([fast.until(last, baseline), slow.until(last, slowBaseline)]);
+    const relevant = (stream, start) => stream.values.slice(start).flatMap(value => {
+      if (value.kind === 'thread.removed' && value.threadId === 'chat') return [[value.sequence, 'removed', value.location]];
+      if (value.kind !== 'thread.updated') return [];
+      if (value.thread.title === 'Before archive') return [[value.sequence, 'chat', value.location]];
+      if (last(value)) return [[value.sequence, 'sibling', value.location]];
+      return [];
+    });
+    const deltas = relevant(fast, baseline);
+    assert.deepEqual(relevant(slow, slowBaseline), deltas);
+    assert.deepEqual(deltas.map(([, id, location]) => [id, location]),
+      [['chat', 'active'], ['chat', 'archive'], ['removed', 'archive'], ['sibling', 'active']]);
+    assert(deltas.every(([seq], index) => index === 0 || seq > deltas[index - 1][0]));
+
+    const current = await client.stream('orchestration.subscribeShell', {});
+    const { snapshot } = await current.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 1);
+    assert.deepEqual(snapshot.threads.map(row => [row.id, row.title]), [['sibling', 'Still active']]);
+    assert.deepEqual(snapshot.archivedThreads, []);
+  } finally { slowClient.close(); close(); }
+});
+
+test('cold side-chat families keep renamed surviving members and lineage after source removal', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Source', turn(1, 'Source question', 'Source answer'));
+  const options = { storage: storage() };
+  let connection = connect(engine, options);
+  const family = async threadId => (await connection.client.call('orchestration.getThreadFamily', { threadId })).threads
+    .map(row => [row.id, row.title]).sort(([a], [b]) => a.localeCompare(b));
+  try {
+    await project(connection.client);
+    for (const id of ['kept', 'archived', 'deleted']) {
+      await command(connection.client, 'thread.fork', {
+        commandId: 'fork-' + id, sourceThreadId: 'chat', targetThreadId: id,
+        title: 'Side chat', sideChat: true, sourcePoint: { type: 'latest_stable' },
+      });
+    }
+    await command(connection.client, 'thread.metadata.update', { threadId: 'kept', title: 'Still here' });
+    await command(connection.client, 'thread.archive', { threadId: 'archived' });
+    await command(connection.client, 'thread.delete', { threadId: 'deleted' });
+    assert.deepEqual(await family('chat'), [['chat', 'Source'], ['kept', 'Still here']]);
+    await command(connection.client, 'thread.delete');
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual(await family('chat'), []);
+    assert.deepEqual(await family('kept'), [['kept', 'Still here']]);
+    const child = await connection.client.call('orchestration.getThreadProjection', { threadId: 'kept' });
+    assert.deepEqual(child.thread.lineage, {
+      parentThreadId: 'chat', relationshipToParent: 'fork', rootThreadId: 'chat', sideChat: true,
+    });
+    assert.deepEqual((await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id), ['archived']);
+  } finally { connection.close(); }
+});
+
+test('a refused draft launch stays out of the cold inventory while an independent first send is retained', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const request = engine.request.bind(engine);
+  const entered = Promise.withResolvers();
+  const reject = Promise.withResolvers();
+  engine.request = async (method, params) => {
+    if (method === 'session/working-directory/get' && params.sessionId === 'refused') {
+      entered.resolve();
+      await reject.promise;
+      throw new Error('test draft folder refused');
+    }
+    return request(method, params);
+  };
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const launch = (id, text) => connection.client.call('orchestration.launchThread', {
+    threadId: id, projectId: 'hoh-project', commandId: 'start-' + id, title: 'Title for ' + id,
+    initialMessage: { messageId: 'first-' + id, text, attachments: [] },
+  });
+  try {
+    const refused = assert.rejects(launch('refused', 'Do not persist'), /test draft folder refused/);
+    await entered.promise;
+    const succeeded = launch('accepted', 'Retain this first send');
+    reject.resolve();
+    await refused;
+    assert.equal((await succeeded).threadId, 'accepted');
+    connection.host.flush();
+    assert.deepEqual(engine.requests.filter(item => item.method === 'session/prompt').map(item => item.params.sessionId), ['accepted']);
+    assert.equal(engine.store.has('refused'), false);
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), opts);
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    const { snapshot } = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length > 0);
+    assert.deepEqual(snapshot.threads.map(row => [row.id, row.title]), [['accepted', 'Title for accepted']]);
+    const accepted = await connection.client.call('orchestration.getThreadProjection', { threadId: 'accepted' });
+    assert.deepEqual(accepted.messages.filter(message => message.role === 'user').map(message => message.text), ['Retain this first send']);
+  } finally { reject.resolve(); connection.close(); }
+});
+
+for (const heldId of ['chat', 'sibling']) {
+  test(`cold history for ${heldId} does not block the other saved selection or transcript`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const sessions = [
+      ['chat', 'claude', 'claude-opus', 'First answer'],
+      ['sibling', 'codex', 'gpt-6-sol', 'Independent answer'],
+    ];
+    for (const [id, executor, model, answer] of sessions) {
+      Object.assign(engine.seed(id, id, turn(1, 'Prompt ' + id, answer)), { executor, model, runtimeMode: 'confirm' });
+    }
+    const before = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === heldId) {
+        before.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const { client, close } = connect(engine);
+    const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+    const check = ({ thread, messages }, id) => {
+      const [, executor, model, answer] = sessions.find(([session]) => session === id);
+      assert.equal(thread.modelSelection.model, model);
+      assert.equal(thread.providerInstanceId, executor === 'claude' ? 'claudeAgent' : 'codex');
+      assert.deepEqual(messages.map(message => [message.id, message.text]),
+        [['msg-question-1', 'Prompt ' + id], ['msg-a-reply-1', answer]]);
+    };
+    try {
+      const shell = await client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+      const held = read(heldId);
+      await before.promise;
+      const readyId = heldId === 'chat' ? 'sibling' : 'chat';
+      check(await read(readyId), readyId);
+      release.resolve();
+      check(await held, heldId);
+      check(await read(readyId), readyId);
+    } finally { release.resolve(); close(); }
+  });
+}
+
+test('a held cold child transcript survives parent removal without adding the parent suffix', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Source', turn(1, 'Shared prompt', 'Shared answer'));
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await project(connection.client);
+    await command(connection.client, 'thread.fork', {
+      sourceThreadId: 'chat', targetThreadId: 'kept-child',
+      title: 'Child', sideChat: true, sourcePoint: { type: 'latest_stable' },
+    });
+    for (const [type, data] of turn(2, 'Parent suffix', 'Parent-only answer')) engine.persist('chat', type, data);
+    for (const [type, data] of turn(2, 'Child continuation', 'Child-only answer')) engine.persist('kept-child', type, data);
+    connection.close();
+
+    const cold = new FakeEngine({ store: engine.store });
+    const request = cold.request.bind(cold);
+    cold.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'kept-child') {
+        started.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    connection = connect(cold, opts);
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const child = connection.client.call('orchestration.getThreadProjection', { threadId: 'kept-child' });
+    await started.promise;
+    await command(connection.client, 'thread.delete');
+    release.resolve();
+
+    const { thread, messages } = await child;
+    assert.equal(thread.lineage.parentThreadId, 'chat');
+    assert.deepEqual(messages.map(message => message.text), ['Child continuation', 'Child-only answer']);
+    const family = await connection.client.call('orchestration.getThreadFamily', { threadId: 'kept-child' });
+    assert.deepEqual(family.threads.map(member => member.id), ['kept-child']);
+  } finally { release.resolve(); connection.close(); }
+});
+
+test('settling one ordered chat clears its rank and leaves sibling ranks intact across reopen', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const ids = ['chat', 'sibling', 'other'];
+  for (const id of ids) engine.seed(id, id, turn(1, 'Prompt ' + id, 'Finished'));
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const projection = threadId => connection.client.call('orchestration.getThreadProjection', { threadId });
+  const state = async () => Promise.all(ids.map(async id => {
+    const { thread } = await projection(id);
+    return [id, thread.activeOrderKey, thread.settledOverride];
+  }));
+
+  try {
+    for (const [index, threadId] of ids.entries()) {
+      await projection(threadId);
+      await command(connection.client, 'thread.active.reorder', { commandId: 'rank-' + threadId, threadId, orderKey: 'a' + index });
+    }
+    const before = await state();
+    assert.deepEqual(before, [['chat', 'a0', null], ['sibling', 'a1', null], ['other', 'a2', null]]);
+    const { runs } = await projection('sibling');
+    await command(connection.client, 'thread.settle', { threadId: 'sibling', expectedLatestRunId: runs[0].id });
+    await assert.rejects(command(connection.client, 'thread.active.reorder', {
+      threadId: 'sibling', commandId: 'stale-order-after-settlement', orderKey: 'a3',
+    }), /Only active chats can be reordered/);
+
+    connection.close();
+    connection = connect(new FakeEngine({ store: engine.store }), opts);
+    assert.deepEqual(await state(), [['chat', 'a0', null], ['sibling', null, 'settled'], ['other', 'a2', null]]);
+    await command(connection.client, 'thread.unsettle', { threadId: 'sibling' });
+    await command(connection.client, 'thread.active.reorder', { threadId: 'sibling', commandId: 'new-order-after-unsettle', orderKey: 'a4' });
+    assert.deepEqual(await state(), [['chat', 'a0', null], ['sibling', 'a4', 'active'], ['other', 'a2', null]]);
+  } finally { connection.close(); }
+});
+
+test('a failed cold read stays scoped while a sibling synchronizes and the failed chat retries', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Retry', turn(1, 'Retry prompt', 'Retry answer'));
+  engine.seed('sibling', 'Sibling', turn(1, 'Sibling prompt', 'Sibling answer'));
+  const entered = Promise.withResolvers();
+  const reject = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let failedReads = 0;
+  let siblingReads = 0;
+  engine.request = async (method, params) => {
+    if (method === 'session/events') {
+      if (params.sessionId === 'chat' && ++failedReads === 1) {
+        entered.resolve();
+        await reject.promise;
+        throw new Error('test cold journal read failed');
+      }
+      if (params.sessionId === 'sibling') siblingReads++;
+    }
+    return request(method, params);
+  };
+  const { host, client, close } = connect(engine, { loadRetries: 0 });
+  const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+  const contents = projection => projection.messages.map(message => [message.id, message.text]);
+  try {
+    await host.start();
+    const failing = assert.rejects(read('chat'), /test cold journal read failed|Could not read conversation/i);
+    await entered.promise;
+    const savedSibling = contents(await read('sibling'));
+    assert.deepEqual(savedSibling, [['msg-question-1', 'Sibling prompt'], ['msg-a-reply-1', 'Sibling answer']]);
+    reject.resolve();
+    await failing;
+    assert.deepEqual(contents(await read('chat')), [['msg-question-1', 'Retry prompt'], ['msg-a-reply-1', 'Retry answer']]);
+    assert.deepEqual(contents(await read('sibling')), savedSibling);
+    assert.deepEqual([failedReads, siblingReads], [2, 1]);
+  } finally { reject.resolve(); close(); }
 });

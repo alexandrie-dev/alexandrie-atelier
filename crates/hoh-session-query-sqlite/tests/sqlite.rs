@@ -16,7 +16,7 @@ use hoh_session_persistence::{
 use hoh_session_persistence_jsonl::JsonlSessionPersistencePlugin;
 use hoh_session_query::{
     SessionEventMetadataFilter, SessionEventSearchRequest, SessionEventSurface, SessionQuery,
-    SessionResultRange, SessionSearchExecContext, SessionSearchRequest,
+    SessionResultFilter, SessionResultRange, SessionSearchExecContext, SessionSearchRequest,
 };
 use hoh_session_query_sqlite::SessionQuerySqlite;
 use hoh_timeout::AbortController;
@@ -2099,4 +2099,383 @@ async fn drops_connection_local_live_overlays_when_the_index_reopens() {
             .is_empty()
     );
     reopened.shutdown().await;
+}
+
+// T3 apps/server/src/orchestration-v2/ThreadSearch.test.ts: project-scoped matches and
+// exclusion of subagent messages. Atelier indexes all sessions, so callers explicitly select
+// project cwd and root parent rather than relying on T3's projection visibility policy.
+#[tokio::test]
+async fn t3_search_project_and_parent_filters_compose_before_pagination() {
+    let (kernel, root) = context(json!({"path":":memory:","defaultLimit":10})).await;
+    let sessions = root.get::<Sessions>().unwrap();
+    for (id, cwd, parent) in [
+        ("a-root", "/project-a", None),
+        ("a-child", "/project-a", Some("a-root")),
+        ("b-root", "/project-b", None),
+    ] {
+        let mut meta = json!({"cwd":cwd});
+        if let Some(parent) = parent {
+            meta["parentSession"] = json!(parent);
+        }
+        let session = sessions
+            .create(
+                &root,
+                Some(SessionId::from(id)),
+                CreateSessionOptions {
+                    meta: Some(meta),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        append_user(&session, "shared needle");
+    }
+    let query = root.get::<SessionQuery>().unwrap();
+    for (cwd, parents, expected) in [
+        ("/project-a", vec![None], vec!["a-root"]),
+        ("/project-b", vec![None], vec!["b-root"]),
+        (
+            "/project-a",
+            vec![Some(SessionId::from("a-root"))],
+            vec!["a-child"],
+        ),
+        ("/missing", vec![None], vec![]),
+    ] {
+        let page = query
+            .search_sessions(
+                SessionSearchRequest {
+                    session_filters: vec![
+                        SessionResultFilter::Cwd(vec![Some(cwd.into())]),
+                        SessionResultFilter::Parent(parents),
+                    ],
+                    limit: Some(1),
+                    ..request("needle")
+                },
+                SessionSearchExecContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|hit| hit.session.header.id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(page.next_cursor.is_none());
+    }
+    kernel.shutdown().await;
+}
+
+// T3 ThreadSearch.test.ts ranks a thread by its best matching message and emits one hit per
+// thread. Atelier's documented score orders occurrence count before document length and time.
+#[tokio::test]
+async fn t3_search_uses_one_best_match_per_session_before_applying_the_limit() {
+    let (kernel, root) = context(json!({"path":":memory:","defaultLimit":10})).await;
+    let sessions = root.get::<Sessions>().unwrap();
+    let a = sessions
+        .create(
+            &root,
+            Some(SessionId::from("a")),
+            CreateSessionOptions::default(),
+        )
+        .unwrap();
+    let b = sessions
+        .create(
+            &root,
+            Some(SessionId::from("b")),
+            CreateSessionOptions::default(),
+        )
+        .unwrap();
+    append_user(&a, "needle in a longer passing mention");
+    append_user(&a, "needle needle");
+    append_user(&a, "needle needle");
+    append_user(&b, "needle");
+    let query = root.get::<SessionQuery>().unwrap();
+    let first = query
+        .search_sessions(
+            SessionSearchRequest {
+                limit: Some(1),
+                ..request("needle")
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].session.header.id.as_str(), "a");
+    assert_eq!(first.items[0].best_match.record.seq.get(), 2);
+    let second = query
+        .search_sessions(
+            SessionSearchRequest {
+                limit: Some(1),
+                cursor: first.next_cursor,
+                ..request("needle")
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].session.header.id.as_str(), "b");
+    assert!(second.next_cursor.is_none());
+    kernel.shutdown().await;
+}
+
+// T3 ThreadSearch.test.ts follows edits. Atelier retains replaced events in the log, exposing
+// both old and new text unless the caller explicitly filters to the current surface.
+#[tokio::test]
+async fn t3_search_current_surface_tracks_replacement_without_losing_log_history() {
+    let (kernel, root) = context(json!({"path":":memory:"})).await;
+    let session = root
+        .get::<Sessions>()
+        .unwrap()
+        .create(
+            &root,
+            Some(SessionId::from("edited")),
+            CreateSessionOptions::default(),
+        )
+        .unwrap();
+    append_user(&session, "beforeword");
+    let query = root.get::<SessionQuery>().unwrap();
+    let current = |text: &str| SessionEventSearchRequest {
+        session_id: session.id().clone(),
+        query: text.into(),
+        filters: vec![SessionEventMetadataFilter::Surface(vec![
+            SessionEventSurface::Current,
+        ])],
+        limit: None,
+        cursor: None,
+    };
+    assert_eq!(
+        query
+            .search_events(current("beforeword"), SessionSearchExecContext::default())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    session.append("user/message", json!({"id":"replacement","role":"user","content":[{"type":"text","text":"afterword"}],"source":{"kind":"user"}}), Some(SurfaceIntent::replace(SessionSeq::new(0).unwrap(), SessionSeq::new(0).unwrap(), vec![SessionSeq::new(0).unwrap()]))).unwrap();
+    assert!(
+        query
+            .search_events(current("beforeword"), SessionSearchExecContext::default())
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        query
+            .search_events(current("afterword"), SessionSearchExecContext::default())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    let old = query
+        .search_events(
+            SessionEventSearchRequest {
+                filters: vec![SessionEventMetadataFilter::Surface(vec![
+                    SessionEventSurface::Shadowed,
+                ])],
+                ..current("beforeword")
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.items.len(), 1);
+    assert_eq!(old.items[0].record.seq.get(), 0);
+    kernel.shutdown().await;
+}
+
+// T3 ThreadSearch.test.ts orders hits by message time. For equal match count and length,
+// Atelier breaks time ties by sequence, so appending a new hit must put it first.
+#[tokio::test]
+async fn t3_search_equal_score_events_put_newest_first_after_live_append() {
+    let (kernel, root) = context(json!({"path":":memory:"})).await;
+    let sessions = root.get::<Sessions>().unwrap();
+    let target = sessions
+        .create(
+            &root,
+            Some(SessionId::from("ordered")),
+            CreateSessionOptions::default(),
+        )
+        .unwrap();
+    let other = sessions
+        .create(
+            &root,
+            Some(SessionId::from("other-order")),
+            CreateSessionOptions::default(),
+        )
+        .unwrap();
+    append_user(&target, "needle");
+    append_user(&target, "needle");
+    append_user(&other, "needle");
+    let query = root.get::<SessionQuery>().unwrap();
+    let search = || SessionEventSearchRequest {
+        session_id: target.id().clone(),
+        query: "needle".into(),
+        filters: vec![],
+        limit: None,
+        cursor: None,
+    };
+    let before = query
+        .search_events(search(), SessionSearchExecContext::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        before
+            .items
+            .iter()
+            .map(|hit| hit.record.seq.get())
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+    append_user(&target, "needle");
+    let after = query
+        .search_events(search(), SessionSearchExecContext::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        after
+            .items
+            .iter()
+            .map(|hit| hit.record.seq.get())
+            .collect::<Vec<_>>(),
+        [2, 1, 0]
+    );
+    assert!(
+        after
+            .items
+            .iter()
+            .all(|hit| hit.record.session_id == *target.id())
+    );
+    kernel.shutdown().await;
+}
+
+async fn exercise_index_refusal_with_a_live_journal(open_at: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let persistence = dir.path().join("journal");
+    let invalid = dir.path().join("foreign-index.db");
+    std::fs::write(&invalid, b"not a SQLite index").unwrap();
+    let kernel = Kernel::start();
+    let root = kernel.root();
+    root.plugin::<SessionPlugin>(json!({}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    root.plugin::<JsonlSessionPersistencePlugin>(json!({"root":persistence,"compression":"none"}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    let store = root.get::<SessionPersistenceService>().unwrap();
+    let id = SessionId::from("index-recovery");
+    let writer = store
+        .create(&SessionHeader::new(id.clone(), 10), None)
+        .await
+        .unwrap();
+    writer
+        .append(&[stored_user_event("first", "original needle")], None)
+        .await
+        .unwrap();
+    writer.flush(None).await.unwrap();
+
+    let init = root
+        .plugin::<SessionQuerySqlite>(json!({"path":invalid,"openAt":open_at}))
+        .unwrap()
+        .settled()
+        .await;
+    if open_at == "first-search" {
+        init.unwrap();
+        let error = root
+            .get::<SessionQuery>()
+            .unwrap()
+            .search_sessions(request("needle"), SessionSearchExecContext::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "SESSION_QUERY_INDEX_FAILED");
+    } else {
+        let diagnostic = init.unwrap_err().to_string();
+        assert!(diagnostic.contains("database"), "{diagnostic}");
+        assert!(root.get::<SessionQuery>().is_none());
+    }
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"not a SQLite index");
+    let mut second = stored_user_event("second", "additional needle")
+        .as_value()
+        .clone();
+    second["seq"] = json!(1);
+    writer
+        .append(&[Arc::new(SessionEvent::from_value(second))], None)
+        .await
+        .unwrap();
+    writer.flush(None).await.unwrap();
+    let committed = writer.read(None, None, None).await.unwrap();
+    assert_eq!(
+        committed
+            .events
+            .iter()
+            .map(|event| event.data()["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+
+    let reader = Kernel::start();
+    let reader_root = reader.root();
+    reader_root
+        .plugin::<SessionPlugin>(json!({}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    reader_root
+        .plugin::<JsonlSessionPersistencePlugin>(json!({"root":persistence,"compression":"none"}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    reader_root
+        .plugin::<SessionQuerySqlite>(json!({"path":dir.path().join("fresh.db")}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    let found = reader_root
+        .get::<SessionQuery>()
+        .unwrap()
+        .search_events(
+            SessionEventSearchRequest {
+                session_id: id,
+                query: "needle".into(),
+                filters: vec![],
+                limit: None,
+                cursor: None,
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap();
+    let mut exact: Vec<_> = found
+        .items
+        .iter()
+        .map(|hit| (hit.record.seq.get(), hit.snippet.as_str()))
+        .collect();
+    exact.sort_unstable();
+    assert_eq!(exact, [(0, "original needle"), (1, "additional needle")]);
+    reader.shutdown().await;
+    writer.close().await.unwrap();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn eager_index_refusal_leaves_an_active_journal_available_for_a_fresh_index() {
+    exercise_index_refusal_with_a_live_journal("startup").await;
+}
+
+#[tokio::test]
+async fn lazy_index_refusal_leaves_an_active_journal_available_for_a_fresh_index() {
+    exercise_index_refusal_with_a_live_journal("first-search").await;
 }

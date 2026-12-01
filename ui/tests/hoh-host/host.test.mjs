@@ -635,6 +635,97 @@ test('a reply from an obsolete engine cannot advance the history cursor or repla
   }
 });
 
+test('cold journal merges a frozen page with later events and duplicate notifications exactly once', { timeout: 5000 }, async () => {
+  const id = 'frozen-cold-journal';
+  const engine = new FakeEngine();
+  const user = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  const session = engine.seed(id, 'Frozen page', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', user('saved', 'Saved prompt')],
+  ]);
+  const original = engine.request.bind(engine);
+  const { promise: captured, resolve: capturedPage } = Promise.withResolvers();
+  const { promise: blocked, resolve: release } = Promise.withResolvers();
+  let reads = 0;
+  engine.request = async (method, params) => {
+    if (method !== 'session/events' || params.sessionId !== id || reads++ !== 0) return original(method, params);
+    const page = structuredClone(await original(method, params));
+    capturedPage();
+    await blocked;
+    return page;
+  };
+
+  const { host, client } = connectColdHistory(engine, id);
+  try {
+    const first = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await captured;
+    const second = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    engine.notify('session.event', { sessionId: id, event: session.events[1] });
+    engine.emitEvent(id, 'assistant/message', { turn: 1, step: 1, message: {
+      id: 'later-answer', content: [{ type: 'text', text: 'Later answer' }],
+    } });
+    engine.notify('session.event', { sessionId: id, event: session.events.at(-1) });
+    engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    release();
+
+    for (const stream of [first, second]) {
+      await stream.until(value => value.kind === 'synchronized');
+      const { projection } = lastSnapshot(stream);
+      assert.deepEqual(projection.messages.map(message => [message.id, message.text]), [
+        ['msg-saved', 'Saved prompt'], ['msg-a-later-answer', 'Later answer'],
+      ]);
+      assert.deepEqual(projection.runs.map(run => [run.id, run.status]), [['run-msg-saved', 'completed']]);
+    }
+    assert.equal(reads, 1);
+  } finally {
+    release();
+    host.stop();
+    client.close();
+  }
+});
+
+test('obsolete journal rejection leaves the replacement timeline and its later live changes intact', { timeout: 5000 }, async () => {
+  const id = 'obsolete-journal-rejection';
+  const engine = new FakeEngine();
+  const user = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  engine.seed(id, 'Restored conversation', [['user/message', user('restored', 'Restored prompt')]]);
+  const original = engine.request.bind(engine);
+  const { promise: entered, resolve: started } = Promise.withResolvers();
+  const { promise: blocked, resolve: release } = Promise.withResolvers();
+  let reads = 0;
+  engine.request = async (method, params) => {
+    if (method === 'session/events' && params.sessionId === id && reads++ === 0) {
+      started();
+      await blocked;
+      throw new Error('obsolete connection closed');
+    }
+    return original(method, params);
+  };
+
+  const { host, client } = connectColdHistory(engine, id);
+  try {
+    const prior = await client.stream('orchestration.subscribeThread', { threadId: id });
+    await entered;
+    engine.setStatus('restarting');
+    const current = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await current.until(value => value.kind === 'synchronized');
+    const restored = lastSnapshot(current);
+    release();
+    await blocked;
+    engine.emitEvent(id, 'user/message', user('fresh', 'Fresh prompt'));
+    const updated = await current.until(value => value.kind === 'snapshot' && value.snapshotSequence > restored.snapshotSequence);
+
+    assert(prior.exit);
+    assert.equal(current.exit, undefined);
+    assert.deepEqual(updated.projection.messages.map(message => message.text), ['Restored prompt', 'Fresh prompt']);
+    assert.equal(reads, 2);
+  } finally {
+    release();
+    host.stop();
+    client.close();
+  }
+});
+
 test('a long T3 timeline loads earlier turns over local HTTP and retains them through live changes', async () => {
   const id = 'bounded-history';
   const engine = new FakeEngine();
@@ -6278,4 +6369,670 @@ test('a live engine turn counter that differs from the UI run ordinal keeps its 
   t.applyStreamFrame({type:'start',attemptId:'stream',turn:9,step:1},1002);
   t.applyStreamFrame({type:'chunk',attemptId:'stream',index:0,chunk:{type:'text-delta',text:'partial'}},1003);
   assert.equal(t.projection().turnItems.find(item=>item.type==='assistant_message').runId,t.projection().runs[0].id);
+});
+
+for (const failure of ['duplicate sequence', 'wrong next cursor']) {
+  test(`an invalid history page with a ${failure} leaves the cursor and timeline unchanged`, async () => {
+    const id = 'invalid-page';
+    const engine = new FakeEngine();
+    const message = (id, text) => ({
+      id, source: { kind: 'user' }, content: [{ type: 'text', text }],
+    });
+    const session = engine.seed(id, 'Stable history', [
+      ['user/message', message('stable', 'Saved prefix')],
+    ]);
+    while (session.events.length < 1000) engine.persist(id, 'padding', {});
+    const valid = engine.persist(id, 'user/message', message('valid', 'Accepted suffix'));
+    const original = engine.request.bind(engine);
+    const cursors = [];
+    let invalid = true;
+    engine.request = async (method, params) => {
+      if (method !== 'session/events' || params.sessionId !== id) return original(method, params);
+      cursors.push(params.afterSeq);
+      if (invalid && params.afterSeq !== undefined) {
+        invalid = false;
+        const phantom = { ...valid, data: message('phantom', 'Must not appear') };
+        return failure === 'duplicate sequence'
+          ? { events: [phantom, phantom], nextSeq: phantom.seq }
+          : { events: [phantom], nextSeq: phantom.seq + 1 };
+      }
+      return original(method, params);
+    };
+    const { host, client } = connectColdHistory(engine, id, { loadRetries: 0 });
+    try {
+      await assert.rejects(client.call('orchestration.getThreadProjection', { threadId: id }));
+      assert.deepEqual(cursors, [undefined, 999]);
+
+      const current = await client.call('orchestration.getThreadProjection', { threadId: id });
+      assert.deepEqual(cursors, [undefined, 999, 999]);
+      assert.deepEqual(current.messages.map(message => message.text), ['Saved prefix', 'Accepted suffix']);
+    } finally {
+      host.stop();
+      client.close();
+    }
+  });
+}
+
+for (const completedFirst of [true, false]) {
+  const order = completedFirst ? 'completed first' : 'stopped first';
+  test(`restart keeps completed, stopped and interrupted chats distinct (${order})`, async (t) => {
+    const engine = new FakeEngine();
+    const events = (id, end) => [
+      ['user/message', { id: `user-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] }],
+      ['turn/start', { turn: 1 }],
+      ...end,
+    ];
+    const completed = ['recovery-completed', 'Completed', events('completed', [
+      ['assistant/message', { turn: 1, message: { id: 'answer', content: [{ type: 'text', text: 'saved answer' }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ])];
+    const stopped = ['recovery-stopped', 'Stopped', events('stopped', [
+      ['turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } }],
+    ])];
+    for (const seed of completedFirst ? [completed, stopped] : [stopped, completed]) engine.seed(...seed);
+    engine.seed('recovery-interrupted', 'Interrupted', events('interrupted', [
+      ['turn/end', { turn: 1, reason: { kind: 'interrupted' } }],
+    ]));
+    const { host, client } = connect(engine);
+    t.after(() => { host.stop(); client.close(); });
+    const check = async (id, predicate) => {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      const { projection } = await stream.until(value => value.kind === 'snapshot' && value.projection.runs.length > 0);
+      assert.equal(projection.runs.length, 1);
+      predicate(projection);
+    };
+    await check('recovery-completed', projection => {
+      assert.equal(projection.runs[0].status, 'completed');
+      assert.deepEqual(projection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['saved answer']);
+    });
+    await check('recovery-stopped', projection => {
+      assert(projection.turnItems.some(item => item.type === 'run_interrupt_result'));
+    });
+    await check('recovery-interrupted', projection => {
+      assert.equal(projection.runs[0].status, 'interrupted');
+      assert(!projection.turnItems.some(item => item.type === 'run_interrupt_result'));
+    });
+    assert.equal(engine.requests.filter(call => call.method === 'session/prompt').length, 0);
+  });
+}
+
+for (const outcome of ['accepted', 'refused']) {
+  test(`a sibling completes while another chat's Stop is ${outcome}`, async (t) => {
+    const engine = new FakeEngine();
+    const stopped = 'stop-in-progress';
+    const sibling = 'stop-independent-sibling';
+    for (const id of [stopped, sibling]) engine.seed(id, id, []);
+    const request = engine.request.bind(engine);
+    const cancelEntered = Promise.withResolvers();
+    const cancelResult = Promise.withResolvers();
+    engine.request = async (method, params) => {
+      if (method === 'session/cancel' && params.sessionId === stopped) {
+        cancelEntered.resolve();
+        await cancelResult.promise;
+        if (outcome === 'refused') throw new Error('test cancel refused');
+      }
+      return request(method, params);
+    };
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    for (const id of [stopped, sibling]) {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      await stream.until(value => value.kind === 'snapshot');
+      engine.emitEvent(id, 'user/message', { id: `user-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+      engine.emitEvent(id, 'turn/start', { turn: 1 });
+    }
+    const stop = client.call('orchestration.dispatchCommand', { type: 'thread.stop', commandId: 'held-stop', threadId: stopped });
+    const stopResult = outcome === 'refused' ? assert.rejects(stop, /test cancel refused/) : stop;
+    await cancelEntered.promise;
+    engine.emitEvent(sibling, 'assistant/message', { turn: 1, message: { id: 'sibling-answer', content: [{ type: 'text', text: 'independent completion' }] } });
+    engine.emitEvent(sibling, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    host.flush();
+    const siblingEntry = () => host.home.entries().find(entry => entry.id === sibling);
+    assert.deepEqual([siblingEntry().state, siblingEntry().canComplete], ['waiting', true]);
+    cancelResult.resolve();
+    await stopResult;
+    host.flush();
+    assert.deepEqual([siblingEntry().state, siblingEntry().canComplete], ['waiting', true]);
+    assert(!host.thread(sibling).projection().turnItems.some(item => item.type === 'run_interrupt_result'));
+    if (outcome === 'refused') assert.equal(host.home.entries().find(entry => entry.id === stopped).state, 'working');
+  });
+}
+
+for (const state of ['running', 'terminal-only']) {
+  test(`repeated reconnects settle only the matching interrupted run (${state})`, async (t) => {
+    const engine = new FakeEngine();
+    const completed = 'reconnect-completed';
+    const interrupted = 'reconnect-interrupted';
+    for (const id of [completed, interrupted]) engine.seed(id, id, []);
+    const { host, client } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    for (const id of [completed, interrupted]) {
+      const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+      await stream.until(value => value.kind === 'snapshot');
+      engine.emitEvent(id, 'user/message', { id: 'same-local-id', source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+      engine.emitEvent(id, 'turn/start', { turn: 1 });
+    }
+    const entry = id => host.home.entries().find(row => row.id === id);
+    engine.setStatus('restarting');
+    host.flush();
+    assert.equal(entry(completed).interrupted, true);
+    assert.equal(entry(interrupted).interrupted, true);
+
+    engine.setStatus('ready');
+    if (state === 'running') engine.emitStatus(completed, 'running');
+    const final = engine.emitEvent(completed, 'assistant/message', { turn: 1, message: { id: 'final', content: [{ type: 'text', text: 'durable result' }] } });
+    const end = engine.emitEvent(completed, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    engine.setStatus('restarting');
+    engine.setStatus('ready');
+    engine.notify('session.event', { sessionId: completed, event: final });
+    engine.notify('session.event', { sessionId: completed, event: end });
+    host.flush();
+
+    assert.deepEqual([entry(completed).state, entry(completed).interrupted, entry(completed).canComplete], ['waiting', undefined, true]);
+    assert.equal(entry(interrupted).interrupted, true);
+    const projection = host.thread(completed).projection();
+    assert.equal(projection.runs.length, 1);
+    assert.deepEqual(projection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['durable result']);
+    assert(!projection.turnItems.some(item => item.type === 'system_notice' && item.message === 'Interrupted'));
+  });
+}
+
+for (const queuedOperation of ['mode change', 'prompt']) {
+  test(`a queued ${queuedOperation} rechecks access after engine loss during an earlier mode write`, { timeout: 5000 }, async t => {
+    const threadId = 'serialized-permission-loss';
+    const engine = new FakeEngine();
+    engine.seed(threadId, 'Permissions', []);
+    const { client, host } = connect(engine);
+    t.after(() => { host.stop(); client.close(); });
+    const config = await client.stream('subscribeServerConfig', {});
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4);
+    const entered = Promise.withResolvers();
+    const held = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let unavailable = false;
+    engine.request = async (method, params) => {
+      if (method === 'hoh/executor/access/set' && params.mode === 'full') {
+        const accepted = await request(method, params);
+        entered.resolve();
+        await held.promise;
+        return accepted;
+      }
+      if (unavailable && method === 'hoh/executor/access/get' && !params.sessionId) throw new Error('test access unavailable');
+      return request(method, params);
+    };
+    const mode = (commandId, runtimeMode) => client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId, threadId, runtimeMode,
+    });
+    const prompt = commandId => client.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId, threadId, messageId: commandId,
+      text: 'send with current permissions', attachments: [], createdBy: 'user', creationSource: 'web',
+      dispatchMode: { type: 'start_immediately' },
+    });
+
+    const first = assert.rejects(mode('old-full-mode', 'full-access'), /unavailable/i);
+    await entered.promise;
+    const queued = assert.rejects(
+      queuedOperation === 'mode change' ? mode('queued-confirm-mode', 'approval-required') : prompt('queued-prompt'),
+      /unavailable/i,
+    );
+    await tick(1);
+    const wire = () => engine.requests.filter(call => ['hoh/executor/access/set', 'session/prompt'].includes(call.method))
+      .map(call => call.method === 'session/prompt' ? 'prompt' : call.params.mode);
+    assert.deepEqual(wire(), ['full']);
+
+    unavailable = true;
+    const lost = config.values.length;
+    engine.setStatus('unavailable');
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 0, lost);
+    held.resolve();
+    await Promise.all([first, queued]);
+    assert.deepEqual(wire(), ['full']);
+
+    unavailable = false;
+    const ready = config.values.length;
+    engine.setStatus('ready');
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4, ready);
+    await mode('new-confirm-mode', 'approval-required');
+    await prompt('new-prompt');
+    assert.deepEqual(wire(), ['full', 'confirm', 'prompt']);
+  });
+}
+
+for (const heldRequest of ['approval', 'question']) {
+  test(`an in-flight ${heldRequest} reply leaves another conversation's request independently actionable`, { timeout: 5000 }, async t => {
+    const engine = new FakeEngine();
+    const approvals = 'approval-lane';
+    const questions = 'question-lane';
+    for (const id of [approvals, questions]) engine.seed(id, id, []);
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const approvalStream = await client.stream('orchestration.subscribeThread', { threadId: approvals });
+    const questionStream = await client.stream('orchestration.subscribeThread', { threadId: questions });
+    await Promise.all([approvalStream, questionStream].map(stream => stream.until(value => value.kind === 'snapshot')));
+    engine.askApproval(approvals, 'approval-1', 'Allow this action?');
+    engine.askQuestion({ sessionId: questions, requestId: 'question-1', questions: [{ id: 'value', question: 'Choose a value' }] });
+    host.flush();
+    const pending = (id, requestId) => host.thread(id).projection().runtimeRequests.find(request => request.id === requestId)?.status;
+    assert.equal(pending(approvals, 'approval-1'), 'pending');
+    assert.equal(pending(questions, 'question-1'), 'pending');
+
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const method = heldRequest === 'approval' ? 'decideApproval' : 'answerQuestion';
+    const original = engine[method].bind(engine);
+    engine[method] = async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return original(...args);
+    };
+    const respond = (threadId, requestId, response) => client.call('orchestration.dispatchCommand', {
+      type: 'runtime-request.respond', commandId: `respond-${requestId}`, threadId, requestId, ...response,
+    });
+    const approve = () => respond(approvals, 'approval-1', { decision: 'decline' });
+    const answer = () => respond(questions, 'question-1', { answers: { value: 'blue' } });
+    const held = heldRequest === 'approval' ? approve() : answer();
+    await entered.promise;
+    if (heldRequest === 'approval') {
+      await answer();
+      assert.equal(pending(approvals, 'approval-1'), 'pending');
+      assert.equal(pending(questions, 'question-1'), 'resolved');
+      assert.equal(engine.decisions.length, 0);
+    } else {
+      await approve();
+      assert.equal(pending(questions, 'question-1'), 'pending');
+      assert.equal(pending(approvals, 'approval-1'), 'resolved');
+      assert.equal(engine.answers.length, 0);
+    }
+    release.resolve();
+    await held;
+    assert.deepEqual(engine.decisions, [{ approvalId: 'approval-1', outcome: 'rejected' }]);
+    assert.deepEqual(engine.answers, [{ requestId: 'question-1', answer: { answers: [{ id: 'value', selected: [], custom: 'blue' }] } }]);
+    assert.equal(pending(approvals, 'approval-1'), 'resolved');
+    assert.equal(pending(questions, 'question-1'), 'resolved');
+  });
+}
+
+for (const heldPage of ['first', 'continuation']) {
+  test(`deleting a cold chat discards its held ${heldPage} history page without changing a sibling`, { timeout: 5000 }, async t => {
+    const removed = 'held-history-chat';
+    const kept = 'independent-history-chat';
+    const engine = new FakeEngine();
+    const begin = text => [
+      ['user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text }] }],
+      ['turn/start', { turn: 1 }],
+    ];
+    engine.seed(removed, 'Removed', begin('deleted journal'));
+    engine.seed(kept, 'Kept', begin('kept journal'));
+    if (heldPage === 'continuation') {
+      while (engine.store.get(removed).events.length < 1000) engine.persist(removed, 'padding', {});
+    }
+    engine.persist(removed, 'assistant/message', { turn: 1, message: { id: 'removed-a1', content: [{ type: 'text', text: 'deleted result' }] } });
+    engine.persist(removed, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      const requiredCursor = heldPage === 'first' ? undefined : 999;
+      if (method === 'session/events' && params.sessionId === removed && params.afterSeq === requiredCursor) {
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { release.resolve(); host.stop(); client.close(); });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    await entered.promise;
+    // Join the background Home replay after the released page reaches it.
+    const homeReplay = host.peekInFlight;
+    assert(homeReplay instanceof Promise);
+
+    await client.call('orchestration.dispatchCommand', { type: 'thread.delete', commandId: 'remove-held-history', threadId: removed });
+    const deletion = await shell.until(value => value.kind === 'thread.removed' && value.threadId === removed);
+    engine.emitEvent(kept, 'assistant/message', { turn: 1, message: { id: 'kept-a1', content: [{ type: 'text', text: 'kept result' }] } });
+    engine.emitEvent(kept, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    const sibling = await client.stream('orchestration.subscribeThread', { threadId: kept });
+    await sibling.until(value => value.kind === 'snapshot' && value.projection.runs[0]?.status === 'completed');
+    release.resolve();
+    await homeReplay;
+    host.flush();
+    const survivingProjection = await client.call('orchestration.getThreadProjection', { threadId: kept });
+
+    assert.equal(host.thread(removed), undefined);
+    assert.deepEqual(host.home.entries().map(row => row.id), [kept]);
+    assert(!shell.values.some(value => value.sequence > deletion.sequence && value.kind === 'thread.updated' && value.thread.id === removed));
+    assert.deepEqual(survivingProjection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['kept result']);
+  });
+}
+
+for (const length of [8192, 8193]) {
+  test(`dynamic work keeps exact retained output at the ${length}-unit wire boundary and stable shell counts`, { timeout: 5000 }, async t => {
+    const id = 'dynamic-output-boundary';
+    const engine = new FakeEngine();
+    const prefix = '🌿'.repeat(4095);
+    const output = prefix + 'x'.repeat(length - prefix.length);
+    engine.seed(id, 'Dynamic output', [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { id: 'prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the audit' }] }],
+      ['tool/call', { turn: 1, callId: 'native-dynamic', name: 'custom_audit', arguments: { target: 'fixture' } }],
+      ['tool/result', { turn: 1, message: { toolCallId: 'native-dynamic', isError: true, content: [{ type: 'text', text: output }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+    const { host, client } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    const thread = await client.stream('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true });
+    const { projection } = await thread.until(value => value.kind === 'snapshot' && value.projection.runs[0]?.status === 'completed');
+    const row = projection.visibleTurnItems.find(entry => entry.item.type === 'dynamic_tool');
+    assert.deepEqual([row.item.toolName, row.item.status, row.item.input], ['custom_audit', 'failed', { target: 'fixture' }]);
+    assert.deepEqual([row.item.outputOmitted, row.item.output], length === 8192 ? [undefined, output] : [true, undefined]);
+    const { item } = await client.call('orchestration.getTurnItem', { threadId: id, itemId: row.sourceItemId });
+    assert.deepEqual([item.id, item.status, item.output], [row.sourceItemId, 'failed', output]);
+    host.flush();
+    const summary = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === id && value.thread.status === 'completed');
+    assert.deepEqual([summary.thread.itemCount, summary.thread.visibleItemCount], [projection.turnItems.length, projection.visibleTurnItems.length]);
+
+    const cold = connect(new FakeEngine({ store: engine.store }));
+    t.after(() => { cold.host.stop(); cold.client.close(); });
+    const reconstructed = await cold.client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.deepEqual(reconstructed.visibleTurnItems.map(entry => entry.sourceItemId), projection.visibleTurnItems.map(entry => entry.sourceItemId));
+    assert.equal((await cold.client.call('orchestration.getTurnItem', { threadId: id, itemId: row.sourceItemId })).item.output, output);
+  });
+}
+
+test('late title generation from a stopped host cannot replace a fresh manual title', { timeout: 5000 }, async t => {
+  const id = 'old-generation-title';
+  const engine = new FakeEngine();
+  engine.seed(id, 'Earlier title', [
+    ['user/message', { id: 'old', source: { kind: 'user' }, content: [{ type: 'text', text: 'Diagnose the deferred report' }] }],
+  ]);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/title/generate') {
+      entered.resolve();
+      await release.promise;
+      return { title: 'Obsolete provider title' };
+    }
+    return request(method, params);
+  };
+  const old = connect(engine);
+  t.after(() => { release.resolve(); old.host.stop(); old.client.close(); });
+  const result = old.host.chatTitles.rename(id).catch(error => error);
+  await entered.promise;
+  old.host.stop();
+  old.client.close();
+
+  const fresh = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { fresh.host.stop(); fresh.client.close(); });
+  await fresh.client.call('orchestration.dispatchCommand', {
+    type: 'thread.metadata.update', threadId: id, commandId: 'fresh-manual-title', title: 'Confirmed fresh title',
+  });
+  const before = fresh.host.thread(id).projection().thread.title;
+  release.resolve();
+  await result;
+  assert.equal(before, 'Confirmed fresh title');
+  assert.equal((await fresh.client.call('orchestration.getThreadProjection', { threadId: id })).thread.title, before);
+  assert.deepEqual(engine.store.get(id).chatTitle, { kind: 'manual', title: before });
+  assert.equal(engine.requests.some(call => call.method === 'session/chat-title/set'), false);
+});
+
+test('limited cold search preserves the exact matching message when another journal fails to read', { timeout: 30000 }, async t => {
+  const engine = new FakeEngine();
+  for (const [id, messages] of [
+    ['wanted', [['a', 'Alpine briefing'], ['b', 'Distinct secondary text']]],
+    ['failed-reader', [['c', 'Alpine briefing']]],
+    ['unmatched', [['d', 'An unrelated transcript']]],
+  ]) {
+    engine.seed(id, id, messages.map(([messageId, text]) => ['user/message', {
+      id: messageId, source: { kind: 'user' }, content: [{ type: 'text', text }],
+    }]));
+  }
+  const request = engine.request.bind(engine);
+  let failedReads = 0;
+  const { promise: readyToFail, resolve: releaseFailure } = Promise.withResolvers();
+  engine.request = (method, params) => {
+    if (method === 'session/events' && params.sessionId === 'failed-reader') {
+      failedReads++;
+      return readyToFail.then(() => { throw new Error('test reader unavailable'); });
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { releaseFailure(); client.close(); host.stop(); });
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot'
+    && ['wanted', 'failed-reader', 'unmatched'].every(id => value.snapshot.threads.some(row => row.id === id)), 0, 20000);
+  const search = client.call('orchestration.searchThreads', { query: 'Alpine briefing', limit: 1 });
+  releaseFailure();
+  const { matches } = await search;
+  assert(failedReads > 0);
+  assert.deepEqual(matches.map(({ threadId, messageId, snippet }) => [threadId, messageId, snippet]),
+    [['wanted', 'msg-a', 'Alpine briefing']]);
+  assert.equal(engine.requests.some(call => call.method === 'session/resume'), false);
+});
+
+for (const resultOrder of ['before', 'after']) {
+  test(`one-line command detail arriving ${resultOrder} the durable stop stays capped at its original run after reopen`, { timeout: 5000 }, async t => {
+    const id = 'stopped-large-command';
+    const siblingId = 'running-sibling';
+    const engine = new FakeEngine();
+    const kv = new Map();
+    const storage = { getItem: key => kv.get(key) ?? null, setItem: (key, value) => kv.set(key, value) };
+    for (const sessionId of [id, siblingId]) engine.seed(sessionId, sessionId, []);
+    const { host, client } = connect(engine, { storage, now: () => engine.clock, throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const project = (client, threadId = id) => client.call('orchestration.getThreadProjection', { threadId });
+    const details = (client, threadId, itemId) => client.call('orchestration.getTurnItem', { threadId, itemId });
+    await Promise.all([project(client), project(client, siblingId)]);
+    for (const sessionId of [id, siblingId]) {
+      engine.emitEvent(sessionId, 'turn/start', { turn: 1 });
+      engine.emitEvent(sessionId, 'user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the command' }] });
+      engine.emitEvent(sessionId, 'tool/call', { turn: 1, callId: 'local-tool', name: 'Bash', arguments: { command: 'cat report.txt' } });
+    }
+    await client.call('orchestration.dispatchCommand', { type: 'thread.stop', threadId: id, commandId: 'stop-large-output' });
+    const stopped = await project(client);
+    const stoppedAt = stopped.runs[0].completedAt;
+    const toolId = stopped.turnItems.find(item => item.type === 'command_execution').id;
+    const output = 'a'.repeat(131072) + ' omitted [Command finished with exit code 130]';
+    const result = () => engine.emitEvent(id, 'tool/result', { turn: 1, message: {
+      toolCallId: 'local-tool', isError: true, content: [{ type: 'text', text: output }],
+    } });
+    const end = () => engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+    if (resultOrder === 'before') { result(); end(); }
+    else { end(); result(); }
+    engine.emitEvent(siblingId, 'tool/result', { turn: 1, message: {
+      toolCallId: 'local-tool', content: [{ type: 'text', text: 'own result' }],
+    } });
+    host.flush();
+    assert.deepEqual(engine.requests.filter(request => request.method === 'session/cancel').map(request => request.params.sessionId), [id]);
+    const assertStopped = async client => {
+      const timeline = await project(client);
+      assert.deepEqual(timeline.runs.map(run => [run.status, run.completedAt]), [['interrupted', stoppedAt]]);
+      assert.equal(timeline.turnItems.filter(item => item.type === 'run_interrupt_result').length, 1);
+      const { item } = await details(client, id, toolId);
+      assert.deepEqual([item.runId, item.output, item.completedAt, item.exitCode], [timeline.runs[0].id, output.slice(0, 131072), stoppedAt, 130]);
+      const sibling = await details(client, siblingId, toolId);
+      assert.deepEqual([sibling.item.output, sibling.item.status], ['own result', 'completed']);
+    };
+    await assertStopped(client);
+    host.stop();
+    client.close();
+
+    const fresh = connect(new FakeEngine({ store: engine.store }), { storage });
+    t.after(() => { fresh.host.stop(); fresh.client.close(); });
+    await assertStopped(fresh.client);
+  });
+}
+
+test('a refused in-flight side chat releases its target id after the source disappears', { timeout: 5000 }, async t => {
+  const engine = new FakeEngine();
+  const seed = id => engine.seed(id, id, [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text: id }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  seed('vanishing-source');
+  seed('valid-source');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/fork-side-chat' && params.sessionId === 'vanishing-source') {
+      entered.resolve();
+      await release.promise;
+      if (!engine.store.has(params.sessionId)) throw new Error('test source disappeared');
+    }
+    return original(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { release.resolve(); host.stop(); client.close(); });
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+  const fork = sourceThreadId => client.call('orchestration.dispatchCommand', {
+    type: 'thread.fork', commandId: 'fork-' + sourceThreadId, sourceThreadId, targetThreadId: 'same-target',
+    sideChat: true, sourcePoint: { type: 'latest_stable' }, title: 'Separate',
+  });
+  const refused = assert.rejects(fork('vanishing-source'), /test source disappeared/);
+  await entered.promise;
+  await client.call('orchestration.dispatchCommand', { type: 'thread.delete', threadId: 'vanishing-source', commandId: 'remove-source' });
+  release.resolve();
+  await refused;
+  assert.equal(host.thread('same-target'), undefined);
+  assert.equal(engine.store.has('same-target'), false);
+  assert.deepEqual(engine.requests.filter(call => call.method === 'session/delete').map(call => call.params.sessionId), ['vanishing-source']);
+
+  await fork('valid-source');
+  const { thread } = await client.call('orchestration.getThreadProjection', { threadId: 'same-target' });
+  assert.equal(thread.lineage.parentThreadId, 'valid-source');
+  assert.deepEqual((await client.call('orchestration.getThreadFamily', { threadId: 'same-target' })).threads.map(thread => thread.id),
+    ['valid-source', 'same-target']);
+});
+
+test('replayed completion and usage from an earlier turn cannot settle the next live turn', { timeout: 5000 }, async t => {
+  const id = 'late-completion-active-successor';
+  const engine = new FakeEngine();
+  const saved = engine.seed(id, id, []);
+  const { host, client } = connect(engine, { throttleMs: 600000 });
+  t.after(() => { host.stop(); client.close(); });
+  const thread = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await thread.until(value => value.kind === 'snapshot');
+  const message = (turn, text) => engine.emitEvent(id, 'user/message', {
+    id: 'user-' + turn, source: { kind: 'user' }, content: [{ type: 'text', text }],
+  });
+  const count = (turn, inputTokens, outputTokens) => engine.emitEvent(id, 'turn/usage', {
+    turn, usage: { inputTokens, outputTokens, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 },
+  });
+  engine.emitEvent(id, 'turn/start', { turn: 1 });
+  message(1, 'First prompt');
+  const oldUsage = count(1, 21, 3);
+  const oldEnd = engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitEvent(id, 'turn/start', { turn: 2 });
+  message(2, 'Continue independently');
+  count(2, 60, 2);
+  engine.notify('session.event', { sessionId: id, event: oldEnd });
+  engine.notify('session.event', { sessionId: id, event: oldUsage });
+  host.flush();
+  const project = client => client.call('orchestration.getThreadProjection', { threadId: id });
+  const active = await project(client);
+  const [first, second] = active.runs;
+  assert.equal(first.status, 'completed');
+  assert.equal(second.status, 'running');
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.some(row => row.id === id));
+  assert.equal(snapshot.threads.find(row => row.id === id).activeRunId, second.id);
+  assert.deepEqual(active.providerTurns.map(turn => [turn.id, turn.tokenUsage.usedTokens]),
+    [['provider-turn-' + first.id, 24], ['provider-turn-' + second.id, 62]]);
+
+  engine.emitEvent(id, 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+  host.stop();
+  const cold = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { cold.host.stop(); cold.client.close(); });
+  const restored = await project(cold.client);
+  assert.deepEqual(restored.runs.map(run => [run.id, run.status]), [[first.id, 'completed'], [second.id, 'completed']]);
+  assert.deepEqual(restored.providerTurns.map(turn => turn.tokenUsage.usedTokens), [24, 62]);
+  assert.equal(Date.parse(restored.runs[1].completedAt), saved.events.at(-1).time);
+});
+
+test('cold edits of matching message IDs retain only the selected journal attachment', { timeout: 5000 }, async () => {
+  const saved = new FakeEngine();
+  const sources = ['left-edit', 'right-edit'];
+  const picture = id => ({ type: 'image', attachment: { sha256: 'picture-' + id } });
+  for (const id of sources) {
+    const session = saved.seed(id, id, [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { id: 'matching-id', source: { kind: 'user' }, content: [
+        picture(id), { type: 'text', text: 'Original ' + id },
+      ] }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+    Object.assign(session, { executor: 'claude', model: 'claude-sonnet' });
+  }
+
+  const cold = new FakeEngine({ store: saved.store });
+  const { host, client } = connect(cold, { storage: null });
+  try {
+    const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+    const checkOriginal = async id => assert.deepEqual((await read(id)).messages.map(message => [message.id, message.text]),
+      [['msg-matching-id', 'Original ' + id]]);
+    await Promise.all(sources.map(checkOriginal));
+    const branches = await Promise.all(sources.map(id => host.editUserMessage(id, 'msg-matching-id', 'Edited ' + id)));
+
+    assert.equal(new Set([...sources, ...branches]).size, 4);
+    for (const [index, id] of sources.entries()) {
+      const prompts = cold.requests.filter(request => request.method === 'session/prompt' && request.params.sessionId === branches[index]);
+      assert.deepEqual(prompts.map(request => request.params.contentBlocks), [
+        [picture(id), { type: 'text', text: 'Edited ' + id }],
+      ]);
+      await checkOriginal(id);
+    }
+    assert.deepEqual(sources.map(id => saved.store.get(id).events[1].data.content[0]), sources.map(picture));
+  } finally { client.close(); host.stop(); }
+});
+
+test('cold nested tool results with the same tool name stay on their original Task and run', { timeout: 5000 }, async () => {
+  const id = 'cold-nested-results';
+  const engine = new FakeEngine();
+  const call = (callId, name, args, parentCallId) => ['tool/call', {
+    turn: 1, callId, name, arguments: JSON.stringify(args), ...(parentCallId ? { parentCallId } : {}),
+  }];
+  const result = (toolCallId, text, isError = false) => ['tool/result', {
+    turn: 1, message: { toolCallId, isError, content: [{ type: 'text', text }] },
+  }];
+  engine.seed(id, 'Nested results', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Read both notes' }] }],
+    call('task-alpha', 'Task', { description: 'Alpha', prompt: 'Read alpha' }),
+    call('task-beta', 'Task', { description: 'Beta', prompt: 'Read beta' }),
+    call('read-alpha', 'Read', { file_path: '/work/alpha.txt' }, 'task-alpha'),
+    call('read-beta', 'Read', { file_path: '/work/beta.txt' }, 'task-beta'),
+    result('read-beta', 'beta file missing', true),
+    result('task-beta', 'beta unsuccessful', true),
+    result('read-alpha', 'alpha file contents'),
+    result('task-alpha', 'alpha complete'),
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+
+  for (let reopen = 0; reopen < 2; reopen++) {
+    const { host, client } = connect(new FakeEngine({ store: engine.store }), { storage: null });
+    try {
+      const projection = await client.call('orchestration.getThreadProjection', { threadId: id });
+      const items = projection.turnItems;
+      const parents = items.filter(item => item.toolName === 'Task');
+      const children = items.filter(item => item.toolName === 'Read');
+      assert.deepEqual([parents.length, children.length], [2, 2]);
+      assert.deepEqual(children.map(item => [item.parentItemId, item.runId, item.output]), [
+        [parents[0].id, 'run-msg-prompt', 'alpha file contents'],
+        [parents[1].id, 'run-msg-prompt', 'beta file missing'],
+      ]);
+      assert.match(parents[0].output, /alpha complete/);
+      assert.match(parents[1].output, /beta unsuccessful/);
+      assert.doesNotMatch(parents[0].output, /beta file missing/);
+      assert.doesNotMatch(parents[1].output, /alpha file contents/);
+    } finally { client.close(); host.stop(); }
+  }
 });

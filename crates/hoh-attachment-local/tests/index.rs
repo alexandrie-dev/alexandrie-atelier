@@ -198,6 +198,120 @@ async fn prepares_every_batch_member_before_any_write() {
     assert!(!std::path::Path::new(&service.root).exists());
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn checks_the_batch_count_before_decoding_or_opening_the_store() {
+    let home = tempfile::tempdir().unwrap();
+    let kernel = hoh_kernel::Kernel::start();
+    let service = LocalAttachmentStore::new(
+        kernel.root(),
+        Config {
+            dsh_home: Some(home.path().to_string_lossy().into_owned()),
+            max_images_per_message: 1,
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    assert_code(
+        service.save_images(&[input(png()), input(vec![1])]).await,
+        "TOO_MANY_IMAGES",
+    );
+    assert!(!std::path::Path::new(&service.root).exists());
+    assert_eq!(service.save_images(&[input(png())]).await.unwrap().len(), 1);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn accepts_the_exact_batch_budget_and_rejects_one_byte_more_before_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let kernel = hoh_kernel::Kernel::start();
+    let bytes = png();
+    let service = LocalAttachmentStore::new(
+        kernel.root(),
+        Config {
+            dsh_home: Some(home.path().to_string_lossy().into_owned()),
+            max_message_image_bytes: 2 * bytes.len() as u64,
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    let mut over = bytes.clone();
+    over.push(0);
+    assert_code(
+        service
+            .save_images(&[input(bytes.clone()), input(over)])
+            .await,
+        "IMAGES_TOO_LARGE",
+    );
+    assert!(!std::path::Path::new(&service.root).exists());
+
+    let refs = service
+        .save_images(&[
+            SaveImageAttachment {
+                name: Some("first.png".into()),
+                ..input(bytes.clone())
+            },
+            SaveImageAttachment {
+                name: Some("second.png".into()),
+                ..input(bytes.clone())
+            },
+        ])
+        .await
+        .unwrap();
+    let [first, second] = refs.as_slice() else {
+        panic!("expected two display references");
+    };
+    assert_eq!(first.attachment_id, second.attachment_id);
+    assert_eq!(
+        [first.name.as_deref(), second.name.as_deref()],
+        [Some("first.png"), Some("second.png")]
+    );
+    for reference in [first, second] {
+        let stored = service.read_image(reference, None).await.unwrap();
+        assert_eq!(&stored.r#ref, reference);
+        assert_eq!(stored.data, bytes);
+    }
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn keeps_an_existing_image_and_writes_no_new_objects_when_batch_media_mismatches() {
+    let home = tempfile::tempdir().unwrap();
+    let (kernel, service) = local(&home);
+    let old = service.save_image(&input(png())).await.unwrap();
+    let candidate = flat(3, 5, ImageFormat::Png, false).await;
+    let mismatch = SaveImageAttachment {
+        media_type: ImageMediaType::Jpeg,
+        ..input(png())
+    };
+    assert_code(
+        service
+            .save_images(&[input(candidate.clone()), mismatch])
+            .await,
+        "IMAGE_TYPE_MISMATCH",
+    );
+    let original = service.read_image(&old, None).await.unwrap();
+    assert_eq!(original.data, png());
+    let objects = std::path::Path::new(&service.root).join("objects");
+    let buckets: Vec<_> = std::fs::read_dir(objects).unwrap().collect();
+    let [only_bucket] = buckets.as_slice() else {
+        panic!("the rejected batch published a new bucket");
+    };
+    assert_eq!(
+        std::fs::read_dir(only_bucket.as_ref().unwrap().path())
+            .unwrap()
+            .count(),
+        1
+    );
+    let admitted = service.save_image(&input(candidate.clone())).await.unwrap();
+    assert_ne!(admitted.attachment_id, old.attachment_id);
+    assert_eq!(
+        service.read_image(&admitted, None).await.unwrap().data,
+        candidate
+    );
+    kernel.shutdown().await;
+}
+
 #[tokio::test]
 async fn validates_without_persisting_a_rejected_image_leaves_no_storage_root_behind() {
     let home = tempfile::tempdir().unwrap();

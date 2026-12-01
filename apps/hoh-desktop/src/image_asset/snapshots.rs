@@ -184,6 +184,37 @@ mod tests {
     use crate::image_asset::tests::Scratch;
 
     #[test]
+    fn failed_snapshot_stage_can_retry_without_hiding_existing_images() {
+        let scratch = Scratch::new("snapshot-stage-retry");
+        let store = ImageSnapshots::new(&scratch.0);
+        let session = "conversation";
+        let retained_path = "/retained.png";
+        let new_path = "/new.png";
+        store.remember(session, retained_path, b"retained");
+
+        let pending = store.directory.join(PENDING);
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("owner-data"), b"keep existing contents").unwrap();
+        store.remember(session, new_path, b"unpublished");
+        let reopened = ImageSnapshots::new(&scratch.0);
+        assert!(reopened.load(session, new_path).is_none());
+        assert_eq!(
+            reopened.load(session, retained_path).unwrap().0,
+            b"retained"
+        );
+        assert_eq!(
+            fs::read(pending.join("owner-data")).unwrap(),
+            b"keep existing contents"
+        );
+
+        fs::remove_dir_all(&pending).unwrap();
+        reopened.remember(session, new_path, b"verified retry");
+        assert_eq!(store.load(session, new_path).unwrap().0, b"verified retry");
+        assert_eq!(store.load(session, retained_path).unwrap().0, b"retained");
+        assert!(!pending.exists());
+    }
+
+    #[test]
     fn bounds_image_count_and_bytes() {
         let scratch = Scratch::new("snapshot-bound");
         let store = ImageSnapshots {

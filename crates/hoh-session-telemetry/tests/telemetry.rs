@@ -774,6 +774,67 @@ async fn contains_each_backend_failure_independently_while_replaying_a_prefix() 
 }
 
 #[tokio::test]
+async fn retries_a_rejected_tail_without_replaying_accepted_records_across_sessions() {
+    let env = setup(SessionTelemetryCapture::OnDemand, false).await;
+    let first = live(&env, "first");
+    let peer = live(&env, "peer");
+    for (session, origin) in [(&first, "first"), (&peer, "peer")] {
+        for n in 0..2 {
+            append(
+                session,
+                "telemetry-test/opaque",
+                json!({"origin":origin, "n":n}),
+            );
+        }
+    }
+    let accepted = || {
+        env.backend
+            .ledger()
+            .iter()
+            .map(|record| {
+                (
+                    attr_str(record.attributes.get("session.id")).unwrap(),
+                    attr_u64(record.attributes.get("event.seq")).unwrap(),
+                    record.body.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let record = |origin: &str, n: u64| (origin.to_owned(), n, json!({"origin":origin, "n":n}));
+
+    *lock(&env.backend.reject_seq) = Some(1);
+    env.coordinator.capture_session(&first, None);
+    env.coordinator.capture_session(&first, None);
+    assert_eq!(accepted(), [record("first", 0)]);
+
+    *lock(&env.backend.reject_seq) = None;
+    env.coordinator.capture_session(&peer, None);
+    assert_eq!(
+        accepted(),
+        [record("first", 0), record("peer", 0), record("peer", 1)]
+    );
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"origin":"first", "n":2}),
+    );
+    env.coordinator.capture_session(&first, None);
+    env.coordinator.capture_session(&peer, None);
+    env.coordinator.capture_session(&first, None);
+    assert_eq!(
+        accepted(),
+        [
+            record("first", 0),
+            record("peer", 0),
+            record("peer", 1),
+            record("first", 1),
+            record("first", 2),
+        ]
+    );
+    env.kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn captures_a_pending_prefix_after_coordinator_reload_without_retained_records() {
     let env = setup(SessionTelemetryCapture::OnDemand, false).await;
     let session = live(&env, "reload-on-demand");
@@ -1594,5 +1655,67 @@ async fn a_throwing_rule_withholds_the_record_fail_closed_without_disturbing_the
     append(&session, "telemetry-test/opaque", json!({"kept":true}));
     assert!(env.backend.records().is_empty());
     assert_eq!(session.snapshot_events(None, None).len(), 1);
+    env.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn capture_logs_only_rejected_records_and_keeps_each_session_progressing() {
+    let env = setup(SessionTelemetryCapture::Live, false).await;
+    let first = live(&env, "first");
+    let second = live(&env, "second");
+    let logger = env.ctx.logger();
+    *lock(&env.backend.reject_seq) = Some(0);
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"value":"rejected first"}),
+    );
+    append(
+        &second,
+        "telemetry-test/opaque",
+        json!({"value":"rejected second"}),
+    );
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"value":"accepted first"}),
+    );
+    append(
+        &second,
+        "telemetry-test/opaque",
+        json!({"value":"accepted second"}),
+    );
+
+    let actual: Vec<_> = env
+        .backend
+        .ledger()
+        .iter()
+        .map(|record| {
+            (
+                attr_str(record.attributes.get("session.id")).unwrap(),
+                attr_u64(record.attributes.get("event.seq")).unwrap(),
+                record.body["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("first".to_owned(), 1, "accepted first".to_owned()),
+            ("second".to_owned(), 1, "accepted second".to_owned()),
+        ]
+    );
+    let errors: Vec<_> = logger
+        .buffer()
+        .iter()
+        .filter(|record| record.message.starts_with("telemetry: capture step failed"))
+        .map(|record| record.message.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        ["telemetry: capture step failed: Error: backend rejected seq 0"; 2]
+    );
+    assert_eq!(first.snapshot_events(None, None).len(), 2);
+    assert_eq!(second.snapshot_events(None, None).len(), 2);
     env.kernel.shutdown().await;
 }

@@ -1902,6 +1902,47 @@ mod tests {
     }
 
     #[test]
+    fn making_one_engine_profile_private_does_not_change_its_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let selected = fixture.path().join("selected");
+        let sibling = fixture.path().join("sibling");
+        for (profile, marker) in [(&selected, "selected"), (&sibling, "sibling")] {
+            std::fs::create_dir(profile).unwrap();
+            std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(profile.join("marker"), marker).unwrap();
+        }
+
+        create_private_dir(&selected).unwrap();
+        let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&selected), 0o700);
+        assert_eq!(mode(&sibling), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(selected.join("marker")).unwrap(),
+            "selected"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sibling.join("marker")).unwrap(),
+            "sibling"
+        );
+    }
+
+    #[test]
+    fn engine_private_directory_rejects_file_collisions_without_replacing_them() {
+        let fixture = tempfile::tempdir().unwrap();
+        let blocker = fixture.path().join("blocked");
+        std::fs::write(&blocker, "keep existing bytes").unwrap();
+        for path in [blocker.clone(), blocker.join("engine")] {
+            assert!(create_private_dir(&path).is_err(), "{path:?}");
+            assert_eq!(
+                std::fs::read_to_string(&blocker).unwrap(),
+                "keep existing bytes"
+            );
+        }
+    }
+
+    #[test]
     fn rules_folder_is_made_real_before_the_engine_and_the_person_see_it() {
         let base = std::env::temp_dir().join(format!("hoh-desktop-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -1974,6 +2015,35 @@ mod tests {
             use std::os::unix::ffi::OsStrExt;
             assert!(launch(Some(OsStr::from_bytes(&[255]))).is_err());
         }
+    }
+
+    #[test]
+    fn launch_configuration_keeps_literal_engine_paths_and_profile_data_roots_separate() {
+        let fixture = tempfile::tempdir().unwrap();
+        let launch = |name, profile: &str| {
+            let root = fixture.path().join(name);
+            let path = root.join("Engine & Tools").join("hoh");
+            let home = root.join("Engine data");
+            let launch = select_engine_launch(
+                None,
+                Some(path.clone().into_os_string()),
+                Some(OsStr::new(profile)),
+                &home,
+            )
+            .unwrap();
+            assert_eq!(launch.path, path);
+            assert_eq!(launch.args, ["--profile", profile]);
+            assert_eq!(
+                launch.env,
+                [("DSH_HOME".into(), home.to_str().unwrap().into())]
+            );
+            launch
+        };
+        let local = launch("local profile", "window");
+        let external = launch("external profile", "window-external");
+        assert_ne!(local.path, external.path);
+        assert_ne!(local.env, external.env);
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 0);
     }
 
     #[test]

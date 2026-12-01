@@ -227,4 +227,271 @@ mod tests {
         assert_eq!(startup_folder(&config, &default).unwrap(), default);
         std::fs::remove_dir_all(base).unwrap();
     }
+
+    #[test]
+    fn concurrent_first_starts_share_one_default_and_leave_neighboring_projects_untouched() {
+        let base = scratch("concurrent");
+        let default = default_folder(&base.join("Documents"));
+        let config = base.join("config");
+        let sibling = base.join("Documents/Other project");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("notes.txt"), "original").unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        startup_folder(&config, &default).unwrap()
+                    })
+                })
+                .collect();
+            for caller in callers {
+                assert_eq!(caller.join().unwrap(), default);
+            }
+        });
+        assert!(default.is_dir());
+        assert_eq!(
+            std::fs::read_dir(default.parent().unwrap())
+                .unwrap()
+                .count(),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(sibling.join("notes.txt")).unwrap(),
+            "original"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn unavailable_default_paths_never_replace_regular_files() {
+        let base = scratch("default-collisions");
+        let documents = base.join("Documents");
+        let config = base.join("config");
+        std::fs::create_dir_all(&documents).unwrap();
+        let preferred = default_folder(&documents);
+        std::fs::write(&preferred, "same file").unwrap();
+        let fallback = default_folder(&config);
+        assert_eq!(usable_default(&documents, &config).unwrap(), fallback);
+        assert!(fallback.is_dir());
+        assert_eq!(std::fs::read_to_string(&preferred).unwrap(), "same file");
+
+        std::fs::remove_dir(&fallback).unwrap();
+        std::fs::write(&fallback, "fallback file").unwrap();
+        assert!(usable_default(&documents, &config).is_err());
+        assert_eq!(std::fs::read_to_string(&preferred).unwrap(), "same file");
+        assert_eq!(std::fs::read_to_string(&fallback).unwrap(), "fallback file");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn startup_falls_back_from_invalid_workspace_records_without_rewriting_them() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        std::fs::create_dir(&config).unwrap();
+        let record = config.join(FILE);
+        let default = base.join("default");
+        let project = base.join("selected");
+        std::fs::create_dir(&project).unwrap();
+        let regular_file = base.join("notes.txt");
+        std::fs::write(&regular_file, "keep notes").unwrap();
+
+        for contents in [
+            "{".to_owned(),
+            "{}".to_owned(),
+            r#"{"folder":7}"#.to_owned(),
+            r#"{"folder":"relative"}"#.to_owned(),
+            serde_json::json!({"folder":base.join("absent")}).to_string(),
+            serde_json::json!({"folder":regular_file}).to_string(),
+        ] {
+            std::fs::write(&record, &contents).unwrap();
+            assert_eq!(load(&config), None, "{contents}");
+            assert_eq!(startup_folder(&config, &default).unwrap(), default);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), contents);
+        }
+
+        let sparse = serde_json::json!({"folder":project}).to_string();
+        std::fs::write(&record, &sparse).unwrap();
+        assert_eq!(startup_folder(&config, &default).unwrap(), project);
+        assert_eq!(std::fs::read_to_string(record).unwrap(), sparse);
+        assert_eq!(std::fs::read_to_string(regular_file).unwrap(), "keep notes");
+    }
+
+    #[test]
+    fn failed_workspace_save_does_not_replace_the_destination_or_sibling_record() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        let destination = config.join(FILE);
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("keep.txt"), "keep destination").unwrap();
+        let sibling = base.join("sibling-config");
+        let project = base.join("project");
+        std::fs::create_dir(&project).unwrap();
+        save(&sibling, &project).unwrap();
+        let sibling_before = std::fs::read(sibling.join(FILE)).unwrap();
+
+        assert!(save(&config, &project).is_err());
+        assert_eq!(
+            std::fs::read_to_string(destination.join("keep.txt")).unwrap(),
+            "keep destination"
+        );
+        assert_eq!(std::fs::read(sibling.join(FILE)).unwrap(), sibling_before);
+        assert_eq!(load(&sibling), Some(project));
+    }
+
+    #[test]
+    fn workspace_save_retries_after_a_destination_collision_without_replacing_other_data() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        let project = base.join("project");
+        let destination = config.join(FILE);
+        let preserved = config.join("preserved");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(destination.join("marker"), "original data").unwrap();
+        std::fs::write(config.join("other.txt"), "sibling data").unwrap();
+
+        assert!(save(&config, &project).is_err());
+        assert_eq!(load(&config), None);
+        std::fs::rename(&destination, &preserved).unwrap();
+        save(&config, &project).unwrap();
+
+        assert_eq!(load(&config), Some(project));
+        assert_eq!(
+            std::fs::read_to_string(preserved.join("marker")).unwrap(),
+            "original data"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.join("other.txt")).unwrap(),
+            "sibling data"
+        );
+        assert!(!config.join(format!("{FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn reading_or_resolving_a_workspace_choice_does_not_create_settings() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = fixture.path().join("config");
+        let fallback = fixture.path().join("workspace");
+        assert_eq!(load(&config), None);
+        assert_eq!(resolve_choice(DEFAULT_LABEL, &fallback).unwrap(), fallback);
+        assert!(!config.exists());
+        assert!(!fallback.exists());
+
+        assert_eq!(startup_folder(&config, &fallback).unwrap(), fallback);
+        assert!(fallback.is_dir());
+        assert!(!config.exists());
+        save(&config, &fallback).unwrap();
+        assert_eq!(load(&config), Some(fallback));
+    }
+
+    #[test]
+    fn losing_and_reselecting_one_workspace_does_not_change_a_siblings_saved_choice() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let first = base.join("first-project");
+        let replacement = base.join("replacement");
+        let sibling = base.join("sibling-project");
+        for project in [&first, &replacement, &sibling] {
+            std::fs::create_dir(project).unwrap();
+        }
+        let first_config = base.join("first-config");
+        let sibling_config = base.join("sibling-config");
+        let default = base.join("fallback");
+        save(&first_config, &first).unwrap();
+        save(&sibling_config, &sibling).unwrap();
+        let sibling_before = std::fs::read(sibling_config.join(FILE)).unwrap();
+
+        std::fs::remove_dir(&first).unwrap();
+        assert_eq!(startup_folder(&first_config, &default).unwrap(), default);
+        assert_eq!(startup_folder(&sibling_config, &default).unwrap(), sibling);
+        save(&first_config, &replacement).unwrap();
+
+        assert_eq!(load(&first_config), Some(replacement));
+        assert_eq!(load(&sibling_config), Some(sibling));
+        assert_eq!(
+            std::fs::read(sibling_config.join(FILE)).unwrap(),
+            sibling_before
+        );
+    }
+
+    #[test]
+    fn startup_restores_exact_saved_paths_after_temporary_unavailability() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        for (index, (name, similar_name)) in [
+            ("docs#draft?view", "docs"),
+            ("read%20me", "read me"),
+            ("notes_é", "notes_e"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let profile = base.join(format!("profile-{index}"));
+            std::fs::create_dir(&profile).unwrap();
+            let config = profile.join("config");
+            let fallback = profile.join("fallback");
+            let selected = profile.join(name);
+            let similar = profile.join(similar_name);
+            let unavailable = profile.join("temporarily-away");
+            std::fs::create_dir(&selected).unwrap();
+            std::fs::create_dir(&similar).unwrap();
+            std::fs::write(selected.join("identity"), "selected").unwrap();
+            std::fs::write(similar.join("identity"), "other project").unwrap();
+            save(&config, &selected).unwrap();
+            let saved = std::fs::read(config.join(FILE)).unwrap();
+            assert_eq!(startup_folder(&config, &fallback).unwrap(), selected);
+            assert!(!fallback.exists());
+
+            std::fs::rename(&selected, &unavailable).unwrap();
+            assert_eq!(load(&config), None);
+            assert_eq!(startup_folder(&config, &fallback).unwrap(), fallback);
+            assert_eq!(std::fs::read(config.join(FILE)).unwrap(), saved);
+
+            std::fs::rename(&unavailable, &selected).unwrap();
+            let restored = startup_folder(&config, &fallback).unwrap();
+            assert_eq!(restored, selected);
+            assert_eq!(
+                std::fs::read_to_string(restored.join("identity")).unwrap(),
+                "selected"
+            );
+            assert_eq!(
+                std::fs::read_to_string(similar.join("identity")).unwrap(),
+                "other project"
+            );
+            assert_eq!(std::fs::read(config.join(FILE)).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn startup_reads_the_most_recent_saved_workspace_without_changing_the_previous_one() {
+        let base = scratch("reselected");
+        let config = base.join("config");
+        let default = default_folder(&base.join("Documents"));
+        for (index, name) in ["First project", "Second project", "First project"]
+            .into_iter()
+            .enumerate()
+        {
+            let project = base.join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            if index < 2 {
+                std::fs::write(project.join("notes.txt"), name).unwrap();
+            }
+            save(&config, &project).unwrap();
+            assert_eq!(startup_folder(&config, &default).unwrap(), project);
+        }
+        for name in ["First project", "Second project"] {
+            assert_eq!(
+                std::fs::read_to_string(base.join(name).join("notes.txt")).unwrap(),
+                name
+            );
+        }
+        assert!(!default.exists());
+        assert!(!config.join(format!("{FILE}.tmp")).exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

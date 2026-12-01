@@ -534,6 +534,60 @@ async fn rejects_with_a_spawn_error_for_a_nonexistent_cwd() {
     shutdown(kernel).await;
 }
 #[tokio::test]
+async fn a_failed_native_working_directory_leaves_a_peer_live_and_can_be_retried() {
+    let (kernel, ctx, _) = setup();
+    let roots = tempfile::tempdir().unwrap();
+    let pending = roots.path().join("not-ready");
+    let mut missing = spec("printf 'recovered'");
+    missing.cwd = pending.to_str().unwrap().into();
+    let mut available = spec("printf 'peer'");
+    available.cwd = roots.path().to_str().unwrap().into();
+
+    let failed = spawn_subprocess(&ctx, missing.clone(), SpawnInternals::default()).unwrap();
+    let peer = spawn_subprocess(&ctx, available, SpawnInternals::default()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), failed.done.clone())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("ENOENT"));
+    assert!(failed.lifecycle.wait_for_exit(None).await.unwrap());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), peer.done.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(
+        peer.collected.stdout.as_ref().unwrap().read_from(0).text,
+        "peer"
+    );
+
+    std::fs::create_dir(&pending).unwrap();
+    let recovered = spawn_subprocess(&ctx, missing, SpawnInternals::default()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), recovered.done.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(
+        recovered
+            .collected
+            .stdout
+            .as_ref()
+            .unwrap()
+            .read_from(0)
+            .text,
+        "recovered"
+    );
+    shutdown(kernel).await;
+}
+
+#[tokio::test]
 async fn applies_stdout_and_stderr_caps_independently() {
     let (kernel, ctx, _) = setup();
     let dir = tempfile::tempdir().unwrap();

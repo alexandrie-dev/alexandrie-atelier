@@ -1,0 +1,4 @@
+/* Include the vendored UI's Tailwind classes in this isolated browser fixture. */
+@import "../../../../../src/t3/base/web/index.css";
+@source "../../../../../src/t3/base/web";
+@source "..";

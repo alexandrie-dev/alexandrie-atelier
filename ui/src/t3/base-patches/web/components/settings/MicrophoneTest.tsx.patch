@@ -250,7 +250,7 @@
    ) : null;
 
    return (
-@@ -280,47 +238,102 @@ export function MicrophoneTest({
+@@ -280,47 +238,103 @@ export function MicrophoneTest({
    );
  }
 
@@ -319,7 +319,8 @@
 -    if (player.ended) player.currentTime = 0;
      try {
 -      await player.play();
-+      const audio = (context.current ??= new AudioContext());
++      const audio = context.current ?? new AudioContext();
++      context.current = audio;
 +      const source = audio.createBufferSource();
 +      source.buffer = buffer;
 +      source.connect(audio.destination);
@@ -376,7 +377,7 @@
        >
          {playing ? <PauseIcon /> : <PlayIcon />}
        </Button>
-@@ -339,11 +352,10 @@ function MicrophonePlayback({ src, duration }: { src: string; duration: number }
+@@ -339,11 +353,10 @@ function MicrophonePlayback({ src, duration }: { src: string; duration: number }
            style={{
              background: `linear-gradient(to right, var(--primary) ${progress}%, var(--muted) ${progress}%)`,
            }}

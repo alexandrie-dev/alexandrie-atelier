@@ -667,3 +667,51 @@ async fn delete_rejects_a_pending_command_even_when_agent_is_idle() {
     pending.await.unwrap().unwrap();
     h.close().await;
 }
+
+#[tokio::test]
+async fn malformed_attachment_admission_leaves_the_same_id_available_for_image_only_retry() {
+    for route in ["session/query", "session/prompt"] {
+        let (h, c) = setup().await;
+        let store = support::images::Store::mount(&h).await;
+        let id = "attachment-retry";
+        let invalid = json!({"sessionId":id,"contentBlocks":[
+            {"type":"text","text":"  "},
+            {"type":"image","attachment":"not-an-object"}
+        ]});
+        let err = h.server.handle_request(route, invalid).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<hoh_sdk_jsonrpc_server::error::SdkServerError>()
+                .unwrap()
+                .name(),
+            "TypeError"
+        );
+        assert!(h.ctx.get::<Agents>().unwrap().list().is_empty());
+        assert!(lock(&store.saved).is_empty());
+        assert!(lock(&c.calls).is_empty());
+
+        h.server
+            .handle_request(
+                route,
+                json!({"sessionId":id,"contentBlocks":[
+                    {"type":"image","data":"AQ==","mimeType":"image/png"}
+                ]}),
+            )
+            .await
+            .unwrap();
+        h.wait(id).await;
+        let agent = h.agent(id);
+        let events = agent.session().snapshot_events(None, None);
+        let user: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type() == "user/message" && e.data()["source"]["kind"] == "user")
+            .collect();
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].data()["content"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            user[0].data()["content"][0]["attachment"]["attachmentId"],
+            "sha256:image-0"
+        );
+        assert_eq!(lock(&store.saved)[0][0].data, [1]);
+        h.close().await;
+    }
+}

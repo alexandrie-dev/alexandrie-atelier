@@ -591,6 +591,11 @@ fn latest_release(
     {
         return Ok((None, token));
     }
+    let release = read_latest_release_response(status, destination)?;
+    Ok((Some(release), token))
+}
+
+fn read_latest_release_response(status: u16, destination: &Path) -> Result<Release, StagingError> {
     if matches!(status, 401 | 404) {
         return Err("GitHub Releases is unavailable. For a private repository, run gh auth login and use an account with access.".into());
     }
@@ -599,9 +604,7 @@ fn latest_release(
     }
     let json =
         fs::read(destination).map_err(|error| format!("Could not read the release ({error})."))?;
-    let release = serde_json::from_slice(&json)
-        .map_err(|_| "GitHub returned unreadable release metadata.")?;
-    Ok((Some(release), token))
+    serde_json::from_slice(&json).map_err(|_| "GitHub returned unreadable release metadata.".into())
 }
 
 fn fetch_macos_previews(
@@ -1058,6 +1061,97 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stable_release_check_distinguishes_invalid_metadata_from_no_upgrade() {
+        let installed = Version::parse("1.2.3+local").unwrap();
+        let release = |tag: &str, draft, prerelease| Release {
+            tag_name: tag.into(),
+            draft,
+            prerelease,
+            assets: Vec::new(),
+        };
+        for (tag, draft, prerelease) in [
+            ("v1.2", false, false),
+            ("stable", false, false),
+            ("v1.2.03", false, false),
+        ] {
+            let error =
+                available_version(&release(tag, draft, prerelease), &installed).unwrap_err();
+            assert!(error.contains("semantic version"), "{tag}: {error}");
+        }
+        for (tag, draft, prerelease) in [
+            ("v1.2.3+repackaged", false, false),
+            ("v1.2.2", false, false),
+            ("v1.2.4", true, false),
+            ("v1.2.4", false, true),
+        ] {
+            assert_eq!(
+                available_version(&release(tag, draft, prerelease), &installed).unwrap(),
+                None,
+                "{tag}, draft={draft}, prerelease={prerelease}"
+            );
+        }
+        assert_eq!(
+            available_version(&release("1.2.4", false, false), &installed).unwrap(),
+            Some(Version::new(1, 2, 4))
+        );
+    }
+
+    #[test]
+    fn latest_release_refuses_non_success_statuses_even_with_release_metadata() {
+        let stage = tempfile::tempdir().unwrap();
+        let path = stage.path().join("release.json");
+        let release = br#"{"tag_name":"v1.2.4","draft":false,"prerelease":false,"assets":[]}"#;
+        fs::write(&path, release).unwrap();
+        for (status, diagnostic) in [
+            (401, "GitHub Releases is unavailable"),
+            (403, "HTTP 403"),
+            (404, "GitHub Releases is unavailable"),
+            (429, "HTTP 429"),
+            (500, "HTTP 500"),
+        ] {
+            let Err(error) = read_latest_release_response(status, &path) else {
+                panic!("HTTP {status} was accepted as release metadata");
+            };
+            let StagingError::Failed(message) = error else {
+                panic!("HTTP {status} did not return a regular update error");
+            };
+            assert!(message.contains(diagnostic), "HTTP {status}: {message}");
+            assert_eq!(fs::read(&path).unwrap(), release);
+        }
+
+        fs::write(&path, br#"{"message":"API rate limit exceeded"}"#).unwrap();
+        let Err(StagingError::Failed(error)) = read_latest_release_response(200, &path) else {
+            panic!("an error envelope was accepted as release metadata");
+        };
+        assert_eq!(error, "GitHub returned unreadable release metadata.");
+        fs::write(&path, release).unwrap();
+        let Ok(recovered) = read_latest_release_response(200, &path) else {
+            panic!("valid release metadata was rejected on retry");
+        };
+        assert_eq!(recovered.tag_name, "v1.2.4");
+    }
+
+    #[test]
+    fn download_space_check_distinguishes_capacity_from_an_unavailable_stage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let stage = fixture.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let old = fixture.path().join("installed-version");
+        fs::write(&old, b"1.2.3").unwrap();
+        assert!(extract::check_download_space(&stage, 0).is_ok());
+        let insufficient = extract::check_download_space(&stage, u64::MAX).unwrap_err();
+        assert!(
+            insufficient.contains("not enough disk space"),
+            "{insufficient}"
+        );
+        let missing =
+            extract::check_download_space(&fixture.path().join("missing"), 0).unwrap_err();
+        assert!(missing.contains("Could not check space"), "{missing}");
+        assert_eq!(fs::read(&old).unwrap(), b"1.2.3");
+        assert!(fs::read_dir(stage).unwrap().next().is_none());
+    }
+
     fn release_with_package(tag: &str, package: Package, prerelease: bool) -> Release {
         Release {
             tag_name: tag.into(),
@@ -1193,6 +1287,80 @@ mod tests {
     }
 
     #[test]
+    fn selects_the_newest_usable_macos_preview_for_manual_installation() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let releases = || {
+            vec![
+                release_with_package("v0.1.1-macos-preview.2", mac, true),
+                release_with_package("v0.1.1-macos-preview", mac, true),
+            ]
+        };
+        let expected = serde_json::json!({"kind": "macosPreviewAvailable", "version": "0.1.1-macos-preview.2"});
+        for installed in ["0.1.0", "0.1.1-macos-preview"] {
+            let installed = Version::parse(installed).unwrap();
+            let (_, version) = select_macos_preview(releases(), mac, &installed).unwrap();
+            assert_eq!(
+                serde_json::to_value(UpdateOutcome::MacosPreviewAvailable(version)).unwrap(),
+                expected
+            );
+        }
+        assert!(select_macos_preview(releases(), mac, &Version::new(0, 1, 1)).is_none());
+    }
+
+    #[test]
+    fn macos_preview_uses_numeric_revision_order_in_unsorted_release_data() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let preview = |tag: &str| release_with_package(tag, mac, true);
+        let releases = || {
+            let mut missing_target = preview("v0.1.1-macos-preview.22");
+            missing_target.assets[0].name = "HoH-linux-x86_64.tar.zst".into();
+            vec![
+                preview("v0.1.1-macos-preview.9"),
+                preview("v0.1.1-beta.99"),
+                preview("v0.1.1-macos-preview.10"),
+                missing_target,
+                preview("v0.1.1-macos-preview.2"),
+            ]
+        };
+        let newest = Version::parse("0.1.1-macos-preview.10").unwrap();
+        let older = Version::parse("0.1.1-macos-preview.2").unwrap();
+        let mut reversed = releases();
+        reversed.reverse();
+        for candidates in [releases(), reversed] {
+            let (_, version) = select_macos_preview(candidates, mac, &older).unwrap();
+            assert_eq!(version, newest);
+        }
+        assert!(select_macos_preview(releases(), mac, &newest).is_none());
+    }
+
+    #[test]
+    fn duplicate_preview_versions_only_count_with_a_usable_target_asset() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let linux = package_for("linux", "x86_64").unwrap();
+        let tag = "v0.2.0-macos-preview.2";
+        let invalid = || {
+            let mut no_digest = release_with_package("v0.2.0-macos-preview.3", mac, true);
+            no_digest.assets[0].digest = None;
+            vec![release_with_package(tag, linux, true), no_digest]
+        };
+        let candidates = || {
+            let mut releases = invalid();
+            let mut matching = release_with_package(tag, mac, true);
+            matching.assets[0].id = 2;
+            releases.push(matching);
+            releases.push(release_with_package("v0.2.0-macos-preview.1", mac, true));
+            releases
+        };
+        let installed = Version::parse("0.2.0-macos-preview.1").unwrap();
+        let selected = Version::parse("0.2.0-macos-preview.2").unwrap();
+        assert!(select_macos_preview(invalid(), mac, &installed).is_none());
+        let (release, version) = select_macos_preview(candidates(), mac, &installed).unwrap();
+        assert_eq!(version, selected);
+        assert_eq!(release.asset(mac).unwrap().id, 2);
+        assert!(select_macos_preview(candidates(), mac, &selected).is_none());
+    }
+
+    #[test]
     fn installed_preview_revision_comes_from_the_bundle_with_matching_base_version() {
         let bundle = tempfile::tempdir().unwrap();
         let marker = bundle.path().join(MACOS_PREVIEW_MARKER);
@@ -1269,6 +1437,48 @@ mod tests {
         assert!(asset.verify(&file, || false).is_ok());
         fs::write(&file, b"modified").unwrap();
         assert!(asset.verify(&file, || false).is_err());
+    }
+
+    #[test]
+    fn rejected_staged_asset_is_cleaned_and_a_verified_retry_leaves_installation_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("installed-version");
+        fs::write(&installed, b"0.1.0").unwrap();
+        let archive = b"expected release bytes";
+        let asset = Asset {
+            id: 1,
+            name: "release.tar.zst".into(),
+            state: "uploaded".into(),
+            size: archive.len() as u64,
+            digest: Some(format!(
+                "sha256:{}",
+                hoh_protocol::approval::hex(&Sha256::digest(archive))
+            )),
+        };
+        let attempt = |bytes: &[u8]| {
+            let dir = tempfile::tempdir_in(root.path()).unwrap();
+            let path = dir.path().join(&asset.name);
+            fs::write(&path, bytes).unwrap();
+            let checked = asset
+                .verify(&path, || false)
+                .map(|()| path.clone())
+                .map_err(StagingError::from);
+            (path, retain_if_shutdown_unconfirmed(checked, dir))
+        };
+        for invalid in [b"short transfer".as_slice(), b"changed release bytes"] {
+            let (rejected, result) = attempt(invalid);
+            assert!(result.is_err());
+            assert!(!rejected.parent().unwrap().exists());
+            assert_eq!(fs::read(&installed).unwrap(), b"0.1.0");
+        }
+
+        let (retried, result) = attempt(archive);
+        let (verified, hold) = result.unwrap();
+        assert_eq!(verified, retried);
+        assert_eq!(fs::read(&verified).unwrap(), archive);
+        assert_eq!(fs::read(&installed).unwrap(), b"0.1.0");
+        drop(hold);
+        assert!(!verified.exists());
     }
 
     fn write_bundle_layout(bundle: &Path, package: Package) {

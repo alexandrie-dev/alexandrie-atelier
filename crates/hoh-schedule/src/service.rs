@@ -2423,6 +2423,314 @@ mod tests {
         }
     }
 
+    fn one_off_task(id: &str, scheduled_at: String, status: ScheduleStatus) -> ScheduleTask {
+        let target = ScheduleTarget::Session {
+            session_id: SessionId::from("delivery-test-session"),
+        };
+        let mut task = every_task(id, scheduled_at.clone(), target, status);
+        task.record = ScheduleRecord::At {
+            id: ScheduleId::from(id),
+            title: "Review".into(),
+            prompt: "Review the outstanding changes".into(),
+            scheduled_at,
+        };
+        task
+    }
+
+    fn reminder_agent(fixture: &ServiceFixture) -> Arc<RecoveryAgent> {
+        let message = create_user_message(NewUserMessage {
+            content: Vec::new(),
+            source: MessageSource::new("test"),
+        });
+        let agent = RecoveryAgent::new(&fixture.ctx, "delivery-test-session", message);
+        agent.inbox().clear().unwrap();
+        agent
+    }
+
+    #[tokio::test]
+    async fn formatting_only_edit_does_not_skip_an_already_due_daily_occurrence() {
+        let fixture = ServiceFixture::new().await;
+        let service = &fixture.service;
+        let agent = FailingAgent::new(&fixture.ctx, "delivery-test-session");
+        let _attached = service
+            .inner
+            .agents
+            .enter(&fixture.ctx, agent.clone())
+            .unwrap();
+        let due = "2000-01-01T09:00:00.100Z";
+        let target = ScheduleTarget::Session {
+            session_id: agent.id().clone(),
+        };
+        let mut task = every_task(
+            "schedule-daily-edit",
+            due.into(),
+            target,
+            ScheduleStatus::Active,
+        );
+        let id = task.record.id().clone();
+        task.record = ScheduleRecord::Daily {
+            id: id.clone(),
+            title: "Morning review".into(),
+            prompt: "Review outstanding changes".into(),
+            time: "09:00:00.100".into(),
+            time_zone: "UTC".into(),
+            scheduled_at: due.into(),
+        };
+        service
+            .inner
+            .tasks
+            .put(id.clone(), task.clone())
+            .await
+            .unwrap();
+
+        let ScheduleEditResult::Entry(updated) = service
+            .edit(
+                ScheduleEditRequest::Update {
+                    id,
+                    patch: SchedulePatch {
+                        timing: Some(ScheduleTiming::Daily {
+                            daily: DailyInput {
+                                time: "09:00:00.1".into(),
+                                time_zone: "UTC".into(),
+                            },
+                        }),
+                        ..SchedulePatch::default()
+                    },
+                    expected_updated_at: Some(task.updated_at),
+                },
+                Some(agent.id().clone()),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("equivalent time edit did not save")
+        };
+        assert_eq!(updated.status, ScheduleStatus::Active);
+        assert_eq!(updated.record, task.record);
+        assert_eq!(updated.target, task.target);
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn manual_run_keeps_a_paused_one_off_and_records_the_prompt_used() {
+        let fixture = ServiceFixture::new().await;
+        let service = &fixture.service;
+        let agent = reminder_agent(&fixture);
+        let _agent = service
+            .inner
+            .agents
+            .enter(&fixture.ctx, agent.clone())
+            .unwrap();
+        let _session = service
+            .inner
+            .sessions
+            .enter(&fixture.ctx, agent.session().clone())
+            .unwrap();
+        let _flush =
+            hoh_session::SessionStore::on_flush(&fixture.ctx, |_| async { Ok(()) }).unwrap();
+        let task = one_off_task(
+            "schedule-paused",
+            "2099-01-01T00:00:00.000Z".into(),
+            ScheduleStatus::Paused,
+        );
+        let id = task.record.id().clone();
+        service
+            .inner
+            .tasks
+            .put(id.clone(), task.clone())
+            .await
+            .unwrap();
+
+        let ScheduleRunResult::Entry(entry) = service
+            .run(ScheduleRunRequest { id: id.clone() }, None)
+            .await
+            .unwrap()
+        else {
+            panic!("manual run did not deliver the task")
+        };
+        assert_eq!(entry.status, ScheduleStatus::Paused);
+        assert_eq!(entry.record, task.record);
+        let receipt = entry.last_delivery.unwrap();
+        assert_eq!(&receipt.target_session_id, agent.id());
+        assert!(receipt.scheduled_at.as_str() < task.record.scheduled_at());
+        let queued = agent.inbox().next_turn();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, receipt.message_id);
+        assert_eq!(queued[0].source.kind, "schedule");
+        assert_eq!(
+            queued[0].content,
+            vec![ContentBlock::text(render_at(
+                &task.record,
+                &receipt.scheduled_at
+            ))]
+        );
+
+        let edited = service
+            .edit(
+                ScheduleEditRequest::Update {
+                    id: id.clone(),
+                    patch: SchedulePatch {
+                        prompt: Some("New review instructions".into()),
+                        ..SchedulePatch::default()
+                    },
+                    expected_updated_at: Some(entry.updated_at),
+                },
+                Some(agent.id().clone()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(edited, ScheduleEditResult::Entry(_)));
+        let ScheduleDeliveryHistoryResult::Page(history) = service
+            .history(ScheduleDeliveryHistoryRequest {
+                id: id.clone(),
+                limit: 1,
+                before: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("manual delivery history was not recorded")
+        };
+        assert_eq!(history.records.len(), 1);
+        assert_eq!(history.records[0].message_id, receipt.message_id);
+        assert_eq!(
+            history.records[0].prompt.as_deref(),
+            Some(task.record.prompt())
+        );
+        assert_eq!(service.delete_inactive().await.unwrap().deleted, 0);
+        assert!(
+            matches!(service.view(ScheduleViewRequest { id }).await.unwrap(), ScheduleViewResult::Entry(entry) if entry.status == ScheduleStatus::Paused)
+        );
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn due_one_off_does_not_dispatch_again_after_completed_history() {
+        let fixture = ServiceFixture::new().await;
+        let service = &fixture.service;
+        let agent = reminder_agent(&fixture);
+        let _agent = service
+            .inner
+            .agents
+            .enter(&fixture.ctx, agent.clone())
+            .unwrap();
+        let _session = service
+            .inner
+            .sessions
+            .enter(&fixture.ctx, agent.session().clone())
+            .unwrap();
+        let _flush =
+            hoh_session::SessionStore::on_flush(&fixture.ctx, |_| async { Ok(()) }).unwrap();
+        let task = one_off_task(
+            "schedule-due",
+            instant(now_ms() - 1_000).unwrap(),
+            ScheduleStatus::Active,
+        );
+        let id = task.record.id().clone();
+        service
+            .inner
+            .tasks
+            .put(id.clone(), task.clone())
+            .await
+            .unwrap();
+
+        service.drive_once().await;
+        service.drive_once().await;
+        let catalog = service.catalog().await.unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].status, ScheduleStatus::Ended);
+        let receipt = catalog[0].last_delivery.as_ref().unwrap();
+        assert_eq!(receipt.scheduled_at, task.record.scheduled_at());
+        let queued = agent.inbox().next_turn();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, receipt.message_id);
+
+        assert_eq!(service.delete_inactive().await.unwrap().deleted, 1);
+        assert_eq!(service.delete_inactive().await.unwrap().deleted, 0);
+        assert_eq!(
+            service
+                .history(ScheduleDeliveryHistoryRequest {
+                    id: id.clone(),
+                    limit: 1,
+                    before: None,
+                })
+                .await
+                .unwrap(),
+            ScheduleDeliveryHistoryResult::Miss {
+                id,
+                code: ScheduleDeliveryHistoryMissCode::ScheduleNotFound,
+            }
+        );
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn refused_manual_dispatch_remains_available_to_retry() {
+        let fixture = ServiceFixture::new().await;
+        let service = &fixture.service;
+        let task = one_off_task(
+            "schedule-retry",
+            "2099-01-01T00:00:00.000Z".into(),
+            ScheduleStatus::Active,
+        );
+        let id = task.record.id().clone();
+        service
+            .inner
+            .tasks
+            .put(id.clone(), task.clone())
+            .await
+            .unwrap();
+        let failing = FailingAgent::new(&fixture.ctx, "delivery-test-session");
+        let detach = service.inner.agents.enter(&fixture.ctx, failing).unwrap();
+        let request = ScheduleRunRequest { id: id.clone() };
+        let error = service.run(request.clone(), None).await.unwrap_err();
+        assert_eq!(error.to_string(), "injected Agent followup failure");
+        assert_eq!(
+            service.inner.tasks.get(&id).unwrap().as_deref(),
+            Some(&task)
+        );
+        detach.detach();
+
+        let agent = reminder_agent(&fixture);
+        let _agent = service
+            .inner
+            .agents
+            .enter(&fixture.ctx, agent.clone())
+            .unwrap();
+        let _session = service
+            .inner
+            .sessions
+            .enter(&fixture.ctx, agent.session().clone())
+            .unwrap();
+        let _flush =
+            hoh_session::SessionStore::on_flush(&fixture.ctx, |_| async { Ok(()) }).unwrap();
+        let ScheduleRunResult::Entry(entry) = service.run(request, None).await.unwrap() else {
+            panic!("retry did not dispatch")
+        };
+        let receipt = entry.last_delivery.unwrap();
+        assert_eq!(entry.status, ScheduleStatus::Active);
+        assert_eq!(entry.record, task.record);
+        let queued = agent.inbox().next_turn();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, receipt.message_id);
+        let ScheduleDeliveryHistoryResult::Page(history) = service
+            .history(ScheduleDeliveryHistoryRequest {
+                id,
+                limit: 10,
+                before: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("retry did not record delivery")
+        };
+        assert_eq!(history.records.len(), 1);
+        assert_eq!(history.records[0].message_id, receipt.message_id);
+        fixture.finish().await;
+    }
+
     fn assert_remote_input_error(
         error: BoxError,
         input_code: ScheduleInputErrorCode,

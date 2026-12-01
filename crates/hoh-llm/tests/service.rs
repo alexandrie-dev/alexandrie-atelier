@@ -1811,6 +1811,61 @@ async fn refuses_to_replace_routes_on_a_registration_that_was_already_released()
     k.shutdown().await;
 }
 #[tokio::test]
+async fn failed_route_replacement_is_atomic_and_stale_disposal_leaves_the_new_owner() {
+    let k = Kernel::start();
+    let ctx = k.root();
+    let runtime = LlmRuntime::new();
+    let first_adapter = Arc::new(RecordingAdapter::default());
+    let peer_adapter = Arc::new(RecordingAdapter::default());
+    let first = runtime
+        .register_adapter(
+            &ctx,
+            vec!["first".into(), "still-owned".into()],
+            first_adapter.clone(),
+        )
+        .unwrap();
+    let peer = runtime
+        .register_adapter(&ctx, vec!["peer".into()], peer_adapter.clone())
+        .unwrap();
+    let routes = || {
+        let mut ids: Vec<_> = runtime.list_providers().into_iter().map(|p| p.id).collect();
+        ids.sort();
+        ids
+    };
+
+    let conflict = first
+        .replace(vec!["provisional".into(), "peer".into()])
+        .unwrap_err();
+    assert_eq!(code(conflict.as_ref()), "DUPLICATE_ADAPTER");
+    assert_eq!(routes(), ["first", "peer", "still-owned"]);
+
+    first.replace(vec!["still-owned".into()]).unwrap();
+    let new_adapter = Arc::new(RecordingAdapter::default());
+    let replacement = runtime
+        .register_adapter(&ctx, vec!["first".into()], new_adapter.clone())
+        .unwrap();
+    first.dispose();
+    assert_eq!(routes(), ["first", "peer"]);
+
+    for provider in ["first", "peer"] {
+        let options = GenerateOptions {
+            provider: provider.into(),
+            ..options()
+        };
+        collect(runtime.stream(&ctx, options)).await.unwrap();
+    }
+    assert!(first_adapter.seen.lock().unwrap().is_empty());
+    assert_eq!(new_adapter.seen.lock().unwrap()[0].provider, "first");
+    assert_eq!(peer_adapter.seen.lock().unwrap()[0].provider, "peer");
+
+    replacement.dispose();
+    assert_eq!(routes(), ["peer"]);
+    peer.dispose();
+    assert!(routes().is_empty());
+    k.shutdown().await;
+}
+
+#[tokio::test]
 async fn still_allows_an_empty_route_set_on_a_live_registration() {
     let k = Kernel::start();
     let c = k.root();

@@ -291,7 +291,8 @@ function MicrophonePlayback({ buffer }: { buffer: AudioBuffer }) {
     setPosition(offset);
     setFailed(false);
     try {
-      const audio = (context.current ??= new AudioContext());
+      const audio = context.current ?? new AudioContext();
+      context.current = audio;
       const source = audio.createBufferSource();
       source.buffer = buffer;
       source.connect(audio.destination);

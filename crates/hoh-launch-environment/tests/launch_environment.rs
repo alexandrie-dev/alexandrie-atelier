@@ -317,3 +317,36 @@ fn serialized_entries_keep_source_names_field_order_and_absent_paths() {
         r#"{"value":"","source":"process"}"#
     );
 }
+
+#[test]
+fn separate_provider_environment_overlays_keep_exact_case_values_and_shared_base_unchanged() {
+    let base = layer(
+        Process,
+        None,
+        &[("BASE_VALUE", "shared"), ("PROVIDER_TOKEN", "ambient")],
+    );
+    let left = create_launch_environment_snapshot(&[
+        base.clone(),
+        layer(UserEnv, Some("/left"), &[("PROVIDER_TOKEN", "left")]),
+    ]);
+    let right = create_launch_environment_snapshot(&[
+        base.clone(),
+        layer(UserEnv, Some("/right"), &[("PROVIDER_TOKEN", "right")]),
+    ]);
+    for (snapshot, path, value) in [(&left, "/left", "left"), (&right, "/right", "right")] {
+        assert_eq!(
+            snapshot.get_from("PROVIDER_TOKEN", &[UserEnv]),
+            Some(entry(value, UserEnv, Some(path)))
+        );
+        assert_eq!(
+            snapshot.get("BASE_VALUE"),
+            Some(entry("shared", Process, None))
+        );
+        assert_eq!(
+            snapshot.get("PROVIDER_TOKEN"),
+            Some(entry("ambient", Process, None))
+        );
+    }
+    assert_eq!(base.values["PROVIDER_TOKEN"], "ambient");
+    assert_eq!(base.values["BASE_VALUE"], "shared");
+}
