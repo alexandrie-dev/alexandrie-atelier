@@ -1096,3 +1096,46 @@ for (const heldId of ['chat', 'sibling']) {
     } finally { release.resolve(); close(); }
   });
 }
+
+test('a held cold child transcript survives parent removal without adding the parent suffix', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Source', turn(1, 'Shared prompt', 'Shared answer'));
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await project(connection.client);
+    await command(connection.client, 'thread.fork', {
+      sourceThreadId: 'chat', targetThreadId: 'kept-child',
+      title: 'Child', sideChat: true, sourcePoint: { type: 'latest_stable' },
+    });
+    for (const [type, data] of turn(2, 'Parent suffix', 'Parent-only answer')) engine.persist('chat', type, data);
+    for (const [type, data] of turn(2, 'Child continuation', 'Child-only answer')) engine.persist('kept-child', type, data);
+    connection.close();
+
+    const cold = new FakeEngine({ store: engine.store });
+    const request = cold.request.bind(cold);
+    cold.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'kept-child') {
+        started.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    connection = connect(cold, opts);
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const child = connection.client.call('orchestration.getThreadProjection', { threadId: 'kept-child' });
+    await started.promise;
+    await command(connection.client, 'thread.delete');
+    release.resolve();
+
+    const { thread, messages } = await child;
+    assert.equal(thread.lineage.parentThreadId, 'chat');
+    assert.deepEqual(messages.map(message => message.text), ['Child continuation', 'Child-only answer']);
+    const family = await connection.client.call('orchestration.getThreadFamily', { threadId: 'kept-child' });
+    assert.deepEqual(family.threads.map(member => member.id), ['kept-child']);
+  } finally { release.resolve(); connection.close(); }
+});

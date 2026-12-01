@@ -4,7 +4,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-const persisted = vi.hoisted(() => ({ title: "" }));
+const persisted = vi.hoisted(() => ({ title: "", writes: vi.fn() }));
 const openMenu = vi.hoisted(() => vi.fn());
 vi.mock(import("~/state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -14,8 +14,9 @@ vi.mock(import("~/state/session"), async (importOriginal) => ({
 vi.mock(import("~/state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
   useOrchestrationCommand: (() =>
-    async ({ input }: { input: { title: string } }) => {
-      persisted.title = input.title;
+    async (request: { environmentId: string; input: { threadId: string; title: string } }) => {
+      persisted.writes(request);
+      persisted.title = request.input.title;
       return { _tag: "Success" };
     }) as never,
 }));
@@ -26,12 +27,12 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 import { render, stubGlobal } from "../../render";
 import { ChatHeader } from "~/components/chat/ChatHeader";
 
-function header(title: string) {
+function header(title: string, environmentId = "environment", threadId = "thread") {
   return (
     <>
       <ChatHeader
-        activeThreadEnvironmentId={EnvironmentId.make("environment")}
-        activeThreadId={ThreadId.make("thread")}
+        activeThreadEnvironmentId={EnvironmentId.make(environmentId)}
+        activeThreadId={ThreadId.make(threadId)}
         activeThreadTitle={title}
         isServerThread
         activeProject={null}
@@ -104,4 +105,30 @@ it("keeps the Escape that cancels a rename from also reaching window shortcuts",
   await expect.element(input).not.toBeInTheDocument();
   expect(persisted.title).toBe("New thread");
   expect(windowEscapes).toEqual([true]);
+});
+
+it.each([
+  { target: "another chat", environmentId: "environment", threadId: "second" },
+  { target: "the same chat ID on another environment", environmentId: "remote", threadId: "thread" },
+])("discards an unfinished rename when switching to $target", async ({ environmentId, threadId }) => {
+  persisted.title = "First chat";
+  persisted.writes.mockClear();
+  await using screen = await render(header(persisted.title));
+  const rename = () => screen.getByRole("textbox", { name: "Chat title" });
+  await screen.getByRole("button", { name: "Chat actions for First chat" }).dblClick();
+  await rename().fill("Unfinished draft");
+
+  await screen.rerender(header("Second chat", environmentId, threadId));
+  await expect.element(rename()).not.toBeInTheDocument();
+  expect(persisted.writes).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Chat actions for Second chat" }).dblClick();
+  await expect.element(rename()).toHaveValue("Second chat");
+  await rename().fill("Committed on second chat");
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(rename()).not.toBeInTheDocument();
+  expect(persisted.writes).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    input: { threadId, title: "Committed on second chat" },
+  });
 });

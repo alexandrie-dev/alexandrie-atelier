@@ -1536,6 +1536,72 @@ mod unix {
         }
 
         #[test]
+        fn native_editor_opens_a_real_folder_and_literal_document_but_refuses_a_missing_file() {
+            use std::{
+                os::unix::fs::PermissionsExt,
+                time::{Duration, Instant},
+            };
+
+            const CHILD: &str = "HOH_TEST_EDITOR_OPEN_ROOT";
+            if let Some(root) = std::env::var_os(CHILD) {
+                let root = PathBuf::from(root);
+                let identity = Fixture::identity(&root);
+                let private = PrivateDirectory::default();
+                let open = |path| open_editor(&root, identity, path, "vscode", None, &private);
+                let document = "Résumé & notes.pdf";
+                let check = |expected: &[&str]| {
+                    let log = root.join("args");
+                    let mut expected = expected.join("\0").into_bytes();
+                    expected.push(0);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        if fs::read(&log).is_ok_and(|bytes| bytes == expected) {
+                            fs::remove_file(log).unwrap();
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "editor did not record expected arguments"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                };
+
+                assert!(open("missing.pdf").is_err());
+                open("notes").unwrap();
+                check(&["--new-window", root.join("notes").to_str().unwrap()]);
+                open(document).unwrap();
+                check(&[root.join(document).to_str().unwrap()]);
+                return;
+            }
+
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let bin = root.join("bin");
+            fs::create_dir(&bin).unwrap();
+            fs::create_dir(root.join("notes")).unwrap();
+            fs::write(root.join("Résumé & notes.pdf"), b"%PDF-1.0\n").unwrap();
+            let editor = bin.join("code");
+            fs::write(
+                &editor,
+                "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$HOH_TEST_EDITOR_OPEN_ROOT/args\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(editor, fs::Permissions::from_mode(0o700)).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "project_files::unix::tests::native_editor_opens_a_real_folder_and_literal_document_but_refuses_a_missing_file"])
+                .env(CHILD, root)
+                .env("PATH", bin)
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

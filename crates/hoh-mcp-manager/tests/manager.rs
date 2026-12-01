@@ -1191,11 +1191,14 @@ async fn invoke_real_stdio_tool(ctx: &Context, name: &str) -> hoh_tools::ToolExe
         .await
         .unwrap();
     let exec = prepared.exec().clone();
-    let ScheduledToolPreparation::Dispatch(dispatch) = prepared else {
-        panic!("expected a dispatch")
-    };
-    let outcome = pipeline.dispatch(dispatch).await;
-    pipeline.complete(&exec, outcome).await
+    match prepared {
+        ScheduledToolPreparation::Dispatch(dispatch) => {
+            let outcome = pipeline.dispatch(dispatch).await;
+            pipeline.complete(&exec, outcome).await
+        }
+        ScheduledToolPreparation::PostResult { result, .. }
+        | ScheduledToolPreparation::FinalResult { result, .. } => result,
+    }
 }
 
 // T3 MCP bridge forwards independent requests to the configured endpoint.
@@ -1264,6 +1267,11 @@ async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_rout
         .await
         .unwrap();
     wait_until(|| !has_tool(&root, &left_tool)).await;
+    let removed = invoke_real_stdio_tool(&root, &left_tool).await;
+    assert_eq!(
+        removed.error().unwrap().message,
+        format!("unknown tool {left_tool:?}")
+    );
     assert_eq!(
         invoke_real_stdio_tool(&root, &right_tool)
             .await

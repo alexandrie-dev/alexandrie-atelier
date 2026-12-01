@@ -70,3 +70,42 @@ describe("markdown copy without the async clipboard", () => {
     expect(clipboard.execCommand).toHaveBeenCalledWith("copy");
   });
 });
+
+it.each([
+  { format: "Markdown", payload: '| Name | Note |\n| --- | --- |\n| 紅葉 | Ready, "yes" |' },
+  { format: "CSV", payload: 'Name,Note\n紅葉,"Ready, ""yes"""' },
+])("copies exact $format table text through a temporary selection", async ({ format, payload }) => {
+  await using screen = await render(
+    <MarkdownTable>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>紅葉</td>
+          <td>Ready, "yes"</td>
+        </tr>
+      </tbody>
+    </MarkdownTable>,
+    { router: false },
+  );
+  using clipboard = withoutAsyncClipboard();
+  let input: HTMLTextAreaElement | undefined;
+  let copied: string | undefined;
+  clipboard.execCommand.mockImplementation(() => {
+    if (!(document.activeElement instanceof HTMLTextAreaElement)) return false;
+    input = document.activeElement;
+    copied = input.value.slice(input.selectionStart, input.selectionEnd);
+    return true;
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Copy table" }));
+  await userEvent.click(page.getByRole("menuitem", { name: `Copy as ${format}` }));
+  await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(clipboard.execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+  expect(copied).toBe(payload);
+  expect(input?.isConnected).toBe(false);
+});

@@ -91,3 +91,65 @@ describe("MediaVideoPlayer", () => {
     expect(pause).not.toHaveBeenCalled();
   });
 });
+
+it.each(["pause", "ended"] as const)(
+  "keeps a playing revision until %s and then adopts the latest file",
+  async (eventName) => {
+    using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+    const view = (src: string, revision: string) => (
+      <MediaVideoPlayer src={src} label="clip" revision={revision} />
+    );
+    await using screen = await render(view("/asset/original.mp4", "old-file"));
+    await loadMetadata(screen);
+    const first = screen.getByLabelText("clip").element();
+    await act(() => first.dispatchEvent(new Event("play")));
+
+    await screen.rerender(view("/asset/new-file.mp4", "revised-file"));
+    await screen.rerender(view("/asset/latest-grant.mp4", "revised-file"));
+    await expectVideoSrc(screen, "/asset/original.mp4");
+    expect(screen.getByLabelText("clip").element()).toBe(first);
+
+    await act(() => first.dispatchEvent(new Event(eventName)));
+    await expectVideoSrc(screen, "/asset/latest-grant.mp4");
+  },
+);
+
+it("uses a renewed grant after an error on the retained URL", async () => {
+  using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+  const view = (src: string) => <MediaVideoPlayer src={src} label="clip" revision="same-file" />;
+  await using screen = await render(view("/asset/expired-grant.mp4"));
+  await loadMetadata(screen);
+  await screen.rerender(view("/asset/renewed-grant.mp4"));
+  await expectVideoSrc(screen, "/asset/expired-grant.mp4");
+
+  await act(() => screen.getByLabelText("clip").element().dispatchEvent(new Event("error")));
+  await expectVideoSrc(screen, "/asset/renewed-grant.mp4");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps recovery available after a retry rejects and restores the video on a successful retry", async () => {
+  using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+  const retry = vi
+    .fn<() => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Preview is temporarily unavailable"))
+    .mockResolvedValueOnce(undefined);
+  await using screen = await render(
+    <MediaVideoPlayer src="/asset/clip.mp4" label="clip" revision="file" onRetry={retry} />,
+  );
+  const first = screen.getByLabelText("clip").element();
+  await act(() => first.dispatchEvent(new Event("error")));
+  const retryButton = screen.getByRole("button", { name: "Retry video" });
+  const alert = screen.getByRole("alert");
+  await expect.element(alert).toBeVisible();
+  expect(alert.element().textContent).toContain("Video unavailable");
+
+  await retryButton.click();
+  await expect.element(retryButton).toBeEnabled();
+  expect(retry).toHaveBeenCalledOnce();
+  await expect.element(alert).toBeVisible();
+
+  await retryButton.click();
+  await expectVideoSrc(screen, "/asset/clip.mp4");
+  expect(screen.getByLabelText("clip").element()).not.toBe(first);
+  expect(retry).toHaveBeenCalledTimes(2);
+});

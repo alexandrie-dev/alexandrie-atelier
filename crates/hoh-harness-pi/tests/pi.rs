@@ -115,6 +115,16 @@ for line in sys.stdin:
         if marker == "malformed":
             emit({"id":request["id"], "type":"response", "command":method, "success":True, "data":{"commands":{}}})
             continue
+        if marker in ("ordered-skills", "no-skills"):
+            commands = [{"name": "summary", "source": "prompt"}]
+            if marker == "ordered-skills":
+                commands.extend([
+                    {"name": "skill:zebra", "source": "skill"},
+                    {"name": "skill:2review", "source": "skill"},
+                    {"name": "skill:alpha", "source": "skill"},
+                ])
+            emit({"id":request["id"], "type":"response", "command":method, "success":True, "data":{"commands":commands}})
+            continue
         data = {"commands": [
             {"name": "summary", "source": "extension"},
             {"name": "summary", "source": "prompt", "description": "Summarize the release"},
@@ -768,6 +778,29 @@ async fn t3_workspace_discovery_keeps_parallel_catalogs_isolated() {
     }
     assert_eq!(machine.unwrap().models[0].id, "mock/model");
     assert!(!dir.path().join("sessions").exists());
+}
+
+#[tokio::test]
+async fn workspace_probe_preserves_native_skill_order_and_removes_stale_skills_on_refresh() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let cwd = workspace(dir.path(), "ordered", "ordered-skills");
+
+    let before = pi.commands(cwd.clone()).await.unwrap();
+    let names: Vec<_> = before
+        .skills
+        .iter()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    assert_eq!(names, ["zebra", "2review", "alpha"]);
+    assert_eq!(before.commands.len(), 1);
+    assert_eq!(before.commands[0].name, "summary");
+
+    std::fs::write(cwd.join("workspace-marker"), "no-skills").unwrap();
+    let after = pi.commands(cwd).await.unwrap();
+    assert!(after.skills.is_empty());
+    assert_eq!(after.commands.len(), 1);
+    assert_eq!(after.commands[0].name, "summary");
 }
 
 #[tokio::test]

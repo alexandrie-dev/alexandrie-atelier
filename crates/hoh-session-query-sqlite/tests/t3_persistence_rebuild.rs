@@ -720,3 +720,68 @@ async fn plain_message_hit_keeps_its_saved_position_after_a_refused_append_and_r
 async fn compressed_message_hit_keeps_its_saved_position_after_a_refused_append_and_rebuild() {
     exercise_message_position_after_refused_append("zstd").await;
 }
+
+#[tokio::test]
+async fn replacing_the_derived_index_keeps_source_journals_byte_identical_and_writable() {
+    use hoh_session_persistence_jsonl::{JsonlCompression, format::log_path};
+
+    for (codec, compression) in [
+        ("none", JsonlCompression::None),
+        ("zstd", JsonlCompression::Zstd),
+    ] {
+        let history = tempfile::tempdir().unwrap();
+        let derived = tempfile::tempdir().unwrap();
+        let index = derived.path().join("search.db");
+        let ids = [SessionId::from("first"), SessionId::from("second")];
+        let (kernel, ctx) = open(history.path(), &index, codec).await;
+        let store = ctx.get::<SessionPersistenceService>().unwrap();
+        let mut saved = Vec::new();
+        for id in &ids {
+            let writer = store
+                .create(&SessionHeader::new(id.clone(), 10), None)
+                .await
+                .unwrap();
+            writer
+                .append(&[event(0, id.as_str(), "original transcript")], None)
+                .await
+                .unwrap();
+            writer.close().await.unwrap();
+            let path = log_path(history.path().to_str().unwrap(), None, id, compression).unwrap();
+            let bytes = tokio::fs::read(&path).await.unwrap();
+            saved.push((path, bytes));
+        }
+        let query = ctx.get::<SessionQuery>().unwrap();
+        assert_eq!(sessions(&query, "original").await, ["first", "second"]);
+        kernel.shutdown().await;
+        tokio::fs::remove_file(&index).await.unwrap();
+
+        let (kernel, ctx) = open(history.path(), &index, codec).await;
+        let query = ctx.get::<SessionQuery>().unwrap();
+        assert_eq!(sessions(&query, "original").await, ["first", "second"]);
+        for (path, bytes) in &saved {
+            assert_eq!(tokio::fs::read(path).await.unwrap(), *bytes);
+        }
+        let store = ctx.get::<SessionPersistenceService>().unwrap();
+        let writer = store
+            .open(&ids[0], SessionAccess::Write, None)
+            .await
+            .unwrap();
+        writer
+            .append(&[event(1, "later", "continuation after rebuild")], None)
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        assert_eq!(sessions(&query, "continuation").await, ["first"]);
+        kernel.shutdown().await;
+
+        let (kernel, ctx) = open(history.path(), &index, codec).await;
+        let query = ctx.get::<SessionQuery>().unwrap();
+        assert_eq!(sessions(&query, "original").await, ["first", "second"]);
+        assert_eq!(
+            events(&query, "first", "continuation").await,
+            [(1, "continuation after rebuild".into())]
+        );
+        assert_eq!(tokio::fs::read(&saved[1].0).await.unwrap(), saved[1].1);
+        kernel.shutdown().await;
+    }
+}

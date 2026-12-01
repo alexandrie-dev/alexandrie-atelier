@@ -338,6 +338,71 @@ fn t3_unexecutable_engine_reports_failure_without_leaking_its_path() {
     engine.stop();
 }
 
+#[test]
+fn an_engine_launch_failure_can_recover_after_the_program_appears() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("engine");
+    let trace = fixture.path().join("trace");
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: path.clone(),
+            args: vec![],
+            env: vec![("TRACE".into(), trace.to_str().unwrap().into())],
+            stderr_file: None,
+            cwd: fixture.path().into(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":fixture.path()}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let HostEvent::Status(value) = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            assert_ne!(value["state"], "ready");
+            if value["state"] == "failed" {
+                assert!(value["message"].as_str().unwrap().contains("не найден"));
+                break;
+            }
+        }
+    }
+    assert!(!trace.exists());
+
+    let staged = fixture.path().join("prepared-engine");
+    fs::write(&staged, r#"#!/bin/sh
+echo start >> "$TRACE"
+read -r line
+id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]*)".*/\1/')
+printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}}\n' "$id"
+while read -r line; do
+    case "$line" in
+        *'"method":"shutdown"'*) echo shutdown >> "$TRACE"; exit 0 ;;
+    esac
+done
+"#).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(staged, path).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap(),
+            HostEvent::Status(value) if value["state"] == "ready")
+        {
+            break;
+        }
+    }
+    engine.stop();
+    assert_eq!(fs::read_to_string(trace).unwrap(), "start\nshutdown\n");
+}
+
 fn exercise_replacement_after_broken_initialization(first_response: &str) {
     let dir = tempfile::tempdir().unwrap();
     let script = r#"
