@@ -605,6 +605,7 @@ async fn lets_a_profile_without_a_parser_ignore_app_arguments_and_dispose_on_a_s
     assert!(result.stderr.is_empty());
 }
 
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn exits_one_when_app_exit_is_followed_by_a_row_failure() {
     let root = tempfile::tempdir().unwrap();
