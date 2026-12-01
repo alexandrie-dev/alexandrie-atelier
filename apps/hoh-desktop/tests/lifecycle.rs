@@ -339,6 +339,63 @@ fn t3_unexecutable_engine_reports_failure_without_leaking_its_path() {
 }
 
 #[test]
+fn engine_warnings_remain_on_stderr_while_protocol_calls_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let stderr = dir.path().join("engine-stderr");
+    let script = r#"
+        printf '%s\n' 'fixture startup warning' >&2
+        while read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]*)".*/\1/')
+            case "$line" in
+                *'"method":"initialize"'*)
+                    printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}}\n' "$id" ;;
+                *'"method":"session/list"'*)
+                    printf '%s\n' 'fixture request warning' >&2
+                    printf '{"jsonrpc":"2.0","id":"%s","result":{"sessions":[]}}\n' "$id" ;;
+                *'"method":"shutdown"'*) exit 0 ;;
+            esac
+        done
+    "#;
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![],
+            stderr_file: Some(stderr.clone()),
+            cwd: dir.path().into(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":dir.path()}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let HostEvent::Status(value) = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            assert_ne!(value["state"], "failed");
+            if value["state"] == "ready" {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        engine.request("session/list", json!({})).unwrap(),
+        json!({"sessions":[]})
+    );
+    engine.stop();
+    assert_eq!(
+        std::fs::read_to_string(stderr).unwrap(),
+        "fixture startup warning\nfixture request warning\n"
+    );
+}
+
+#[test]
 fn an_engine_launch_failure_can_recover_after_the_program_appears() {
     use std::{fs, os::unix::fs::PermissionsExt};
 

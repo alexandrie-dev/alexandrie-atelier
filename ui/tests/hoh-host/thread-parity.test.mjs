@@ -1139,3 +1139,37 @@ test('a held cold child transcript survives parent removal without adding the pa
     assert.deepEqual(family.threads.map(member => member.id), ['kept-child']);
   } finally { release.resolve(); connection.close(); }
 });
+
+test('settling one ordered chat clears its rank and leaves sibling ranks intact across reopen', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const ids = ['chat', 'sibling', 'other'];
+  for (const id of ids) engine.seed(id, id, turn(1, 'Prompt ' + id, 'Finished'));
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const projection = threadId => connection.client.call('orchestration.getThreadProjection', { threadId });
+  const state = async () => Promise.all(ids.map(async id => {
+    const { thread } = await projection(id);
+    return [id, thread.activeOrderKey, thread.settledOverride];
+  }));
+
+  try {
+    for (const [index, threadId] of ids.entries()) {
+      await projection(threadId);
+      await command(connection.client, 'thread.active.reorder', { commandId: 'rank-' + threadId, threadId, orderKey: 'a' + index });
+    }
+    const before = await state();
+    assert.deepEqual(before, [['chat', 'a0', null], ['sibling', 'a1', null], ['other', 'a2', null]]);
+    const { runs } = await projection('sibling');
+    await command(connection.client, 'thread.settle', { threadId: 'sibling', expectedLatestRunId: runs[0].id });
+    await assert.rejects(command(connection.client, 'thread.active.reorder', {
+      threadId: 'sibling', commandId: 'stale-order-after-settlement', orderKey: 'a3',
+    }), /Only active chats can be reordered/);
+
+    connection.close();
+    connection = connect(new FakeEngine({ store: engine.store }), opts);
+    assert.deepEqual(await state(), [['chat', 'a0', null], ['sibling', null, 'settled'], ['other', 'a2', null]]);
+    await command(connection.client, 'thread.unsettle', { threadId: 'sibling' });
+    await command(connection.client, 'thread.active.reorder', { threadId: 'sibling', commandId: 'new-order-after-unsettle', orderKey: 'a4' });
+    assert.deepEqual(await state(), [['chat', 'a0', null], ['sibling', 'a4', 'active'], ['other', 'a2', null]]);
+  } finally { connection.close(); }
+});

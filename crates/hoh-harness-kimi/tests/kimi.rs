@@ -2417,3 +2417,46 @@ async fn native_quota_returns_only_explicit_valid_resets_for_each_window() {
         ]
     );
 }
+
+#[tokio::test]
+async fn incomplete_kimi_quota_preserves_valid_windows_and_independent_routes() {
+    let first = TempDir::new().unwrap();
+    let second = TempDir::new().unwrap();
+    let a = stub(first.path(), "with-api");
+    let b = stub(second.path(), "with-api");
+    let bad = first.path().join("fail-account-usage");
+    std::fs::write(&bad, "").unwrap();
+    std::fs::write(
+        second.path().join("usage-fixture.json"),
+        r#"{"limit5h":{"usedRatio":0.5,"resetAt":1893474000}}"#,
+    )
+    .unwrap();
+
+    let (failed, healthy) = tokio::join!(a.rate_limits(), b.rate_limits());
+    assert!(failed.is_err());
+    let healthy = healthy.unwrap().unwrap();
+    assert_eq!(healthy.len(), 1);
+    assert_eq!(healthy[0].remaining_percent, 50);
+    assert_eq!(healthy[0].resets_at, Some(1893474000));
+
+    std::fs::remove_file(bad).unwrap();
+    std::fs::write(
+        first.path().join("usage-fixture.json"),
+        r#"{
+            "limit5h":{"usedRatio":"bad","resetAt":1893474000},
+            "limit7d":{"usedRatio":0.25,"resetAt":"unknown"},
+            "monthTotal":{"usedRatio":0.75,"resetAt":1893475000}
+        }"#,
+    )
+    .unwrap();
+    let recovered = a.rate_limits().await.unwrap().unwrap();
+    let windows: Vec<_> = recovered
+        .iter()
+        .map(|w| (w.name.as_deref(), w.remaining_percent, w.resets_at))
+        .collect();
+    assert_eq!(
+        windows,
+        [(None, 75, None), (Some("Monthly"), 25, Some(1893475000))]
+    );
+    assert_eq!(b.rate_limits().await.unwrap().unwrap(), healthy);
+}

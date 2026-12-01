@@ -343,6 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn workspace_save_retries_after_a_destination_collision_without_replacing_other_data() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        let project = base.join("project");
+        let destination = config.join(FILE);
+        let preserved = config.join("preserved");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(destination.join("marker"), "original data").unwrap();
+        std::fs::write(config.join("other.txt"), "sibling data").unwrap();
+
+        assert!(save(&config, &project).is_err());
+        assert_eq!(load(&config), None);
+        std::fs::rename(&destination, &preserved).unwrap();
+        save(&config, &project).unwrap();
+
+        assert_eq!(load(&config), Some(project));
+        assert_eq!(
+            std::fs::read_to_string(preserved.join("marker")).unwrap(),
+            "original data"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.join("other.txt")).unwrap(),
+            "sibling data"
+        );
+        assert!(!config.join(format!("{FILE}.tmp")).exists());
+    }
+
+    #[test]
     fn reading_or_resolving_a_workspace_choice_does_not_create_settings() {
         let fixture = tempfile::tempdir().unwrap();
         let config = fixture.path().join("config");

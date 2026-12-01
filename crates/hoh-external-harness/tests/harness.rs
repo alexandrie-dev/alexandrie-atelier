@@ -4018,6 +4018,8 @@ async fn host_trust_reaches_each_native_start_and_changed_settings_revoke_it() {
     assert_eq!(&*lock(&decisions), &[false, true, false]);
     assert!(!of_type(&first, "plugin:external-harness/folder-trust-changed").is_empty());
     turn(&first, "exit after turn").await;
+    assert_eq!(last_answer(&first), "finished");
+    assert_eq!(last_turn_end(&first)["kind"], "completed");
     let before_exit = window
         .call(
             "hoh/executor/access/get",
@@ -4049,6 +4051,10 @@ async fn host_trust_reaches_each_native_start_and_changed_settings_revoke_it() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    turn(&first, "hello").await;
+    assert_eq!(last_answer(&first), "Hello from native-1 turn 4");
+    assert_eq!(last_turn_end(&first)["kind"], "completed");
+    assert_eq!(&*lock(&decisions), &[false, true, false, false]);
     window.close().await;
 }
 

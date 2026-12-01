@@ -143,3 +143,34 @@ it("completes @mentions and !references on Enter, and Escape closes the list unt
   expect(onCancel).not.toHaveBeenCalled();
   expect(onSave).not.toHaveBeenCalled();
 });
+
+it.each(["ctrlKey", "metaKey"] as const)(
+  "saves with %s after access returns and ignores composition and repeats",
+  async (modifier) => {
+    setup();
+    permissions.allowed.add(secondary);
+    await using screen = await openEditor();
+    const textarea = screen.container.querySelector("textarea")!;
+    await userEvent.fill(textarea, "Precise review summary");
+    const saveKey = async (options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter", [modifier]: true, bubbles: true, cancelable: true, ...options,
+      });
+      await act(() => textarea.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    expect(await saveKey({ isComposing: true })).toBe(false);
+    await saveKey({ repeat: true });
+    expect(onSave).not.toHaveBeenCalled();
+
+    await grant(false);
+    await saveKey();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("Precise review summary");
+
+    await grant(true);
+    expect(await saveKey()).toBe(true);
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("Precise review summary");
+    expect(onCancel).not.toHaveBeenCalled();
+  },
+);

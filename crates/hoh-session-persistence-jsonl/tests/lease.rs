@@ -640,3 +640,84 @@ async fn del4_failed_prepare_restores_normal_close_after_another_write_failure()
     resumed.close().await.unwrap();
     f.finish().await;
 }
+
+#[tokio::test]
+async fn a_queued_append_reuses_the_position_rolled_back_by_its_predecessor() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let armed = Arc::new(AtomicBool::new(false));
+        let (e, r, a) = (entered.clone(), release.clone(), armed.clone());
+        let hook: IoHook = Arc::new(move |request| {
+            let (entered, release, armed) = (e.clone(), r.clone(), a.clone());
+            Box::pin(async move {
+                if request.operation == IoOperation::Sync
+                    && !request.after
+                    && armed.swap(false, Ordering::SeqCst)
+                {
+                    entered.notify_one();
+                    release.acquire().await.unwrap().forget();
+                    return Err(Box::new(std::io::Error::other("first append sync failed"))
+                        as hoh_error::BoxError);
+                }
+                Ok(())
+            })
+        });
+        let f = Fixture::with_hook(compression, Some(hook)).await;
+        let id = "queued-retry".into();
+        let prefix = log();
+        f.store(&meta("queued-retry"), &prefix).await;
+        let writer = f
+            .backend
+            .open(&id, SessionAccess::Write, None)
+            .await
+            .unwrap();
+        let row = |id| {
+            event(
+                "agent/inbox/spliced",
+                6,
+                json!({
+                    "target":"next-turn","start":0,"inserted":[
+                        {"id":id,"role":"user","source":{"kind":"user"},"content":[{"type":"text","text":id}]}
+                    ]
+                }),
+            )
+        };
+        let rejected = arcs(&[row("rejected")]);
+        let kept = row("retained");
+        let later = arcs(std::slice::from_ref(&kept));
+        armed.store(true, Ordering::SeqCst);
+
+        let first = writer.append(&rejected, None);
+        tokio::pin!(first);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::select! {
+                _ = entered.notified() => {}
+                result = &mut first => panic!("write was not held: {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let second = writer.append(&later, None);
+        tokio::pin!(second);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(second.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        release.add_permits(1);
+        let (first_result, second_result) = tokio::join!(&mut first, &mut second);
+        fail(first_result, "first append sync failed");
+        second_result.unwrap();
+        writer.close().await.unwrap();
+
+        let reader = f
+            .backend
+            .open(&id, SessionAccess::Read, None)
+            .await
+            .unwrap();
+        assert_eq!(read(reader.as_ref()).await, [prefix, vec![kept]].concat());
+        reader.close().await.unwrap();
+        f.finish().await;
+    }
+}
