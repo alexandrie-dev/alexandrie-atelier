@@ -7,7 +7,6 @@ import {
   type PullRequestDetailView,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { act, fakeTimers, render } from "../../render";
 
@@ -188,7 +187,21 @@ it("reads the first diff page once the pointer rests on the Code tab", async () 
   await expect.element(code).toBeVisible();
   expect(reads.diff).toEqual([]);
 
-  await userEvent.hover(code);
+  const sendPointer = (type: "pointerover" | "pointerout") =>
+    code.element().dispatchEvent(new PointerEvent(type, {
+      bubbles: true,
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    }));
+  // Use DOM events for the boundary check so the remote pointer's round-trip cannot advance it.
+  await act(() => sendPointer("pointerover"));
+  await act(() => vi.advanceTimersByTime(149));
+  expect(reads.diff).toEqual([]);
+  await act(() => sendPointer("pointerout"));
+  await act(() => vi.advanceTimersByTime(1));
+  expect(reads.diff).toEqual([]);
+
+  await act(() => sendPointer("pointerover"));
   await act(() => vi.advanceTimersByTime(149));
   expect(reads.diff).toEqual([]);
   await act(() => vi.advanceTimersByTime(1));

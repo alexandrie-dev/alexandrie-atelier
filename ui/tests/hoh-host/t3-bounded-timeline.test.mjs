@@ -218,3 +218,35 @@ for (const firstId of ['older-approval', 'recent-approval']) {
     assert.equal(done.projection.runtimeRequests.length, 2);
   });
 }
+
+test('an older command keeps its bounded cursor position after late and duplicate result delivery', { timeout: 5000 }, async t => {
+  const events = transcript(161);
+  events.splice(3, 0, ['tool/call', { turn: 1, callId: 'old-command', name: 'Bash', arguments: { command: 'cat saved.txt' } }]);
+  const { engine, host, client } = connect(t, events);
+  const recent = await host.readTimeline(threadId);
+  let cursor = recent.historyCursor;
+  let older;
+  const itemId = 'item-tool-1:old-command';
+  while (cursor !== null) {
+    older = await host.readTimeline(threadId, Number(cursor));
+    if (older.items.some(row => row.sourceItemId === itemId)) break;
+    cursor = older.nextCursor;
+  }
+  assert.notEqual(cursor, null);
+  const original = older.items.find(row => row.sourceItemId === itemId);
+  const outcome = engine.emitEvent(threadId, 'tool/result', { turn: 1, message: {
+    toolCallId: 'old-command', content: [{ type: 'text', text: 'saved historical output' }],
+  } });
+  engine.notify('session.event', { sessionId: threadId, event: outcome });
+  host.flush();
+
+  const later = await host.readTimeline(threadId, Number(cursor));
+  assert.deepEqual(ids(later.items), ids(older.items));
+  assert.equal(later.nextCursor, older.nextCursor);
+  assert.deepEqual(later.items.filter(row => row.sourceItemId === itemId).map(row => [row.item.ordinal, row.item.runId]),
+    [[original.item.ordinal, original.item.runId]]);
+  const { item } = await client.call('orchestration.getTurnItem', { threadId, itemId });
+  assert.equal(item.output, 'saved historical output');
+  assert.equal(item.ordinal, original.item.ordinal);
+  assert.equal(item.runId, original.item.runId);
+});

@@ -6686,3 +6686,145 @@ test('limited cold search preserves the exact matching message when another jour
     [['wanted', 'msg-a', 'Alpine briefing']]);
   assert.equal(engine.requests.some(call => call.method === 'session/resume'), false);
 });
+
+for (const resultOrder of ['before', 'after']) {
+  test(`one-line command detail arriving ${resultOrder} the durable stop stays capped at its original run after reopen`, { timeout: 5000 }, async t => {
+    const id = 'stopped-large-command';
+    const siblingId = 'running-sibling';
+    const engine = new FakeEngine();
+    const kv = new Map();
+    const storage = { getItem: key => kv.get(key) ?? null, setItem: (key, value) => kv.set(key, value) };
+    for (const sessionId of [id, siblingId]) engine.seed(sessionId, sessionId, []);
+    const { host, client } = connect(engine, { storage, now: () => engine.clock, throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const project = (client, threadId = id) => client.call('orchestration.getThreadProjection', { threadId });
+    const details = (client, threadId, itemId) => client.call('orchestration.getTurnItem', { threadId, itemId });
+    await Promise.all([project(client), project(client, siblingId)]);
+    for (const sessionId of [id, siblingId]) {
+      engine.emitEvent(sessionId, 'turn/start', { turn: 1 });
+      engine.emitEvent(sessionId, 'user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the command' }] });
+      engine.emitEvent(sessionId, 'tool/call', { turn: 1, callId: 'local-tool', name: 'Bash', arguments: { command: 'cat report.txt' } });
+    }
+    await client.call('orchestration.dispatchCommand', { type: 'thread.stop', threadId: id, commandId: 'stop-large-output' });
+    const stopped = await project(client);
+    const stoppedAt = stopped.runs[0].completedAt;
+    const toolId = stopped.turnItems.find(item => item.type === 'command_execution').id;
+    const output = 'a'.repeat(131072) + ' omitted [Command finished with exit code 130]';
+    const result = () => engine.emitEvent(id, 'tool/result', { turn: 1, message: {
+      toolCallId: 'local-tool', isError: true, content: [{ type: 'text', text: output }],
+    } });
+    const end = () => engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+    if (resultOrder === 'before') { result(); end(); }
+    else { end(); result(); }
+    engine.emitEvent(siblingId, 'tool/result', { turn: 1, message: {
+      toolCallId: 'local-tool', content: [{ type: 'text', text: 'own result' }],
+    } });
+    host.flush();
+    assert.deepEqual(engine.requests.filter(request => request.method === 'session/cancel').map(request => request.params.sessionId), [id]);
+    const assertStopped = async client => {
+      const timeline = await project(client);
+      assert.deepEqual(timeline.runs.map(run => [run.status, run.completedAt]), [['interrupted', stoppedAt]]);
+      assert.equal(timeline.turnItems.filter(item => item.type === 'run_interrupt_result').length, 1);
+      const { item } = await details(client, id, toolId);
+      assert.deepEqual([item.runId, item.output, item.completedAt, item.exitCode], [timeline.runs[0].id, output.slice(0, 131072), stoppedAt, 130]);
+      const sibling = await details(client, siblingId, toolId);
+      assert.deepEqual([sibling.item.output, sibling.item.status], ['own result', 'completed']);
+    };
+    await assertStopped(client);
+    host.stop();
+    client.close();
+
+    const fresh = connect(new FakeEngine({ store: engine.store }), { storage });
+    t.after(() => { fresh.host.stop(); fresh.client.close(); });
+    await assertStopped(fresh.client);
+  });
+}
+
+test('a refused in-flight side chat releases its target id after the source disappears', { timeout: 5000 }, async t => {
+  const engine = new FakeEngine();
+  const seed = id => engine.seed(id, id, [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text: id }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  seed('vanishing-source');
+  seed('valid-source');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/fork-side-chat' && params.sessionId === 'vanishing-source') {
+      entered.resolve();
+      await release.promise;
+      if (!engine.store.has(params.sessionId)) throw new Error('test source disappeared');
+    }
+    return original(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { release.resolve(); host.stop(); client.close(); });
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+  const fork = sourceThreadId => client.call('orchestration.dispatchCommand', {
+    type: 'thread.fork', commandId: 'fork-' + sourceThreadId, sourceThreadId, targetThreadId: 'same-target',
+    sideChat: true, sourcePoint: { type: 'latest_stable' }, title: 'Separate',
+  });
+  const refused = assert.rejects(fork('vanishing-source'), /test source disappeared/);
+  await entered.promise;
+  await client.call('orchestration.dispatchCommand', { type: 'thread.delete', threadId: 'vanishing-source', commandId: 'remove-source' });
+  release.resolve();
+  await refused;
+  assert.equal(host.thread('same-target'), undefined);
+  assert.equal(engine.store.has('same-target'), false);
+  assert.deepEqual(engine.requests.filter(call => call.method === 'session/delete').map(call => call.params.sessionId), ['vanishing-source']);
+
+  await fork('valid-source');
+  const { thread } = await client.call('orchestration.getThreadProjection', { threadId: 'same-target' });
+  assert.equal(thread.lineage.parentThreadId, 'valid-source');
+  assert.deepEqual((await client.call('orchestration.getThreadFamily', { threadId: 'same-target' })).threads.map(thread => thread.id),
+    ['valid-source', 'same-target']);
+});
+
+test('replayed completion and usage from an earlier turn cannot settle the next live turn', { timeout: 5000 }, async t => {
+  const id = 'late-completion-active-successor';
+  const engine = new FakeEngine();
+  const saved = engine.seed(id, id, []);
+  const { host, client } = connect(engine, { throttleMs: 600000 });
+  t.after(() => { host.stop(); client.close(); });
+  const thread = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await thread.until(value => value.kind === 'snapshot');
+  const message = (turn, text) => engine.emitEvent(id, 'user/message', {
+    id: 'user-' + turn, source: { kind: 'user' }, content: [{ type: 'text', text }],
+  });
+  const count = (turn, inputTokens, outputTokens) => engine.emitEvent(id, 'turn/usage', {
+    turn, usage: { inputTokens, outputTokens, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 },
+  });
+  engine.emitEvent(id, 'turn/start', { turn: 1 });
+  message(1, 'First prompt');
+  const oldUsage = count(1, 21, 3);
+  const oldEnd = engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitEvent(id, 'turn/start', { turn: 2 });
+  message(2, 'Continue independently');
+  count(2, 60, 2);
+  engine.notify('session.event', { sessionId: id, event: oldEnd });
+  engine.notify('session.event', { sessionId: id, event: oldUsage });
+  host.flush();
+  const project = client => client.call('orchestration.getThreadProjection', { threadId: id });
+  const active = await project(client);
+  const [first, second] = active.runs;
+  assert.equal(first.status, 'completed');
+  assert.equal(second.status, 'running');
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.some(row => row.id === id));
+  assert.equal(snapshot.threads.find(row => row.id === id).activeRunId, second.id);
+  assert.deepEqual(active.providerTurns.map(turn => [turn.id, turn.tokenUsage.usedTokens]),
+    [['provider-turn-' + first.id, 24], ['provider-turn-' + second.id, 62]]);
+
+  engine.emitEvent(id, 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+  host.stop();
+  const cold = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { cold.host.stop(); cold.client.close(); });
+  const restored = await project(cold.client);
+  assert.deepEqual(restored.runs.map(run => [run.id, run.status]), [[first.id, 'completed'], [second.id, 'completed']]);
+  assert.deepEqual(restored.providerTurns.map(turn => turn.tokenUsage.usedTokens), [24, 62]);
+  assert.equal(Date.parse(restored.runs[1].completedAt), saved.events.at(-1).time);
+});

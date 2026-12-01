@@ -34,3 +34,46 @@ describe("revisionedQuery in React", () => {
     );
   });
 });
+
+it("updates the query under one atom registry without refreshing another registry's readers", async () => {
+  const readsByRegistry = new WeakMap<AtomRegistry.AtomRegistry, number>();
+  const query = Atom.make((get) => {
+    const reads = (readsByRegistry.get(get.registry) ?? 0) + 1;
+    readsByRegistry.set(get.registry, reads);
+    return reads;
+  }).pipe(Atom.keepAlive);
+  const left = AtomRegistry.make();
+  const right = AtomRegistry.make();
+  using _registries = {
+    [Symbol.dispose]: () => {
+      left.dispose();
+      right.dispose();
+    },
+  };
+  function Reader({ label, revision }: { label: string; revision: string | undefined }) {
+    const value = useAtomValue(revisionedQuery(query, revision));
+    return <output aria-label={label}>{value}</output>;
+  }
+  const view = (revision: string) => (
+    <>
+      <RegistryContext.Provider value={left}>
+        <Reader label="Left revision" revision={revision} />
+        <Reader label="Left observer" revision={undefined} />
+      </RegistryContext.Provider>
+      <RegistryContext.Provider value={right}>
+        <Reader label="Right revision" revision="mutation-a" />
+      </RegistryContext.Provider>
+    </>
+  );
+  await using screen = await render(view("mutation-a"), { router: false });
+  const status = (name: string) => screen.getByRole("status", { name });
+  await expect.element(status("Left revision")).toHaveTextContent("1");
+  await expect.element(status("Right revision")).toHaveTextContent("1");
+
+  await screen.rerender(view("mutation-b"));
+  await expect.element(status("Left revision")).toHaveTextContent("2");
+  await expect.element(status("Left observer")).toHaveTextContent("2");
+  await expect.element(status("Right revision")).toHaveTextContent("1");
+  expect(readsByRegistry.get(left)).toBe(2);
+  expect(readsByRegistry.get(right)).toBe(1);
+});

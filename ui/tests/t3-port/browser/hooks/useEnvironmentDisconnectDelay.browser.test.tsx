@@ -36,3 +36,20 @@ describe("useEnvironmentStateHeldFor", () => {
     await expect.element(screen.getByText("held")).toBeInTheDocument();
   });
 });
+
+it.each([second, null])("does not reuse the original disconnect deadline after a brief switch to %s", async (between) => {
+  using _timers = fakeTimers({ now: 1_000_000 });
+  await using screen = await render(<Probe environmentId={first} />, { router: false });
+  const status = screen.getByRole("status");
+  await act(() => vi.advanceTimersByTime(700));
+  await screen.rerender(<Probe environmentId={between} />);
+  await act(() => vi.advanceTimersByTime(100));
+  await screen.rerender(<Probe environmentId={first} />);
+
+  await act(() => vi.advanceTimersByTime(200));
+  await expect.element(status).toHaveTextContent("waiting");
+  await act(() => vi.advanceTimersByTime(799));
+  await expect.element(status).toHaveTextContent("waiting");
+  await act(() => vi.advanceTimersByTime(1));
+  await expect.element(status).toHaveTextContent("held");
+});

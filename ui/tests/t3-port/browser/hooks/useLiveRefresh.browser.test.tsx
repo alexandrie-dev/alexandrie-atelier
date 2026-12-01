@@ -63,3 +63,51 @@ describe("useLiveRefresh", () => {
     expect(untimed).not.toHaveBeenCalled();
   });
 });
+
+it.each(["focus", "visibilitychange"] as const)(
+  "keeps refresh cooldowns separate by view on %s and discards disabled listeners",
+  async (eventName) => {
+    using _timers = fakeTimers({ now: 1_000_000 });
+    const refreshLeft = vi.fn();
+    const refreshRight = vi.fn();
+    const view = (showRight: boolean, leftEnabled = true) => (
+      <>
+        <Probe
+          viewKey={`cooldown-left-${eventName}`}
+          refresh={refreshLeft}
+          enabled={leftEnabled}
+          intervalMs={null}
+        />
+        {showRight && (
+          <Probe viewKey={`cooldown-right-${eventName}`} refresh={refreshRight} intervalMs={null} />
+        )}
+      </>
+    );
+    using visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const signal = () =>
+      act(() => {
+        const target = eventName === "focus" ? window : document;
+        target.dispatchEvent(new Event(eventName));
+      });
+    await using screen = await render(view(false), { router: false });
+    await act(() => vi.advanceTimersByTime(LIVE_REFRESH_MIN_INTERVAL_MS));
+    await screen.rerender(view(true));
+    expect(refreshLeft).not.toHaveBeenCalled();
+    expect(refreshRight).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue("hidden");
+    await signal();
+    expect(refreshLeft).not.toHaveBeenCalled();
+    expect(refreshRight).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    await signal();
+    expect(refreshLeft).toHaveBeenCalledOnce();
+    expect(refreshRight).not.toHaveBeenCalled();
+
+    await screen.rerender(view(true, false));
+    await act(() => vi.advanceTimersByTime(LIVE_REFRESH_MIN_INTERVAL_MS));
+    await signal();
+    expect(refreshLeft).toHaveBeenCalledOnce();
+    expect(refreshRight).toHaveBeenCalledOnce();
+  },
+);

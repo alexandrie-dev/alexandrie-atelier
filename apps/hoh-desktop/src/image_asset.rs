@@ -1819,6 +1819,40 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn replacing_an_image_refreshes_only_the_project_with_that_relative_path() {
+        let scratch = Scratch::new("same-relative-image");
+        let first = scratch.0.join("first");
+        let sibling = scratch.0.join("sibling");
+        let path = "icons/project.png";
+        let initial = png(2, 2);
+        let other = png(3, 3);
+        for (root, bytes) in [(&first, &initial), (&sibling, &other)] {
+            std::fs::create_dir_all(root.join("icons")).unwrap();
+            std::fs::write(root.join(path), bytes).unwrap();
+        }
+        let read = |root: &Path| read_project_image(root, path, &scratch.0).unwrap();
+        let initial_image = read(&first);
+        let sibling_image = read(&sibling);
+        assert_eq!(initial_image.data_base64, encode_base64(&initial));
+        assert_eq!(sibling_image.data_base64, encode_base64(&other));
+
+        let updated = png(4, 4);
+        let staged = first.join("icons/staged.png");
+        std::fs::write(&staged, &updated).unwrap();
+        std::fs::rename(staged, first.join(path)).unwrap();
+
+        let changed = read(&first);
+        assert_eq!(changed.source_path, initial_image.source_path);
+        assert_ne!(changed.file_revision, initial_image.file_revision);
+        assert_eq!(changed.data_base64, encode_base64(&updated));
+        let unchanged = read(&sibling);
+        assert_eq!(unchanged.source_path, sibling_image.source_path);
+        assert_eq!(unchanged.file_revision, sibling_image.file_revision);
+        assert_eq!(unchanged.data_base64, sibling_image.data_base64);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn rejects_parent_segments_and_another_projects_file() {
         let scratch = Scratch::new("scope");
         let (project, other) = (scratch.0.join("project"), scratch.0.join("other"));

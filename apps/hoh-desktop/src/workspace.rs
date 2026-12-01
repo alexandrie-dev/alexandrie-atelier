@@ -360,6 +360,36 @@ mod tests {
     }
 
     #[test]
+    fn losing_and_reselecting_one_workspace_does_not_change_a_siblings_saved_choice() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let first = base.join("first-project");
+        let replacement = base.join("replacement");
+        let sibling = base.join("sibling-project");
+        for project in [&first, &replacement, &sibling] {
+            std::fs::create_dir(project).unwrap();
+        }
+        let first_config = base.join("first-config");
+        let sibling_config = base.join("sibling-config");
+        let default = base.join("fallback");
+        save(&first_config, &first).unwrap();
+        save(&sibling_config, &sibling).unwrap();
+        let sibling_before = std::fs::read(sibling_config.join(FILE)).unwrap();
+
+        std::fs::remove_dir(&first).unwrap();
+        assert_eq!(startup_folder(&first_config, &default).unwrap(), default);
+        assert_eq!(startup_folder(&sibling_config, &default).unwrap(), sibling);
+        save(&first_config, &replacement).unwrap();
+
+        assert_eq!(load(&first_config), Some(replacement));
+        assert_eq!(load(&sibling_config), Some(sibling));
+        assert_eq!(
+            std::fs::read(sibling_config.join(FILE)).unwrap(),
+            sibling_before
+        );
+    }
+
+    #[test]
     fn startup_reads_the_most_recent_saved_workspace_without_changing_the_previous_one() {
         let base = scratch("reselected");
         let config = base.join("config");

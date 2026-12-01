@@ -39,6 +39,7 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
     if not executable.startswith("with-api"):
         sys.exit(1)
     import time
+    (root / "account-helper-launched").touch()
     if executable == "with-api-slow-bootstrap":
         (root / "usage-started").touch()
         time.sleep(30)
@@ -69,6 +70,12 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
                 data[self.path]["quota"]["usages"] = json.loads((root / "usage-fixture.json").read_text())
             if self.path == "/api/v1/config" and (root / "account-default-model").exists():
                 data[self.path]["default_model"] = (root / "account-default-model").read_text()
+            if self.path == "/api/v1/providers" and (root / "no-managed-account").exists():
+                data[self.path] = {"items":[]}
+            if self.path == "/api/v1/oauth/usage" and (root / "fail-account-usage").exists():
+                data[self.path] = {"kind":"unavailable"}
+            if self.path == "/api/v1/models" and (root / "model-list.json").exists():
+                data[self.path] = {"items":json.loads((root / "model-list.json").read_text())}
             self.send_json(data[self.path])
         def do_POST(self):
             assert self.path == "/api/v1/shutdown"
@@ -2161,4 +2168,124 @@ async fn missing_native_resume_on_one_route_does_not_close_another_running_conve
             .any(|e| e["method"] == "session/new")
     );
     reopened.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn non_authenticated_discovery_never_starts_the_kimi_catalog_helper() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    let reject = root.join("reject-auth.json");
+    let account = root.join("account-helper-launched");
+    for (error, expected) in [
+        (-32000, AuthState::Unauthenticated),
+        (-32603, AuthState::Unknown),
+    ] {
+        std::fs::write(
+            &reject,
+            serde_json::json!({"code":error,"message":"fixture refused"}).to_string(),
+        )
+        .unwrap();
+        let found = harness.discover().await.unwrap();
+        assert_eq!(found.auth, expected);
+        assert!(found.models.is_empty());
+        assert!(!account.exists());
+    }
+    std::fs::remove_file(reject).unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert!(!found.models.is_empty());
+    assert!(account.exists());
+    assert!(!root.join("created").exists());
+}
+
+#[tokio::test]
+async fn kimi_preserves_distinct_unsupported_empty_failed_and_recovered_quota_reads() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    let disabled = root.join("no-managed-account");
+    let rejected = root.join("fail-account-usage");
+    let quota = root.join("usage-fixture.json");
+    std::fs::write(&disabled, "").unwrap();
+    assert!(harness.rate_limits().await.unwrap().is_none());
+    std::fs::remove_file(disabled).unwrap();
+    std::fs::write(&quota, "{}").unwrap();
+    assert!(harness.rate_limits().await.unwrap().unwrap().is_empty());
+
+    std::fs::write(&rejected, "").unwrap();
+    assert!(harness.rate_limits().await.is_err());
+    std::fs::remove_file(rejected).unwrap();
+    std::fs::write(
+        quota,
+        r#"{"limit5h":{"usedRatio":0.25,"resetAt":1893474000}}"#,
+    )
+    .unwrap();
+    let windows = harness.rate_limits().await.unwrap().unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].remaining_percent, 75);
+    assert_eq!(windows[0].resets_at, Some(1893474000));
+}
+
+#[tokio::test]
+async fn malformed_kimi_catalog_entries_do_not_change_valid_ids_or_efforts() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    std::fs::write(root.join("model-list.json"), serde_json::json!([
+        null, {"model":""}, {"model":42},
+        {"model":"provider/opaque model","display_name":"Exact display","support_efforts":[false,"high",1]},
+        {"model":"kimi-code/pro","display_name":"Kimi Pro","capabilities":["always_thinking"],"support_efforts":["max"],"default_effort":"max"}
+    ]).to_string()).unwrap();
+    let models = harness.discover().await.unwrap().models;
+    assert_eq!(
+        models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["provider/opaque model", "kimi-code/pro", "default"]
+    );
+    assert_eq!(models[0].display_name.as_deref(), Some("Exact display"));
+    assert_eq!(
+        models[0]
+            .effort_levels
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["off", "high"]
+    );
+    assert_eq!(models[1].default_effort.as_deref(), Some("max"));
+    assert!(models[1].is_default);
+}
+
+#[tokio::test]
+async fn resumed_kimi_default_model_keeps_the_native_model_and_applies_only_explicit_effort() {
+    for effort in [None, Some("high")] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("history"), "fixture").unwrap();
+        let mut options = params(root);
+        options.resume = Some(ID.into());
+        options.model = Some("default".into());
+        options.effort = effort.map(str::to_owned);
+        let started = stub(root, "kimi")
+            .start_with_access(options, AccessMode::Full)
+            .await
+            .unwrap();
+        assert!(started.result.resumed);
+        assert_eq!(started.result.native_session_id.as_str(), ID);
+        let calls = acp_calls(root);
+        let config: Vec<_> = calls
+            .iter()
+            .filter(|e| e["method"] == "session/set_config_option")
+            .collect();
+        if let Some(effort) = effort {
+            assert_eq!(config.len(), 1);
+            assert_eq!(
+                config[0]["params"],
+                serde_json::json!({"sessionId":ID,"configId":"thinking","value":effort})
+            );
+        } else {
+            assert!(config.is_empty());
+        }
+        assert!(!root.join("created").exists());
+        started.session.terminate(Duration::from_secs(1)).await;
+    }
 }

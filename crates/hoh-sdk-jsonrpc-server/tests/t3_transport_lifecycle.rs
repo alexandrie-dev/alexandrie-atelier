@@ -519,3 +519,46 @@ async fn identical_request_ids_on_separate_transports_cannot_cross_connect_repli
     b.close();
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn split_crlf_terminates_each_native_json_rpc_record_once() {
+    use std::sync::Arc;
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (transport, mut input, mut output) = open_stdio(&ctx);
+    let (noticed, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    transport.on_notification(Arc::new(move |method, params| {
+        noticed.send((method, params)).unwrap();
+    }));
+    transport.on_request(Arc::new(|_, params| Box::pin(async move { Ok(params) })));
+    for (identifier, text) in [(0, "résumé"), (1, "second")] {
+        let notice = json!({"jsonrpc":"2.0","method":"notice","params":{"text":text}});
+        input
+            .write_all(format!("{notice}\r").as_bytes())
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let request =
+            json!({"jsonrpc":"2.0","method":"echo","id":identifier,"params":{"text":text}});
+        input
+            .write_all(format!("\n{request}\r").as_bytes())
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        input.write_all(b"\n").await.unwrap();
+        assert_eq!(
+            line(&mut output).await,
+            json!({"jsonrpc":"2.0","id":identifier,"result":{"text":text}})
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), notices.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ("notice".into(), json!({"text":text}))
+        );
+        assert!(notices.try_recv().is_err());
+    }
+    transport.close();
+    kernel.shutdown().await;
+}

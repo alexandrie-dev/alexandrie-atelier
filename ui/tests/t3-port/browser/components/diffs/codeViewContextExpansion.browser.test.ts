@@ -60,5 +60,9 @@ it("expands hidden context after the host re-supplies an unchanged partial diff"
 
   shadowRoot()!.querySelector<HTMLElement>("[data-expand-button]")!.click();
 
-  await vi.waitFor(() => expect(lines()).toContain("line 30"));
+  await vi.waitFor(() => {
+    // Asynchronous hydration marks the view dirty after the click's own render.
+    view.render(true);
+    expect(lines()).toContain("line 30");
+  });
 });

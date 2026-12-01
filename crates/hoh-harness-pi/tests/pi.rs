@@ -101,6 +101,14 @@ for line in sys.stdin:
         assert saved is None and "--no-tools" in args
         assert pathlib.Path("workspace-marker").is_file()
         marker = pathlib.Path("workspace-marker").read_text()
+        if marker == "held":
+            import time
+            pathlib.Path("probe-entered").touch()
+            deadline = time.monotonic() + 5
+            while not pathlib.Path("probe-release").exists() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert pathlib.Path("probe-release").exists()
+
         if marker == "reject":
             emit({"id":request["id"], "type":"response", "command":method, "success":False, "error":"Unable to discover commands"})
             continue
@@ -1385,4 +1393,37 @@ async fn native_file_changes_preserve_distinct_paths_and_failed_or_completed_res
         ]
     );
     started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn cancelled_workspace_discovery_does_not_consume_a_sibling_or_a_later_probe() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root);
+    let held = workspace(root, "held-workspace", "held");
+    let peer = workspace(root, "peer-workspace", "catalog:peer");
+    let pending = tokio::spawn(harness.commands(held.clone()));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !held.join("probe-entered").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!pending.is_finished());
+
+    let other = tokio::time::timeout(Duration::from_secs(4), harness.commands(peer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.commands[0].name, "peer");
+    assert!(!pending.is_finished());
+    pending.abort();
+    assert!(pending.await.err().unwrap().is_cancelled());
+
+    std::fs::write(held.join("workspace-marker"), "catalog:retried").unwrap();
+    let found = harness.commands(held).await.unwrap();
+    assert_eq!(found.commands[0].name, "retried");
+    assert_eq!(found.skills[0].name, "retried");
+    assert!(!root.join("sessions").exists());
 }

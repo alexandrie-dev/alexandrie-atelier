@@ -2206,6 +2206,43 @@ mod tests {
     }
 
     #[test]
+    fn repaired_config_restores_its_checkout_without_affecting_a_siblings_status_or_refs() {
+        let first = Checkout::new();
+        first.init();
+        first.git(&["switch", "-c", "first-review"]);
+        let sibling = Checkout::new();
+        sibling.init();
+        sibling.git(&["switch", "-c", "sibling-review"]);
+
+        let query = |checkout: &Checkout, action| checkout.read(json!({"action":action}));
+        let sibling_config = sibling.0.join(".git/config");
+        let sibling_config_before = fs::read(&sibling_config).unwrap();
+        let config = first.0.join(".git/config");
+        let saved = fs::read(&config).unwrap();
+        let commands = ["status", "listRefs"];
+        let expected = commands.map(|action| {
+            (
+                query(&first, action).unwrap(),
+                query(&sibling, action).unwrap(),
+            )
+        });
+        assert_eq!(expected[0].0["refName"], "first-review");
+        assert_eq!(expected[0].1["refName"], "sibling-review");
+
+        fs::write(&config, "[malformed\n").unwrap();
+        for (action, (_, sibling_before)) in commands.into_iter().zip(&expected) {
+            assert!(query(&first, action).is_err(), "{action}");
+            assert_eq!(query(&sibling, action).unwrap(), *sibling_before);
+        }
+        fs::write(&config, saved).unwrap();
+        for (action, (first_before, sibling_before)) in commands.into_iter().zip(expected) {
+            assert_eq!(query(&first, action).unwrap(), first_before);
+            assert_eq!(query(&sibling, action).unwrap(), sibling_before);
+        }
+        assert_eq!(fs::read(sibling_config).unwrap(), sibling_config_before);
+    }
+
+    #[test]
     fn desktop_git_uses_project_metadata_despite_inherited_git_dir() {
         // The child isolates environment changes from parallel tests.
         const PROJECT: &str = "HOH_GIT_TEST_PROJECT";
