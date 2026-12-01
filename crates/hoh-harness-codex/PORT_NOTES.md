@@ -24,3 +24,4 @@ are supported. The external harness journals those updates even between parent t
 Child tool output, token usage, and turn boundaries stay out of the parent conversation.
 Process retirement records an interruption for any subagents still active in the journal.
 An edited chat settles inherited active subagents at its fork boundary.
+Cold recovery also settles active records left by an engine crash.

@@ -304,6 +304,39 @@ pub(crate) struct NewAgent {
     pub native: Option<NativeSessionId>,
 }
 
+fn track_subagent_status(active: &mut HashSet<String>, update: HarnessSubagentUpdate) {
+    match update.status {
+        Some(
+            HarnessSubagentStatus::Pending
+            | HarnessSubagentStatus::Running
+            | HarnessSubagentStatus::Waiting,
+        ) => {
+            active.insert(update.id);
+        }
+        Some(_) => {
+            active.remove(&update.id);
+        }
+        None => {}
+    }
+}
+
+fn recorded_active_subagents(session: &Session, harness: &str) -> HashSet<String> {
+    let mut active = HashSet::new();
+    for event in session.snapshot_events(None, None).iter() {
+        let data = event.data();
+        if event.event_type() == "session/end-seed" && data["inherited"] == true {
+            active.clear();
+        }
+        if event.event_type() == SUBAGENT_RECORD
+            && data["harness"].as_str() == Some(harness)
+            && let Ok(update) = serde_json::from_value(data["update"].clone())
+        {
+            track_subagent_status(&mut active, update);
+        }
+    }
+    active
+}
+
 impl ExternalAgent {
     pub(crate) fn new(init: NewAgent) -> Arc<ExternalAgent> {
         init.shared
@@ -315,6 +348,11 @@ impl ExternalAgent {
             model: Mutex::new(init.model.clone()),
             restart: AtomicBool::new(false),
             log: init.ctx.logger(),
+        };
+        let active_subagents = if init.native.is_some() {
+            recorded_active_subagents(&init.session, &init.shared.name)
+        } else {
+            HashSet::new()
         };
         Arc::new_cyclic(|me| ExternalAgent {
             me: me.clone(),
@@ -334,6 +372,7 @@ impl ExternalAgent {
                 native: init.native,
                 recorded_model: init.model,
                 access,
+                active_subagents,
                 ..State::default()
             }),
             revision: AtomicU64::new(0),
@@ -495,21 +534,7 @@ impl ExternalAgent {
                 .warn(format_args!("cannot record subagent update: {error}"));
             return;
         }
-        if let Some(status) = update.status {
-            let mut state = lock(&self.state);
-            match status {
-                HarnessSubagentStatus::Pending
-                | HarnessSubagentStatus::Running
-                | HarnessSubagentStatus::Waiting => {
-                    state.active_subagents.insert(update.id);
-                }
-                HarnessSubagentStatus::Completed
-                | HarnessSubagentStatus::Failed
-                | HarnessSubagentStatus::Interrupted => {
-                    state.active_subagents.remove(&update.id);
-                }
-            }
-        }
+        track_subagent_status(&mut lock(&self.state).active_subagents, update);
     }
 
     fn interrupt_subagents(&self) {
@@ -601,6 +626,9 @@ impl ExternalAgent {
     }
 
     pub(crate) async fn drive(self: Arc<Self>, token: CancellationToken) {
+        // The session store is attached by now. A restored agent has no live
+        // process, so settle any active subagents left in the journal by a crash.
+        self.interrupt_subagents();
         let mut live: Option<LiveSession> = None;
         loop {
             let notified = self.wake.notified();
