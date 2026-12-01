@@ -67,6 +67,8 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
             }
             if self.path == "/api/v1/oauth/usage" and (root / "usage-fixture.json").exists():
                 data[self.path]["quota"]["usages"] = json.loads((root / "usage-fixture.json").read_text())
+            if self.path == "/api/v1/config" and (root / "account-default-model").exists():
+                data[self.path]["default_model"] = (root / "account-default-model").read_text()
             self.send_json(data[self.path])
         def do_POST(self):
             assert self.path == "/api/v1/shutdown"
@@ -130,6 +132,15 @@ for line in sys.stdin:
         result = {"protocolVersion":1,"agentInfo":{"version":"2.7.2" if executable.startswith("with-api") or executable == "api-crash" else "2.5.3"}, "agentCapabilities":{
             "sessionCapabilities":{"resume":{}}, "promptCapabilities":{"image":True}
         }}
+        handshake = root / "handshake-variant"
+        if handshake.exists():
+            if handshake.read_text() == "version":
+                result["protocolVersion"] = 2
+            else:
+                del result["agentCapabilities"]["sessionCapabilities"]["resume"]
+        if (root / "string-response-id").exists():
+            send(id=str(request["id"]), result=result)
+            continue
     elif method == "authenticate":
         assert params["methodId"] == "login"
         if (root / "reject-auth.json").exists():
@@ -158,6 +169,13 @@ for line in sys.stdin:
             hold_reply("replay-seen", "release-resume")
         result = catalog
     elif method == "session/set_config_option":
+        assert params["sessionId"] == session
+        rejection = root / "reject-config.json"
+        if rejection.exists():
+            fixture = json.loads(rejection.read_text())
+            if fixture["configId"] == params["configId"]:
+                send(id=request["id"], error=fixture["error"])
+                continue
         selected = next(item for item in catalog["configOptions"] if item["id"] == params["configId"])
         selected["currentValue"] = params["value"]
         result = catalog
@@ -217,6 +235,26 @@ for line in sys.stdin:
             pending = request["id"]
             update("agent_message_chunk", content={"type":"text","text":"waiting"})
             continue
+        if text == "fragmented":
+            import time
+            frame = json.dumps({
+                "jsonrpc":"2.0", "method":"session/update", "params":{
+                    "sessionId":session, "update":{
+                        "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"café 🌿"}
+                    }
+                }
+            }, ensure_ascii=False).encode("utf-8") + b"\n"
+            boundary = frame.index("🌿".encode("utf-8")) + 1
+            sys.stdout.buffer.write(frame[:boundary])
+            sys.stdout.buffer.flush()
+            time.sleep(0.03)
+            sys.stdout.buffer.write(frame[boundary:])
+            sys.stdout.buffer.flush()
+        if text == "unknown-update":
+            update("future_message_chunk", content={"type":"text","text":"future event"})
+            update("agent_message_chunk", content={"type":"future-content","text":"future payload"})
+        if text == "blank-line":
+            print("  ", flush=True)
         if text == "malformed-turn":
             print("not-json", flush=True)
             continue
@@ -237,6 +275,9 @@ for line in sys.stdin:
         else:
             update("tool_call_update", toolCallId="tool-1", status="completed",
                    content=[{"type":"content","content":{"type":"text","text":"project"}}])
+        if text == "late-tool-update":
+            update("tool_call_update", toolCallId="tool-1", status="failed",
+                   content=[{"type":"content","content":{"type":"text","text":"late output"}}])
         result = {"stopReason":"end_turn"}
     elif method == "session/cancel":
         assert "id" not in request and params["sessionId"] == session
@@ -1565,4 +1606,301 @@ async fn account_limits_clamp_out_of_range_ratios() {
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0].remaining_percent, 100);
     assert_eq!(windows[1].remaining_percent, 0);
+}
+
+fn acp_calls(dir: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("acp-methods.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+async fn check_native_config_retry(rejected: &str, rpc_code: i64, resumed: bool) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "kimi");
+    let mut options = params(root);
+    let route = if resumed {
+        std::fs::write(root.join("history"), "").unwrap();
+        options.resume = Some(ID.into());
+        "session/resume"
+    } else {
+        "session/new"
+    };
+    let rejection = root.join("reject-config.json");
+    std::fs::write(
+        &rejection,
+        serde_json::to_vec(&serde_json::json!({
+            "configId":rejected,
+            "error":{"code":rpc_code,"message":"provider diagnostic fixture","data":{"detail":"internal metadata"}}
+        })).unwrap(),
+    ).unwrap();
+    let error = harness
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .err()
+        .expect("native selection should fail");
+    if rpc_code == -32000 {
+        assert_eq!(error.code, "kimi-auth-required");
+        assert!(error.message.contains("kimi login"));
+    } else {
+        assert_eq!(error.code, code::HARNESS);
+        assert_eq!(
+            error.message,
+            "Kimi Code rejected session/set_config_option."
+        );
+    }
+    let before = acp_calls(root);
+    let failed_writes = if rejected == "thinking" {
+        vec!["model", "thinking"]
+    } else {
+        vec!["model"]
+    };
+    assert_eq!(
+        before
+            .iter()
+            .filter(|call| call["method"] == "session/set_config_option")
+            .map(|call| call["params"]["configId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        failed_writes
+    );
+    assert!(
+        !before
+            .iter()
+            .any(|call| call["method"] == "session/set_mode" || call["method"] == "session/prompt")
+    );
+    assert_eq!(before[1]["method"], route);
+
+    std::fs::remove_file(rejection).unwrap();
+    let mut started = harness
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert_eq!(started.result.resumed, resumed);
+    assert_eq!(String::from(started.result.native_session_id.clone()), ID);
+    let retry = acp_calls(root);
+    let methods: Vec<_> = retry[before.len()..]
+        .iter()
+        .map(|call| call["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            route,
+            "session/set_config_option",
+            "session/set_config_option",
+            "session/set_mode"
+        ]
+    );
+    assert_eq!(retry[before.len() + 2]["params"]["value"], "model-2");
+    assert_eq!(retry[before.len() + 3]["params"]["value"], "high");
+
+    started
+        .session
+        .prompt(prompt("recovered-config"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "recovered-config")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn rejected_initial_model_write_allows_fresh_native_setup() {
+    check_native_config_retry("model", -32602, false).await;
+}
+
+#[tokio::test]
+async fn rejected_thinking_write_reapplies_the_complete_selection_on_resume() {
+    check_native_config_retry("thinking", -32602, true).await;
+}
+
+#[tokio::test]
+async fn authentication_failure_on_a_model_write_keeps_the_native_login_hint() {
+    check_native_config_retry("model", -32000, true).await;
+}
+
+async fn read_native_turn_text(input: &str) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "kimi")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt(input)).await.unwrap();
+    let mut seen = Vec::new();
+    loop {
+        match next(&mut started).await {
+            HarnessEvent::TextDelta { text, .. } => seen.push(text),
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, input);
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+    seen
+}
+
+#[tokio::test]
+async fn fragmented_utf8_update_is_assembled_before_json_decoding() {
+    assert_eq!(
+        read_native_turn_text("fragmented").await,
+        ["café 🌿", "hello"]
+    );
+}
+
+#[tokio::test]
+async fn unknown_update_and_content_variants_do_not_suppress_known_messages() {
+    assert_eq!(read_native_turn_text("unknown-update").await, ["hello"]);
+}
+
+#[tokio::test]
+async fn a_string_response_id_cannot_complete_a_numeric_handshake() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    let fixture = dir.path().join("string-response-id");
+    std::fs::write(&fixture, "").unwrap();
+    let err = harness
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code, code::PROTOCOL);
+    assert_eq!(err.message, "Kimi Code sent an unexpected response ID.");
+    assert_eq!(acp_calls(dir.path()).len(), 1);
+    std::fs::remove_file(&fixture).unwrap();
+    let started = harness
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn incompatible_acp_handshakes_never_open_a_native_session() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    let fixture = dir.path().join("handshake-variant");
+    for variant in ["version", "no-resume"] {
+        std::fs::write(&fixture, variant).unwrap();
+        let err = harness
+            .start_with_access(params(dir.path()), AccessMode::Full)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, code::UNSUPPORTED_VERSION, "{variant}");
+        let (found, status) = harness.discover_with_status().await.unwrap();
+        assert_eq!(status, VersionStatus::Unsupported);
+        assert_eq!(found.auth, AuthState::Unknown);
+        assert!(found.models.is_empty());
+    }
+    assert!(
+        acp_calls(dir.path())
+            .iter()
+            .all(|call| call["method"] == "initialize")
+    );
+}
+
+#[tokio::test]
+async fn advertised_account_default_moves_model_metadata_to_the_native_alias() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    std::fs::write(
+        dir.path().join("account-default-model"),
+        "kimi-code/compact",
+    )
+    .unwrap();
+    let models = harness.discover().await.unwrap().models;
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].id, "kimi-code/compact");
+    assert!(models[0].is_default);
+    assert!(!models[1].is_default);
+    assert_eq!(models[2].id, "default");
+    assert!(!models[2].is_default);
+    assert_eq!(
+        models[2]
+            .effort_levels
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["off", "low", "high"]
+    );
+}
+
+#[tokio::test]
+async fn unavailable_account_default_leaves_explicit_model_ids_intact() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    std::fs::write(
+        dir.path().join("account-default-model"),
+        "kimi-code/retired",
+    )
+    .unwrap();
+    let models = harness.discover().await.unwrap().models;
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| (m.id.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("default", true),
+            ("kimi-code/compact", false),
+            ("kimi-code/pro", false)
+        ]
+    );
+    assert!(models[0].effort_levels.is_empty());
+}
+
+#[tokio::test]
+async fn whitespace_frames_between_acp_messages_are_ignored() {
+    assert_eq!(read_native_turn_text("blank-line").await, ["hello"]);
+}
+
+#[tokio::test]
+async fn late_update_cannot_reopen_or_replace_a_completed_native_tool() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "kimi")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(prompt("late-tool-update"))
+        .await
+        .unwrap();
+    let mut lifecycle = Vec::new();
+    loop {
+        match next(&mut started).await {
+            HarnessEvent::ItemStarted { item_id, .. } => {
+                assert_eq!(item_id, "tool-1");
+                lifecycle.push("started");
+            }
+            HarnessEvent::ItemCompleted {
+                item_id,
+                outcome,
+                output,
+                ..
+            } => {
+                assert_eq!(item_id, "tool-1");
+                assert_eq!(outcome, ItemOutcome::Completed);
+                assert_eq!(output.as_deref(), Some("project"));
+                lifecycle.push("completed");
+            }
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "late-tool-update");
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    assert_eq!(lifecycle, ["started", "completed"]);
+    started.session.terminate(Duration::from_secs(1)).await;
 }

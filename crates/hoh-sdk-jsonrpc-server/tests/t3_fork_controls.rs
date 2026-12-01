@@ -537,3 +537,70 @@ async fn a_side_chat_keeps_completed_parent_history_without_claiming_later_paren
     assert_eq!(lock(&h.model.requests).len(), 4);
     h.close().await;
 }
+
+async fn exercise_side_chat_sibling_reopen(removed: &str, survivor: &str, expected: &[&str]) {
+    let root = tempfile::tempdir().unwrap();
+    let writer = Env::persistent(root.path()).await;
+    initialize(&writer, root.path()).await;
+    exchange(&writer, "parent", "first parent exchange").await;
+    assert_eq!(
+        side(&writer, "parent", "first").await.unwrap()["sessionId"],
+        "first"
+    );
+    exchange(&writer, "parent", "second parent exchange").await;
+    assert_eq!(
+        side(&writer, "parent", "second").await.unwrap()["sessionId"],
+        "second"
+    );
+    exchange(&writer, "first", "private first branch").await;
+    exchange(&writer, "second", "private second branch").await;
+    writer
+        .server
+        .handle_request("session/delete", json!({"sessionId":removed}))
+        .await
+        .unwrap();
+    writer.close().await;
+
+    let reader = Env::persistent(root.path()).await;
+    initialize(&reader, root.path()).await;
+    assert_absent(&reader, removed).await;
+    assert_eq!(
+        texts(&history(&reader, "parent").await),
+        ["first parent exchange", "second parent exchange"]
+    );
+    let remaining = history(&reader, survivor).await;
+    assert_eq!(texts(&remaining), expected);
+    let list = reader
+        .server
+        .handle_request("session/list", json!({"sessionId":survivor}))
+        .await
+        .unwrap();
+    assert_eq!(list["sessions"][0]["id"], survivor);
+    assert_eq!(list["sessions"][0]["sideChat"]["parentSessionId"], "parent");
+    assert!(lock(&reader.model.requests).is_empty());
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn deleting_the_first_side_chat_preserves_the_later_sibling_boundary_on_reopen() {
+    exercise_side_chat_sibling_reopen(
+        "first",
+        "second",
+        &[
+            "first parent exchange",
+            "second parent exchange",
+            "private second branch",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_the_later_side_chat_preserves_the_earlier_sibling_boundary_on_reopen() {
+    exercise_side_chat_sibling_reopen(
+        "second",
+        "first",
+        &["first parent exchange", "private first branch"],
+    )
+    .await;
+}

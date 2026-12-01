@@ -193,55 +193,96 @@ export function ChatMarkdownImage(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ requested: string; displayed: string } | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = props.src ?? loadedSrc;
-  const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
-  const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
-  // Cached images are complete before `onLoad` can fire.
-  const markLoadedIfComplete = (image: HTMLImageElement | null) => {
-    if (!image) return;
-    if (image.complete && image.naturalWidth > 0) setLoadedSrc(image.currentSrc || image.src);
-    markdownImageItems.set(image, {
-      src,
-      name: props.alt.trim() || "image",
-      actionsSource: props.actionsSource,
-      ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
-    });
+  const sourceFailed = props.sourceFailed === true;
+  if (sourceFailed && loaded !== null) setLoaded(null);
+  if (sourceFailed && failedSrc !== null) setFailedSrc(null);
+  const src = props.src;
+  const failed = sourceFailed || (loaded === null && src !== null && failedSrc === src);
+  const visibleSrc = failed ? null : loaded?.requested ?? (props.standalone ? null : src);
+  const retaining = loaded !== null && loaded.requested !== src;
+  const pendingSrc = !sourceFailed && retaining && src !== failedSrc ? src : null;
+  const requestProps = {
+    srcSet: props.imageProps?.srcSet,
+    sizes: props.imageProps?.sizes,
+    crossOrigin: props.imageProps?.crossOrigin,
+    referrerPolicy: props.imageProps?.referrerPolicy,
   };
-  const imageEvents = (loadingSrc: string) => ({
-    onLoad: () => {
-      setLoadedSrc(loadingSrc);
+  const rememberLoaded = (image: HTMLImageElement, requested: string) => {
+    const displayed = image.currentSrc || image.src;
+    setLoaded((previous) =>
+      previous?.requested === requested && previous.displayed === displayed
+        ? previous
+        : { requested, displayed },
+    );
+  };
+  const markLoadedIfComplete = (image: HTMLImageElement | null, requested: string) => {
+    if (image?.complete && image.naturalWidth > 0) rememberLoaded(image, requested);
+  };
+  const imageEvents = (requested: string) => ({
+    onLoad: ({ currentTarget }: { currentTarget: HTMLImageElement }) => {
+      rememberLoaded(currentTarget, requested);
       setFailedSrc(null);
     },
     onError: () => {
-      setFailedSrc(loadingSrc);
-      setLoadedSrc(null);
+      setFailedSrc(requested);
+      setLoaded((previous) => (previous?.requested === requested ? null : previous));
     },
   });
 
-  if (settled) {
+  if (visibleSrc !== null) {
+    const displayedSrc = loaded?.displayed ?? visibleSrc;
+    const actionsSource = { ...props.actionsSource, src: displayedSrc };
+    const visibleEvents = imageEvents(visibleSrc);
+    const registerVisibleImage = (image: HTMLImageElement | null) => {
+      if (!image) return;
+      if (loaded === null) markLoadedIfComplete(image, visibleSrc);
+      markdownImageItems.set(image, {
+        src: displayedSrc,
+        name: props.alt.trim() || "image",
+        actionsSource,
+        ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+      });
+    };
     return (
-      <MediaActions source={props.actionsSource}>
-        <img
-          {...props.imageProps}
-          ref={markLoadedIfComplete}
-          src={src}
-          alt={props.alt}
-          data-markdown-copy={props.copyMarkdown}
-          decoding="async"
-          loading="lazy"
-          draggable={false}
-          className={cn(
-            CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
-            props.className,
-            props.onImageExpand && "cursor-zoom-in",
-          )}
-          style={props.style}
-          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
-          {...imageEvents(src)}
-        />
-      </MediaActions>
+      <>
+        <MediaActions source={actionsSource}>
+          <img
+            {...props.imageProps}
+            ref={registerVisibleImage}
+            src={retaining ? displayedSrc : visibleSrc}
+            srcSet={retaining ? undefined : requestProps.srcSet}
+            sizes={retaining ? undefined : requestProps.sizes}
+            alt={props.alt}
+            data-markdown-copy={props.copyMarkdown}
+            decoding="async"
+            loading="lazy"
+            draggable={false}
+            className={cn(
+              CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
+              props.className,
+              props.onImageExpand && "cursor-zoom-in",
+            )}
+            style={props.style}
+            {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
+            onLoad={retaining ? undefined : visibleEvents.onLoad}
+            onError={visibleEvents.onError}
+          />
+        </MediaActions>
+        {pendingSrc !== null ? (
+          <img
+            key={pendingSrc}
+            src={pendingSrc}
+            {...requestProps}
+            alt=""
+            className="hidden"
+            decoding="async"
+            ref={(image) => markLoadedIfComplete(image, pendingSrc)}
+            {...imageEvents(pendingSrc)}
+          />
+        ) : null}
+      </>
     );
   }
   if (!props.standalone) {
@@ -283,8 +324,9 @@ export function ChatMarkdownImage(props: {
           </span>
         ) : src !== null ? (
           <img
-            ref={markLoadedIfComplete}
+            ref={(image) => markLoadedIfComplete(image, src)}
             src={src}
+            {...requestProps}
             alt={props.alt}
             decoding="async"
             loading="lazy"

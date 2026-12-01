@@ -6413,3 +6413,118 @@ for (const state of ['running', 'terminal-only']) {
     assert(!projection.turnItems.some(item => item.type === 'system_notice' && item.message === 'Interrupted'));
   });
 }
+
+for (const queuedOperation of ['mode change', 'prompt']) {
+  test(`a queued ${queuedOperation} rechecks access after engine loss during an earlier mode write`, { timeout: 5000 }, async t => {
+    const threadId = 'serialized-permission-loss';
+    const engine = new FakeEngine();
+    engine.seed(threadId, 'Permissions', []);
+    const { client, host } = connect(engine);
+    t.after(() => { host.stop(); client.close(); });
+    const config = await client.stream('subscribeServerConfig', {});
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4);
+    const entered = Promise.withResolvers();
+    const held = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let unavailable = false;
+    engine.request = async (method, params) => {
+      if (method === 'hoh/executor/access/set' && params.mode === 'full') {
+        const accepted = await request(method, params);
+        entered.resolve();
+        await held.promise;
+        return accepted;
+      }
+      if (unavailable && method === 'hoh/executor/access/get' && !params.sessionId) throw new Error('test access unavailable');
+      return request(method, params);
+    };
+    const mode = (commandId, runtimeMode) => client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId, threadId, runtimeMode,
+    });
+    const prompt = commandId => client.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId, threadId, messageId: commandId,
+      text: 'send with current permissions', attachments: [], createdBy: 'user', creationSource: 'web',
+      dispatchMode: { type: 'start_immediately' },
+    });
+
+    const first = assert.rejects(mode('old-full-mode', 'full-access'), /unavailable/i);
+    await entered.promise;
+    const queued = assert.rejects(
+      queuedOperation === 'mode change' ? mode('queued-confirm-mode', 'approval-required') : prompt('queued-prompt'),
+      /unavailable/i,
+    );
+    await tick(1);
+    const wire = () => engine.requests.filter(call => ['hoh/executor/access/set', 'session/prompt'].includes(call.method))
+      .map(call => call.method === 'session/prompt' ? 'prompt' : call.params.mode);
+    assert.deepEqual(wire(), ['full']);
+
+    unavailable = true;
+    const lost = config.values.length;
+    engine.setStatus('unavailable');
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 0, lost);
+    held.resolve();
+    await Promise.all([first, queued]);
+    assert.deepEqual(wire(), ['full']);
+
+    unavailable = false;
+    const ready = config.values.length;
+    engine.setStatus('ready');
+    await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4, ready);
+    await mode('new-confirm-mode', 'approval-required');
+    await prompt('new-prompt');
+    assert.deepEqual(wire(), ['full', 'confirm', 'prompt']);
+  });
+}
+
+for (const heldRequest of ['approval', 'question']) {
+  test(`an in-flight ${heldRequest} reply leaves another conversation's request independently actionable`, { timeout: 5000 }, async t => {
+    const engine = new FakeEngine();
+    const approvals = 'approval-lane';
+    const questions = 'question-lane';
+    for (const id of [approvals, questions]) engine.seed(id, id, []);
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const approvalStream = await client.stream('orchestration.subscribeThread', { threadId: approvals });
+    const questionStream = await client.stream('orchestration.subscribeThread', { threadId: questions });
+    await Promise.all([approvalStream, questionStream].map(stream => stream.until(value => value.kind === 'snapshot')));
+    engine.askApproval(approvals, 'approval-1', 'Allow this action?');
+    engine.askQuestion({ sessionId: questions, requestId: 'question-1', questions: [{ id: 'value', question: 'Choose a value' }] });
+    host.flush();
+    const pending = (id, requestId) => host.thread(id).projection().runtimeRequests.find(request => request.id === requestId)?.status;
+    assert.equal(pending(approvals, 'approval-1'), 'pending');
+    assert.equal(pending(questions, 'question-1'), 'pending');
+
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const method = heldRequest === 'approval' ? 'decideApproval' : 'answerQuestion';
+    const original = engine[method].bind(engine);
+    engine[method] = async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return original(...args);
+    };
+    const respond = (threadId, requestId, response) => client.call('orchestration.dispatchCommand', {
+      type: 'runtime-request.respond', commandId: `respond-${requestId}`, threadId, requestId, ...response,
+    });
+    const approve = () => respond(approvals, 'approval-1', { decision: 'decline' });
+    const answer = () => respond(questions, 'question-1', { answers: { value: 'blue' } });
+    const held = heldRequest === 'approval' ? approve() : answer();
+    await entered.promise;
+    if (heldRequest === 'approval') {
+      await answer();
+      assert.equal(pending(approvals, 'approval-1'), 'pending');
+      assert.equal(pending(questions, 'question-1'), 'resolved');
+      assert.equal(engine.decisions.length, 0);
+    } else {
+      await approve();
+      assert.equal(pending(questions, 'question-1'), 'pending');
+      assert.equal(pending(approvals, 'approval-1'), 'resolved');
+      assert.equal(engine.answers.length, 0);
+    }
+    release.resolve();
+    await held;
+    assert.deepEqual(engine.decisions, [{ approvalId: 'approval-1', outcome: 'rejected' }]);
+    assert.deepEqual(engine.answers, [{ requestId: 'question-1', answer: { answers: [{ id: 'value', selected: [], custom: 'blue' }] } }]);
+    assert.equal(pending(approvals, 'approval-1'), 'resolved');
+    assert.equal(pending(questions, 'question-1'), 'resolved');
+  });
+}

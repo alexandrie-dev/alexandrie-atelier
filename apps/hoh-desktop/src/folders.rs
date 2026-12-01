@@ -147,6 +147,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_browse_resolves_basenames_at_home_and_explicit_relatives_at_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        for folder in [home.path().join("Docs-home"), project.join("Docs-project")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+
+        let from_home = list_folders("docs", project.to_str(), home.path()).unwrap();
+        assert_eq!(from_home.parent_path, home.path().to_str().unwrap());
+        assert_eq!(from_home.entries.len(), 1);
+        assert_eq!(from_home.entries[0].name, "Docs-home");
+        let from_project = list_folders("./docs", project.to_str(), home.path()).unwrap();
+        assert_eq!(from_project.parent_path, project.to_str().unwrap());
+        assert_eq!(from_project.entries.len(), 1);
+        assert_eq!(from_project.entries[0].name, "Docs-project");
+        assert!(list_folders("./docs", None, home.path()).is_err());
+    }
+
+    #[test]
     fn folder_browse_failures_name_the_requested_parent_without_os_details() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("notes.txt"), "file, not a folder").unwrap();

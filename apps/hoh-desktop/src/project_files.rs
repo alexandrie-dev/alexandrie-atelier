@@ -1140,6 +1140,141 @@ mod unix {
         }
 
         #[test]
+        fn project_listing_recovers_when_a_child_directory_reappears() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let child = root.join("docs");
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let listing = || list(root, identity, "docs", &private);
+
+            fs::create_dir(&child).unwrap();
+            fs::write(child.join("old.txt"), "old").unwrap();
+            assert_eq!(listing().unwrap().entries[0].path, "docs/old.txt");
+
+            fs::rename(&child, root.join("previous-docs")).unwrap();
+            assert!(listing().is_err());
+
+            fs::create_dir(&child).unwrap();
+            fs::write(child.join("current.txt"), "new").unwrap();
+            let entries = listing().unwrap().entries;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].path, "docs/current.txt");
+        }
+
+        #[test]
+        fn project_queries_observe_file_and_directory_replacements() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let child = root.join("notes");
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let listing = || list(root, identity, "", &private).unwrap().entries;
+
+            fs::create_dir(&child).unwrap();
+            assert_eq!(listing()[0].kind, "directory");
+            fs::remove_dir(&child).unwrap();
+            fs::write(&child, "notes").unwrap();
+
+            let entries = listing();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].path, "notes");
+            assert_eq!(entries[0].kind, "file");
+            assert!(list(root, identity, "notes", &private).is_err());
+            assert_eq!(
+                read_text(root, identity, "notes", false, &private)
+                    .unwrap()
+                    .contents,
+                "notes"
+            );
+
+            fs::remove_file(&child).unwrap();
+            fs::create_dir(&child).unwrap();
+            assert_eq!(listing()[0].kind, "directory");
+            assert_eq!(
+                read_text(root, identity, "notes", false, &private)
+                    .unwrap_err()
+                    .failure,
+                "path_not_file"
+            );
+        }
+
+        #[test]
+        fn project_listing_flags_the_entry_limit_and_recovers_below_it() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let listing = || list(root, identity, "", &private).unwrap();
+            for index in 0..MAX_DIRECTORY_ENTRIES {
+                fs::write(root.join(format!("page-{index:04}.txt")), "").unwrap();
+            }
+
+            let extra = root.join("overflow");
+            fs::create_dir(&extra).unwrap();
+            let capped = listing();
+            assert!(capped.truncated);
+            assert_eq!(capped.entries.len(), MAX_DIRECTORY_ENTRIES);
+
+            fs::remove_dir(extra).unwrap();
+            let complete = listing();
+            assert!(!complete.truncated);
+            assert_eq!(complete.entries.len(), MAX_DIRECTORY_ENTRIES);
+            for (index, entry) in complete.entries.iter().enumerate() {
+                assert_eq!(entry.path, format!("page-{index:04}.txt"));
+                assert_eq!(entry.kind, "file");
+            }
+        }
+
+        #[test]
+        fn optional_project_read_observes_creation_and_deletion() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let file = root.join("report.txt");
+            let read = || read_text(root, identity, "report.txt", true, &private).unwrap();
+
+            let initial = read();
+            assert!(!initial.exists);
+            assert!(initial.contents.is_empty());
+            assert_eq!(initial.byte_length, 0);
+
+            fs::write(&file, "draft").unwrap();
+            let created = read();
+            assert!(created.exists);
+            assert_eq!(created.contents, "draft");
+            assert_eq!(created.byte_length, 5);
+
+            fs::remove_file(file).unwrap();
+            let deleted = read();
+            assert!(!deleted.exists);
+            assert!(deleted.contents.is_empty());
+            assert_eq!(deleted.byte_length, 0);
+        }
+
+        #[test]
+        fn authorized_project_read_rejects_an_unselected_directory_alias() {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("checkout");
+            let alias = fixture.0.join("shortcut");
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("report.txt"), "draft").unwrap();
+            symlink(&root, &alias).unwrap();
+            let identity = Fixture::identity(&root);
+            let private = PrivateDirectory::default();
+
+            assert_eq!(
+                read_text(&root, identity, "report.txt", false, &private)
+                    .unwrap()
+                    .contents,
+                "draft"
+            );
+            assert!(list(&alias, identity, "", &private).is_err());
+            assert!(read_text(&alias, identity, "report.txt", false, &private).is_err());
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

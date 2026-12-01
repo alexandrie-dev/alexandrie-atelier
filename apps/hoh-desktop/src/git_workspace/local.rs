@@ -1799,6 +1799,60 @@ mod tests {
     }
 
     #[test]
+    fn selected_patch_keeps_both_parts_of_a_tracked_type_change() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let file = checkout.0.join("tracked.txt");
+        fs::remove_file(&file).unwrap();
+        fs::write(checkout.0.join("destination.txt"), "TARGET CONTENTS").unwrap();
+        std::os::unix::fs::symlink("destination.txt", &file).unwrap();
+        let index = fs::read(checkout.0.join(".git/index")).unwrap();
+
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview",
+                "file":{"sourceKind":"working-tree","path":"tracked.txt"}
+            }))
+            .unwrap();
+        let patch = preview["sources"][0]["diff"].as_str().unwrap();
+        assert!(patch.contains("deleted file mode 100644"), "{patch}");
+        assert!(patch.contains("new file mode 120000"), "{patch}");
+        assert!(
+            patch.contains("-first") && patch.contains("+destination.txt"),
+            "{patch}"
+        );
+        assert!(!patch.contains("TARGET CONTENTS"), "{patch}");
+        assert_eq!(fs::read(checkout.0.join(".git/index")).unwrap(), index);
+        assert_eq!(fs::read_link(file).unwrap(), Path::new("destination.txt"));
+    }
+
+    #[test]
+    fn live_status_and_refs_follow_reattachment_to_a_renamed_branch() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "-c", "draft"]);
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status()["refName"], "draft");
+
+        checkout.git(&["switch", "--detach"]);
+        checkout.git(&["branch", "-m", "draft", "review"]);
+        assert_eq!(status()["refName"], Value::Null);
+
+        checkout.git(&["switch", "review"]);
+        assert_eq!(status()["refName"], "review");
+        let refs = checkout.read(json!({"action":"listRefs"})).unwrap();
+        let refs = refs["refs"].as_array().unwrap();
+        assert!(refs.iter().all(|entry| entry["name"] != "draft"));
+        let current: Vec<_> = refs
+            .iter()
+            .filter(|entry| entry["current"] == true)
+            .collect();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0]["name"], "review");
+        assert_eq!(current[0]["worktreePath"], json!(checkout.0));
+    }
+
+    #[test]
     fn a_bare_repository_has_no_project_checkout() {
         let checkout = Checkout::new();
         checkout.git(&["init", "--bare", "--template="]);

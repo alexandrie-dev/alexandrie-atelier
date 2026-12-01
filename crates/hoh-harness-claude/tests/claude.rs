@@ -3878,3 +3878,47 @@ time.sleep(5)
         })
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discovery_invokes_the_configured_wrapper_for_version_and_initialize() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let mut env = Env::new();
+    let wrapper = env.dir.path().join("configured claude");
+    let trace = env.dir.path().join("wrapper-trace.jsonl");
+    symlink(STUB, env.dir.path().join("packaged-claude")).unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import json
+import os
+import sys
+
+root = Path(__file__).parent
+with (root / "wrapper-trace.jsonl").open("a") as out:
+    print(json.dumps(sys.argv[1:]), file=out)
+os.execv(root / "packaged-claude", sys.argv)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.executable = wrapper;
+
+    let found = env.harness().discover().await.unwrap();
+    assert_eq!(found.version.as_deref(), Some("2.0.31"));
+    assert_eq!(found.auth, AuthState::Authenticated);
+    let invocations: Vec<Vec<String>> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(invocations[0], ["--version"]);
+    assert!(
+        invocations[1]
+            .windows(2)
+            .any(|args| args == ["--output-format", "stream-json"])
+    );
+}
