@@ -6584,3 +6584,105 @@ for (const heldPage of ['first', 'continuation']) {
     assert.deepEqual(survivingProjection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['kept result']);
   });
 }
+
+for (const length of [8192, 8193]) {
+  test(`dynamic work keeps exact retained output at the ${length}-unit wire boundary and stable shell counts`, { timeout: 5000 }, async t => {
+    const id = 'dynamic-output-boundary';
+    const engine = new FakeEngine();
+    const prefix = '🌿'.repeat(4095);
+    const output = prefix + 'x'.repeat(length - prefix.length);
+    engine.seed(id, 'Dynamic output', [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { id: 'prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the audit' }] }],
+      ['tool/call', { turn: 1, callId: 'native-dynamic', name: 'custom_audit', arguments: { target: 'fixture' } }],
+      ['tool/result', { turn: 1, message: { toolCallId: 'native-dynamic', isError: true, content: [{ type: 'text', text: output }] } }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+    const { host, client } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { host.stop(); client.close(); });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    const thread = await client.stream('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true });
+    const { projection } = await thread.until(value => value.kind === 'snapshot' && value.projection.runs[0]?.status === 'completed');
+    const row = projection.visibleTurnItems.find(entry => entry.item.type === 'dynamic_tool');
+    assert.deepEqual([row.item.toolName, row.item.status, row.item.input], ['custom_audit', 'failed', { target: 'fixture' }]);
+    assert.deepEqual([row.item.outputOmitted, row.item.output], length === 8192 ? [undefined, output] : [true, undefined]);
+    const { item } = await client.call('orchestration.getTurnItem', { threadId: id, itemId: row.sourceItemId });
+    assert.deepEqual([item.id, item.status, item.output], [row.sourceItemId, 'failed', output]);
+    host.flush();
+    const summary = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === id && value.thread.status === 'completed');
+    assert.deepEqual([summary.thread.itemCount, summary.thread.visibleItemCount], [projection.turnItems.length, projection.visibleTurnItems.length]);
+
+    const cold = connect(new FakeEngine({ store: engine.store }));
+    t.after(() => { cold.host.stop(); cold.client.close(); });
+    const reconstructed = await cold.client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.deepEqual(reconstructed.visibleTurnItems.map(entry => entry.sourceItemId), projection.visibleTurnItems.map(entry => entry.sourceItemId));
+    assert.equal((await cold.client.call('orchestration.getTurnItem', { threadId: id, itemId: row.sourceItemId })).item.output, output);
+  });
+}
+
+test('late title generation from a stopped host cannot replace a fresh manual title', { timeout: 5000 }, async t => {
+  const id = 'old-generation-title';
+  const engine = new FakeEngine();
+  engine.seed(id, 'Earlier title', [
+    ['user/message', { id: 'old', source: { kind: 'user' }, content: [{ type: 'text', text: 'Diagnose the deferred report' }] }],
+  ]);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/title/generate') {
+      entered.resolve();
+      await release.promise;
+      return { title: 'Obsolete provider title' };
+    }
+    return request(method, params);
+  };
+  const old = connect(engine);
+  t.after(() => { release.resolve(); old.host.stop(); old.client.close(); });
+  const result = old.host.chatTitles.rename(id).catch(error => error);
+  await entered.promise;
+  old.host.stop();
+  old.client.close();
+
+  const fresh = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { fresh.host.stop(); fresh.client.close(); });
+  await fresh.client.call('orchestration.dispatchCommand', {
+    type: 'thread.metadata.update', threadId: id, commandId: 'fresh-manual-title', title: 'Confirmed fresh title',
+  });
+  const before = fresh.host.thread(id).projection().thread.title;
+  release.resolve();
+  await result;
+  assert.equal(before, 'Confirmed fresh title');
+  assert.equal((await fresh.client.call('orchestration.getThreadProjection', { threadId: id })).thread.title, before);
+  assert.deepEqual(engine.store.get(id).chatTitle, { kind: 'manual', title: before });
+  assert.equal(engine.requests.some(call => call.method === 'session/chat-title/set'), false);
+});
+
+test('limited cold search preserves the exact matching message when another journal fails to read', { timeout: 5000 }, async t => {
+  const engine = new FakeEngine();
+  for (const [id, messages] of [
+    ['wanted', [['a', 'Alpine briefing'], ['b', 'Distinct secondary text']]],
+    ['failed-reader', [['c', 'Alpine briefing']]],
+    ['unmatched', [['d', 'An unrelated transcript']]],
+  ]) {
+    engine.seed(id, id, messages.map(([messageId, text]) => ['user/message', {
+      id: messageId, source: { kind: 'user' }, content: [{ type: 'text', text }],
+    }]));
+  }
+  const request = engine.request.bind(engine);
+  let failedReads = 0;
+  engine.request = (method, params) => {
+    if (method === 'session/events' && params.sessionId === 'failed-reader') {
+      failedReads++;
+      return Promise.reject(new Error('test reader unavailable'));
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { client.close(); host.stop(); });
+  const { matches } = await client.call('orchestration.searchThreads', { query: 'Alpine briefing', limit: 1 });
+  assert(failedReads > 0);
+  assert.deepEqual(matches.map(({ threadId, messageId, snippet }) => [threadId, messageId, snippet]),
+    [['wanted', 'msg-a', 'Alpine briefing']]);
+  assert.equal(engine.requests.some(call => call.method === 'session/resume'), false);
+});

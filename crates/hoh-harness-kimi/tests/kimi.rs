@@ -273,6 +273,9 @@ for line in sys.stdin:
             update("agent_message_chunk", content={"type":"future-content","text":"future payload"})
         if text == "blank-line":
             print("  ", flush=True)
+        if text == "literal-escaped-unicode":
+            update("agent_message_chunk", content={"type":"text","text":r"literal \u03bb"})
+            update("agent_message_chunk", content={"type":"text","text":"decoded λ"})
         if text == "literal-replacement":
             update("agent_message_chunk", content={"type":"text","text":"literal �"})
         if text == "invalid-utf8":
@@ -2089,4 +2092,73 @@ async fn malformed_known_acp_text_does_not_replace_a_later_valid_delta() {
         read_native_turn_text("malformed-known-text").await,
         ["hello"]
     );
+}
+
+#[tokio::test]
+async fn literal_unicode_spelling_and_actual_unicode_stay_distinct_on_the_native_wire() {
+    assert_eq!(
+        read_native_turn_text("literal-escaped-unicode").await,
+        [r"literal \u03bb", "decoded λ", "hello"]
+    );
+}
+
+#[tokio::test]
+async fn missing_native_resume_on_one_route_does_not_close_another_running_conversation() {
+    let absent = TempDir::new().unwrap();
+    let live = TempDir::new().unwrap();
+    let a = stub(absent.path(), "kimi");
+    let mut started = stub(live.path(), "kimi")
+        .start_with_access(params(live.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "waiting")
+    );
+    let mut options = params(absent.path());
+    options.resume = Some(ID.into());
+    let failure = a
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.code, code::SESSION_NOT_FOUND);
+    assert!(!absent.path().join("created").exists());
+
+    started.session.interrupt().await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnAborted { turn_id } if turn_id == "wait")
+    );
+    started
+        .session
+        .prompt(prompt("sibling-still-runs"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "sibling-still-runs")
+    );
+    assert!(
+        acp_calls(live.path())
+            .iter()
+            .any(|e| e["method"] == "session/prompt")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+
+    std::fs::write(absent.path().join("history"), "seeded").unwrap();
+    let reopened = a
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(reopened.result.resumed);
+    assert_eq!(reopened.result.native_session_id.as_str(), ID);
+    assert!(
+        !acp_calls(absent.path())
+            .iter()
+            .any(|e| e["method"] == "session/new")
+    );
+    reopened.session.terminate(Duration::from_secs(1)).await;
 }

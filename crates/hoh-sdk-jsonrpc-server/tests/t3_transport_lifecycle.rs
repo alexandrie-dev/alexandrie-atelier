@@ -459,3 +459,63 @@ async fn one_remote_failure_does_not_consume_a_live_sibling_or_close_stdio() {
     transport.close();
     kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn identical_request_ids_on_separate_transports_cannot_cross_connect_replies() {
+    use std::sync::Arc;
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (mut client_a, input_a) = tokio::io::duplex(8192);
+    let (output_a, receive_a) = tokio::io::duplex(8192);
+    let (mut client_b, input_b) = tokio::io::duplex(8192);
+    let (output_b, receive_b) = tokio::io::duplex(8192);
+    let a = JsonRpcLineTransport::start(&ctx, BufReader::new(input_a), output_a).unwrap();
+    let b = JsonRpcLineTransport::start(&ctx, BufReader::new(input_b), output_b).unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (e, r) = (entered.clone(), release.clone());
+    a.on_request(Arc::new(move |_, params| {
+        let (e, r) = (e.clone(), r.clone());
+        Box::pin(async move {
+            e.notify_one();
+            r.acquire().await.unwrap().forget();
+            Ok(params)
+        })
+    }));
+    b.on_request(Arc::new(|_, params| Box::pin(async move { Ok(params) })));
+    let (mut a_output, mut b_output) = (BufReader::new(receive_a), BufReader::new(receive_b));
+    send(
+        &mut client_a,
+        json!({"jsonrpc":"2.0","id":0,"method":"echo","params":{"owner":"held"}}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    send(
+        &mut client_b,
+        json!({"jsonrpc":"2.0","id":0,"method":"echo","params":{"owner":"independent"}}),
+    )
+    .await;
+    assert_eq!(
+        line(&mut b_output).await,
+        json!({"jsonrpc":"2.0","id":0,"result":{"owner":"independent"}})
+    );
+    release.add_permits(1);
+    assert_eq!(
+        line(&mut a_output).await,
+        json!({"jsonrpc":"2.0","id":0,"result":{"owner":"held"}})
+    );
+    a.close();
+    send(
+        &mut client_b,
+        json!({"jsonrpc":"2.0","id":0,"method":"echo","params":{"owner":"after-close"}}),
+    )
+    .await;
+    assert_eq!(
+        line(&mut b_output).await,
+        json!({"jsonrpc":"2.0","id":0,"result":{"owner":"after-close"}})
+    );
+    b.close();
+    kernel.shutdown().await;
+}

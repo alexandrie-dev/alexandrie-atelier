@@ -2354,3 +2354,128 @@ async fn t3_search_equal_score_events_put_newest_first_after_live_append() {
     );
     kernel.shutdown().await;
 }
+
+async fn exercise_index_refusal_with_a_live_journal(open_at: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let persistence = dir.path().join("journal");
+    let invalid = dir.path().join("foreign-index.db");
+    std::fs::write(&invalid, b"not a SQLite index").unwrap();
+    let kernel = Kernel::start();
+    let root = kernel.root();
+    root.plugin::<SessionPlugin>(json!({}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    root.plugin::<JsonlSessionPersistencePlugin>(json!({"root":persistence,"compression":"none"}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    let store = root.get::<SessionPersistenceService>().unwrap();
+    let id = SessionId::from("index-recovery");
+    let writer = store
+        .create(&SessionHeader::new(id.clone(), 10), None)
+        .await
+        .unwrap();
+    writer
+        .append(&[stored_user_event("first", "original needle")], None)
+        .await
+        .unwrap();
+    writer.flush(None).await.unwrap();
+
+    let init = root
+        .plugin::<SessionQuerySqlite>(json!({"path":invalid,"openAt":open_at}))
+        .unwrap()
+        .settled()
+        .await;
+    if open_at == "first-search" {
+        init.unwrap();
+        let error = root
+            .get::<SessionQuery>()
+            .unwrap()
+            .search_sessions(request("needle"), SessionSearchExecContext::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "SESSION_QUERY_INDEX_FAILED");
+    } else {
+        let diagnostic = init.unwrap_err().to_string();
+        assert!(diagnostic.contains("database"), "{diagnostic}");
+        assert!(root.get::<SessionQuery>().is_none());
+    }
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"not a SQLite index");
+    let mut second = stored_user_event("second", "additional needle")
+        .as_value()
+        .clone();
+    second["seq"] = json!(1);
+    writer
+        .append(&[Arc::new(SessionEvent::from_value(second))], None)
+        .await
+        .unwrap();
+    writer.flush(None).await.unwrap();
+    let committed = writer.read(None, None, None).await.unwrap();
+    assert_eq!(
+        committed
+            .events
+            .iter()
+            .map(|event| event.data()["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+
+    let reader = Kernel::start();
+    let reader_root = reader.root();
+    reader_root
+        .plugin::<SessionPlugin>(json!({}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    reader_root
+        .plugin::<JsonlSessionPersistencePlugin>(json!({"root":persistence,"compression":"none"}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    reader_root
+        .plugin::<SessionQuerySqlite>(json!({"path":dir.path().join("fresh.db")}))
+        .unwrap()
+        .settled()
+        .await
+        .unwrap();
+    let found = reader_root
+        .get::<SessionQuery>()
+        .unwrap()
+        .search_events(
+            SessionEventSearchRequest {
+                session_id: id,
+                query: "needle".into(),
+                filters: vec![],
+                limit: None,
+                cursor: None,
+            },
+            SessionSearchExecContext::default(),
+        )
+        .await
+        .unwrap();
+    let mut exact: Vec<_> = found
+        .items
+        .iter()
+        .map(|hit| (hit.record.seq.get(), hit.snippet.as_str()))
+        .collect();
+    exact.sort_unstable();
+    assert_eq!(exact, [(0, "original needle"), (1, "additional needle")]);
+    reader.shutdown().await;
+    writer.close().await.unwrap();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn eager_index_refusal_leaves_an_active_journal_available_for_a_fresh_index() {
+    exercise_index_refusal_with_a_live_journal("startup").await;
+}
+
+#[tokio::test]
+async fn lazy_index_refusal_leaves_an_active_journal_available_for_a_fresh_index() {
+    exercise_index_refusal_with_a_live_journal("first-search").await;
+}

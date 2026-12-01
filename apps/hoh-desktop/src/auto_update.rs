@@ -1106,6 +1106,39 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_preview_versions_only_count_with_a_usable_target_asset() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let fixture = |tag: &str, name: String, digest: Option<String>| Release {
+            tag_name: tag.into(),
+            prerelease: true,
+            draft: false,
+            assets: vec![Asset {
+                id: 1,
+                name,
+                state: "uploaded".into(),
+                size: 12,
+                digest,
+            }],
+        };
+        let digest = Some(format!("sha256:{}", "a".repeat(64)));
+        let version = "v0.2.0-macos-preview.2";
+        let releases = [
+            fixture(version, "HoH-linux-x86_64.tar.zst".into(), digest.clone()),
+            fixture("v0.2.0-macos-preview.3", mac.asset_name(), None),
+            fixture(version, mac.asset_name(), digest.clone()),
+            fixture("v0.2.0-macos-preview.1", mac.asset_name(), digest),
+        ];
+        let installed = Version::parse("0.2.0-macos-preview.1").unwrap();
+        let selected = Version::parse(&version[1..]).unwrap();
+        assert_eq!(select_macos_preview(&releases[..2], mac, &installed), None);
+        assert_eq!(
+            select_macos_preview(&releases, mac, &installed),
+            Some(selected.clone())
+        );
+        assert_eq!(select_macos_preview(&releases, mac, &selected), None);
+    }
+
+    #[test]
     fn installed_preview_revision_comes_from_the_bundle_with_matching_base_version() {
         let bundle = tempfile::tempdir().unwrap();
         let marker = bundle.path().join(MACOS_PREVIEW_MARKER);
@@ -1182,6 +1215,48 @@ mod tests {
         assert!(asset.verify(&file, || false).is_ok());
         fs::write(&file, b"modified").unwrap();
         assert!(asset.verify(&file, || false).is_err());
+    }
+
+    #[test]
+    fn rejected_staged_asset_is_cleaned_and_a_verified_retry_leaves_installation_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("installed-version");
+        fs::write(&installed, b"0.1.0").unwrap();
+        let archive = b"expected release bytes";
+        let asset = Asset {
+            id: 1,
+            name: "release.tar.zst".into(),
+            state: "uploaded".into(),
+            size: archive.len() as u64,
+            digest: Some(format!(
+                "sha256:{}",
+                hoh_protocol::approval::hex(&Sha256::digest(archive))
+            )),
+        };
+        let attempt = |bytes: &[u8]| {
+            let dir = tempfile::tempdir_in(root.path()).unwrap();
+            let path = dir.path().join(&asset.name);
+            fs::write(&path, bytes).unwrap();
+            let checked = asset
+                .verify(&path, || false)
+                .map(|()| path.clone())
+                .map_err(StagingError::from);
+            (path, retain_if_shutdown_unconfirmed(checked, dir))
+        };
+        for invalid in [b"short transfer".as_slice(), b"changed release bytes"] {
+            let (rejected, result) = attempt(invalid);
+            assert!(result.is_err());
+            assert!(!rejected.parent().unwrap().exists());
+            assert_eq!(fs::read(&installed).unwrap(), b"0.1.0");
+        }
+
+        let (retried, result) = attempt(archive);
+        let (verified, hold) = result.unwrap();
+        assert_eq!(verified, retried);
+        assert_eq!(fs::read(&verified).unwrap(), archive);
+        assert_eq!(fs::read(&installed).unwrap(), b"0.1.0");
+        drop(hold);
+        assert!(!verified.exists());
     }
 
     fn write_bundle_layout(bundle: &Path, package: Package) {

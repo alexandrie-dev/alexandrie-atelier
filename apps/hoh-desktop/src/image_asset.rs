@@ -2196,6 +2196,74 @@ mod tests {
         assert!(validate_remote_image(png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
     }
 
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[test]
+    fn clipboard_encoding_preserves_supported_raster_bytes_and_requires_the_matching_type() {
+        for (mime, bytes) in [
+            ("image/png", png(2, 3)),
+            ("image/jpeg", jpeg(2, 3)),
+            ("image/gif", gif(2, 3, 1)),
+            ("image/webp", webp_lossless(2, 3)),
+        ] {
+            let encoded = encode_clipboard_image(&bytes, mime).unwrap();
+            use base64::Engine as _;
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+                bytes
+            );
+            for mismatch in ["text/plain", "image/svg+xml", "image/png", "image/jpeg"] {
+                if mismatch != mime {
+                    assert!(
+                        encode_clipboard_image(&bytes, mismatch).is_err(),
+                        "{mime} as {mismatch}"
+                    );
+                }
+            }
+        }
+        assert!(encode_clipboard_image(&png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn chat_image_archives_keep_first_bytes_independently_for_same_path_in_two_sessions() {
+        let scratch = Scratch::new("same-path-sessions");
+        let project = scratch.0.join("project");
+        let artifacts = scratch.0.join("artifacts");
+        for folder in [&project, &artifacts] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let external = artifacts.join("shot.png");
+        let path = external.to_str().unwrap();
+        let store = ImageSnapshots::new(&scratch.0);
+        let read = |store: &ImageSnapshots, session| {
+            read_chat_raster_with_snapshots(
+                &project,
+                project_identity(&project),
+                path,
+                &scratch.0,
+                (store, session),
+                false,
+            )
+        };
+        let bytes = |store, session| read(store, session).unwrap().unwrap().data_base64;
+        let first = png(2, 3);
+        let second = png(3, 4);
+        std::fs::write(&external, &first).unwrap();
+        assert_eq!(bytes(&store, "first"), encode_base64(&first));
+        assert!(store.load("second", path).is_none());
+        std::fs::write(&external, &second).unwrap();
+        assert_eq!(bytes(&store, "second"), encode_base64(&second));
+        assert_eq!(bytes(&store, "first"), encode_base64(&second));
+        std::fs::remove_file(&external).unwrap();
+
+        let reopened = ImageSnapshots::new(&scratch.0);
+        assert_eq!(bytes(&reopened, "first"), encode_base64(&first));
+        assert_eq!(bytes(&reopened, "second"), encode_base64(&second));
+        assert_refused(read(&reopened, "third"), "not found");
+    }
+
     #[test]
     fn validates_bounded_headers_for_every_supported_format() {
         assert_eq!(

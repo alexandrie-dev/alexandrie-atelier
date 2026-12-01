@@ -245,3 +245,50 @@ it("runs right panel commands from inside a side chat pane, but not thread comma
 
   expect(ran).toEqual(["toggle", "close", "toggle"]);
 });
+
+function ChatFind(props: {
+  context: Partial<typeof shortcutContext>;
+  onClose: () => void;
+}) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [],
+    scriptKeybindings: [],
+    getShortcutContext: () => ({ ...shortcutContext, ...props.context }),
+    threadFindActive: true,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: props.onClose,
+    commands: {},
+    fallback: () => undefined,
+  });
+  return <input aria-label="Find in chat" />;
+}
+
+it.each([
+  { owner: "an IME composition", context: {}, composing: true },
+  { owner: "the terminal", context: { terminalFocus: true } },
+  { owner: "the preview", context: { previewFocus: true } },
+  { owner: "the model picker", context: { modelPickerOpen: true } },
+  { owner: "a focused control that already used Escape", context: {}, prevent: true },
+])("leaves chat find open when Escape belongs to $owner", async (testCase) => {
+  const closed: string[] = [];
+  const onClose = () => closed.push("closed");
+  await using screen = await render(<ChatFind context={testCase.context} onClose={onClose} />, options);
+  const input = screen.getByRole("textbox", { name: "Find in chat" }).element();
+  (input as HTMLInputElement).focus();
+  const pressEscape = ({ isComposing = false, consumed = false } = {}) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing });
+    if (consumed) event.preventDefault();
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(pressEscape({ isComposing: testCase.composing, consumed: testCase.prevent })).toBe(
+    testCase.prevent === true,
+  );
+  expect(closed).toEqual([]);
+
+  await screen.rerender(<ChatFind context={{}} onClose={onClose} />);
+  expect(pressEscape()).toBe(true);
+  expect(closed).toEqual(["closed"]);
+});

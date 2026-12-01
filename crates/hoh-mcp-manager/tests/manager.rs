@@ -1103,7 +1103,11 @@ async fn cancelling_one_stalled_probe_leaves_sibling_probe_and_connections_live(
     let mut slow = live_entry("slow-tool", &slow_starts);
     slow.env
         .insert(HELPER_HANG_AFTER_FIRST_ENV.into(), "1".into());
-    let fast = live_entry("fast-tool", &fast_starts);
+    slow.env
+        .insert(HELPER_REPLY_ENV.into(), "managed-slow".into());
+    let mut fast = live_entry("fast-tool", &fast_starts);
+    fast.env
+        .insert(HELPER_REPLY_ENV.into(), "managed-fast".into());
     let (kernel, _, manager) = live_world(json!({"servers": {
         "slow": serde_json::to_value(&slow).unwrap(),
         "fast": serde_json::to_value(&fast).unwrap()
@@ -1134,6 +1138,16 @@ async fn cancelling_one_stalled_probe_leaves_sibling_probe_and_connections_live(
     assert!(
         matches!(fast_result.outcome, McpProbeOutcome::Success { ref tool_names, .. } if tool_names == &["fast-tool"])
     );
+    let sibling_reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        invoke_real_stdio_tool(&root, &fast_tool),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sibling_reply.value().unwrap()["content"][0]["text"],
+        "managed-fast"
+    );
     assert!(!stalled.is_finished());
     controller.abort_with("cancel stalled probe");
     let slow_result = tokio::time::timeout(Duration::from_secs(5), stalled)
@@ -1149,8 +1163,39 @@ async fn cancelling_one_stalled_probe_leaves_sibling_probe_and_connections_live(
     assert!(has_tool(&root, &slow_tool));
     assert!(has_tool(&root, &fast_tool));
     assert_eq!(slow_starts.starts(), 2);
+    let owner_reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        invoke_real_stdio_tool(&root, &slow_tool),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        owner_reply.value().unwrap()["content"][0]["text"],
+        "managed-slow"
+    );
     assert_eq!(fast_starts.starts(), 2);
     kernel.shutdown().await;
+}
+
+async fn invoke_real_stdio_tool(ctx: &Context, name: &str) -> hoh_tools::ToolExecutionResult {
+    use hoh_tools::{ScheduledToolPreparation, ToolExecutionInput, ToolExecutionPipeline};
+
+    let pipeline = ToolExecutionPipeline::new(ctx.clone()).unwrap();
+    let prepared = pipeline
+        .prepare(ToolExecutionInput::new(
+            "call".into(),
+            name,
+            json!({}),
+            hoh_timeout::AbortController::new().signal(),
+        ))
+        .await
+        .unwrap();
+    let exec = prepared.exec().clone();
+    let ScheduledToolPreparation::Dispatch(dispatch) = prepared else {
+        panic!("expected a dispatch")
+    };
+    let outcome = pipeline.dispatch(dispatch).await;
+    pipeline.complete(&exec, outcome).await
 }
 
 // T3 MCP bridge forwards independent requests to the configured endpoint.
@@ -1158,25 +1203,6 @@ async fn cancelling_one_stalled_probe_leaves_sibling_probe_and_connections_live(
 // including a replacement and removal of only one server.
 #[tokio::test]
 async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_routes() {
-    use hoh_tools::{ScheduledToolPreparation, ToolExecutionInput, ToolExecutionPipeline};
-    async fn invoke(ctx: &Context, name: &str) -> hoh_tools::ToolExecutionResult {
-        let pipeline = ToolExecutionPipeline::new(ctx.clone()).unwrap();
-        let prepared = pipeline
-            .prepare(ToolExecutionInput::new(
-                "call".into(),
-                name,
-                json!({}),
-                hoh_timeout::AbortController::new().signal(),
-            ))
-            .await
-            .unwrap();
-        let exec = prepared.exec().clone();
-        let ScheduledToolPreparation::Dispatch(dispatch) = prepared else {
-            panic!("expected a dispatch")
-        };
-        let outcome = pipeline.dispatch(dispatch).await;
-        pipeline.complete(&exec, outcome).await
-    }
     let _guard = live_tests().lock().await;
     let left_starts = StartLog::new("route-left");
     let right_starts = StartLog::new("route-right");
@@ -1196,11 +1222,17 @@ async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_rout
     wait_status(&manager, "right", "connected").await;
     wait_until(|| has_tool(&root, &left_tool) && has_tool(&root, &right_tool)).await;
     assert_eq!(
-        invoke(&root, &left_tool).await.value().unwrap()["content"][0]["text"],
+        invoke_real_stdio_tool(&root, &left_tool)
+            .await
+            .value()
+            .unwrap()["content"][0]["text"],
         "left-before"
     );
     assert_eq!(
-        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        invoke_real_stdio_tool(&root, &right_tool)
+            .await
+            .value()
+            .unwrap()["content"][0]["text"],
         "right"
     );
 
@@ -1213,11 +1245,17 @@ async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_rout
     wait_status(&manager, "left", "connected").await;
     wait_until(|| has_tool(&root, &left_tool)).await;
     assert_eq!(
-        invoke(&root, &left_tool).await.value().unwrap()["content"][0]["text"],
+        invoke_real_stdio_tool(&root, &left_tool)
+            .await
+            .value()
+            .unwrap()["content"][0]["text"],
         "left-after"
     );
     assert_eq!(
-        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        invoke_real_stdio_tool(&root, &right_tool)
+            .await
+            .value()
+            .unwrap()["content"][0]["text"],
         "right"
     );
     assert_eq!(right_starts.starts(), 1);
@@ -1227,7 +1265,10 @@ async fn real_tool_calls_follow_server_replacement_without_crossing_sibling_rout
         .unwrap();
     wait_until(|| !has_tool(&root, &left_tool)).await;
     assert_eq!(
-        invoke(&root, &right_tool).await.value().unwrap()["content"][0]["text"],
+        invoke_real_stdio_tool(&root, &right_tool)
+            .await
+            .value()
+            .unwrap()["content"][0]["text"],
         "right"
     );
     assert_eq!(right_starts.starts(), 1);

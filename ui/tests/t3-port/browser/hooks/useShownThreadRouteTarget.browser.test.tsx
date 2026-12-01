@@ -22,7 +22,11 @@ function ShownThread() {
         : shownTarget.draftId;
   return (
     <>
-      <output>{label}</output>
+      <output
+        data-environment={shownTarget?.kind === "server" ? shownTarget.threadRef.environmentId : undefined}
+      >
+        {label}
+      </output>
       <Outlet />
     </>
   );
@@ -41,12 +45,14 @@ function createAppRouter(initialPath: string) {
   });
   const usageRoute = createRoute({ getParentRoute: () => rootRoute, path: "usage" });
   const newRoute = createRoute({ getParentRoute: () => rootRoute, path: "new" });
+  const draftRoute = createRoute({ getParentRoute: () => rootRoute, path: "draft/$draftId" });
   return createRouter({
     routeTree: rootRoute.addChildren([
       threadRoute,
       settingsRoute.addChildren([settingsGeneralRoute]),
       usageRoute,
       newRoute,
+      draftRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
@@ -88,4 +94,26 @@ describe("useShownThreadRouteTarget", () => {
 
     await expect.element(screen.getByRole("status")).toHaveTextContent("thread-a");
   });
+
+  it.each(["/usage", "/settings/general"])(
+    "keeps the correct local draft or environment behind %s",
+    async (modal) => {
+      const router = createAppRouter("/desktop/shared-thread");
+      await router.load();
+      using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+      await using screen = await render(<RouterProvider router={router} />, { router: false });
+      const shown = screen.getByRole("status");
+      await expect.element(shown).toHaveAttribute("data-environment", "desktop");
+
+      await act(() => router.navigate({ href: "/remote/shared-thread" }));
+      await act(() => router.navigate({ href: modal }));
+      await expect.element(shown).toHaveTextContent("shared-thread");
+      await expect.element(shown).toHaveAttribute("data-environment", "remote");
+
+      await act(() => router.navigate({ href: "/draft/local-message" }));
+      await act(() => router.navigate({ href: modal }));
+      await expect.element(shown).toHaveTextContent("local-message");
+      await expect.element(shown).not.toHaveAttribute("data-environment");
+    },
+  );
 });
