@@ -21,12 +21,14 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Scenario audit
 
-The [scenario ledger](backend-scenarios.tsv) audits 422 T3 source files across history and persistence, providers and RPC, Git, workspace files, terminal, desktop, MCP, interactive requests, attachment handling, provider discovery, and usage reporting. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
+The [scenario ledger](backend-scenarios.tsv) audits 912 T3 source files across history and persistence, providers and RPC, Git, workspace files, terminal, desktop, MCP, interactive requests, attachment handling, provider discovery, and usage reporting. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
 
 - `covered` identifies an existing Atelier test by file and name.
 - `added` identifies a new Atelier test that passed locally.
 - `needs-test` identifies the Atelier API for a scenario awaiting coverage.
 - `missing-feature` identifies the T3-specific operation and the corresponding limit in Atelier.
+
+The audit also verifies 490 existing Node and browser ports by comparing full test and fixture syntax after import resolution. All 5,653 executable cases in those matched files passed. The ledger records the 3,786 source declarations and their matching local test declarations.
 
 The inventory summarizes these statuses per upstream file. Several source scenarios can share an Atelier test. The totals for scenario rows and executable test cases count different things.
 
