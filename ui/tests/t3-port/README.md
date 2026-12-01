@@ -21,7 +21,7 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Backend scenario audit
 
-The [scenario ledger](backend-scenarios.tsv) audits 50 T3 source files across history and persistence, providers and RPC, and Git and desktop. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
+The [scenario ledger](backend-scenarios.tsv) audits 67 T3 source files across history and persistence, providers and RPC, and Git and desktop. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
 
 - `covered` identifies an existing Atelier test by file and name.
 - `added` identifies a new Atelier test that passed locally.
@@ -34,6 +34,6 @@ The inventory summarizes these statuses per upstream file. Several source scenar
 
 The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 236 files and 1,271 passing tests covering chat, editor, navigation, settings, pull requests, previews, and device controls. Atelier regressions cover model label retention, invalid height reports from a real HTML iframe, and project switching from the chat composer. The four explicit skips cover two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory record the reasons.
 
-The migration adds 213 native Rust tests across the engine, adapter, and desktop suites. The 50-file audit led to 26 of these tests, covering chat history after deletion or cancellation, search-to-history navigation, projection failure isolation, provider replay and settlement, Git diff comparisons, and desktop engine shutdown. The 579 app unit and host wire checks include shared preferences across restarts, bounded timeline reconstruction, and journal-backed message search. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
+The migration adds 257 native Rust tests across the engine, adapter, and desktop suites. The backend audit covers chat history after deletion or cancellation, edit forks and reopen, search-to-history navigation, provider replay and settlement, desktop engine shutdown, and preservation of real Git indexes. The 581 app unit and host wire checks include configuration broadcast and replay, shared preferences across restarts, bounded timeline reconstruction, and journal-backed message search. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
 
 The inventory includes 2,157 upstream files. Each native mapping covers specific behaviors. Candidate files with unresolved failures remain outside the default suites.

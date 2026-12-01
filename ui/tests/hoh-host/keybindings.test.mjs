@@ -16,8 +16,17 @@ before(async () => {
   ]);
   connect = (storage) => {
     const host = new HohHost({ engine: new FakeEngine(), storage, createLocalSettings: createHohLocalSettings });
-    const client = new WireClient(HohWebSocket, new WireServer(host.handlers()));
-    return { client, close: () => { client.close(); host.stop(); } };
+    const clients = [];
+    const openClient = () => {
+      const client = new WireClient(HohWebSocket, new WireServer(host.handlers()));
+      clients.push(client);
+      return client;
+    };
+    const close = () => {
+      for (const client of clients) client.close();
+      host.stop();
+    };
+    return { client: openClient(), openClient, close };
   };
 });
 after(async () => {
@@ -31,6 +40,55 @@ function preferences() {
     setItem: (key, value) => values.set(key, value),
   };
 }
+
+test('config subscribers on separate connections receive the same post-snapshot keybinding delta', async () => {
+  const connected = connect(preferences());
+  try {
+    const { client, openClient } = connected;
+    const other = openClient();
+    const [first, second] = await Promise.all([
+      client.stream('subscribeServerConfig'),
+      other.stream('subscribeServerConfig'),
+    ]);
+    const snapshot = event => event.type === 'snapshot';
+    const [before, peerBefore] = await Promise.all([first.until(snapshot), second.until(snapshot)]);
+    assert.deepEqual(before.config.keybindings, peerBefore.config.keybindings);
+    const updated = await client.call('server.upsertKeybinding', {
+      key: 'cmd+k', command: 'commandPalette.toggle', when: '!terminalFocus',
+    });
+    assert.notDeepEqual(updated.keybindings, before.config.keybindings);
+    const delta = event => event.type === 'keybindingsUpdated';
+    const [firstDelta, secondDelta] = await Promise.all([first.until(delta, 1), second.until(delta, 1)]);
+    assert.deepEqual(firstDelta.payload, updated);
+    assert.deepEqual(secondDelta, firstDelta);
+    assert.equal(first.values[0], before);
+    assert.equal(second.values[0], peerBefore);
+    assert.equal(first.values.filter(delta).length, 1);
+    assert.equal(second.values.filter(delta).length, 1);
+  } finally {
+    connected.close();
+  }
+});
+
+test('a late config subscriber gets the current keybindings before a subsequent removal', async () => {
+  const connected = connect(preferences());
+  try {
+    const rule = { key: 'cmd+k', command: 'commandPalette.toggle', when: '!terminalFocus' };
+    const updated = await connected.client.call('server.upsertKeybinding', rule);
+    const subscriber = connected.openClient();
+    const stream = await subscriber.stream('subscribeServerConfig');
+    const snapshot = await stream.until(event => event.type === 'snapshot');
+    assert.equal(stream.values[0], snapshot);
+    assert.deepEqual(snapshot.config.keybindings, updated.keybindings);
+
+    const removed = await connected.client.call('server.removeKeybinding', rule);
+    const delta = await stream.until(event => event.type === 'keybindingsUpdated', 1);
+    assert.deepEqual(delta.payload, removed);
+    assert.notDeepEqual(removed.keybindings, updated.keybindings);
+  } finally {
+    connected.close();
+  }
+});
 
 test('editing a keybinding streams the effective rules and persists them across a restart', async () => {
   const storage = preferences();

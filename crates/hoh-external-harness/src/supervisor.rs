@@ -834,6 +834,76 @@ mod tests {
         lock(&tail).iter().cloned().collect()
     }
 
+    async fn assert_stderr_redacted(cases: &[(&str, &str)]) {
+        let input = cases
+            .iter()
+            .map(|(line, _)| *line)
+            .chain(["diagnostics continue", ""])
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let expected = cases
+            .iter()
+            .map(|(_, line)| *line)
+            .chain(["diagnostics continue"])
+            .collect::<Vec<_>>();
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let streamed = Arc::new(Mutex::new(Vec::new()));
+        let seen = streamed.clone();
+        let sink: StderrSink = Arc::new(move |line| lock(&seen).push(line.to_owned()));
+        read_stderr(
+            input.as_bytes(),
+            SupervisorLimits::default(),
+            tail.clone(),
+            Some(sink),
+        )
+        .await;
+        assert_eq!(*lock(&streamed), expected);
+        assert_eq!(lock(&tail).iter().cloned().collect::<Vec<_>>(), expected);
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_and_stream_hide_hyphenated_provider_keys_and_headers() {
+        assert_stderr_redacted(&[
+            (
+                "openai=sk-proj-abcdefghijklmnopqrstuvwxyz012345",
+                "openai=[redacted]",
+            ),
+            (
+                "svc=sk-svcacct-abcdefghijklmnopqrstuvwxyz012345",
+                "svc=[redacted]",
+            ),
+            (
+                "anthropic=sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345",
+                "anthropic=[redacted]",
+            ),
+            (
+                "Authorization: Basic dG9rZW46Zml4dHVyZQ==",
+                "Authorization: [redacted]",
+            ),
+            ("x-api-key: fixture-header-value", "x-api-key: [redacted]"),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_and_stream_drop_the_entire_key_including_underscores() {
+        assert_stderr_redacted(&[
+            (
+                "anthropic=sk-ant-api03-AbCdEf_GhIjKlMnOpQr-StUvWx_yz0123456789-AA",
+                "anthropic=[redacted]",
+            ),
+            (
+                "openai=sk-proj-AbCdEfGhIj_KlMnOpQrStUv-WxYz_0123456789",
+                "openai=[redacted]",
+            ),
+            (
+                "openai=sk-svcacct-AbCd_EfGhIj-KlMnOpQrStUvWxYz012345",
+                "openai=[redacted]",
+            ),
+        ])
+        .await;
+    }
+
     /// Process starts in this binary, one at a time. A child forked by a concurrent test holds
     /// every pipe open in the parent until it execs (close-on-exec acts only then), so a test
     /// that needs no other reader on a stdin pipe holds this for its whole length.

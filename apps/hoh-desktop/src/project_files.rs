@@ -797,6 +797,47 @@ mod unix {
         }
 
         #[test]
+        fn project_listing_returns_immediate_entries_and_rejects_protected_paths() {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("project");
+            fs::create_dir_all(root.join(".git/refs")).unwrap();
+            fs::create_dir(root.join("empty")).unwrap();
+            fs::create_dir(root.join("nested")).unwrap();
+            fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+            fs::write(root.join("ignored.log"), "local output").unwrap();
+            fs::write(root.join("nested/child.txt"), "child").unwrap();
+            symlink(&fixture.0, root.join("escape")).unwrap();
+            let identity = Fixture::identity(&root);
+            let private = PrivateDirectory::default();
+
+            let result = list(&root, identity, "", &private).unwrap();
+            assert!(!result.truncated);
+            let entries: Vec<_> = result
+                .entries
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.kind))
+                .collect();
+            assert_eq!(
+                entries,
+                [
+                    (".gitignore", "file"),
+                    ("empty", "directory"),
+                    ("ignored.log", "file"),
+                    ("nested", "directory")
+                ]
+            );
+            for path in ["../", ".git", ".git/refs", "escape", "escape/project"] {
+                assert!(list(&root, identity, path, &private).is_err(), "{path}");
+            }
+            assert!(
+                list(&root, identity, "empty", &private)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+        }
+
+        #[test]
         fn reports_missing_and_directory_results_and_caps_utf8_preview() {
             let fixture = Fixture::new();
             let root = fixture.0.as_path();

@@ -2,7 +2,7 @@
 
 Classification is per file, not a claim that every assertion is equivalent. Direct = comparable public behavior covered in Atelier; indirect = related behavior covered under a different model; gap = no mapped implementation or coverage confirmed. This is a working inventory, not a complete migration audit.
 
-The [scenario ledger](backend-scenarios.tsv) records the source lines, existing or added Atelier tests, and remaining gaps for the first 50 audited backend files.
+The [scenario ledger](backend-scenarios.tsv) records the source lines, existing or added Atelier tests, and contract gaps for 67 audited backend files.
 
 Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspace/tests/workspace.rs`, `crates/hoh-session-persistence-jsonl/tests/jsonl.rs`, `generation.rs`, `review_regressions.rs`, `crates/hoh-llm/tests/{service,topology}.rs`, `crates/hoh-llm-openai/tests/{request,probe}.rs`.
 
@@ -35,6 +35,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `workspace/WorkspaceFileSystem.test.ts` | `hoh-tool-fs/tests/integration.rs` — Native file tools reject undecodable text and keep authorization scoped to observed file identity. Composition tests verify a retargeted in-workspace alias needs a fresh read before overwrite. |
 | `git/GitManager.test.ts` | `hoh-workspace-changes/src/tests.rs` covers linked-worktree isolation. `apps/hoh-desktop/src/git_workspace/local.rs` checks divergent branch counts, remote default selection, disambiguated remote refs, and preservation of dirty and staged changes during reads. |
 | `git/GitWorkflowService.test.ts`, `vcs/GitVcsDriverCore.test.ts` | Indirect — `apps/hoh-desktop/src/git_workspace/local.rs` exercises branch identification and paged search across local and remote refs, attached and detached states, local upstreams, and real diff previews. T3's all-namespace exact lookup and workflow mutations are separate contracts. |
+| `vcs/GitVcsDriver.test.ts` | `hoh-workspace-changes/src/tests.rs` exercises real SHA-256, split indexes, ignored and unreadable files, matching cached file timestamps, and snapshots with missing or malformed indexes. Named checkpoint creation and restore have separate semantics in T3. |
 | `workspace/WorkspacePaths.test.ts` | `hoh-tool-fs/tests/real_composition.rs` — Comparable sandbox refusal after a previously observed symlink is retargeted outside its workspace. |
 | `workspace/WorkspaceSearchIndex.test.ts` | Direct for cached vs live traversal and invalidation after changed entries in `hoh-file-reference-local/tests/search.rs`. Atelier omits symlinks and does not implement the upstream content index here. |
 
@@ -235,8 +236,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/SubagentProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ThreadDeletion.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadFind.test.ts` | `hoh-session-query-sqlite/tests/t3_persistence_rebuild.rs` verifies removal of deleted sessions from search without removing siblings, and uses the search hit sequence to recover the surrounding history. |
-| `orchestration-v2/ThreadFork.execution.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadForkService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadFork.execution.test.ts` | `hoh-sdk-jsonrpc-server/tests/t3_fork_controls.rs` verifies that the replacement follows the copied prefix without replaying the edited input, and that unrelated input and both histories survive the edit and subsequent reopen. |
+| `orchestration-v2/ThreadForkService.test.ts` | `hoh-sdk-jsonrpc-server/tests/t3_fork_controls.rs` exercises stable edit and side-chat boundaries, active-source rejection, and independent title state. |
 | `orchestration-v2/ThreadIssueService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadLaunchService.test.ts` | Direct for rejected initial queries and prompts in `hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs`. Checks 23 malformed field combinations and retries. |
 | `orchestration-v2/ThreadLiveEventCoalescer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -330,13 +331,13 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `packages/provider-acp/src/server/clientPolicy.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-acp/src/server/clientTerminals.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/clientTerminals.test.ts` | `hoh-subprocess-local/tests/terminal.rs` verifies that independent native PTYs retain their own working directories and environment. T3 also routes terminals through a provider session interface. |
 | `packages/provider-acp/src/server/elicitationForm.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp/src/server/mcpOverAcpBridge.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp/src/server/nativeLogging.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp/src/server/runtimeModel.test.ts` | `hoh-llm/tests/service.rs` covers metadata discovery. The native Kimi subprocess matrix in `hoh-harness-kimi/tests/kimi.rs` verifies model and effort selection, capability errors, and recovery after a rejected selection. |
 | `packages/provider-acp/src/server/sessionConfig.test.ts` | `hoh-harness-kimi/tests/kimi.rs` exercises native ACP session configuration over stdio, including explicit versus default model and effort values. T3 also covers provider-specific option schemas. |
-| `packages/provider-acp/src/server/stderr.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/stderr.test.ts` | `hoh-external-harness/src/supervisor.rs` verifies that both streamed stderr and retained diagnostics redact complete provider keys and header values, including hyphens and underscores. |
 | `packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp-registry/src/server/AcpRegistrySupport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-acp-registry/src/server/auth.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |

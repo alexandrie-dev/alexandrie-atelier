@@ -123,6 +123,59 @@ fn shell_terminal(command: &str) -> SubprocessTerminalSpawnSpec {
     spec
 }
 
+#[tokio::test]
+async fn parallel_terminal_workspaces_keep_explicit_environment_separate() {
+    let (kernel, _, runtime) = setup();
+    let workspace = tempfile::tempdir().unwrap();
+    let left_dir = workspace.path().join("left");
+    let right_dir = workspace.path().join("right");
+    for path in [&left_dir, &right_dir] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let mut left = shell_terminal(
+        "printf '%s|%s|%s' \"$PWD\" \"$HOH_TEST_TERMINAL_VALUE\" \"${HOH_TEST_TERMINAL_EXTRA-unset}\"",
+    );
+    left.cwd = left_dir.to_str().unwrap().into();
+    let mut right = left.clone();
+    right.cwd = right_dir.to_str().unwrap().into();
+    left.env
+        .as_mut()
+        .unwrap()
+        .insert("HOH_TEST_TERMINAL_VALUE".into(), "left value".into());
+    left.env
+        .as_mut()
+        .unwrap()
+        .insert("HOH_TEST_TERMINAL_EXTRA".into(), "left-only".into());
+    right
+        .env
+        .as_mut()
+        .unwrap()
+        .insert("HOH_TEST_TERMINAL_VALUE".into(), "right value".into());
+    let seen = tokio::time::timeout(Duration::from_secs(8), async {
+        let (left_handle, right_handle) =
+            tokio::join!(runtime.spawn_terminal(left), runtime.spawn_terminal(right));
+        let (mut left_handle, mut right_handle) = (left_handle?, right_handle?);
+        let (left, right) = tokio::join!(
+            output_at_exit(&mut left_handle),
+            output_at_exit(&mut right_handle)
+        );
+        Ok::<_, BoxError>((left?, right?))
+    })
+    .await;
+    shutdown(kernel).await;
+    let ((left_exit, left_text), (right_exit, right_text)) = seen.unwrap().unwrap();
+    assert_eq!(left_exit.exit_code, Some(0));
+    assert_eq!(right_exit.exit_code, Some(0));
+    assert_eq!(
+        left_text,
+        format!("{}|left value|left-only", left_dir.display())
+    );
+    assert_eq!(
+        right_text,
+        format!("{}|right value|unset", right_dir.display())
+    );
+}
+
 async fn read_prefix(
     terminal: &mut SubprocessTerminalHandle,
     prefix: &str,

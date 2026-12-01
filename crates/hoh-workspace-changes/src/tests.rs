@@ -2,8 +2,8 @@ use super::*;
 use crate::{
     capture::{Capture, capture_file, same_capture},
     git::{
-        GitLimits, GitRunner, blob_text, diff_trees, ignored_paths, locate_git_workspace,
-        snapshot_tree, tree_blob,
+        GitLimits, GitRunOptions, GitRunner, GitWorkspace, blob_text, diff_trees, ignored_paths,
+        locate_git_workspace, snapshot_tree, tree_blob,
     },
     recorder::{GitResolver, RecorderEnvironment, create_recorder},
 };
@@ -128,8 +128,21 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn repository() -> TempDir {
+    repository_with_object_format("sha1")
+}
+
+fn repository_with_object_format(format: &str) -> TempDir {
     let directory = tempfile::tempdir().unwrap();
-    git(directory.path(), &["init", "-q", "-b", "main"]);
+    git(
+        directory.path(),
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            &format!("--object-format={format}"),
+        ],
+    );
     std::fs::write(directory.path().join("a.txt"), "one\ntwo\n").unwrap();
     std::fs::write(directory.path().join("same.txt"), "same\n").unwrap();
     std::fs::write(
@@ -1479,4 +1492,543 @@ async fn snapshot_blob_lookup_treats_git_pathspec_metacharacters_as_literal_name
             .is_none()
     );
     kernel.shutdown().await;
+}
+
+struct SnapshotFixture {
+    kernel: Kernel,
+    scratch: TempDir,
+    runner: GitRunner,
+    controller: AbortController,
+}
+
+impl SnapshotFixture {
+    async fn new() -> Self {
+        let (kernel, ctx) = context_with_runtime().await;
+        Self {
+            kernel,
+            scratch: tempfile::tempdir().unwrap(),
+            runner: GitRunner::new(
+                ctx.get::<Subprocess>().unwrap(),
+                "git".into(),
+                GitLimits {
+                    timeout_ms: 30_000,
+                    output_max_bytes: 1024 * 1024,
+                },
+            ),
+            controller: AbortController::new(),
+        }
+    }
+
+    async fn workspace(&self, cwd: &Path) -> GitWorkspace {
+        locate_git_workspace(
+            &self.runner,
+            cwd,
+            || async { Ok(tempfile::tempdir_in(self.scratch.path())?.keep()) },
+            self.controller.signal(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    async fn capture(&self, workspace: &GitWorkspace) -> String {
+        snapshot_tree(&self.runner, workspace, self.controller.signal())
+            .await
+            .unwrap()
+    }
+
+    async fn assert_files(
+        &self,
+        workspace: &GitWorkspace,
+        tree: &str,
+        expected: &[(&str, Option<&str>)],
+    ) {
+        for &(path, expected) in expected {
+            assert_eq!(
+                self.text(workspace, tree, path).await.as_deref(),
+                expected,
+                "{path}"
+            );
+        }
+    }
+
+    async fn text(&self, workspace: &GitWorkspace, tree: &str, path: &str) -> Option<String> {
+        let blob = tree_blob(
+            &self.runner,
+            workspace,
+            tree,
+            path,
+            self.controller.signal(),
+        )
+        .await
+        .unwrap()?;
+        Some(
+            blob_text(
+                &self.runner,
+                workspace,
+                &blob.oid,
+                1024,
+                self.controller.signal(),
+            )
+            .await
+            .unwrap(),
+        )
+    }
+}
+
+fn assert_no_private_indexes(workspace: &GitWorkspace) {
+    let entries: Vec<_> = std::fs::read_dir(&workspace.scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["objects"]);
+}
+
+#[tokio::test]
+async fn t3_empty_ignore_query_does_not_require_a_git_process() {
+    let repo = repository();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(repo.path()).await;
+    let missing_git = GitRunner::new(
+        fixture.kernel.root().get::<Subprocess>().unwrap(),
+        repo.path().join("nonexistent-git").to_string_lossy().into(),
+        GitLimits {
+            timeout_ms: 30_000,
+            output_max_bytes: 1024,
+        },
+    );
+    assert!(
+        ignored_paths(&missing_git, &workspace, &[], fixture.controller.signal())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_sha256_linked_worktree_snapshot_preserves_both_indexes() {
+    let repo = repository_with_object_format("sha256");
+    let alternate = tempfile::tempdir().unwrap();
+    let linked = alternate.path().join("linked");
+    let root = repo.path();
+    git(
+        root,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    );
+    std::fs::write(root.join("a.txt"), "main staged\n").unwrap();
+    git(root, &["add", "a.txt"]);
+    std::fs::write(linked.join("a.txt"), "linked staged\n").unwrap();
+    git(&linked, &["add", "a.txt"]);
+    std::fs::write(linked.join("a.txt"), "linked working\n").unwrap();
+    std::fs::write(linked.join("linked-only.txt"), "new linked file\n").unwrap();
+
+    let fixture = SnapshotFixture::new().await;
+    let main = fixture.workspace(root).await;
+    let worktree = fixture.workspace(&linked).await;
+    let indexes = [&main, &worktree].map(|ws| {
+        let path = ws.git_dir.join("index");
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let tree = fixture.capture(&worktree).await;
+    assert_eq!(tree.len(), 64);
+    fixture
+        .assert_files(
+            &worktree,
+            &tree,
+            &[
+                ("a.txt", Some("linked working\n")),
+                ("linked-only.txt", Some("new linked file\n")),
+            ],
+        )
+        .await;
+    for (path, original) in indexes {
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+    assert_eq!(git(root, &["show", ":a.txt"]), "main staged\n");
+    assert_eq!(git(&linked, &["show", ":a.txt"]), "linked staged\n");
+    assert_no_private_indexes(&worktree);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_of_split_index_keeps_the_shared_index_used_by_real_git() {
+    let repo = repository();
+    let root = repo.path();
+    std::fs::write(root.join("a.txt"), "staged\n").unwrap();
+    std::fs::write(root.join("staged.txt"), "shared base\n").unwrap();
+    git(root, &["add", "a.txt", "staged.txt"]);
+    git(root, &["config", "core.splitIndex", "true"]);
+    git(root, &["config", "splitIndex.sharedIndexExpire", "now"]);
+    git(root, &["update-index", "--split-index"]);
+    let shared = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--shared-index-path"],
+    );
+    let shared = Path::new(shared.trim());
+    assert!(shared.is_file(), "{shared:?}");
+    let real_index = root.join(".git/index");
+    let original_shared = std::fs::read(shared).unwrap();
+    let original_index = std::fs::read(&real_index).unwrap();
+    std::fs::write(root.join("a.txt"), "working\n").unwrap();
+    std::fs::write(root.join("new.txt"), "new\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "staged.txt\n").unwrap();
+    std::fs::write(root.join("staged.txt"), "updated shared entry\n").unwrap();
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let tree = fixture.capture(&workspace).await;
+    fixture
+        .assert_files(
+            &workspace,
+            &tree,
+            &[
+                ("a.txt", Some("working\n")),
+                ("new.txt", Some("new\n")),
+                ("staged.txt", Some("updated shared entry\n")),
+            ],
+        )
+        .await;
+    assert_eq!(std::fs::read(shared).unwrap(), original_shared);
+    assert_eq!(std::fs::read(real_index).unwrap(), original_index);
+    assert_eq!(git(root, &["show", ":a.txt"]), "staged\n");
+    assert_eq!(git(root, &["show", ":staged.txt"]), "shared base\n");
+    assert_eq!(
+        git(root, &["diff", "--cached", "--name-only"]),
+        "a.txt\nstaged.txt\n"
+    );
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_keeps_allowed_sibling_and_honors_nested_ignores() {
+    let repo = repository();
+    let root = repo.path();
+    std::fs::write(
+        root.join(".gitignore"),
+        "*\n!.gitignore\n!keep/\n!keep/**\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.join("ignored")).unwrap();
+    std::fs::create_dir(root.join("keep")).unwrap();
+    std::fs::write(root.join("ignored/secret.txt"), "private\n").unwrap();
+    std::fs::write(root.join("keep/.gitignore"), "*.txt\n!new.txt\n").unwrap();
+    std::fs::write(root.join("keep/new.txt"), "new\n").unwrap();
+    std::fs::write(root.join("keep/secret.txt"), "nested private\n").unwrap();
+    let index = root.join(".git/index");
+    let original = std::fs::read(&index).unwrap();
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(&root.join("keep")).await;
+    let tree = fixture.capture(&workspace).await;
+    fixture
+        .assert_files(&workspace, &tree, &[("keep/new.txt", Some("new\n"))])
+        .await;
+    fixture
+        .assert_files(
+            &workspace,
+            &tree,
+            &[
+                ("keep/.gitignore", Some("*.txt\n!new.txt\n")),
+                ("ignored/secret.txt", None),
+                ("keep/secret.txt", None),
+            ],
+        )
+        .await;
+    let candidates = ["ignored/secret.txt", "keep/secret.txt", "keep/new.txt"].map(str::to_owned);
+    assert_eq!(
+        ignored_paths(
+            &fixture.runner,
+            &workspace,
+            &candidates,
+            fixture.controller.signal()
+        )
+        .await
+        .unwrap(),
+        ["ignored/secret.txt", "keep/secret.txt"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(std::fs::read(index).unwrap(), original);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_accepts_new_files_with_blank_crlf_gitignore_lines() {
+    let fixture = SnapshotFixture::new().await;
+    for relative in ["", "sub"] {
+        let repo = repository();
+        let root = repo.path();
+        let cwd = root.join(relative);
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(root.join(".gitignore"), "hide.txt\r\n\r\nother.txt\r\n").unwrap();
+        std::fs::write(cwd.join("notes.md"), "notes\n").unwrap();
+        std::fs::write(cwd.join("hide.txt"), "ignored\n").unwrap();
+        let workspace = fixture.workspace(&cwd).await;
+        let tree = fixture.capture(&workspace).await;
+        let notes = Path::new(relative).join("notes.md");
+        let ignored = Path::new(relative).join("hide.txt");
+        fixture
+            .assert_files(
+                &workspace,
+                &tree,
+                &[
+                    (notes.to_str().unwrap(), Some("notes\n")),
+                    (ignored.to_str().unwrap(), None),
+                ],
+            )
+            .await;
+    }
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_keeps_committed_and_staged_files_under_a_new_ignore_rule() {
+    let fixture = SnapshotFixture::new().await;
+    for (committed, staged) in [(true, false), (false, true), (true, true)] {
+        let repo = repository();
+        let root = repo.path();
+        let sub = root.join("sub");
+        let index = root.join(".git/index");
+        std::fs::create_dir(&sub).unwrap();
+        if committed {
+            std::fs::write(sub.join("committed.txt"), "committed\n").unwrap();
+            git(root, &["add", "sub/committed.txt"]);
+            git(root, &["commit", "-qm", "track committed file"]);
+        }
+        if staged {
+            std::fs::write(sub.join("staged.txt"), "staged\n").unwrap();
+            git(root, &["add", "sub/staged.txt"]);
+        }
+        std::fs::write(root.join(".gitignore"), "sub/\n").unwrap();
+        for (tracked, name) in [(committed, "committed.txt"), (staged, "staged.txt")] {
+            if tracked {
+                std::fs::write(sub.join(name), name).unwrap();
+            }
+        }
+        std::fs::write(sub.join("new.txt"), "excluded\n").unwrap();
+        let original_index = std::fs::read(&index).unwrap();
+        let workspace = fixture.workspace(&sub).await;
+        let tree = fixture.capture(&workspace).await;
+        for (tracked, name) in [(committed, "committed.txt"), (staged, "staged.txt")] {
+            let path = format!("sub/{name}");
+            assert_eq!(
+                fixture.text(&workspace, &tree, &path).await.as_deref(),
+                tracked.then_some(name)
+            );
+        }
+        fixture
+            .assert_files(&workspace, &tree, &[("sub/new.txt", None)])
+            .await;
+        assert_eq!(std::fs::read(&index).unwrap(), original_index);
+    }
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_accepts_absent_index_in_committed_and_unborn_repositories() {
+    let fixture = SnapshotFixture::new().await;
+    for committed in [false, true] {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let index = root.join(".git/index");
+        git(root, &["init", "-q", "-b", "main"]);
+        let original_head = if committed {
+            std::fs::write(root.join("file.txt"), "committed\n").unwrap();
+            git(root, &["add", "file.txt"]);
+            git(root, &["commit", "-qm", "committed"]);
+            std::fs::remove_file(&index).unwrap();
+            Some(git(root, &["rev-parse", "HEAD"]))
+        } else {
+            None
+        };
+        std::fs::write(root.join("file.txt"), "working\n").unwrap();
+        let workspace = fixture.workspace(root).await;
+        let tree = fixture.capture(&workspace).await;
+        fixture
+            .assert_files(&workspace, &tree, &[("file.txt", Some("working\n"))])
+            .await;
+        assert!(!index.exists());
+        if let Some(original_head) = original_head {
+            assert_eq!(git(root, &["rev-parse", "HEAD"]), original_head);
+        } else {
+            assert_eq!(git(root, &["for-each-ref"]), "");
+        }
+        assert_no_private_indexes(&workspace);
+    }
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_rejects_malformed_index_without_modifying_it() {
+    let repo = repository();
+    let index = repo.path().join(".git/index");
+    std::fs::write(&index, b"invalid index").unwrap();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(repo.path()).await;
+    let error = snapshot_tree(&fixture.runner, &workspace, fixture.controller.signal())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("git add"), "{error}");
+    assert_eq!(std::fs::read(&index).unwrap(), b"invalid index");
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_snapshot_keeps_indexed_bytes_when_a_file_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = repository();
+    let root = repo.path();
+    let locked = root.join("locked.txt");
+    let secret = root.join("secret.txt");
+    std::fs::write(&locked, "staged\n").unwrap();
+    git(root, &["add", "locked.txt"]);
+    std::fs::write(&locked, "inaccessible working content\n").unwrap();
+    std::fs::write(&secret, "inaccessible untracked content\n").unwrap();
+    std::fs::write(root.join("new.txt"), "readable\n").unwrap();
+    for path in [&locked, &secret] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+    }
+    if std::fs::read(&locked).is_ok() {
+        return; // A privileged test user can read mode-000 files.
+    }
+
+    let original = std::fs::read(root.join(".git/index")).unwrap();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let tree = fixture.capture(&workspace).await;
+    fixture
+        .assert_files(
+            &workspace,
+            &tree,
+            &[
+                ("locked.txt", Some("staged\n")),
+                ("new.txt", Some("readable\n")),
+            ],
+        )
+        .await;
+    fixture
+        .assert_files(&workspace, &tree, &[("secret.txt", None)])
+        .await;
+    assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), original);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_reads_same_size_edits_with_racy_index_timestamps() {
+    use std::{
+        fs::{File, FileTimes},
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let fixture = SnapshotFixture::new().await;
+    for nanos in [0, 999_900_000] {
+        let repo = repository();
+        let root = repo.path();
+        let index = root.join(".git/index");
+        let file = root.join("a.txt");
+        let mtime = UNIX_EPOCH + Duration::new(1_700_000_000, nanos);
+        let times = FileTimes::new().set_modified(mtime);
+        git(root, &["config", "core.trustctime", "false"]);
+        std::fs::write(&file, "before\n").unwrap();
+        File::open(&file).unwrap().set_times(times).unwrap();
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "-qm", "record racy file"]);
+        File::open(&index).unwrap().set_times(times).unwrap();
+        let before = std::fs::read(&index).unwrap();
+        let original_mtime = std::fs::metadata(&index).unwrap().modified().unwrap();
+        std::fs::write(&file, "after!\n").unwrap();
+        File::open(&file).unwrap().set_times(times).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            original_mtime
+        );
+
+        let workspace = fixture.workspace(root).await;
+        let tree = fixture.capture(&workspace).await;
+        assert_eq!(
+            fixture.text(&workspace, &tree, "a.txt").await.as_deref(),
+            Some("after!\n"),
+            "nanos={nanos}"
+        );
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&index).unwrap().modified().unwrap(),
+            original_mtime
+        );
+    }
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn t3_snapshot_omits_unborn_nested_repositories_but_keeps_other_files() {
+    let repo = repository();
+    let root = repo.path();
+    let unborn = "scratch/empty [repo]";
+    git(root, &["init", "-q", unborn]);
+    git(root, &["init", "-q", "another empty"]);
+    git(root, &["init", "-q", "committed"]);
+    let nested = root.join("committed");
+    git(&nested, &["commit", "--allow-empty", "-qm", "nested"]);
+    let nested_head = git(&nested, &["rev-parse", "HEAD"]);
+    let private = root.join(unborn).join("private.txt");
+    std::fs::write(&private, "private\n").unwrap();
+    std::fs::write(root.join("a.txt"), "working\n").unwrap();
+    std::fs::write(root.join("new.txt"), "new\n").unwrap();
+    let index = root.join(".git/index");
+    let original = std::fs::read(&index).unwrap();
+
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let tree = fixture.capture(&workspace).await;
+    let mut env = workspace.env.clone();
+    env.insert("GIT_LITERAL_PATHSPECS".into(), Some("1".into()));
+    let nested_entries = fixture
+        .runner
+        .run(
+            &[
+                "ls-tree",
+                "-r",
+                &tree,
+                "--",
+                unborn,
+                "another empty",
+                "committed",
+            ],
+            GitRunOptions {
+                cwd: workspace.root.clone(),
+                env,
+                stdin: None,
+                max_bytes: None,
+                signal: fixture.controller.signal(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        nested_entries.exit_code,
+        Some(0),
+        "{}",
+        nested_entries.stderr
+    );
+    assert_eq!(
+        nested_entries.stdout,
+        format!("160000 commit {}\tcommitted\n", nested_head.trim())
+    );
+    fixture
+        .assert_files(
+            &workspace,
+            &tree,
+            &[("a.txt", Some("working\n")), ("new.txt", Some("new\n"))],
+        )
+        .await;
+    assert_eq!(std::fs::read(index).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(private).unwrap(), "private\n");
+    fixture.kernel.shutdown().await;
 }

@@ -233,6 +233,9 @@ impl Repository {
                 "core.quotePath=false",
                 "-c",
                 "diff.color=false",
+                // Git diff can refresh the real index even with optional locks disabled.
+                "-c",
+                "diff.autoRefreshIndex=false",
             ])
             .args(
                 self.disabled_filters
@@ -1922,5 +1925,268 @@ mod tests {
                 .unwrap()
                 .contains(&json!({"path":"staged.txt","insertions":2,"deletions":0}))
         );
+    }
+
+    #[test]
+    fn refs_and_status_follow_external_init_and_checkouts() {
+        let checkout = Checkout::new();
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        let refs = || checkout.read(json!({"action":"listRefs"})).unwrap();
+        assert_eq!(refs()["isRepo"], false);
+        assert_eq!(status()["isRepo"], false);
+
+        checkout.init();
+        assert_eq!(status()["refName"], "main");
+        assert_eq!(refs()["refs"][0]["current"], true);
+        checkout.git(&["branch", "existing"]);
+        let previous = refs();
+        for (switch, expected) in [
+            (vec!["switch", "existing"], "existing"),
+            (vec!["switch", "-c", "new"], "new"),
+        ] {
+            checkout.git(&switch);
+            assert_eq!(status()["refName"], expected);
+            let result = refs();
+            let current: Vec<_> = result["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["current"] == true)
+                .map(|item| &item["name"])
+                .collect();
+            assert_eq!(current, [&json!(expected)]);
+        }
+        assert!(
+            previous["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["name"] != "new")
+        );
+    }
+
+    #[test]
+    fn malformed_repository_config_fails_read_queries() {
+        let checkout = Checkout::new();
+        checkout.init();
+        fs::write(checkout.0.join(".git/config"), "[malformed\n").unwrap();
+        for action in ["status", "listRefs"] {
+            assert!(checkout.read(json!({"action":action})).is_err(), "{action}");
+        }
+    }
+
+    #[test]
+    fn desktop_git_uses_project_metadata_despite_inherited_git_dir() {
+        // The child isolates environment changes from parallel tests.
+        const PROJECT: &str = "HOH_GIT_TEST_PROJECT";
+        if let Some(path) = std::env::var_os(PROJECT) {
+            let path = PathBuf::from(path);
+            let result = query(
+                File::open(&path).unwrap(),
+                &path,
+                serde_json::from_value(json!({"action":"status"})).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(result["refName"], "project");
+            return;
+        }
+
+        let project = Checkout::new();
+        project.init();
+        project.git(&["switch", "-c", "project"]);
+        let decoy = Checkout::new();
+        decoy.init();
+        decoy.git(&["switch", "-c", "decoy"]);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "git_workspace::local::tests::desktop_git_uses_project_metadata_despite_inherited_git_dir"])
+            .env(PROJECT, &project.0)
+            .env("GIT_DIR", decoy.0.join(".git"))
+            .env("GIT_WORK_TREE", &decoy.0)
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn preview_keeps_standard_patch_prefixes_for_tracked_and_untracked_files() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["config", "diff.noprefix", "true"]);
+        checkout.git(&["config", "diff.mnemonicPrefix", "true"]);
+        fs::write(checkout.0.join("tracked.txt"), "changed\n").unwrap();
+        fs::write(checkout.0.join("untracked.txt"), "new\n").unwrap();
+
+        let preview = checkout
+            .read(json!({"action":"diffPreview","baseRef":"main"}))
+            .unwrap();
+        for source in preview["sources"].as_array().unwrap() {
+            let patch = source["diff"].as_str().unwrap();
+            assert!(patch.contains("diff --git a/tracked.txt b/tracked.txt"));
+            assert!(patch.contains("+++ b/untracked.txt"));
+        }
+    }
+
+    #[test]
+    fn untracked_files_outside_the_sparse_checkout_cone_remain_visible() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for folder in ["inside", "outside"] {
+            let path = checkout.0.join(folder);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("tracked.txt"), "tracked\n").unwrap();
+        }
+        checkout.git(&["add", "inside", "outside"]);
+        checkout.git(&["commit", "-m", "Populate directories"]);
+        checkout.git(&["sparse-checkout", "set", "inside"]);
+        let outside = checkout.0.join("outside");
+        assert!(!outside.join("tracked.txt").exists());
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("new.txt"), "outside the cone\n").unwrap();
+
+        let preview = checkout
+            .read(json!({"action":"diffPreview","sourceKind":"working-tree"}))
+            .unwrap();
+        let source = &preview["sources"][0];
+        assert_eq!(
+            source["files"],
+            json!([{
+                "path":"outside/new.txt","previousPath":null,"changeType":"new","additions":1,"deletions":0
+            }])
+        );
+        assert!(
+            source["diff"]
+                .as_str()
+                .unwrap()
+                .contains("+outside the cone")
+        );
+    }
+
+    #[test]
+    fn diff_file_contents_preserve_byte_order_marks_in_blobs_and_worktree() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for (before, after) in [
+            ("\u{feff}old\n", "\u{feff}new\n"),
+            ("same\n", "\u{feff}same\n"),
+            ("\u{feff}same\n", "same\n"),
+        ] {
+            let path = checkout.0.join("tracked.txt");
+            fs::write(&path, before).unwrap();
+            checkout.git(&["commit", "-am", "Set base contents"]);
+            fs::write(path, after).unwrap();
+            let result = checkout.read(json!({
+                "action":"diffFileContents","sourceKind":"working-tree",
+                "changeType":"change","baseRef":"HEAD","oldPath":"tracked.txt","newPath":"tracked.txt"
+            })).unwrap();
+            assert_eq!(result, json!({"oldContents":before,"newContents":after}));
+        }
+    }
+
+    #[test]
+    fn detached_branch_preview_accepts_an_explicit_base_and_rejects_an_absent_one() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["switch", "--detach"]);
+        fs::write(checkout.0.join("tracked.txt"), "detached\n").unwrap();
+        checkout.git(&["commit", "-am", "Detached change"]);
+
+        let preview = |base| {
+            checkout.read(json!({
+                "action":"diffPreview","sourceKind":"branch-range","baseRef":base
+            }))
+        };
+        let valid = preview("main").unwrap();
+        let source = &valid["sources"][0];
+        assert_eq!(
+            source["headRef"],
+            checkout.git(&["rev-parse", "HEAD"]).trim()
+        );
+        assert_eq!(source["baseRef"], "main");
+        assert!(source["diff"].as_str().unwrap().contains("+detached"));
+        assert_eq!(
+            preview("missing-base").unwrap_err(),
+            "The comparison branch no longer exists."
+        );
+    }
+
+    #[test]
+    fn read_queries_leave_the_index_unchanged_after_stat_only_changes() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let clean = checkout.0.join("tracked.txt");
+        let timestamp = fs::metadata(&clean).unwrap().modified().unwrap();
+        File::options()
+            .write(true)
+            .open(&clean)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(timestamp - Duration::from_secs(60)))
+            .unwrap();
+        let index = checkout.0.join(".git/index");
+        let before = fs::read(&index).unwrap();
+
+        let status = checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasWorkingTreeChanges"], false);
+        assert_eq!(status["workingTree"]["insertions"], 0);
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","sourceKind":"branch-range","baseRef":"main"
+            }))
+            .unwrap();
+        assert_eq!(preview["sources"][0]["files"], json!([]));
+        assert_eq!(fs::read(index).unwrap(), before);
+    }
+
+    #[test]
+    fn oversized_untracked_file_has_metadata_but_no_patch() {
+        let checkout = Checkout::new();
+        checkout.init();
+        fs::write(checkout.0.join("tracked.txt"), "edited\n").unwrap();
+        fs::write(checkout.0.join("ordinary.txt"), "ordinary\n").unwrap();
+        File::create(checkout.0.join("oversized.txt"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES as u64 + 1)
+            .unwrap();
+
+        let preview = checkout
+            .read(json!({"action":"diffPreview","sourceKind":"working-tree"}))
+            .unwrap();
+        let source = &preview["sources"][0];
+        let patch = source["diff"].as_str().unwrap();
+        assert!(patch.contains("+edited"));
+        assert!(patch.contains("+ordinary"));
+        assert!(!patch.contains("oversized.txt"));
+        assert!(
+            source["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == "oversized.txt")
+        );
+    }
+
+    #[test]
+    fn list_refs_marks_the_remote_default_without_a_matching_local_ref() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["remote", "add", "origin", "./fixture-origin.git"]);
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        checkout.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        checkout.git(&["switch", "-c", "topic"]);
+        checkout.git(&["branch", "-d", "main"]);
+        let result = checkout.read(json!({"action":"listRefs"})).unwrap();
+        let refs = result["refs"].as_array().unwrap();
+        assert_eq!(refs.len(), 2);
+        let default = refs.iter().find(|item| item["isDefault"] == true).unwrap();
+        assert_eq!(default["name"], "origin/main");
+        assert_eq!(default["isRemote"], true);
+        assert_eq!(default["current"], false);
     }
 }

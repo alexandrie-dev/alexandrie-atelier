@@ -165,6 +165,28 @@ for line in sys.stdin:
             assert catalog["configOptions"][0]["currentValue"] == catalog["configOptions"][0]["options"][1]["value"]
             assert catalog["configOptions"][1]["currentValue"] == "high"
         text = params["prompt"][0]["text"]
+        if text in ["journal-complete", "journal-fail", "journal-recover"]:
+            import time
+            journal_path = root / "journal-home" / "sessions" / "wd_fixture" / session / "agents" / "main" / "wire.jsonl"
+            failed = text == "journal-fail"
+            record = json.dumps({
+                "type": "turn.ended", "agentId": "main",
+                "time": time.time_ns() // 1_000_000, "durationMs": 0,
+                "reason": "failed" if failed else "completed",
+                "error": {"code": "provider.overloaded", "message": "upstream overloaded", "retryable": True}
+            }, separators=(",", ":")) + "\n"
+            if failed:
+                split = len(record) // 2
+                with journal_path.open("a") as journal:
+                    journal.write(record[:split])
+                    journal.flush()
+                    send(id=request["id"], result={"stopReason":"end_turn"})
+                    journal.write(record[split:])
+            else:
+                with journal_path.open("a") as journal:
+                    journal.write(record)
+                send(id=request["id"], result={"stopReason":"end_turn"})
+            continue
         if text.startswith("stop:"):
             (root / "history").touch()
             send(id=request["id"], result={"stopReason":text.removeprefix("stop:")})
@@ -771,6 +793,70 @@ async fn t3_rate_and_quota_failures_leave_the_native_session_usable_and_resumabl
     assert!(resumed.result.resumed);
     assert_eq!(resumed.result.native_session_id.as_str(), ID);
     resumed.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_journal_failure_applies_only_to_the_turn_that_wrote_it() {
+    const FIXTURE_ROOT: &str = "HOH_T3_TEST_KIMI_JOURNAL_ROOT";
+    let Some(root) = std::env::var_os(FIXTURE_ROOT) else {
+        let sandbox = TempDir::new().unwrap();
+        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "t3_journal_failure_applies_only_to_the_turn_that_wrote_it",
+                "--nocapture",
+            ])
+            .env(FIXTURE_ROOT, sandbox.path())
+            .env("KIMI_CODE_HOME", sandbox.path().join("journal-home"))
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(15), child)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated journal fixture: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    };
+
+    let root = std::path::PathBuf::from(root);
+    let agent = root.join(format!("journal-home/sessions/wd_fixture/{ID}/agents/main"));
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(
+        agent.join("wire.jsonl"),
+        r#"{"type":"turn.ended","agentId":"main","time":100,"durationMs":10,"reason":"failed","error":{"code":"provider.overloaded"}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+    let kimi = stub(&root, "kimi");
+    let mut started = kimi
+        .start_with_access(params(&root), AccessMode::Full)
+        .await
+        .unwrap();
+    for (turn, should_fail) in [
+        ("journal-complete", false),
+        ("journal-fail", true),
+        ("journal-recover", false),
+    ] {
+        started.session.prompt(prompt(turn)).await.unwrap();
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == turn)
+        );
+        match (should_fail, next(&mut started).await) {
+            (true, HarnessEvent::TurnFailed { turn_id, error }) => {
+                assert_eq!(turn_id, turn);
+                assert_eq!(error.code, code::HARNESS);
+                assert_eq!(error.message, "Kimi Code could not complete the turn.");
+            }
+            (false, HarnessEvent::TurnCompleted { turn_id }) => assert_eq!(turn_id, turn),
+            (_, event) => panic!("unexpected outcome for {turn}: {event:?}"),
+        }
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
 }
 
 // T3 AcpJsonRpcConnection.test.ts refuses unauthenticated lifecycle requests and allows a later

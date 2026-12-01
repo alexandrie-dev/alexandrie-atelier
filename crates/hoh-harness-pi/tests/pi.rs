@@ -115,6 +115,17 @@ for line in sys.stdin:
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
         saved.touch()
+        if request["message"] in ["file-edit", "file-write", "file-non-string"]:
+            tool = "write" if request["message"] == "file-write" else "edit"
+            target = 42 if request["message"] == "file-non-string" else "docs/notes file.md"
+            emit({"type":"tool_execution_start", "toolCallId":"file-1", "toolName":tool, "args":{"path":target}})
+            emit({"type":"tool_execution_end", "toolCallId":"file-1", "result":{"content":[{"type":"text", "text":"updated"}]}, "isError":False})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
+        if request["message"] in ["exit-during-tool", "exit-during-tool-error"]:
+            emit({"type":"tool_execution_start", "toolCallId":"active-tool", "toolName":"bash", "args":{"command":"pwd"}})
+            emit({"type":"tool_execution_update", "toolCallId":"active-tool", "partialResult":{"content":[{"type":"text", "text":"working"}]}})
+            sys.exit(0 if request["message"] == "exit-during-tool" else 7)
         if request["message"] == "nested-tool":
             emit({"type":"tool_execution_start", "toolCallId":"parent", "toolName":"parent", "args":{}})
             emit({"type":"tool_execution_start", "toolCallId":"child", "parentToolCallId":"parent", "toolName":"bash", "args":{"command":"pwd"}})
@@ -861,4 +872,126 @@ async fn t3_native_exit_before_prompt_ack_releases_the_waiter_and_retires_the_se
     ));
     assert!(started.session.prompt(pi_prompt("too-late")).await.is_err());
     started.session.terminate(Duration::from_secs(1)).await;
+}
+
+async fn pi_event(events: &mut tokio::sync::mpsc::Receiver<HarnessEvent>) -> HarnessEvent {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("Pi event deadline")
+        .expect("Pi event stream")
+}
+
+async fn assert_file_tool(prompt: &str, expected: HarnessAction) {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(pi_prompt(prompt)).await.unwrap();
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnStarted { turn_id } if turn_id == prompt
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::ItemStarted { item_id, action, parent_item_id: None }
+            if item_id == "file-1" && action == expected
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::ItemCompleted { item_id, outcome: hoh_external_harness::ItemOutcome::Completed, output: Some(output), .. }
+            if item_id == "file-1" && output == "updated"
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnCompleted { turn_id } if turn_id == prompt
+    ));
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+fn notes_file_action() -> HarnessAction {
+    use hoh_external_harness::{FileChange, FileChangeKind};
+    HarnessAction::FileChange {
+        changes: vec![FileChange {
+            path: "docs/notes file.md".into(),
+            kind: FileChangeKind::Update,
+            move_path: None,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn t3_pi_edit_projects_its_path_as_a_file_change() {
+    assert_file_tool("file-edit", notes_file_action()).await;
+}
+
+#[tokio::test]
+async fn t3_pi_write_projects_its_path_as_a_file_change() {
+    assert_file_tool("file-write", notes_file_action()).await;
+}
+
+#[tokio::test]
+async fn t3_pi_edit_with_no_string_path_stays_a_generic_tool() {
+    assert_file_tool(
+        "file-non-string",
+        HarnessAction::Tool {
+            name: "edit".into(),
+            input: serde_json::json!({"path":42}),
+        },
+    )
+    .await;
+}
+
+async fn assert_process_exit_interrupts_active_tool(prompt: &str) {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(pi_prompt(prompt)).await.unwrap();
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnStarted { turn_id } if turn_id == prompt
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::ItemStarted { item_id, .. } if item_id == "active-tool"
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::ItemOutput { item_id, text, .. } if item_id == "active-tool" && text == "working"
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::SessionEnded {
+            reason: hoh_external_harness::EndReason::StreamClosed,
+            ..
+        }
+    ));
+    assert_eq!(
+        started
+            .session
+            .prompt(pi_prompt("too-late"))
+            .await
+            .unwrap_err()
+            .code,
+        code::CLOSED
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn t3_pi_clean_process_exit_closes_an_unfinished_tool_session() {
+    assert_process_exit_interrupts_active_tool("exit-during-tool").await;
+}
+
+#[tokio::test]
+async fn t3_pi_failed_process_exit_closes_an_unfinished_tool_session() {
+    assert_process_exit_interrupts_active_tool("exit-during-tool-error").await;
 }
