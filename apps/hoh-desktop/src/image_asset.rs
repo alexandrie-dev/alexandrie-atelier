@@ -1877,6 +1877,43 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn raster_revision_tracks_bytes_at_the_same_inode_size_and_mtime() {
+        let scratch = Scratch::new("same-stat-raster");
+        let project = scratch.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let name = "shot.png";
+        let path = project.join(name);
+        let first = png(2, 3);
+        let second = png(3, 4);
+        assert_eq!(first.len(), second.len());
+        std::fs::write(&path, &first).unwrap();
+        let original = std::fs::metadata(&path).unwrap();
+        let modified = original.modified().unwrap();
+        let read = || read_project_image(&project, name, &scratch.0).unwrap();
+        let before = read();
+        assert_eq!(before.data_base64, encode_base64(&first));
+
+        for bytes in [&second, &first] {
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+            let current = file.metadata().unwrap();
+            assert_eq!(current.dev(), original.dev());
+            assert_eq!(current.ino(), original.ino());
+            assert_eq!(current.len(), original.len());
+            assert_eq!(current.modified().unwrap(), modified);
+
+            let image = read();
+            assert_eq!(image.source_path, before.source_path);
+            assert_eq!(image.data_base64, encode_base64(bytes));
+            assert_eq!(image.file_revision == before.file_revision, bytes == &first);
+            assert_eq!(std::fs::read(&path).unwrap(), *bytes);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn rejects_parent_segments_and_another_projects_file() {
         let scratch = Scratch::new("scope");
         let (project, other) = (scratch.0.join("project"), scratch.0.join("other"));

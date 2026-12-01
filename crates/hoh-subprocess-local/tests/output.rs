@@ -132,6 +132,62 @@ fn read_from_returns_increments_and_flags_lossy_reads() {
     assert!(third.spill_path.is_some());
 }
 #[test]
+fn rollover_keeps_incremental_reads_exact_and_reattaches_with_only_the_retained_tail() {
+    let output = OutputCollector::new(6, "rollover", None);
+    let mut offset = 0;
+    for (chunk, next) in [(b"abcd", 4), (b"efgh", 8), (b"ijkl", 12)] {
+        output.push(chunk);
+        let read = output.read_from(offset);
+        assert_eq!(read.text.as_bytes(), chunk);
+        assert!(!read.lossy);
+        assert_eq!(read.next_offset, next);
+        offset = next;
+    }
+
+    let reattached = output.read_from(0);
+    assert_eq!(reattached.text, "ghijkl");
+    assert!(reattached.lossy);
+    assert_eq!(reattached.next_offset, offset);
+
+    output.push(b"mnop");
+    for cursor in [offset, reattached.next_offset] {
+        let read = output.read_from(cursor);
+        assert_eq!(read.text, "mnop");
+        assert!(!read.lossy);
+        assert_eq!(read.next_offset, 16);
+        let caught_up = output.read_from(read.next_offset);
+        assert!(caught_up.text.is_empty());
+        assert_eq!(caught_up.next_offset, 16);
+    }
+}
+
+#[test]
+fn reattaching_a_reader_uses_only_the_addressed_output_collectors_history() {
+    let left = OutputCollector::new(5, "left", None);
+    let right = OutputCollector::new(5, "right", None);
+    left.push(b"old-L");
+    right.push(b"old-R");
+    let right_cursor = right.read_from(0).next_offset;
+    left.push(b"new-L");
+    right.push(b"new-R");
+
+    let new_left_reader = left.read_from(0);
+    assert_eq!(new_left_reader.text, "new-L");
+    assert!(new_left_reader.lossy);
+    let existing_right_reader = right.read_from(right_cursor);
+    assert_eq!(existing_right_reader.text, "new-R");
+    assert!(!existing_right_reader.lossy);
+    assert_eq!(
+        new_left_reader.next_offset,
+        existing_right_reader.next_offset
+    );
+
+    right.push(b"!");
+    assert!(left.read_from(new_left_reader.next_offset).text.is_empty());
+    assert_eq!(right.read_from(existing_right_reader.next_offset).text, "!");
+}
+
+#[test]
 fn discards_a_spill_that_exceeds_its_configured_cap() {
     let dir = tempfile::tempdir().unwrap();
     let collector = OutputCollector::new(4, "bounded", Some(spill(&dir, 8)));

@@ -180,3 +180,55 @@ fn refuses_an_addition_whose_referenced_header_lacks_the_definition() {
         "tool history: missing definition for fetch",
     );
 }
+
+#[test]
+fn restored_branches_with_matching_header_positions_keep_separate_tool_definitions() {
+    fn restore(saved: &Session) -> Session {
+        Session::from_restore(
+            saved.id().clone(),
+            &saved.snapshot_events(None, None),
+            (*saved.header()).clone(),
+            offset(0),
+            SessionSeedEventState::SharedFrozen,
+            None,
+        )
+        .unwrap()
+    }
+
+    let original = session();
+    request(&original, vec![tool("search")], "initial");
+    let frozen = original.tool_history().unwrap();
+    let left = restore(&original);
+    let right = restore(&original);
+    let mut left_fetch = tool("fetch");
+    left_fetch["description"] = json!("left declaration");
+    let mut right_fetch = tool("fetch");
+    right_fetch["description"] = json!("right declaration");
+    let left_header = request(&left, vec![tool("search"), left_fetch.clone()], "change");
+    let right_header = request(&right, vec![tool("search"), right_fetch.clone()], "change");
+    assert_eq!(left_header.seq(), right_header.seq());
+    let left_update = add(&left, "fetch", left_header.seq());
+    let right_update = add(&right, "fetch", right_header.seq());
+    let history = |definition, message_id| json!({"tools":[tool("search")],"updates":[{"messageId":message_id,"additions":[definition]}]});
+    let expected_left = history(left_fetch, left_update.data()["message"]["id"].clone());
+    let expected_right = history(right_fetch, right_update.data()["message"]["id"].clone());
+    let retained_left = left.tool_history().unwrap();
+    assert_eq!(*retained_left, expected_left);
+    assert_eq!(*right.tool_history().unwrap(), expected_right);
+
+    request(&left, vec![tool("search")], "change");
+    let removed = remove(&left, "fetch");
+    let restored_left = restore(&left).tool_history().unwrap();
+    assert_eq!(restored_left["updates"][0], expected_left["updates"][0]);
+    assert_eq!(
+        restored_left["updates"][1],
+        json!({
+            "messageId": removed.data()["message"]["id"], "additions": []
+        })
+    );
+    assert_eq!(restored_left["updates"].as_array().unwrap().len(), 2);
+    assert_eq!(*retained_left, expected_left);
+    assert_eq!(*restore(&right).tool_history().unwrap(), expected_right);
+    assert_eq!(*original.tool_history().unwrap(), *frozen);
+    assert_eq!(*frozen, json!({"tools":[tool("search")],"updates":[]}));
+}
