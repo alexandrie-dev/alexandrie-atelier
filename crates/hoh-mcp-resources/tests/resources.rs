@@ -1246,3 +1246,137 @@ async fn t3_inflight_resource_call_remains_bound_while_later_calls_use_replaceme
     );
     h.kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn global_resource_tools_reject_private_providers_without_agent_context() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let owner_key = ScopeKey::new();
+    let owner = create_scope(&h.ctx, owner_key.clone(), Default::default()).unwrap();
+    let public = Probe::responding(json!({"source":"public"}));
+    let private = Probe::responding(json!({"source":"private"}));
+    runtime
+        .register(&h.ctx, "public", Arc::new(public.clone()))
+        .unwrap();
+    runtime
+        .register(&owner.ctx, "private", Arc::new(private.clone()))
+        .unwrap();
+    assert_eq!(visible_tools(&h.ctx, None), TOOL_NAMES);
+    assert!(!prompt(&h.ctx, None).await.contains("private"));
+
+    let owner_agent = TestAgent::new(&h.ctx, "resource-owner", owner_key);
+    for (tool, mut args) in [
+        ("list_mcp_resources", json!({"cursor":"resources"})),
+        ("list_mcp_resource_templates", json!({"cursor":"templates"})),
+        ("read_mcp_resource", json!({"uri":"docs://guide"})),
+    ] {
+        args["server"] = json!("private");
+        let unauthorized = call(&h.ctx, tool, args.clone(), None).await;
+        assert_eq!(
+            unauthorized.error().unwrap().info.as_ref().unwrap().code,
+            "INVALID_ARGS",
+            "{tool}"
+        );
+        let authorized = call(&h.ctx, tool, args.clone(), Some(owner_agent.clone())).await;
+        assert_eq!(success_value(&authorized), &json!({"source":"private"}));
+
+        args["server"] = json!("public");
+        let global = call(&h.ctx, tool, args, None).await;
+        assert_eq!(success_value(&global), &json!({"source":"public"}));
+    }
+    assert_eq!(lock(&private.calls).len(), 3);
+    assert_eq!(lock(&public.calls).len(), 3);
+    h.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn inflight_scoped_list_routes_survive_replacement_without_crossing_sibling_routes() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let owner_key = ScopeKey::new();
+    let sibling_key = ScopeKey::new();
+    let owner = create_scope(&h.ctx, owner_key.clone(), Default::default()).unwrap();
+    let sibling = create_scope(&h.ctx, sibling_key.clone(), Default::default()).unwrap();
+    let owner_agent = TestAgent::new(&h.ctx, "resource-owner", owner_key);
+    let sibling_agent = TestAgent::new(&h.ctx, "resource-sibling", sibling_key);
+    let sibling_provider = Probe::responding(json!({"source":"sibling"}));
+    runtime
+        .register(&sibling.ctx, "docs", Arc::new(sibling_provider.clone()))
+        .unwrap();
+
+    let timeout = std::time::Duration::from_secs(10);
+    for (tool, expected) in [
+        (
+            "list_mcp_resources",
+            McpResourceRequest::List {
+                cursor: Some("next".into()),
+            },
+        ),
+        (
+            "list_mcp_resource_templates",
+            McpResourceRequest::ListTemplates {
+                cursor: Some("next".into()),
+            },
+        ),
+    ] {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let original = runtime
+            .register(
+                &owner.ctx,
+                "docs",
+                Arc::new(GatedProbe {
+                    entered: entered.clone(),
+                    release: release.clone(),
+                }),
+            )
+            .unwrap();
+        let pending = tokio::spawn({
+            let ctx = h.ctx.clone();
+            let agent = owner_agent.clone();
+            async move {
+                call(
+                    &ctx,
+                    tool,
+                    json!({"server":"docs","cursor":"old"}),
+                    Some(agent),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(timeout, entered.notified())
+            .await
+            .unwrap();
+        let disposal = original.dispose();
+        let replacement = Probe::responding(json!({"source":"replacement"}));
+        let registration = runtime
+            .register(&owner.ctx, "docs", Arc::new(replacement.clone()))
+            .unwrap();
+
+        for (agent, source) in [
+            (owner_agent.clone(), "replacement"),
+            (sibling_agent.clone(), "sibling"),
+        ] {
+            let later = call(
+                &h.ctx,
+                tool,
+                json!({"server":"docs","cursor":"next"}),
+                Some(agent),
+            )
+            .await;
+            assert_eq!(success_value(&later), &json!({"source":source}));
+        }
+        release.notify_one();
+        let earlier = tokio::time::timeout(timeout, pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(success_value(&earlier), &json!({"source":"original"}));
+        assert_eq!(*lock(&replacement.calls), vec![expected.clone()]);
+        assert_eq!(lock(&sibling_provider.calls).last(), Some(&expected));
+        tokio::time::timeout(timeout, disposal).await.unwrap();
+        registration.dispose().await;
+    }
+    assert_eq!(lock(&sibling_provider.calls).len(), 2);
+    h.kernel.shutdown().await;
+}

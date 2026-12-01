@@ -381,3 +381,128 @@ async fn cancelling_one_session_question_leaves_another_answer_and_request_id_in
     assert_eq!(cancelled[0]["requestId"], main.1["requestId"]);
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_preaborted_question_never_reaches_the_host_and_the_same_question_can_retry() {
+    let h = setup(true).await;
+    let control = AbortController::new();
+    control.abort_with("expired before dispatch");
+    let agent = h.agent("main");
+    assert!(
+        ask(&h, Some(agent.clone()), Some(control.signal()))
+            .await
+            .is_err()
+    );
+    assert!(lock(&h.peer.requests).is_empty());
+    assert!(h.peer.events("user-question.cancelled").is_empty());
+
+    h.peer.answer(answer());
+    let reply = ask(&h, Some(agent), None).await.unwrap();
+    assert_eq!(json!(reply), answer());
+    assert_eq!(lock(&h.peer.requests).len(), 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn repeated_question_ids_in_one_session_do_not_cross_deliver_concurrent_replies() {
+    let h = setup(true).await;
+    let slow_arrived = Arc::new(tokio::sync::Notify::new());
+    let release_slow = Arc::new(tokio::sync::Semaphore::new(0));
+    let arrived = slow_arrived.clone();
+    let release = release_slow.clone();
+    *lock(&h.peer.host) = Some(Arc::new(move |_, params, _| {
+        let arrived = arrived.clone();
+        let release = release.clone();
+        Box::pin(async move {
+            assert_eq!(params["sessionId"], "main");
+            assert_eq!(params["questions"][0]["id"], "format");
+            let label = match params["questions"][0]["question"].as_str().unwrap() {
+                "First format?" => {
+                    arrived.notify_one();
+                    release.acquire().await.unwrap().forget();
+                    "CSV"
+                }
+                "Second format?" => "JSON",
+                question => panic!("unexpected question {question}"),
+            };
+            Ok(json!({"answers":[{"id":"format","selected":[label]}]}))
+        })
+    }));
+    let request = |text: &'static str| {
+        let h = &h;
+        async move {
+            let mut items = questions();
+            items[0].question = text.into();
+            h.ctx
+                .waterfall(
+                    AskUserQuestionRequest {
+                        agent: Some(h.agent("main")),
+                        questions: items,
+                        signal: None,
+                        wait: None,
+                    },
+                    |_| async { Err("must not delegate".into()) },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(request("First format?"), async {
+            slow_arrived.notified().await;
+            let response = request("Second format?").await;
+            release_slow.add_permits(1);
+            response
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(json!(first)["answers"][0]["selected"], json!(["CSV"]));
+    assert_eq!(json!(second)["answers"][0]["selected"], json!(["JSON"]));
+    {
+        let requests = lock(&h.peer.requests);
+        assert_eq!(requests.len(), 2);
+        assert_ne!(requests[0].1["requestId"], requests[1].1["requestId"]);
+    }
+    assert!(h.peer.events("user-question.cancelled").is_empty());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn question_answer_keeps_exact_text_without_admitting_attachment_or_permission_fields() {
+    let h = setup(true).await;
+    let custom = "  selected\r\n日本語 and e\u{301}\t ";
+    h.peer.answer(json!({
+        "answers":[{"id":"format","selected":["JSON","CSV"],"custom":custom,
+                    "attachments":[{"path":"/synthetic/not-admitted"}],"persist":true}],
+        "approval":"always"
+    }));
+    let reply = ask(&h, Some(h.agent("main")), None).await.unwrap();
+    assert_eq!(
+        json!(reply),
+        json!({"answers":[{"id":"format","selected":["JSON","CSV"],"custom":custom}]})
+    );
+    assert_eq!(lock(&h.peer.requests).len(), 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_question_provider_does_not_expose_its_payload_or_poison_later_answers() {
+    let h = setup(true).await;
+    let marker = "synthetic-provider-only-note";
+    *lock(&h.peer.host) = Some(Arc::new(move |_, _, _| {
+        Box::pin(async move { Err(marker.into()) })
+    }));
+    let agent = h.agent("main");
+    let failure = ask(&h, Some(agent.clone()), None).await.unwrap_err();
+    assert_eq!(code(&failure), "PROVIDER_ERROR");
+    let typed = HarnessError::of(failure.as_ref()).unwrap();
+    assert!(!typed.message().contains(marker));
+    assert!(typed.cause().unwrap().to_string().contains(marker));
+
+    h.peer.answer(answer());
+    assert_eq!(json!(ask(&h, Some(agent), None).await.unwrap()), answer());
+    assert_eq!(lock(&h.peer.requests).len(), 2);
+    assert!(h.peer.events("user-question.cancelled").is_empty());
+    h.close().await;
+}

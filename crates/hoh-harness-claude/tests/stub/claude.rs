@@ -44,6 +44,18 @@ struct Stub {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--fixture-descendant"
+    {
+        let mut connection = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        connection.write_all(b"R").unwrap();
+        connection
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        let _ = connection.read(&mut [0]);
+        return;
+    }
     if args.iter().any(|arg| arg == "--version") {
         println!(
             "{}",
@@ -375,6 +387,27 @@ impl Stub {
     }
 
     fn turn(&mut self, text: &str) {
+        #[cfg(unix)]
+        if text == "launch-fixture-descendant" {
+            let socket = PathBuf::from(env("STUB_STATE").unwrap()).join("descendant.sock");
+            let _child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--fixture-descendant")
+                .arg(socket)
+                .spawn()
+                .unwrap();
+            return;
+        }
+        if text == "recorded-turn" {
+            self.system_init();
+            let frames: Vec<Value> =
+                serde_json::from_slice(&std::fs::read("recorded-claude-turn.json").unwrap())
+                    .unwrap();
+            for mut frame in frames {
+                frame["session_id"] = json!(self.session);
+                write_line(&frame);
+            }
+            return;
+        }
         if text == "wake-first" {
             // A CLI resumed after its background command was lost answers that command's
             // notification first: a result of no turn, then the prompt's own.

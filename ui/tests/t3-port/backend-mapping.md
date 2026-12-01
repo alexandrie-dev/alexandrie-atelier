@@ -2,7 +2,7 @@
 
 Classification is per file, not a claim that every assertion is equivalent. Direct = comparable public behavior covered in Atelier; indirect = related behavior covered under a different model; gap = no mapped implementation or coverage confirmed. This is a working inventory, not a complete migration audit.
 
-The [scenario ledger](backend-scenarios.tsv) records the source lines, existing or added Atelier tests, and contract gaps for 67 audited backend files.
+The [scenario ledger](backend-scenarios.tsv) records the source lines, existing or added Atelier tests, and contract gaps for 117 audited source files.
 
 Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspace/tests/workspace.rs`, `crates/hoh-session-persistence-jsonl/tests/jsonl.rs`, `generation.rs`, `review_regressions.rs`, `crates/hoh-llm/tests/{service,topology}.rs`, `crates/hoh-llm-openai/tests/{request,probe}.rs`.
 
@@ -156,7 +156,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/providerMaintenanceRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `provider/providerStatusCache.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `provider/resetCreditCoordinator.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `provider/userInputAttachments.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/userInputAttachments.test.ts` | `hoh-sdk-jsonrpc-server/tests/user_questions.rs` verifies that typed responses preserve exact text and ignore unknown attachment fields at the native question boundary. T3 additionally delivers uploaded attachments through provider-specific routes. |
 
 ## orchestration-v2
 
@@ -165,10 +165,10 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/Adapters/AcpAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/AntigravityAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/Adapters/ClaudeAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/ClaudeAdapterV2.test.ts` | `hoh-harness-claude/tests/claude.rs` exercises native refusal and error settlement, streamed usage, and termination of the owned subprocess range. The ledger records the separate T3 SDK behavior. |
 | `orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/ClaudeTaskOutputTail.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/Adapters/CodexAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/CodexAdapterV2.test.ts` | `hoh-harness-codex/tests/codex.rs` exercises native streamed text and usage, request IDs, error recovery, and file-change events with current and legacy kind formats. |
 | `orchestration-v2/Adapters/FxAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/GrokAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/Adapters/KiroAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -300,10 +300,12 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | T3 test | Classification and mapping |
 | --- | --- |
 | `mcp/AcpMcpStdioBridge.test.ts` | Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal in `hoh-mcp-manager/tests/manager.rs`. Atelier covers the native MCP manager without an ACP relay. |
-| `mcp/McpInvocationContext.test.ts`, `mcp/McpToolAccess.test.ts` | Direct for caller scope isolation and visibility across scope disposal in `hoh-mcp-resources/tests/resources.rs`. Atelier uses scoped agent trees in place of T3’s thread-bound MCP credentials. |
+| `mcp/McpInvocationContext.test.ts`, `mcp/McpToolAccess.test.ts` | `hoh-mcp-resources/tests/resources.rs` exercises caller scope isolation, disposal, and the requirement for an owning agent when a globally discoverable tool addresses a private provider. Atelier uses scoped agent trees in place of T3’s thread-bound MCP credentials. |
 | `mcp/threadAccess.test.ts`, `mcpApps/McpAppRequests.test.ts` | Indirect — `hoh-mcp-resources/tests/resources.rs` checks that all three resource operations admit the owning tree and reject a separate tree. |
 | `mcp/McpSessionRegistry.test.ts` | Indirect — removing a nested resource provider restores the nearest ancestor binding while preserving sibling routes. |
-| `mcp/McpToolAccess.race.test.ts` | Indirect — an in-flight resource read finishes through the provider that accepted it while a new read takes the replacement route. T3's tool permission recheck has distinct semantics. |
+| `mcp/McpToolAccess.race.test.ts` | `hoh-mcp-resources/tests/resources.rs` verifies that admitted reads and listings remain bound to their provider during replacement, new requests use the replacement, and sibling routes stay independent. T3's tool permission recheck has distinct semantics. |
+| `mcp/advertisedJsonSchema.test.ts` | `hoh-mcp-client/src/output_schema.rs` checks required nullable fields, tagged union variants and exact enum value types. |
+| `mcp/TaskCancelNativeSubagent.integration.test.ts`, `mcp/OrchestratorMcpToolkit.integration.test.ts` | `hoh-subagent` and `hoh-subagent-spawn-in-process` verify owned-tree cancellation, parent settlement, and result isolation. The T3 remote command and event contracts are tracked separately in the ledger. |
 
 ## Scheduled tasks
 

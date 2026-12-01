@@ -767,4 +767,62 @@ mod tests {
                 .contains("duplicate")
         );
     }
+
+    #[test]
+    fn validates_required_nullable_fields_without_losing_tagged_union_branches() {
+        let schema = CompiledOutputSchema::compile(json!({
+            "type":"object",
+            "required":["beforeRunId", "target"],
+            "properties":{
+                "beforeRunId":{"anyOf":[{"type":"string"},{"type":"null"}]},
+                "target":{"oneOf":[
+                    {"type":"object","required":["kind","url"],"properties":{
+                        "kind":{"const":"url"},"url":{"type":"string"}
+                    }},
+                    {"type":"object","required":["kind","number"],"properties":{
+                        "kind":{"const":"number"},"number":{"type":"integer"}
+                    }}
+                ]}
+            }
+        }))
+        .unwrap();
+        for (value, valid) in [
+            (
+                json!({"beforeRunId":null,"target":{"kind":"url","url":"https://example.test/"}}),
+                true,
+            ),
+            (
+                json!({"beforeRunId":"previous","target":{"kind":"number","number":5}}),
+                true,
+            ),
+            (
+                json!({"target":{"kind":"url","url":"https://example.test/"}}),
+                false,
+            ),
+            (
+                json!({"beforeRunId":4,"target":{"kind":"number","number":5}}),
+                false,
+            ),
+            (
+                json!({"beforeRunId":null,"target":{"kind":"number","url":"https://example.test/"}}),
+                false,
+            ),
+        ] {
+            assert_eq!(schema.validate(&value).is_none(), valid, "{value}");
+        }
+    }
+
+    #[test]
+    fn enum_validation_preserves_value_types_without_coercion() {
+        for (member, impostor) in [
+            (json!(7), json!("7")),
+            (json!(false), json!("false")),
+            (Value::Null, json!("null")),
+        ] {
+            let schema =
+                CompiledOutputSchema::compile(json!({"enum":["ordinary", member]})).unwrap();
+            assert!(schema.validate(&member).is_none());
+            assert!(schema.validate(&impostor).is_some());
+        }
+    }
 }

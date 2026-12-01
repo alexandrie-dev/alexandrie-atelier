@@ -422,3 +422,62 @@ async fn cancelling_a_completed_turn_preserves_its_history_and_accepts_new_input
     assert_eq!(lock(&h.model.requests).len(), 2);
     h.close().await;
 }
+
+#[tokio::test]
+async fn cancelling_one_active_session_leaves_the_other_turn_and_its_history_intact() {
+    use std::{sync::Arc, time::Duration};
+
+    let h = Env::new().await;
+    h.initialize().await;
+    let standby = Arc::new(tokio::sync::Semaphore::new(0));
+    let active = Arc::new(tokio::sync::Semaphore::new(0));
+    let start = async |id: &str, gate| {
+        *lock(&h.model.gate) = Some(gate);
+        h.prompt(id, id).await;
+        tokio::time::timeout(Duration::from_secs(3), h.model.entered.notified())
+            .await
+            .unwrap();
+    };
+    start("cancelled", active).await;
+    start("retained", standby.clone()).await;
+    h.server
+        .handle_request("session/cancel", json!({"sessionId":"cancelled"}))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        h.server
+            .handle_request("session/wait", json!({"sessionId":"cancelled"})),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let read = async |id: &str| {
+        h.server
+            .handle_request("session/events", json!({"sessionId":id,"limit":1000}))
+            .await
+            .unwrap()
+    };
+    let ends = |history: &Value| {
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["type"] == "turn/end")
+            .map(|event| event["data"]["reason"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ends(&read("cancelled").await),
+        [json!({"kind":"aborted","reason":{"kind":"user"}})]
+    );
+    assert!(ends(&read("retained").await).is_empty());
+
+    standby.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(3), h.wait("retained"))
+        .await
+        .unwrap();
+    assert_eq!(ends(&read("retained").await), [json!({"kind":"completed"})]);
+    assert_eq!(lock(&h.model.requests).len(), 2);
+    h.close().await;
+}

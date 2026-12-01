@@ -151,29 +151,28 @@ async fn wait_for_tree_work_returns_only_after_the_parent_received_the_notice() 
         .await
         .unwrap();
     assert_eq!(notice_count(&parent), 0);
-    // The teardown finishes a little later; the join must wait for the notice that follows it.
-    let release = tokio::spawn({
-        let (gate, open) = (gate.clone(), open.clone());
-        async move {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            open.store(true, std::sync::atomic::Ordering::SeqCst);
-            gate.notify_waiters();
-        }
-    });
-    let joined = tokio::time::timeout(
-        Duration::from_secs(10),
-        subagents.wait_for_tree_work(&parent),
-    )
+    let first_waiter = subagents.wait_for_tree_work(&parent);
+    let second_waiter = subagents.wait_for_tree_work(&parent);
+    tokio::pin!(first_waiter, second_waiter);
+    assert!(futures_util::poll!(&mut first_waiter).is_pending());
+    assert!(futures_util::poll!(&mut second_waiter).is_pending());
+    assert_eq!(notice_count(&parent), 0);
+
+    open.store(true, std::sync::atomic::Ordering::SeqCst);
+    gate.notify_waiters();
+    let joined = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(&mut first_waiter, &mut second_waiter)
+    })
     .await
-    .expect("wait_for_tree_work never returned")
-    .unwrap();
-    assert!(joined);
+    .expect("wait_for_tree_work never returned");
+    assert!(joined.0.unwrap());
+    assert!(joined.1.unwrap());
     assert_eq!(
         notice_count(&parent),
         1,
-        "the join returned before the parent received the notice"
+        "both joins must return only after the parent received its one notice"
     );
-    release.await.unwrap();
+    assert!(!subagents.wait_for_tree_work(&parent).await.unwrap());
     drop(activation);
     kernel.shutdown().await;
 }

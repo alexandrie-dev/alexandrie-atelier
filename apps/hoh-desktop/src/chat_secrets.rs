@@ -208,6 +208,96 @@ fn expire(files: &mut Vec<SecretFile>, now: Instant) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::SystemTime;
+
+    #[test]
+    fn closing_one_session_and_all_turns_preserves_manual_secrets_until_window_close() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ChatSecrets::new(root.path().join("secrets"));
+        let fixture = SecretString::from("synthetic-value");
+        let first = store.store_for_turn("first", &fixture).unwrap();
+        let second = store.store_for_turn("second", &fixture).unwrap();
+        let manual = store.store(&fixture).unwrap();
+
+        store.close_session("first");
+        assert!(!Path::new(&first).exists());
+        assert!(Path::new(&second).is_file());
+        assert!(Path::new(&manual).is_file());
+        store.close_turns();
+        assert!(!Path::new(&second).exists());
+        assert_eq!(fs::read_to_string(&manual).unwrap(), fixture.expose());
+        store.close();
+        assert!(!Path::new(&manual).exists());
+    }
+
+    #[test]
+    fn capacity_refusal_preserves_active_files_and_a_session_close_frees_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        let fixture = SecretString::from("synthetic-capacity-value");
+        let first: Vec<_> = (0..MAX_FILES - 1)
+            .map(|_| store.store_for_turn("first", &fixture).unwrap())
+            .collect();
+        let keep = store.store_for_turn("second", &fixture).unwrap();
+        assert!(store.store(&fixture).is_err());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), MAX_FILES);
+        assert!(first.iter().all(|path| Path::new(path).is_file()));
+        store.close_session("first");
+        assert!(first.iter().all(|path| !Path::new(path).exists()));
+        assert!(Path::new(&keep).is_file());
+        assert!(Path::new(&store.store(&fixture).unwrap()).is_file());
+    }
+
+    #[test]
+    fn credential_file_limit_uses_encoded_bytes_and_retains_exact_content() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        let value = "é".repeat(MAX_BYTES / 2);
+        assert_eq!(value.len(), MAX_BYTES);
+        assert!(
+            store
+                .store_for_turn("scope", &format!("{value}é").into())
+                .is_err()
+        );
+        assert!(!directory.exists());
+        let stored = store
+            .store_for_turn("scope", &SecretString::from(value.clone()))
+            .unwrap();
+        assert_eq!(fs::read(stored).unwrap(), value.into_bytes());
+    }
+
+    #[test]
+    fn expired_files_from_an_earlier_process_are_swept_by_their_own_lifetime() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        prepare_directory(&directory).unwrap();
+        assert!(TURN_LIFETIME < LIFETIME);
+        let now = SystemTime::now();
+        let between_lifetimes = now - (TURN_LIFETIME + (LIFETIME - TURN_LIFETIME) / 2);
+        let older_than_both = now - LIFETIME - Duration::from_secs(60);
+        let cases = [
+            ("a".repeat(64), between_lifetimes, true),
+            (
+                format!("{TURN_PREFIX}{}", "b".repeat(64)),
+                between_lifetimes,
+                false,
+            ),
+            ("c".repeat(64), older_than_both, false),
+            ("unrelated-file".into(), older_than_both, true),
+        ];
+        for (name, modified, _) in &cases {
+            let path = directory.join(name);
+            fs::write(&path, "synthetic-crash-fixture").unwrap();
+            File::open(path).unwrap().set_modified(*modified).unwrap();
+        }
+        store.clean_expired();
+        for (name, _, retained) in cases {
+            assert_eq!(directory.join(&name).is_file(), retained, "file {name}");
+        }
+    }
 
     #[test]
     fn stores_exact_bytes_privately_and_cleans_up() {

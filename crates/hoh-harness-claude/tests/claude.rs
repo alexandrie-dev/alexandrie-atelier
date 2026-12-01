@@ -3427,3 +3427,237 @@ async fn t3_crashed_turn_can_reopen_native_session_and_complete_a_new_turn() {
     );
     reopened.terminate(Duration::from_millis(500)).await;
 }
+
+fn replay_command(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type":"assistant", "message":{
+            "id":format!("message-{id}"),"role":"assistant",
+            "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"printf fixture"}}]
+        }
+    })
+}
+
+async fn replay_claude_turn(frames: Vec<serde_json::Value>) -> Vec<HarnessEvent> {
+    let env = Env::new();
+    std::fs::write(
+        env.dir.path().join("recorded-claude-turn.json"),
+        serde_json::to_vec(&frames).unwrap(),
+    )
+    .unwrap();
+    let Started {
+        session,
+        mut events,
+        result,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "recorded", "recorded-turn");
+    let received = until(&mut events, turn_end).await;
+    session.terminate(Duration::from_millis(100)).await;
+    assert!(!String::from(result.native_session_id).is_empty());
+    received
+}
+
+async fn check_replayed_non_execution(kind: Option<&str>, expected: ItemOutcome) {
+    use serde_json::json;
+    let mut result = json!({
+        "type":"user",
+        "message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"first","is_error":true,"content":"STOP and wait for the user."},
+            {"type":"tool_result","tool_use_id":"second","is_error":false,"content":"OK"}
+        ]}
+    });
+    if let Some(kind) = kind {
+        result["tool_result_meta"] = json!([{"id":"second","non_execution_kind":null},
+            {"id":"first","non_execution_kind":kind}]);
+    }
+    let seen = replay_claude_turn(vec![
+        replay_command("first"),
+        replay_command("second"),
+        result,
+        json!({"type":"result","subtype":"success","result":"Done", "is_error":false}),
+    ])
+    .await;
+    let settled: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                outcome,
+                output,
+                ..
+            } => Some((item_id.as_str(), *outcome, output.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            ("first", expected, Some("STOP and wait for the user.")),
+            ("second", ItemOutcome::Completed, Some("OK")),
+        ]
+    );
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+macro_rules! replay_non_execution_case {
+    ($name:ident, $kind:expr, $expected:ident) => {
+        #[tokio::test]
+        async fn $name() {
+            check_replayed_non_execution($kind, ItemOutcome::$expected).await;
+        }
+    };
+}
+
+replay_non_execution_case!(
+    t3_claude_replayed_cancelled_tool_is_interrupted,
+    Some("cancelled"),
+    Interrupted
+);
+replay_non_execution_case!(
+    t3_claude_replayed_interrupted_tool_is_interrupted,
+    Some("interrupted"),
+    Interrupted
+);
+replay_non_execution_case!(
+    t3_claude_replayed_denied_metadata_is_a_failed_tool_result,
+    Some("denied"),
+    Failed
+);
+replay_non_execution_case!(
+    t3_claude_replayed_permission_denied_metadata_is_a_failed_tool_result,
+    Some("permission_denied"),
+    Failed
+);
+replay_non_execution_case!(t3_claude_replayed_error_text_is_not_a_denial, None, Failed);
+
+#[tokio::test]
+async fn t3_claude_replay_projects_multi_block_command_result_in_order() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        replay_command("command"),
+        json!({"type":"user","message":{"role":"user","content":[{
+            "type":"tool_result","tool_use_id":"command","content":[
+                {"type":"text","text":"stdout"},
+                {"type":"image","source":{"type":"base64","data":"unused"}},
+                {"type":"text","text":"stderr"}
+            ]
+        }]}}),
+        json!({"type":"result","subtype":"success","result":"Done", "is_error":false}),
+    ])
+    .await;
+    assert!(seen.iter().any(|event| matches!(event,
+        HarnessEvent::ItemCompleted { item_id, outcome: ItemOutcome::Completed, output: Some(output), .. }
+            if item_id == "command" && output == "stdout\nstderr")), "{seen:?}");
+}
+
+#[tokio::test]
+async fn t3_claude_replay_ends_open_command_before_reporting_provider_failure() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        replay_command("open-command"),
+        json!({"type":"result","subtype":"error_during_execution","result":"provider failed", "is_error":true}),
+    ]).await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::ItemStarted { item_id: open, .. },
+                HarnessEvent::ItemCompleted { item_id: closed, outcome: ItemOutcome::Interrupted, output: None, .. },
+                HarnessEvent::TurnFailed { error, .. },
+            ] if open == "open-command" && open == closed && error.message == "provider failed"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_claude_zero_start_usage_takes_final_root_counts_and_ignores_child_counts() {
+    use serde_json::json;
+
+    let seen = replay_claude_turn(vec![
+        json!({"type":"stream_event","event":{
+            "type":"message_start","message":{"id":"message","usage":{
+                "input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0
+            }}
+        }}),
+        json!({"type":"stream_event","parent_tool_use_id":"child-tool","event":{
+            "type":"message_delta","usage":{"input_tokens":999999,"output_tokens":9}
+        }}),
+        json!({"type":"stream_event","event":{
+            "type":"message_delta","usage":{"input_tokens":37939,"output_tokens":184}
+        }}),
+        json!({"type":"result","subtype":"success","result":"Done","is_error":false,
+            "usage":{"input_tokens":999999,"output_tokens":999999},
+            "modelUsage":{"stub":{"contextWindow":200000}}
+        }),
+    ]).await;
+    let usage: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Usage {
+                input_tokens,
+                output_tokens,
+                max_tokens,
+                ..
+            } => Some((*input_tokens, *output_tokens, *max_tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage,
+        [
+            (0, 0, None),
+            (37_939, 184, None),
+            (37_939, 184, Some(200_000))
+        ]
+    );
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_claude_session_close_releases_its_owned_descendant() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+        time::timeout,
+    };
+
+    let env = Env::new();
+    let socket = UnixListener::bind(env.dir.path().join("descendant.sock")).unwrap();
+    let started = start(&env, None).await;
+    prompt(&started.session, "descendant", "launch-fixture-descendant");
+    let (mut child, _) = timeout(Duration::from_secs(3), socket.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), child.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        b'R'
+    );
+    timeout(
+        Duration::from_secs(3),
+        started.session.terminate(Duration::from_millis(200)),
+    )
+    .await
+    .unwrap();
+    let mut byte = [0];
+    let landed = timeout(Duration::from_secs(2), child.read(&mut byte)).await;
+    if landed.is_err() {
+        // Release this finite test child even if the supervisor did not end it.
+        let _ = child.write_all(b"Q").await;
+    }
+    assert_eq!(
+        landed.unwrap().unwrap(),
+        0,
+        "descendant connection survived session closure"
+    );
+}

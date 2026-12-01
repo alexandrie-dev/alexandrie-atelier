@@ -652,6 +652,19 @@ fn main() {
                 );
                 send(json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}));
             }
+            Some("turn/start") if scenario == "recorded-turn" => {
+                let turn = json!({"id":"turn-stub","status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}),
+                );
+                let frames: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read("recorded-codex-turn.json").unwrap())
+                        .unwrap();
+                for frame in frames {
+                    send(frame);
+                }
+            }
             Some("turn/start") => {
                 if scenario == "unreported-policy" {
                     send(json!({"id":id,"error":{"code":-32600,"message":
@@ -1090,6 +1103,12 @@ fn main() {
                 } else {
                     finish_turn("completed");
                 }
+            }
+            None if scenario == "recorded-turn" && id == Some(json!(100)) => {
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                    "turn":{"id":"turn-stub","status":"completed"}}}),
+                );
             }
             None if message.get("id") == Some(&json!(71)) => {
                 approval = 2;

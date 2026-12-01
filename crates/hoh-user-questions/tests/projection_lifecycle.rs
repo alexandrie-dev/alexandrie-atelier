@@ -229,3 +229,139 @@ async fn obsolete_question_checkpoint_forces_full_replay_before_tail_can_settle_
     );
     kernel.shutdown().await;
 }
+
+async fn registered_questions() -> (Kernel, SessionProjectionRegistry, SessionHeader) {
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let registry = SessionProjectionRegistry::new(&ctx).unwrap();
+    registry
+        .register(&ctx, user_question_projection_definition())
+        .await
+        .unwrap();
+    let header = SessionHeader::new("request-recovery".into(), 0);
+    (kernel, registry, header)
+}
+
+fn timed_header(seq: u64) -> Arc<SessionEvent> {
+    event(
+        "request/header",
+        seq,
+        json!({"header":{"tools":[{"name":"ask_user_question","parameters":{"properties":{"timeout":{}}}}]}}),
+    )
+}
+
+#[tokio::test]
+async fn nonquestion_pending_artifacts_do_not_enter_a_rebuilt_question_projection() {
+    let (kernel, registry, header) = registered_questions().await;
+    let history = [
+        timed_header(0),
+        event(
+            "tool/call",
+            1,
+            json!({"name":"file_read","callId":"not-question","arguments":"{\"questions\":[{\"id\":\"q\",\"question\":\"Synthetic?\"}]}"}),
+        ),
+        pending("not-question", 2),
+        event(
+            "approval/asked",
+            3,
+            json!({"id":"not-question","toolName":"file_read"}),
+        ),
+        answer("not-question", 4, "must never attach"),
+        call("actual", 5, "Actual pending question?"),
+        pending("actual", 6),
+    ];
+    let rebuilt = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    let view = &rebuilt.snapshot.values["userQuestions"];
+    assert_eq!(view["active"].as_array().unwrap().len(), 1);
+    assert_eq!(view["active"][0]["callId"], "actual");
+    assert_eq!(view["active"][0]["state"], "continued");
+    assert!(view["settled"].as_array().unwrap().is_empty());
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_terminal_error_with_answer_shaped_content_cannot_approve_a_pending_question() {
+    let (kernel, registry, header) = registered_questions().await;
+    let history = [
+        timed_header(0),
+        call("failed", 1, "Fails?"),
+        pending("failed", 2),
+        call("retained", 3, "Retained?"),
+        pending("retained", 4),
+    ];
+    let initial = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    for error in [
+        json!({"message":{"isError":true}}),
+        json!({"error":{"code":"synthetic-failure"}}),
+    ] {
+        let mut failure = json!({"message":{"toolCallId":"failed","content":[
+            {"type":"text","text":"{\"answers\":[{\"id\":\"q\",\"selected\":[\"unauthorized\"]}]}"}
+        ]}});
+        if error.get("error").is_some() {
+            failure["error"] = error["error"].clone();
+        } else {
+            failure["message"]["isError"] = error["message"]["isError"].clone();
+        }
+        let tail = [
+            event("tool/result", 5, failure),
+            answer("failed", 6, "late"),
+            answer("retained", 7, "accepted"),
+        ];
+        let restored = registry
+            .restore(&initial.checkpoint, &tail, offset(5), &header, offset(0))
+            .unwrap();
+        let view = &restored.snapshot.values["userQuestions"];
+        assert!(view["active"].as_array().unwrap().is_empty());
+        assert_eq!(view["settled"].as_array().unwrap().len(), 1);
+        assert_eq!(view["settled"][0]["callId"], "retained");
+        assert_eq!(
+            view["settled"][0]["answers"][0]["selected"],
+            json!(["accepted"])
+        );
+        let full = history.iter().chain(&tail).cloned().collect::<Vec<_>>();
+        let replayed = registry
+            .restore(&Default::default(), &full, offset(0), &header, offset(0))
+            .unwrap();
+        assert_eq!(&replayed.snapshot.values["userQuestions"], view);
+    }
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_header_without_question_timeout_support_does_not_create_new_pending_cards() {
+    let (kernel, registry, header) = registered_questions().await;
+    let history = [
+        timed_header(0),
+        call("existing", 1, "Retained question?"),
+        pending("existing", 2),
+        event("request/header", 3, json!({"header":{"tools":[]}})),
+    ];
+    let initial = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    let tail = [
+        call("unsupported", 4, "Unavailable question?"),
+        pending("unsupported", 5),
+        answer("existing", 6, "settled"),
+        timed_header(7),
+        call("new", 8, "Restored question?"),
+        pending("new", 9),
+    ];
+    let restored = registry
+        .restore(&initial.checkpoint, &tail, offset(4), &header, offset(0))
+        .unwrap();
+    let view = &restored.snapshot.values["userQuestions"];
+    assert_eq!(view["active"].as_array().unwrap().len(), 1);
+    assert_eq!(view["active"][0]["callId"], "new");
+    assert_eq!(view["settled"].as_array().unwrap().len(), 1);
+    assert_eq!(view["settled"][0]["callId"], "existing");
+    assert_eq!(
+        view["settled"][0]["answers"][0]["selected"],
+        json!(["settled"])
+    );
+    kernel.shutdown().await;
+}

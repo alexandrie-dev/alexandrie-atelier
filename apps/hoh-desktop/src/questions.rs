@@ -216,6 +216,303 @@ mod tests {
             .unwrap()
     }
 
+    fn secret_request(request_id: &str, session_id: &str) -> Value {
+        json!({"requestId":request_id,"sessionId":session_id,"questions":[
+            {"id":"credential","question":"Try the test","intent":{"kind":"secret-file"}}
+        ]})
+    }
+
+    #[test]
+    fn answers_match_question_ids_and_preserve_exact_text_and_option_order() {
+        let broker = QuestionBroker::default();
+        ask(&broker, "ordered");
+        let exact_text = "  второй ответ\nс пробелами  ";
+        let answer = json!({"answers":[
+            {"id":"q2","selected":["б","а"],"custom":exact_text},
+            {"id":"q1","selected":["Word"],"custom":""}
+        ]});
+        let (generation, frame) = broker.answer("ordered", &answer).unwrap();
+        assert_eq!(generation, 3);
+        assert_eq!(frame["result"], answer);
+    }
+
+    #[test]
+    fn duplicate_selected_labels_are_refused_even_for_multi_select() {
+        let broker = QuestionBroker::default();
+        ask(&broker, "multiselect");
+        let mut answer = json!({"answers":[
+            {"id":"q1","selected":["Word"]},
+            {"id":"q2","selected":["а","а"],"custom":"another choice"}
+        ]});
+        assert!(broker.answer("multiselect", &answer).is_err());
+        answer["answers"][1]["selected"] = json!(["а", "б"]);
+        assert_eq!(
+            broker.answer("multiselect", &answer).unwrap().1["result"],
+            answer
+        );
+    }
+
+    #[test]
+    fn free_form_limit_counts_unicode_characters_instead_of_bytes() {
+        let broker = QuestionBroker::default();
+        broker
+            .begin(
+                4,
+                json!("unicode"),
+                json!({"requestId":"free","sessionId":"chat","questions":[
+                    {"id":"free-form","question":"Your text?"}
+                ]}),
+            )
+            .unwrap();
+        let answer = |custom: String, selected: Value| json!({"answers":[{"id":"free-form","selected":selected,"custom":custom}]});
+        assert!(
+            broker
+                .answer("free", &answer(String::new(), json!(["unknown"])))
+                .is_err()
+        );
+        assert!(
+            broker
+                .answer(
+                    "free",
+                    &answer("🧪".repeat(MAX_CUSTOM_CHARS + 1), json!([]))
+                )
+                .is_err()
+        );
+        let boundary = answer("🧪".repeat(MAX_CUSTOM_CHARS), json!([]));
+        let (generation, frame) = broker.answer("free", &boundary).unwrap();
+        assert_eq!(generation, 4);
+        assert_eq!(frame["id"], "unicode");
+        assert_eq!(frame["result"], boundary);
+    }
+
+    #[test]
+    fn duplicate_and_capacity_refusals_preserve_the_original_questions() {
+        let broker = QuestionBroker::default();
+        let begin = |request_id: &str, id: usize| {
+            broker.begin(
+                2,
+                json!(id),
+                json!({"requestId":request_id,"sessionId":format!("chat-{id}"),"questions":[
+                    {"id":"q","question":"Continue?"}
+                ]}),
+            )
+        };
+        begin("original", 0).unwrap();
+        assert!(begin("original", 999).is_err());
+        for id in 1..MAX_PENDING {
+            begin(&format!("pending-{id}"), id).unwrap();
+        }
+        assert!(begin("overflow", 1000).is_err());
+        let (_, original) = broker
+            .answer("original", &json!({"cancelled":true}))
+            .unwrap();
+        assert_eq!(original["id"], 0);
+        begin("overflow", 1000).unwrap();
+        assert_eq!(
+            broker
+                .answer("overflow", &json!({"cancelled":true}))
+                .unwrap()
+                .1["id"],
+            1000
+        );
+        assert_eq!(
+            broker
+                .answer("pending-1", &json!({"cancelled":true}))
+                .unwrap()
+                .1["id"],
+            1
+        );
+    }
+
+    #[test]
+    fn mixed_or_choice_based_credential_questions_are_not_admitted() {
+        let broker = QuestionBroker::default();
+        for questions in [
+            json!([{"id":"credential","question":"Try one","intent":{"kind":"secret-file"},"multiSelect":true}]),
+            json!([{"id":"credential","question":"Try one","intent":{"kind":"secret-file"},"options":[{"label":"fixture"}]}]),
+            json!([{"id":"credential","question":"Try one","intent":{"kind":"secret-file"}},{"id":"extra","question":"Also answer this"}]),
+        ] {
+            assert!(
+                broker
+                    .begin(
+                        2,
+                        json!(1),
+                        json!({"requestId":"same","sessionId":"s","questions":questions})
+                    )
+                    .is_err()
+            );
+        }
+        broker
+            .begin(2, json!(7), secret_request("same", "s"))
+            .unwrap();
+    }
+
+    #[test]
+    fn closing_a_chats_credential_questions_keeps_ordinary_and_sibling_requests() {
+        let broker = QuestionBroker::default();
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        ask(&broker, "ordinary");
+        broker
+            .begin(3, json!(81), secret_request("closed", "s"))
+            .unwrap();
+        broker
+            .begin(4, json!("sibling"), secret_request("sibling", "other"))
+            .unwrap();
+        broker.close_session_secrets("s");
+        assert!(broker.answer_secret(&store, "s", "closed", None).is_err());
+        assert!(
+            broker
+                .answer("ordinary", &json!({"cancelled":true}))
+                .is_ok()
+        );
+        let (generation, frame, path) = broker
+            .answer_secret(&store, "other", "sibling", None)
+            .unwrap();
+        assert_eq!(generation, 4);
+        assert_eq!(frame["id"], "sibling");
+        assert_eq!(frame["result"], json!({"cancelled":true}));
+        assert!(path.is_none());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn a_failed_credential_write_does_not_consume_the_request() {
+        let broker = QuestionBroker::default();
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked-directory");
+        fs::write(&blocked, "untouched placeholder").unwrap();
+        let unavailable = ChatSecrets::new(blocked.clone());
+        let available = ChatSecrets::new(root.path().join("secrets"));
+        let fixture = SecretString::from("synthetic-value-for-retry");
+        broker
+            .begin(3, json!("attempt"), secret_request("try", "s"))
+            .unwrap();
+
+        assert!(
+            broker
+                .answer_secret(&unavailable, "s", "try", Some(&fixture))
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(blocked).unwrap(),
+            "untouched placeholder"
+        );
+        let (generation, frame, path) = broker
+            .answer_secret(&available, "s", "try", Some(&fixture))
+            .unwrap();
+        let path = path.unwrap();
+        assert_eq!(generation, 3);
+        assert_eq!(frame["id"], "attempt");
+        assert_eq!(frame["result"]["answers"][0]["custom"], path);
+        assert!(!frame.to_string().contains(fixture.expose()));
+        assert_eq!(fs::read_to_string(path).unwrap(), fixture.expose());
+        assert!(
+            broker
+                .answer_secret(&available, "s", "try", Some(&fixture))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_answer_racing_cancellation_settles_one_question_at_most_once() {
+        let broker = QuestionBroker::default();
+        ask(&broker, "racing");
+        ask(&broker, "neighbor");
+        let start = std::sync::Barrier::new(2);
+        let (answered, withdrawn) = std::thread::scope(|scope| {
+            let answer = scope.spawn(|| {
+                start.wait();
+                broker.answer("racing", &json!({"cancelled":true}))
+            });
+            let cancel = scope.spawn(|| {
+                start.wait();
+                broker.cancel("racing")
+            });
+            (answer.join().unwrap(), cancel.join().unwrap())
+        });
+        assert_ne!(answered.is_ok(), withdrawn);
+        if let Ok((generation, frame)) = answered {
+            assert_eq!(generation, 3);
+            assert_eq!(frame["id"], 7);
+        }
+        assert!(!broker.cancel("racing"));
+        assert!(
+            broker
+                .answer("neighbor", &json!({"cancelled":true}))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn simultaneous_credential_submissions_write_exactly_one_private_file() {
+        let broker = QuestionBroker::default();
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        broker
+            .begin(5, json!("credential"), secret_request("one", "s"))
+            .unwrap();
+        let start = std::sync::Barrier::new(2);
+        let submit = |value: &str| {
+            let secret = SecretString::from(value);
+            start.wait();
+            broker.answer_secret(&store, "s", "one", Some(&secret))
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| submit("synthetic-first"));
+            let second = scope.spawn(|| submit("synthetic-second"));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(first.is_ok(), second.is_ok());
+        for (reply, fixture) in [(first, "synthetic-first"), (second, "synthetic-second")] {
+            if let Ok((generation, frame, Some(path))) = reply {
+                assert_eq!(generation, 5);
+                assert_eq!(frame["id"], "credential");
+                assert_eq!(frame["result"]["answers"][0]["custom"], path);
+                assert_eq!(fs::read_to_string(path).unwrap(), fixture);
+            }
+        }
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+        assert!(!broker.cancel("one"));
+    }
+
+    #[test]
+    fn an_idle_transition_racing_a_credential_answer_leaves_no_file_for_that_chat() {
+        let broker = QuestionBroker::default();
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        let fixture = SecretString::from("synthetic-idle-fixture");
+        let neighbor = store.store_for_turn("other", &fixture).unwrap();
+        broker
+            .begin(6, json!("idle"), secret_request("racing", "s"))
+            .unwrap();
+        let start = std::sync::Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            let answer = scope.spawn(|| {
+                start.wait();
+                broker.answer_secret(&store, "s", "racing", Some(&fixture))
+            });
+            let idle = scope.spawn(|| {
+                start.wait();
+                // This is the order used by the desktop's session.status notification.
+                broker.close_session_secrets("s");
+                store.close_session("s");
+            });
+            idle.join().unwrap();
+            answer.join().unwrap()
+        });
+        if let Ok((generation, _, Some(path))) = result {
+            assert_eq!(generation, 6);
+            assert!(!std::path::Path::new(&path).exists());
+        }
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(neighbor).unwrap(), fixture.expose());
+        assert!(!broker.cancel("racing"));
+    }
+
     #[test]
     fn a_valid_answer_goes_to_the_asking_generation_once() {
         let broker = QuestionBroker::default();
@@ -264,11 +561,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("hoh-credential-card-test-{}", std::process::id()));
         let store = ChatSecrets::new(directory.clone());
-        let request = |id: &str| {
-            json!({"requestId":id,"sessionId":"s","questions":[
-                {"id":"credential","question":"Try the test","intent":{"kind":"secret-file"}}
-            ]})
-        };
+        let request = |id: &str| secret_request(id, "s");
         broker.begin(3, json!(7), request("r1")).unwrap();
         let dummy = "synthetic-card-token";
         let secret = SecretString::from(dummy);

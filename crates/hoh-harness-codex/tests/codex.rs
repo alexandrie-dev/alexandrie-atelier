@@ -3840,3 +3840,308 @@ async fn t3_resumed_codex_turn_keeps_text_and_images_in_order() {
         assert_eq!(turn["params"]["input"], serde_json::json!(expected));
     }
 }
+
+fn replay_notification(method: &str, params: Value) -> Value {
+    let mut params = params;
+    params["threadId"] = serde_json::json!("thread-stub");
+    params["turnId"] = serde_json::json!("turn-stub");
+    serde_json::json!({"method":method,"params":params})
+}
+
+async fn start_recorded_codex_turn(temp: &TempDir, frames: Vec<Value>) -> (Started, PathBuf) {
+    fs::write(
+        temp.path().join("recorded-codex-turn.json"),
+        serde_json::to_vec(&frames).unwrap(),
+    )
+    .unwrap();
+    let (harness, log) = harness(temp, "recorded-turn");
+    let started = harness
+        .start_or_resume(start_params(temp, Some("thread-stub".into())))
+        .await
+        .unwrap();
+    assert!(started.result.resumed);
+    started
+        .session
+        .prompt(goal_test_prompt("replay", "recorded-turn"))
+        .await
+        .unwrap();
+    (started, log)
+}
+
+async fn replay_codex_turn(frames: Vec<Value>) -> Vec<HarnessEvent> {
+    let temp = TempDir::new().unwrap();
+    let (mut started, _) = start_recorded_codex_turn(&temp, frames).await;
+    let mut received = Vec::new();
+    for _ in 0..32 {
+        let next = event(&mut started.events).await;
+        // A resumed thread reports its current goal before admitting a prompt.
+        if received.is_empty() && matches!(next, HarnessEvent::GoalChanged { .. }) {
+            continue;
+        }
+        let terminal = matches!(
+            next,
+            HarnessEvent::TurnCompleted { .. }
+                | HarnessEvent::TurnFailed { .. }
+                | HarnessEvent::SessionEnded { .. }
+        );
+        received.push(next);
+        if terminal {
+            started.session.terminate(Duration::from_millis(100)).await;
+            return received;
+        }
+    }
+    panic!("turn did not settle: {received:?}");
+}
+
+#[tokio::test]
+async fn t3_codex_replay_accepts_unknown_error_info_and_preserves_provider_failure() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![replay_notification(
+        "turn/completed",
+        json!({"turn":{"id":"turn-stub","status":"failed","error":{
+            "message":"fixture provider failed", "codexErrorInfo":{"futureVariant":"opaque"}
+        }}}),
+    )])
+    .await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
+        if turn_id == "replay" && error.message == "fixture provider failed")
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replay_uses_a_generic_reason_when_failure_has_no_message() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![replay_notification(
+        "turn/completed",
+        json!({"turn":{"id":"turn-stub","status":"failed","error":{"detail":"not a message"}}}),
+    )])
+    .await;
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
+        if turn_id == "replay" && error.message == "Codex turn failed")
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replay_delivers_text_delta_and_snapshot_before_turn_completion() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"Hi "}),
+        ),
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"🦊"}),
+        ),
+        replay_notification(
+            "item/completed",
+            json!({"item":{"type":"agentMessage","id":"answer","text":"Hi 🦊"}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::TextDelta { message_id: first, text: a, .. },
+                HarnessEvent::TextDelta { message_id: second, text: b, .. },
+                HarnessEvent::TextFinal { message_id: summary, text: final_text, .. },
+                HarnessEvent::TurnCompleted { turn_id },
+            ] if first == "answer" && first == second && second == summary && a == "Hi " && b == "🦊"
+                && final_text == "Hi 🦊" && turn_id == "replay"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_replayed_completed_patch_preserves_all_paths_in_one_item() {
+    use hoh_external_harness::{FileChangeKind, HarnessAction, ItemOutcome};
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/completed",
+            json!({"item":{"type":"fileChange","id":"patch","status":"completed","changes":[
+                {"path":"two words.txt","kind":{"type":"add"}},
+                {"path":"existing.txt","kind":{"type":"update","move_path":"renamed.txt"}},
+                {"path":"gone.txt","kind":{"type":"delete"}},
+                {"path":"legacy-create.txt","kind":"create"},
+                {"path":"legacy-move.txt","kind":{"move":{"path":"legacy-target.txt"}}},
+                {"path":"existing-edit.txt","kind":{"type":"update","move_path":null},"diff":"fixture"}
+            ]}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    let Some(HarnessEvent::ItemStarted {
+        item_id,
+        action: HarnessAction::FileChange { changes },
+        ..
+    }) = seen.get(1)
+    else {
+        panic!("missing projected patch: {seen:?}");
+    };
+    assert_eq!(item_id, "patch");
+    let got: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            (
+                change.path.as_str(),
+                change.kind,
+                change.move_path.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("two words.txt", FileChangeKind::Add, None),
+            ("existing.txt", FileChangeKind::Update, Some("renamed.txt")),
+            ("gone.txt", FileChangeKind::Delete, None),
+            ("legacy-create.txt", FileChangeKind::Add, None),
+            (
+                "legacy-move.txt",
+                FileChangeKind::Update,
+                Some("legacy-target.txt")
+            ),
+            ("existing-edit.txt", FileChangeKind::Update, None),
+        ]
+    );
+    assert!(
+        matches!(seen.get(2), Some(HarnessEvent::ItemCompleted { item_id, outcome: ItemOutcome::Completed, .. }) if item_id == "patch")
+    );
+    assert!(matches!(
+        seen.last(),
+        Some(HarnessEvent::TurnCompleted { .. })
+    ));
+}
+
+#[tokio::test]
+async fn t3_codex_replay_uses_latest_request_usage_and_ignores_other_threads() {
+    use serde_json::json;
+    let mut foreign = replay_notification(
+        "thread/tokenUsage/updated",
+        json!({
+            "tokenUsage":{"last":{"inputTokens":99,"cachedInputTokens":0,"outputTokens":0}}
+        }),
+    );
+    foreign["params"]["threadId"] = json!("other-thread");
+    let seen = replay_codex_turn(vec![
+        foreign,
+        replay_notification(
+            "thread/tokenUsage/updated",
+            json!({
+                "tokenUsage":{
+                    "total":{"inputTokens":1000,"cachedInputTokens":600,"outputTokens":200},
+                    "last":{"inputTokens":100,"cachedInputTokens":60,"outputTokens":20},
+                    "modelContextWindow":200000
+                }
+            }),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::Usage {
+                    input_tokens: 40,
+                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: 60,
+                    output_tokens: 20,
+                    max_tokens: Some(200000)
+                },
+                HarnessEvent::TurnCompleted { .. },
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3_codex_question_answer_preserves_the_native_question_id_verbatim() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let mut question = replay_notification(
+        "item/tool/requestUserInput",
+        json!({"itemId":"question-item","isBlocking":true,"questions":[
+            {"id":" choice ","header":"Choice","question":"Which option?",
+                "options":[{"label":"A","description":"Option A"}]}
+        ]}),
+    );
+    question["id"] = json!(100);
+    let (mut started, log) = start_recorded_codex_turn(&temp, vec![question]).await;
+    let request_id = loop {
+        match event(&mut started.events).await {
+            HarnessEvent::GoalChanged { .. } | HarnessEvent::TurnStarted { .. } => {}
+            HarnessEvent::QuestionAsked {
+                request_id,
+                questions,
+                ..
+            } => {
+                assert_eq!(questions.len(), 1);
+                assert_eq!(questions[0].id, " choice ");
+                assert_eq!(questions[0].options[0].label, "A");
+                break request_id;
+            }
+            other => panic!("unexpected event before question: {other:?}"),
+        }
+    };
+    started
+        .session
+        .respond(RespondParams {
+            session_id: "hoh-session".into(),
+            request_id,
+            response: HarnessResponse::Answer {
+                answers: vec![
+                    QuestionAnswer {
+                        id: " choice ".into(),
+                        selected: vec!["A".into()],
+                        custom: None,
+                    },
+                    QuestionAnswer {
+                        id: "choice".into(),
+                        selected: vec!["ignore".into()],
+                        custom: None,
+                    },
+                ],
+            },
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::RequestResolved { .. } => {}
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "replay");
+                break;
+            }
+            other => panic!("unexpected event after answer: {other:?}"),
+        }
+    }
+    started.session.terminate(Duration::from_millis(100)).await;
+    let answers: Vec<_> = lines(&log)
+        .into_iter()
+        .filter(|line| line["id"] == 100)
+        .collect();
+    assert_eq!(
+        answers,
+        [json!({"id":100,"result":{"answers":{" choice ":{"answers":["A"]}}}})]
+    );
+}

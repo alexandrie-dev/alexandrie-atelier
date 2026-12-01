@@ -2237,20 +2237,30 @@ fn file_changes(value: &Value) -> Vec<FileChange> {
         .flatten()
         .filter_map(|change| {
             let path = string(change, "path")?;
-            let (kind, move_path) = match change.get("kind") {
-                Some(Value::String(kind)) if kind == "add" || kind == "create" => {
-                    (FileChangeKind::Add, None)
-                }
-                Some(Value::String(kind)) if kind == "delete" => (FileChangeKind::Delete, None),
-                Some(Value::Object(kind)) if kind.contains_key("move") => (
-                    FileChangeKind::Update,
-                    kind.get("move")
-                        .and_then(|value| value.get("path").or(Some(value)))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                ),
-                _ => (FileChangeKind::Update, None),
-            };
+            let raw_kind = change.get("kind");
+            let (kind, move_path) =
+                if let Some(legacy_move) = raw_kind.and_then(|kind| kind.get("move")) {
+                    let target = legacy_move
+                        .get("path")
+                        .unwrap_or(legacy_move)
+                        .as_str()
+                        .map(str::to_owned);
+                    (FileChangeKind::Update, target)
+                } else {
+                    let name = raw_kind
+                        .and_then(|kind| kind.as_str().or_else(|| kind.get("type")?.as_str()));
+                    match name {
+                        Some("add" | "create") => (FileChangeKind::Add, None),
+                        Some("delete") => (FileChangeKind::Delete, None),
+                        Some("update") => (
+                            FileChangeKind::Update,
+                            raw_kind
+                                .and_then(|kind| kind.get("move_path")?.as_str())
+                                .map(str::to_owned),
+                        ),
+                        _ => (FileChangeKind::Update, None),
+                    }
+                };
             Some(FileChange {
                 path,
                 kind,

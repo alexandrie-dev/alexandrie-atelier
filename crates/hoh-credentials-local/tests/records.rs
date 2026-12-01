@@ -616,3 +616,200 @@ async fn deleting_one_provider_binding_survives_restart_without_touching_other_b
     assert!(!metadata.contains("private"));
     third.shutdown().await;
 }
+
+#[tokio::test]
+async fn simultaneous_creators_of_one_record_both_get_the_committed_value() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let first = boot(config(&path)).await;
+    let second = boot(config(&path)).await;
+    let (a, b) = (first.credentials(), second.credentials());
+    let key = codex();
+    let candidate = |value: &str| {
+        let value = grant(json!({"value":value}));
+        Box::new(move |existing: Option<CredentialRecord>| {
+            let result = existing.is_none().then_some(value);
+            let future: hoh_credentials::CredentialFuture<'static, Option<CredentialRecord>> =
+                Box::pin(async move { Ok(result) });
+            future
+        }) as hoh_credentials::CredentialMutator
+    };
+    let (left, right) = tokio::join!(
+        a.modify_record(&key, candidate("synthetic-one")),
+        b.modify_record(&key, candidate("synthetic-two")),
+    );
+    let (left, right) = (left.unwrap().unwrap(), right.unwrap().unwrap());
+    assert_eq!(left, right);
+    assert!(
+        [
+            grant(json!({"value":"synthetic-one"})),
+            grant(json!({"value":"synthetic-two"}))
+        ]
+        .contains(&left)
+    );
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(left)
+    );
+    assert_eq!(mode(&path), 0o600);
+    reopened.shutdown().await;
+    second.shutdown().await;
+    first.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_record_refresh_preserves_the_committed_snapshot_and_allows_retry() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let booted = boot(config(&path)).await;
+    let credential = codex();
+    let original = grant(json!({"value":"synthetic-old","revision":1}));
+    put(&booted, &credential, original.clone()).await.unwrap();
+    put(
+        &booted,
+        &bedrock(),
+        grant(json!({"value":"synthetic-sibling"})),
+    )
+    .await
+    .unwrap();
+    let before = read(&path);
+    let seen = record_updates(&booted.ctx);
+    let provider = booted.credentials();
+    let captured = original.clone();
+    let error = provider
+        .modify_record(
+            &credential,
+            Box::new(move |existing| {
+                assert_eq!(existing, Some(captured));
+                Box::pin(async { Err("synthetic refresh failure".into()) })
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "synthetic refresh failure");
+    assert_eq!(read(&path), before);
+    assert_eq!(
+        provider.read_record(&credential).await.unwrap(),
+        Some(original)
+    );
+    assert!(snapshot(&seen).is_empty());
+
+    let new = grant(json!({"value":"synthetic-new","revision":2}));
+    put(&booted, &credential, new.clone()).await.unwrap();
+    assert_eq!(snapshot(&seen), [credential.to_string()]);
+    assert_eq!(provider.read_record(&credential).await.unwrap(), Some(new));
+    assert_eq!(
+        provider.read_record(&bedrock()).await.unwrap(),
+        Some(grant(json!({"value":"synthetic-sibling"})))
+    );
+    booted.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_observer_reads_the_new_record_without_receiving_its_secret() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let booted = boot(config(&path)).await;
+    let key = codex();
+    let value = "synthetic-exact\r\nbytes # with punctuation  ";
+    let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = updates.clone();
+    booted
+        .ctx
+        .on_contained::<hoh_credentials::CredentialsRecordUpdated>(move |event| {
+            sink.lock().unwrap().push(json!(event));
+            Ok(())
+        })
+        .unwrap();
+    let record = grant(json!({"secret":value}));
+    put(&booted, &key, record.clone()).await.unwrap();
+    assert_eq!(*updates.lock().unwrap(), [json!({"key":key})]);
+    let provider = booted.credentials();
+    assert_eq!(
+        provider.read_record(&key).await.unwrap(),
+        Some(record.clone())
+    );
+    let listing = provider.list_records().await.unwrap();
+    assert_eq!(listing[0].key, key);
+    assert!(!json!(listing).to_string().contains("synthetic-exact"));
+    booted.shutdown().await;
+
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(record)
+    );
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_file_commit_does_not_publish_a_new_credential_and_can_retry() {
+    use hoh_atomic_write::{WriteFileAtomicOptions, write_file_atomic};
+    use hoh_credentials_local::{DocumentWriter, Seams};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let initial = boot(config(&path)).await;
+    let key = codex();
+    let prior = grant(json!({"value":"synthetic-prior"}));
+    put(&initial, &key, prior.clone()).await.unwrap();
+    initial.shutdown().await;
+    let original = read(&path);
+
+    let fail = Arc::new(AtomicBool::new(true));
+    let writer: DocumentWriter = Arc::new(move |path, text| {
+        let fail = fail.clone();
+        Box::pin(async move {
+            if fail.swap(false, Ordering::SeqCst) {
+                return Err(std::io::Error::other("synthetic commit failure").into());
+            }
+            write_file_atomic(
+                path,
+                text,
+                WriteFileAtomicOptions {
+                    mode: 0o600,
+                    dir_mode: Some(0o700),
+                },
+            )
+            .await
+        })
+    });
+    let booted = boot_seamed(
+        config(&path),
+        Seams {
+            writer: Some(writer),
+            watcher: None,
+        },
+    )
+    .await;
+    let events = record_updates(&booted.ctx);
+    let new = grant(json!({"value":"synthetic-replacement"}));
+    let error = put(&booted, &key, new.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("synthetic commit failure"));
+    assert_eq!(read(&path), original);
+    assert!(snapshot(&events).is_empty());
+    assert_eq!(
+        booted.credentials().read_record(&key).await.unwrap(),
+        Some(prior)
+    );
+
+    assert_eq!(
+        put(&booted, &key, new.clone()).await.unwrap(),
+        Some(new.clone())
+    );
+    assert_eq!(snapshot(&events), [key.to_string()]);
+    assert_eq!(mode(&path), 0o600);
+    booted.shutdown().await;
+
+    let reopened = boot(config(&path)).await;
+    assert_eq!(
+        reopened.credentials().read_record(&key).await.unwrap(),
+        Some(new)
+    );
+    reopened.shutdown().await;
+}
