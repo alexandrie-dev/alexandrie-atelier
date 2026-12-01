@@ -1928,11 +1928,17 @@ async fn resume_uses_the_same_native_thread_with_large_history() {
         == Some(&Value::String("thread/resume".into()))
         && line.pointer("/params/threadId").and_then(Value::as_str) == Some("thread-stub")));
     let wire = lines(&log);
-    let resumed_turn = wire
+    let turns: Vec<_> = wire
         .iter()
-        .rev()
-        .find(|line| line.get("method") == Some(&Value::String("turn/start".into())))
-        .unwrap();
+        .filter(|line| line["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1, "resume must not replay historical prompts");
+    let resumed_turn = turns[0];
+    assert_eq!(resumed_turn["params"]["threadId"], "thread-stub");
+    assert_eq!(
+        resumed_turn["params"]["input"],
+        serde_json::json!([{"type":"text","text":"continue"}])
+    );
     assert_eq!(
         resumed_turn
             .pointer("/params/approvalPolicy")
@@ -4461,6 +4467,39 @@ async fn t3_codex_workspace_skill_catalogs_are_scoped_without_creating_threads()
             .any(|line| matches!(line["method"].as_str(), Some("thread/start" | "turn/start")))
     );
     assert_eq!(harness.discover().await.unwrap().models[0].id, "gpt-stub");
+}
+
+#[tokio::test]
+async fn empty_codex_workspace_skills_replace_previous_results_for_only_that_workspace() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "workspace-catalogs");
+    let left = temp.path().join("left");
+    let right = temp.path().join("right");
+    for (cwd, skill) in [(&left, "before"), (&right, "neighbor")] {
+        fs::create_dir(cwd).unwrap();
+        fs::write(cwd.join("catalog-name"), skill).unwrap();
+        let catalog = harness.commands(cwd.clone()).await.unwrap();
+        assert_eq!(catalog.skills[0].name, skill);
+    }
+
+    fs::write(left.join("catalog-name"), "").unwrap();
+    let empty = harness.commands(left.clone()).await.unwrap();
+    assert!(empty.skills.is_empty());
+    assert_eq!(empty.commands[0].name, "goal");
+    let neighbor = harness.commands(right).await.unwrap();
+    assert_eq!(neighbor.skills[0].name, "neighbor");
+
+    fs::write(left.join("catalog-name"), "after").unwrap();
+    let refreshed = harness.commands(left).await.unwrap();
+    assert_eq!(refreshed.skills.len(), 1);
+    assert_eq!(refreshed.skills[0].name, "after");
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|request| request["method"] == "skills/list")
+            .count(),
+        5
+    );
 }
 
 #[tokio::test]

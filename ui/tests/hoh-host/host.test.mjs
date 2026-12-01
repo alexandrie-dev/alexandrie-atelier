@@ -6919,3 +6919,39 @@ test('replayed completion and usage from an earlier turn cannot settle the next 
   assert.deepEqual(restored.providerTurns.map(turn => turn.tokenUsage.usedTokens), [24, 62]);
   assert.equal(Date.parse(restored.runs[1].completedAt), saved.events.at(-1).time);
 });
+
+test('cold edits of matching message IDs retain only the selected journal attachment', { timeout: 5000 }, async () => {
+  const saved = new FakeEngine();
+  const sources = ['left-edit', 'right-edit'];
+  const picture = id => ({ type: 'image', attachment: { sha256: 'picture-' + id } });
+  for (const id of sources) {
+    const session = saved.seed(id, id, [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { id: 'matching-id', source: { kind: 'user' }, content: [
+        picture(id), { type: 'text', text: 'Original ' + id },
+      ] }],
+      ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ]);
+    Object.assign(session, { executor: 'claude', model: 'claude-sonnet' });
+  }
+
+  const cold = new FakeEngine({ store: saved.store });
+  const { host, client } = connect(cold, { storage: null });
+  try {
+    const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+    const checkOriginal = async id => assert.deepEqual((await read(id)).messages.map(message => [message.id, message.text]),
+      [['msg-matching-id', 'Original ' + id]]);
+    await Promise.all(sources.map(checkOriginal));
+    const branches = await Promise.all(sources.map(id => host.editUserMessage(id, 'msg-matching-id', 'Edited ' + id)));
+
+    assert.equal(new Set([...sources, ...branches]).size, 4);
+    for (const [index, id] of sources.entries()) {
+      const prompts = cold.requests.filter(request => request.method === 'session/prompt' && request.params.sessionId === branches[index]);
+      assert.deepEqual(prompts.map(request => request.params.contentBlocks), [
+        [picture(id), { type: 'text', text: 'Edited ' + id }],
+      ]);
+      await checkOriginal(id);
+    }
+    assert.deepEqual(sources.map(id => saved.store.get(id).events[1].data.content[0]), sources.map(picture));
+  } finally { client.close(); host.stop(); }
+});

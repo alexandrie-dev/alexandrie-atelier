@@ -2018,6 +2018,35 @@ mod tests {
     }
 
     #[test]
+    fn launch_configuration_keeps_literal_engine_paths_and_profile_data_roots_separate() {
+        let fixture = tempfile::tempdir().unwrap();
+        let launch = |name, profile: &str| {
+            let root = fixture.path().join(name);
+            let path = root.join("Engine & Tools").join("hoh");
+            let home = root.join("Engine data");
+            let launch = select_engine_launch(
+                None,
+                Some(path.clone().into_os_string()),
+                Some(OsStr::new(profile)),
+                &home,
+            )
+            .unwrap();
+            assert_eq!(launch.path, path);
+            assert_eq!(launch.args, ["--profile", profile]);
+            assert_eq!(
+                launch.env,
+                [("DSH_HOME".into(), home.to_str().unwrap().into())]
+            );
+            launch
+        };
+        let local = launch("local profile", "window");
+        let external = launch("external profile", "window-external");
+        assert_ne!(local.path, external.path);
+        assert_ne!(local.env, external.env);
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn engine_bundle_is_resolved_beside_the_desktop_binary() {
         let executable = PathBuf::from("bundle").join("hoh-desktop");
         assert_eq!(

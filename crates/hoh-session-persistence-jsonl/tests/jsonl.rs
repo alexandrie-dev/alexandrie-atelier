@@ -2732,3 +2732,77 @@ async fn t3_committed_corruption_is_not_repaired_and_does_not_block_another_sess
     sibling.close().await.unwrap();
     f.finish().await;
 }
+
+#[tokio::test]
+async fn a_held_failed_append_does_not_block_an_independent_journal() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (e, r, a) = (entered.clone(), release.clone(), armed.clone());
+        let hook: IoHook = Arc::new(move |request| {
+            let (entered, release, armed) = (e.clone(), r.clone(), a.clone());
+            Box::pin(async move {
+                if request.operation == IoOperation::Sync
+                    && !request.after
+                    && request.path.contains("/held-journal/")
+                    && armed.swap(false, Ordering::SeqCst)
+                {
+                    entered.notify_one();
+                    release.acquire().await.unwrap().forget();
+                    return Err(Box::new(std::io::Error::other("held append failed"))
+                        as hoh_error::BoxError);
+                }
+                Ok(())
+            })
+        });
+        let f = Fixture::with_hook(compression, Some(hook)).await;
+        let prefix = log();
+        let held_id = SessionId::from("held-journal");
+        let ready_id = SessionId::from("ready-journal");
+        let (held_path, original) = f.store(&meta(held_id.as_str()), &prefix).await;
+        f.store(&meta(ready_id.as_str()), &prefix).await;
+        let held = f
+            .backend
+            .open(&held_id, SessionAccess::Write, None)
+            .await
+            .unwrap();
+        let next = event("turn/start", 6, json!({"turn":2}));
+        let rows = arcs(std::slice::from_ref(&next));
+        armed.store(true, Ordering::SeqCst);
+        let pending = held.append(&rows, None);
+        tokio::pin!(pending);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::select! {
+                _ = entered.notified() => {}
+                result = &mut pending => panic!("write was not held: {result:?}"),
+            }
+            let ready = f
+                .backend
+                .open(&ready_id, SessionAccess::Write, None)
+                .await
+                .unwrap();
+            ready.append(&rows, None).await.unwrap();
+            ready.close().await.unwrap();
+        })
+        .await
+        .unwrap();
+        release.add_permits(1);
+        fail(pending.await, "held append failed");
+        assert_eq!(tokio::fs::read(&held_path).await.unwrap(), original);
+        held.close().await.unwrap();
+        for (id, expected) in [
+            (held_id, prefix.clone()),
+            (ready_id, [prefix, vec![next]].concat()),
+        ] {
+            let reader = f
+                .backend
+                .open(&id, SessionAccess::Read, None)
+                .await
+                .unwrap();
+            assert_eq!(read(reader.as_ref()).await, expected);
+            reader.close().await.unwrap();
+        }
+        f.finish().await;
+    }
+}

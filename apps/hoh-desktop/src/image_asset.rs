@@ -1819,6 +1819,30 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn project_image_reads_distinguish_literal_hash_and_percent_encoded_names() {
+        let scratch = Scratch::new("literal-media-paths");
+        let project = scratch.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let fixtures = [
+            ("plot.png", png(2, 2)),
+            ("plot #2.png", png(3, 3)),
+            ("plot %232.png", png(4, 4)),
+        ];
+        for (name, bytes) in &fixtures {
+            std::fs::write(project.join(name), bytes).unwrap();
+        }
+        for (name, bytes) in &fixtures {
+            let image = read_project_image(&project, name, &scratch.0).unwrap();
+            assert_eq!(
+                Path::new(&image.source_path),
+                project.join(name).canonicalize().unwrap()
+            );
+            assert_eq!(image.data_base64, encode_base64(bytes));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn replacing_an_image_refreshes_only_the_project_with_that_relative_path() {
         let scratch = Scratch::new("same-relative-image");
         let first = scratch.0.join("first");

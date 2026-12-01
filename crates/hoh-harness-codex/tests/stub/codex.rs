@@ -331,9 +331,14 @@ fn main() {
             Some("skills/list") if scenario == "workspace-catalogs" => {
                 let cwd = message["params"]["cwds"][0].as_str().unwrap();
                 let skill = std::fs::read_to_string(Path::new(cwd).join("catalog-name")).unwrap();
+                let skills = if skill.is_empty() {
+                    json!([])
+                } else {
+                    json!([{"name":skill,"enabled":true}])
+                };
                 send(json!({"id":id,"result":{"data":[
                     {"cwd":"/unrequested","skills":[{"name":"unrequested","enabled":true}]},
-                    {"cwd":cwd,"skills":[{"name":skill,"enabled":true}]}
+                    {"cwd":cwd,"skills":skills}
                 ]}}));
             }
             Some("skills/list") => {

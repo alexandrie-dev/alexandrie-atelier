@@ -1016,6 +1016,62 @@ mod tests {
     }
 
     #[test]
+    fn stable_release_check_distinguishes_invalid_metadata_from_no_upgrade() {
+        let installed = Version::parse("1.2.3+local").unwrap();
+        let release = |tag: &str, draft, prerelease| Release {
+            tag_name: tag.into(),
+            draft,
+            prerelease,
+            assets: Vec::new(),
+        };
+        for (tag, draft, prerelease) in [
+            ("v1.2", false, false),
+            ("stable", false, false),
+            ("v1.2.03", false, false),
+        ] {
+            let error =
+                available_version(&release(tag, draft, prerelease), &installed).unwrap_err();
+            assert!(error.contains("semantic version"), "{tag}: {error}");
+        }
+        for (tag, draft, prerelease) in [
+            ("v1.2.3+repackaged", false, false),
+            ("v1.2.2", false, false),
+            ("v1.2.4", true, false),
+            ("v1.2.4", false, true),
+        ] {
+            assert_eq!(
+                available_version(&release(tag, draft, prerelease), &installed).unwrap(),
+                None,
+                "{tag}, draft={draft}, prerelease={prerelease}"
+            );
+        }
+        assert_eq!(
+            available_version(&release("1.2.4", false, false), &installed).unwrap(),
+            Some(Version::new(1, 2, 4))
+        );
+    }
+
+    #[test]
+    fn download_space_check_distinguishes_capacity_from_an_unavailable_stage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let stage = fixture.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let old = fixture.path().join("installed-version");
+        fs::write(&old, b"1.2.3").unwrap();
+        assert!(extract::check_download_space(&stage, 0).is_ok());
+        let insufficient = extract::check_download_space(&stage, u64::MAX).unwrap_err();
+        assert!(
+            insufficient.contains("not enough disk space"),
+            "{insufficient}"
+        );
+        let missing =
+            extract::check_download_space(&fixture.path().join("missing"), 0).unwrap_err();
+        assert!(missing.contains("Could not check space"), "{missing}");
+        assert_eq!(fs::read(&old).unwrap(), b"1.2.3");
+        assert!(fs::read_dir(stage).unwrap().next().is_none());
+    }
+
+    #[test]
     fn selects_the_newest_usable_macos_preview_for_manual_installation() {
         let mac = package_for("macos", "aarch64").unwrap();
         let preview = |tag: &str| Release {

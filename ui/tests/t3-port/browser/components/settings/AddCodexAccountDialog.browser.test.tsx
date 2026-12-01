@@ -12,8 +12,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../render";
 import { AppAtomRegistryProvider, appAtomRegistry as registry } from "~/rpc/atomRegistry";
 
+type AccountUpdate = (request: {
+  environmentId: EnvironmentId;
+  input: { patch: { providerInstances: Readonly<Record<string, unknown>> } };
+}) => Promise<{ _tag: "Success" } | { _tag: "Failure" }>;
+
 const setup = vi.hoisted(() => ({
-  update: vi.fn(async () => ({ _tag: "Success" as const })),
+  update: vi.fn<AccountUpdate>(async () => ({ _tag: "Success" })),
 }));
 
 const providersAtom = vi.hoisted(() => ({ current: null as unknown }));
@@ -67,11 +72,9 @@ function codexProvider(
   };
 }
 
-function createdInstanceId(): ProviderInstanceId {
-  const [call] = setup.update.mock.calls as unknown as [
-    [{ input: { patch: { providerInstances: Record<string, unknown> } } }],
-  ];
-  return ProviderInstanceId.make(Object.keys(call[0].input.patch.providerInstances)[0]!);
+function createdInstanceId(index = 0): ProviderInstanceId {
+  const [request] = setup.update.mock.calls[index]!;
+  return ProviderInstanceId.make(Object.keys(request.input.patch.providerInstances)[0]!);
 }
 
 function Owner({
@@ -136,4 +139,66 @@ describe("AddCodexAccountDialog", () => {
     // onClose runs before the owner's unmount commits, so wait for the dialog to leave the DOM.
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
+});
+
+it("retains the entered account name after a rejected write and permits one retry", async () => {
+  const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
+  providersAtom.current = atom;
+  setup.update.mockClear();
+  let rejectWrite!: (result: { _tag: "Failure" }) => void;
+  setup.update.mockReturnValueOnce(new Promise((resolve) => { rejectWrite = resolve; }));
+  const onClose = vi.fn();
+  const onAccountCreated = vi.fn();
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Owner onClose={onClose} onAccountCreated={onAccountCreated} />
+    </AppAtomRegistryProvider>,
+  );
+  const name = page.getByRole("textbox", { name: "Account name" });
+  const next = page.getByRole("button", { name: "Continue" });
+  await name.fill("   ");
+  await expect.element(next).toBeDisabled();
+  await name.fill("  Work fixtures  ");
+  await next.click();
+  await expect.element(name).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Adding account…" })).toBeDisabled();
+  await act(() => (name.element() as HTMLInputElement).form!.requestSubmit());
+  expect(setup.update).toHaveBeenCalledOnce();
+
+  await act(() => rejectWrite({ _tag: "Failure" }));
+  await expect.element(name).toHaveValue("  Work fixtures  ");
+  await expect.element(next).toBeEnabled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onAccountCreated).not.toHaveBeenCalled();
+
+  await next.click();
+  expect(setup.update).toHaveBeenCalledTimes(2);
+  expect(onAccountCreated).toHaveBeenCalledExactlyOnceWith(createdInstanceId(1), "ChatGPT - Work fixtures");
+  expect(createdInstanceId(0)).not.toBe(createdInstanceId(1));
+});
+
+it("stays in sign-in when a different account connects first", async () => {
+  const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
+  providersAtom.current = atom;
+  setup.update.mockClear();
+  const onClose = vi.fn();
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Owner onClose={onClose} onAccountCreated={() => {}} />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Continue" }).click();
+  const instanceId = createdInstanceId();
+  const otherId = ProviderInstanceId.make("codex_other");
+  await act(() => registry.set(atom, [
+    codexProvider(instanceId, { status: "unauthenticated" }),
+    codexProvider(otherId, { status: "authenticated", subscriptionSharing: true }),
+  ]));
+  await expect.element(page.getByText("Sign in to ChatGPT")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Finish later" })).toBeEnabled();
+  expect(onClose).not.toHaveBeenCalled();
+
+  await page.getByRole("button", { name: "Finish later" }).click();
+  expect(onClose).toHaveBeenCalledOnce();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 });

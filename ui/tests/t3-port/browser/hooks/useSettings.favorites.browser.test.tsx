@@ -356,3 +356,47 @@ describe("legacy model preferences migration", () => {
     },
   );
 });
+
+it.each(["before", "after"] as const)(
+  "keeps a second environment's favorite when the first write fails %s its completion",
+  async (order) => {
+    await using fixture = await setup();
+    const { durable, writes, mount, click } = fixture;
+    await mount(primaryId);
+    const primary = click();
+    await mount(remoteId);
+    const remote = click();
+    await act(async () => {});
+    expect(writes.map(({ environmentId }) => environmentId)).toEqual([primaryId, remoteId]);
+
+    const finishPrimary = async () => {
+      writes[0]!.finish(false);
+      await primary;
+    };
+    const finishRemote = async () => {
+      writes[1]!.finish();
+      await remote;
+    };
+    if (order === "before") {
+      await finishPrimary();
+      await finishRemote();
+    } else {
+      await finishRemote();
+      await finishPrimary();
+    }
+    expect(durable.get(primaryId)!.favorites).toEqual([]);
+    expect(durable.get(remoteId)!.favorites).toEqual([{ provider, model }]);
+
+    await mount(primaryId);
+    const retry = click();
+    await act(async () => {});
+    expect(writes[2]).toMatchObject({
+      environmentId: primaryId,
+      patch: { setModelFavorites: [{ provider, model, favorite: true }] },
+    });
+    writes[2]!.finish();
+    await retry;
+    expect(durable.get(primaryId)!.favorites).toEqual([{ provider, model }]);
+    expect(durable.get(remoteId)!.favorites).toEqual([{ provider, model }]);
+  },
+);
