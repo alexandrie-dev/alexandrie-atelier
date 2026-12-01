@@ -1,8 +1,3 @@
-// Partial upstream suite; full source is in the pending-browser-wave6 scratch archive.
-// Pending case: selects the destination model's processing path: {"native":true,"enabled":true,"buffered":true,"live":true}
-// Pending case: selects the destination model's processing path: {"native":false,"enabled":false,"buffered":true,"live":true}
-// Pending case: selects the destination model's processing path: {"native":false,"enabled":true,"buffered":true,"live":true}
-// Blocked: these three live-processing variants cannot access a redacted credential.
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
 import {
@@ -197,7 +192,10 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
 });
 
 it.each([
+  { native: true, enabled: true, buffered: true, live: true },
   { native: true, enabled: false, buffered: true, live: false },
+  { native: false, enabled: false, buffered: true, live: true },
+  { native: false, enabled: true, buffered: true, live: true },
   { native: false, enabled: false, buffered: false, live: false },
 ])(
   "selects the destination model's processing path: %j",

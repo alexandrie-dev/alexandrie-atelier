@@ -5638,6 +5638,47 @@ async fn per_process_environment_keeps_empty_values_and_removals_local() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn supervised_siblings_receive_their_own_multiline_environment_verbatim() {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("route-one.txt", " first line\n中 and *\nlast line  "),
+        ("route-two.txt", " second value\r\nactual tab\t\n"),
+    ];
+    let children: Vec<_> = cases
+        .into_iter()
+        .map(|(filename, value)| {
+            let output = dir.path().join(filename);
+            let spec = ProcessSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"printf '%s' "$HOH_TEST_LITERAL_VALUE" > "$1""#.into(),
+                    "fixture".into(),
+                    output.to_str().unwrap().into(),
+                ],
+                env: vec![("HOH_TEST_LITERAL_VALUE".into(), value.into())],
+                ..ProcessSpec::default()
+            };
+            let child = Supervisor::spawn(&spec, SupervisorLimits::default(), None).unwrap();
+            (child, output, value)
+        })
+        .collect();
+    for (child, output, expected) in children {
+        assert!(
+            child
+                .wait_timeout(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .success()
+        );
+        assert_eq!(std::fs::read(output).unwrap(), expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn supervisor_does_not_copy_ordinary_protocol_payloads_into_the_diagnostic_sink() {
     use hoh_external_harness::Frame;
 

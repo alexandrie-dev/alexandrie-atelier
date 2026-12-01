@@ -2238,7 +2238,7 @@ async fn malformed_kimi_catalog_entries_do_not_change_valid_ids_or_efforts() {
     std::fs::write(root.join("model-list.json"), serde_json::json!([
         null, {"model":""}, {"model":42},
         {"model":"provider/opaque model","display_name":"Exact display","support_efforts":[false,"high",1]},
-        {"model":"kimi-code/pro","display_name":"Kimi Pro","capabilities":["always_thinking"],"support_efforts":["max"],"default_effort":"max"}
+        {"model":"kimi-code/pro","display_name":"Exact display","capabilities":["always_thinking"],"support_efforts":["max"],"default_effort":"max"}
     ]).to_string()).unwrap();
     let models = harness.discover().await.unwrap().models;
     assert_eq!(
@@ -2253,6 +2253,15 @@ async fn malformed_kimi_catalog_entries_do_not_change_valid_ids_or_efforts() {
             .map(|e| e.id.as_str())
             .collect::<Vec<_>>(),
         ["off", "high"]
+    );
+    assert_eq!(models[1].display_name.as_deref(), Some("Exact display"));
+    assert_eq!(
+        models[1]
+            .effort_levels
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect::<Vec<_>>(),
+        ["max"]
     );
     assert_eq!(models[1].default_effort.as_deref(), Some("max"));
     assert!(models[1].is_default);

@@ -1173,3 +1173,40 @@ test('settling one ordered chat clears its rank and leaves sibling ranks intact 
     assert.deepEqual(await state(), [['chat', 'a0', null], ['sibling', 'a4', 'active'], ['other', 'a2', null]]);
   } finally { connection.close(); }
 });
+
+test('a failed cold read stays scoped while a sibling synchronizes and the failed chat retries', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Retry', turn(1, 'Retry prompt', 'Retry answer'));
+  engine.seed('sibling', 'Sibling', turn(1, 'Sibling prompt', 'Sibling answer'));
+  const entered = Promise.withResolvers();
+  const reject = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let failedReads = 0;
+  let siblingReads = 0;
+  engine.request = async (method, params) => {
+    if (method === 'session/events') {
+      if (params.sessionId === 'chat' && ++failedReads === 1) {
+        entered.resolve();
+        await reject.promise;
+        throw new Error('test cold journal read failed');
+      }
+      if (params.sessionId === 'sibling') siblingReads++;
+    }
+    return request(method, params);
+  };
+  const { host, client, close } = connect(engine, { loadRetries: 0 });
+  const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+  const contents = projection => projection.messages.map(message => [message.id, message.text]);
+  try {
+    await host.start();
+    const failing = assert.rejects(read('chat'), /test cold journal read failed|Could not read conversation/i);
+    await entered.promise;
+    const savedSibling = contents(await read('sibling'));
+    assert.deepEqual(savedSibling, [['msg-question-1', 'Sibling prompt'], ['msg-a-reply-1', 'Sibling answer']]);
+    reject.resolve();
+    await failing;
+    assert.deepEqual(contents(await read('chat')), [['msg-question-1', 'Retry prompt'], ['msg-a-reply-1', 'Retry answer']]);
+    assert.deepEqual(contents(await read('sibling')), savedSibling);
+    assert.deepEqual([failedReads, siblingReads], [2, 1]);
+  } finally { reject.resolve(); close(); }
+});

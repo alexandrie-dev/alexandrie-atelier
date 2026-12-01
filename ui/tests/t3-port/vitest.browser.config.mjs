@@ -28,7 +28,8 @@ export default defineConfig({
     ],
   },
   resolve: {
-    dedupe: ['react', 'react-dom'],
+    // Effect's Redacted values must be created and read by the same module instance.
+    dedupe: ['effect', 'react', 'react-dom'],
     alias: [
       { find: /^vite-plus\/test\/browser$/, replacement: 'vitest/browser' },
       ...atelierAliases,

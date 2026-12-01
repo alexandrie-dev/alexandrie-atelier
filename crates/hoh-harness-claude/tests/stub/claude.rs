@@ -111,6 +111,14 @@ fn main() {
                 std::process::exit(2);
             }
             match mode.as_deref() {
+                Some("title-cancellation") if prompt == "hold this title" => {
+                    let marker = root.join("held-title-cwd");
+                    let staging = marker.with_extension("tmp");
+                    std::fs::write(&staging, cwd.to_string_lossy().as_bytes()).unwrap();
+                    std::fs::rename(staging, marker).unwrap();
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    return;
+                }
                 Some("title-no-response") => return,
                 Some("title-extra-response") => {
                     println!("{}", json!({"structured_output":{"title":"extra"}}))

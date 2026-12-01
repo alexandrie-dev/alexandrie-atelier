@@ -3969,6 +3969,55 @@ async fn title_retry_after_unsupported_persistence_uses_an_isolated_config() {
     }
 }
 
+#[tokio::test]
+async fn cancelling_a_started_native_title_releases_its_workspace_and_title_slot() {
+    let mut env = Env::new();
+    env.mode = Some("title-cancellation");
+    let held = env.harness();
+    let pending = tokio::spawn(async move {
+        held.generate_title(TitleRequest {
+            prompt: "hold this title".into(),
+            ..Default::default()
+        })
+        .await
+    });
+    let marker = env.dir.path().join("held-title-cwd");
+    let cwd = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(path) = std::fs::read_to_string(&marker) {
+                break std::path::PathBuf::from(path);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("title helper must reach its native request");
+    assert!(cwd.is_dir());
+    let sibling = env.harness();
+    let next = sibling.generate_title(TitleRequest {
+        prompt: "title the sibling".into(),
+        ..Default::default()
+    });
+    tokio::pin!(next);
+    assert!(matches!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(next.as_mut().poll(cx))).await,
+        std::task::Poll::Pending
+    ));
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .expect("sibling title must finish")
+            .unwrap(),
+        "Context Window Indicator"
+    );
+    assert!(
+        !cwd.exists(),
+        "cancelled private title workspace still exists"
+    );
+}
+
 async fn check_title_failure(mode: &'static str, expected_code: &str, expected_message: &str) {
     let mut env = Env::new();
     env.mode = Some(mode);

@@ -206,3 +206,57 @@ it("does not install a pending community theme after leaving Appearance", async 
     "expect leaving Appearance to cancel its pending theme installation",
   ).toEqual([]);
 });
+
+it("uses the last dropped theme even when an earlier file read completes late", async () => {
+  using _themes = isolateThemes();
+  const pending = Promise.withResolvers<string>();
+  const fileText = File.prototype.text;
+  using reads = vi.spyOn(File.prototype, "text").mockImplementation(function (this: File) {
+    return this.name === "delayed.json" ? pending.promise : fileText.call(this);
+  });
+  const onImported = vi.fn(() => true);
+  await using screen = await render(
+    <ThemeImportDialog open onOpenChange={() => {}} onImported={onImported} onImportedMany={() => {}} />,
+  );
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await userEvent.upload(input, new File([""], "delayed.json", { type: "application/json" }));
+  await expect.element(screen.getByRole("button", { name: "Reading…" })).toBeDisabled();
+  const files = new DataTransfer();
+  files.items.add(themeFile("Current"));
+  const dropZone = screen.getByText("Theme file", { exact: true }).element().parentElement!.parentElement!;
+  await act(() => dropZone.dispatchEvent(new DragEvent("drop", { dataTransfer: files, bubbles: true })));
+  const editor = screen.getByRole("textbox", { name: "Theme JSON" });
+  const expected = JSON.stringify(theme("Current"));
+  await expect.element(editor).toHaveValue(expected);
+  await act(() => pending.resolve(JSON.stringify(theme("Obsolete"))));
+  expect(reads).toHaveBeenCalledTimes(2);
+  await expect.element(editor).toHaveValue(expected);
+
+  await screen.getByRole("button", { name: "Add theme", exact: true }).click();
+  expect(getCustomThemes().map(({ label }) => label)).toEqual(["Current"]);
+  expect(onImported).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "Current" }));
+});
+
+it("rolls back only the rejected theme selection and can import the same theme again", async () => {
+  using _themes = isolateThemes();
+  installCustomTheme(parseThemeFile(theme("Kept")));
+  const onImported = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const onOpenChange = vi.fn();
+  await using screen = await render(
+    <ThemeImportDialog open onOpenChange={onOpenChange} onImported={onImported} onImportedMany={() => {}} />,
+  );
+  const editor = screen.getByRole("textbox", { name: "Theme JSON" });
+  const json = JSON.stringify(theme("Retry"));
+  await editor.fill(json);
+  const submit = screen.getByRole("button", { name: "Add theme", exact: true });
+  await submit.click();
+  await expect.element(screen.getByText("Theme added, but it could not be selected. Try again.")).toBeVisible();
+  expect(getCustomThemes().map(({ label }) => label)).toEqual(["Kept"]);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  await expect.element(editor).toHaveValue(json);
+
+  await submit.click();
+  expect(onImported).toHaveBeenCalledTimes(2);
+  expect(getCustomThemes().map(({ label }) => label)).toEqual(["Kept", "Retry"]);
+  expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+});

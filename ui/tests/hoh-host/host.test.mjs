@@ -6955,3 +6955,46 @@ test('cold edits of matching message IDs retain only the selected journal attach
     assert.deepEqual(sources.map(id => saved.store.get(id).events[1].data.content[0]), sources.map(picture));
   } finally { client.close(); host.stop(); }
 });
+
+test('cold nested tool results with the same tool name stay on their original Task and run', { timeout: 5000 }, async () => {
+  const id = 'cold-nested-results';
+  const engine = new FakeEngine();
+  const call = (callId, name, args, parentCallId) => ['tool/call', {
+    turn: 1, callId, name, arguments: JSON.stringify(args), ...(parentCallId ? { parentCallId } : {}),
+  }];
+  const result = (toolCallId, text, isError = false) => ['tool/result', {
+    turn: 1, message: { toolCallId, isError, content: [{ type: 'text', text }] },
+  }];
+  engine.seed(id, 'Nested results', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Read both notes' }] }],
+    call('task-alpha', 'Task', { description: 'Alpha', prompt: 'Read alpha' }),
+    call('task-beta', 'Task', { description: 'Beta', prompt: 'Read beta' }),
+    call('read-alpha', 'Read', { file_path: '/work/alpha.txt' }, 'task-alpha'),
+    call('read-beta', 'Read', { file_path: '/work/beta.txt' }, 'task-beta'),
+    result('read-beta', 'beta file missing', true),
+    result('task-beta', 'beta unsuccessful', true),
+    result('read-alpha', 'alpha file contents'),
+    result('task-alpha', 'alpha complete'),
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+
+  for (let reopen = 0; reopen < 2; reopen++) {
+    const { host, client } = connect(new FakeEngine({ store: engine.store }), { storage: null });
+    try {
+      const projection = await client.call('orchestration.getThreadProjection', { threadId: id });
+      const items = projection.turnItems;
+      const parents = items.filter(item => item.toolName === 'Task');
+      const children = items.filter(item => item.toolName === 'Read');
+      assert.deepEqual([parents.length, children.length], [2, 2]);
+      assert.deepEqual(children.map(item => [item.parentItemId, item.runId, item.output]), [
+        [parents[0].id, 'run-msg-prompt', 'alpha file contents'],
+        [parents[1].id, 'run-msg-prompt', 'beta file missing'],
+      ]);
+      assert.match(parents[0].output, /alpha complete/);
+      assert.match(parents[1].output, /beta unsuccessful/);
+      assert.doesNotMatch(parents[0].output, /beta file missing/);
+      assert.doesNotMatch(parents[1].output, /alpha file contents/);
+    } finally { client.close(); host.stop(); }
+  }
+});

@@ -2048,6 +2048,131 @@ mod tests {
     }
 
     #[test]
+    fn committed_pure_renames_keep_each_selected_path_and_blob_distinct() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let renames = [
+            ("old-a.txt", "new\tname.txt", "first renamed file\n"),
+            ("old-b.txt", "renamed-🦀.txt", "second renamed file\n"),
+        ];
+        for (old, _, contents) in renames {
+            fs::write(checkout.0.join(old), contents).unwrap();
+            checkout.git(&["add", "--", old]);
+        }
+        checkout.git(&["commit", "-m", "Two files before moving"]);
+        let base = checkout.git(&["rev-parse", "HEAD"]);
+        for (old, new, _) in renames {
+            checkout.git(&["mv", "--", old, new]);
+        }
+        checkout.git(&["commit", "-m", "Move both files"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+
+        for (old, new, contents) in renames {
+            fs::write(checkout.0.join(new), "unstaged replacement\n").unwrap();
+            let preview = checkout
+                .read(json!({
+                    "action":"diffPreview","commitSha":head.trim(),
+                    "file":{"sourceKind":"commit","path":new,"previousPath":old}
+                }))
+                .unwrap();
+            assert_eq!(
+                preview["sources"][0]["files"],
+                json!([{
+                    "path":new,"previousPath":old,"changeType":"rename-pure","additions":0,"deletions":0
+                }])
+            );
+            let patch = preview["sources"][0]["diff"].as_str().unwrap();
+            assert!(patch.contains("similarity index 100%\n"), "{patch}");
+            assert_eq!(patch.matches("diff --git ").count(), 1, "{patch}");
+            let expanded = checkout
+                .read(json!({
+                    "action":"diffFileContents","sourceKind":"commit","changeType":"rename-pure",
+                    "baseRef":base.trim(),"headRef":head.trim(),"oldPath":old,"newPath":new
+                }))
+                .unwrap();
+            assert_eq!(
+                expanded,
+                json!({"oldContents":contents,"newContents":contents})
+            );
+        }
+    }
+
+    #[test]
+    fn committed_text_patch_preserves_crlf_and_marks_the_missing_final_newline() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let path = "line-endings.txt";
+        let before = "before\r\nlast\r\n";
+        let after = "after\r\nlast";
+        fs::write(checkout.0.join(path), before).unwrap();
+        checkout.git(&["add", "--", path]);
+        checkout.git(&["commit", "-m", "CRLF baseline"]);
+        let base = checkout.git(&["rev-parse", "HEAD"]);
+        fs::write(checkout.0.join(path), after).unwrap();
+        checkout.git(&["commit", "-am", "Edit and omit trailing newline"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+        let preview = checkout
+            .read(json!({
+                "action":"diffPreview","commitSha":head.trim(),
+                "file":{"sourceKind":"commit","path":path}
+            }))
+            .unwrap();
+        let patch = preview["sources"][0]["diff"].as_str().unwrap();
+        assert!(
+            patch.contains("-before\r\n-last\r\n+after\r\n+last\n\\ No newline at end of file\n"),
+            "{patch:?}"
+        );
+        let expanded = checkout
+            .read(json!({
+                "action":"diffFileContents","sourceKind":"commit","changeType":"change",
+                "baseRef":base.trim(),"headRef":head.trim(),"oldPath":path,"newPath":path
+            }))
+            .unwrap();
+        assert_eq!(expanded, json!({"oldContents":before,"newContents":after}));
+    }
+
+    #[test]
+    fn committed_empty_and_binary_additions_list_files_without_text_hunks() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let files = [
+            ("empty.txt", b"".as_slice(), None),
+            (
+                "binary.dat",
+                b"\0fixture\n".as_slice(),
+                Some("Binary files /dev/null and b/binary.dat differ"),
+            ),
+        ];
+        for (path, contents, _) in files {
+            fs::write(checkout.0.join(path), contents).unwrap();
+            checkout.git(&["add", "--", path]);
+        }
+        checkout.git(&["commit", "-m", "Add empty and binary files"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+        for (path, _, binary_marker) in files {
+            let preview = checkout
+                .read(json!({
+                    "action":"diffPreview","commitSha":head.trim(),
+                    "file":{"sourceKind":"commit","path":path}
+                }))
+                .unwrap();
+            let source = &preview["sources"][0];
+            assert_eq!(source["files"].as_array().unwrap().len(), 1);
+            let file = &source["files"][0];
+            assert_eq!(file["path"], path);
+            assert_eq!(file["changeType"], "new");
+            assert_eq!(file["additions"], 0);
+            let patch = source["diff"].as_str().unwrap();
+            assert!(patch.contains("new file mode"), "{patch}");
+            assert!(!patch.lines().any(|line| line.starts_with("@@")), "{patch}");
+            match binary_marker {
+                Some(marker) => assert!(patch.contains(marker), "{patch}"),
+                None => assert!(!patch.contains("Binary files"), "{patch}"),
+            }
+        }
+    }
+
+    #[test]
     fn selected_previews_treat_head_and_pathspec_magic_as_literal_filenames() {
         let checkout = Checkout::new();
         checkout.init();
