@@ -3,24 +3,123 @@
 @@ -124 +124 @@
 -        aria-label={gt("Related threads")}
 +        aria-label={gt("Related chats")}
-@@ -229 +229 @@
+@@ -150 +150,4 @@
+-type LineageRow = ThreadRelationshipWalkRow | { readonly remote: RemoteSubagent };
++type LineageRow =
++  | ThreadRelationshipWalkRow
++  | { readonly remote: RemoteSubagent }
++  | { readonly native: OrchestrationV2Subagent };
+@@ -153 +156 @@
+-  "remote" in row ? row.remote.status : row.edge.status;
++  "remote" in row ? row.remote.status : "native" in row ? row.native.status : row.edge.status;
+@@ -229 +232 @@
 -    : resolve(msg("Open parent thread in this chat"));
 +    : resolve(msg("Open parent chat in this chat"));
-@@ -353 +353 @@
+@@ -353 +356 @@
 -                ? gt("Runs on {label}. Connect to it to open the thread there.", {
 +                ? gt("Runs on {label}. Connect to it to open the chat there.", {
-@@ -400 +400 @@
+@@ -364,0 +368,62 @@
++function NativeSubagentRow({
++  agent,
++  runtime,
++  providers,
++  providerEntries,
++}: {
++  readonly agent: OrchestrationV2Subagent;
++  readonly runtime: RuntimeSubagent;
++  readonly providers: ReadonlyArray<ServerProvider> | undefined;
++  readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
++}) {
++  const m = useMessages();
++  const title = formatSubagentDisplayTitle(runtime.title);
++  const provider = providers?.find((entry) => entry.instanceId === agent.providerInstanceId);
++  const statusLabel = threadRelationshipStatusLabel(agent.status, m);
++  const showElapsed = agent.status === "running" && runtime.startedAt !== null;
++  return (
++    <li className="group relative flex h-8 items-center rounded-lg">
++      <Tooltip>
++        <TooltipTrigger
++          delay={200}
++          render={
++            <ThreadDetailsControl
++              render={<span tabIndex={0} />}
++              aria-label={title + " · " + statusLabel}
++              className="cursor-default"
++            />
++          }
++        >
++          <ThreadRelationshipIcon
++            driver={agent.driver}
++            provider={provider}
++            providerEntries={providerEntries}
++            status={agent.status}
++          />
++          <span className="min-w-0 flex-1 truncate text-sm font-medium leading-4 text-foreground/85">
++            {title}
++          </span>
++          <span className={cn("shrink-0 text-2xs text-muted-foreground", agent.status === "failed" && "text-destructive")}>
++            {showElapsed ? <AgentElapsed agent={runtime} compact /> : statusLabel}
++          </span>
++        </TooltipTrigger>
++        <ThreadHoverCardPopup side="left">
++          <SubagentTooltipContent
++            title={title}
++            origin={agent.origin}
++            model={agent.model}
++            providerInstanceId={agent.providerInstanceId}
++            driver={agent.driver}
++            provider={provider}
++            providers={providers}
++            status={agent.status}
++            elapsed={<AgentElapsed agent={runtime} />}
++            progress={agent.progress ?? agent.prompt}
++            result={agent.result}
++          />
++        </ThreadHoverCardPopup>
++      </Tooltip>
++    </li>
++  );
++}
++
+@@ -400 +465 @@
 -      toastManager.add({ type: "error", title: gt("Could not open the parent thread") });
 +      toastManager.add({ type: "error", title: gt("Could not open the parent chat") });
-@@ -405 +405 @@
+@@ -405 +470 @@
 -      toastManager.add({ type: "info", title: gt("The parent thread was deleted") });
 +      toastManager.add({ type: "info", title: gt("The parent chat was deleted") });
-@@ -455 +455 @@
+@@ -455 +520 @@
 -                  ? gt("Delegated from {label}. Connect to it to open the parent thread.", {
 +                  ? gt("Delegated from {label}. Connect to it to open the parent chat.", {
-@@ -459 +459 @@
+@@ -459 +524 @@
 -                      "Delegated from a linked environment. Connect to it to open the parent thread.",
 +                      "Delegated from a linked environment. Connect to it to open the parent chat.",
-@@ -1055 +1055 @@
+@@ -637,0 +703,6 @@
++  const { nativeActive = [], nativePrevious = [] } = groupBy(
++    projected
++      .filter((agent) => agent.origin === "provider_native" && agent.childThreadId === null && agent.remoteChild === undefined)
++      .map((native) => ({ native })),
++    ({ native }) => (isFinishedAgentStatus(native.status) ? "nativePrevious" : "nativeActive"),
++  );
+@@ -645 +716 @@
+-    { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
++    { id: "active", label: null, rows: [...active, ...nativeActive, ...remoteActive], expanded: true },
+@@ -649 +720 @@
+-      rows: [...previous, ...remotePrevious],
++      rows: [...previous, ...nativePrevious, ...remotePrevious],
+@@ -666,0 +738,2 @@
++      nativeActive.length > 0 ||
++      nativePrevious.length > 0 ||
+@@ -1041,0 +1115 @@
++            nativeActive.length > 0 ||
+@@ -1055 +1129 @@
 -                      aria-label={gt("More thread actions")}
 +                      aria-label={gt("More chat actions")}
+@@ -1093,0 +1168,8 @@
++                    />
++                  ) : "native" in row ? (
++                    <NativeSubagentRow
++                      key={row.native.id}
++                      agent={row.native}
++                      runtime={byId.get(row.native.id)!}
++                      providers={providers}
++                      providerEntries={providerEntries}

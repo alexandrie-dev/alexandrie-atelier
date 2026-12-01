@@ -15,3 +15,12 @@ the thread and its turns. A blocked preset can fall back to Supervised when allo
 read-only sandbox if the policy requires it. When Supervised is unavailable, the user chooses an
 allowed preset before sending. A native rejection that arrives after discovery keeps the provider's
 diagnostic and asks the user to choose an allowed mode.
+
+## Subagents
+
+The adapter records the children of the current thread from Codex collaboration items
+and known child-thread notifications. Both `collabAgentToolCall` and `subAgentActivity`
+are supported. The external harness journals those updates even between parent turns.
+Child tool output, token usage, and turn boundaries stay out of the parent conversation.
+Process retirement records an interruption for any subagents still active in the journal.
+An edited chat settles inherited active subagents at its fork boundary.

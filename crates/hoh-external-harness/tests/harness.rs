@@ -19,7 +19,8 @@ use hoh_error::SharedError;
 use hoh_external_harness::{
     BINDING_RECORD, Discovery, ExternalHarness, ExternalHarnessPlugin, ExternalHarnesses,
     HarnessFailure, HarnessResult, HarnessSession, ProcessSpec, PromptParams, RespondParams,
-    StartParams, Started, StdioHarness, StdioHarnessConfig, TELEMETRY_RECORD, code,
+    SUBAGENT_RECORD, StartParams, Started, StdioHarness, StdioHarnessConfig, TELEMETRY_RECORD,
+    code,
 };
 use hoh_kernel::{Context, Disposer, Kernel, Plugin, Service};
 use hoh_llm::{ContentBlock, MessageSource, NewUserMessage, UserMessage, create_user_message};
@@ -1359,7 +1360,7 @@ async fn production_stop_for_a_process_ending_harness_reaps_the_group_and_resume
         ..AgentOptions::default()
     };
     let agent = env.create_with("s-stop-process", options).await;
-    say(&agent, "stubborn command");
+    say(&agent, "stubborn command with subagent");
     until_event(&agent, "tool/call").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let pid = grandchild(&dirs);
@@ -1372,6 +1373,12 @@ async fn production_stop_for_a_process_ending_harness_reaps_the_group_and_resume
         .await
         .expect("production Stop finished");
     assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    assert_eq!(
+        of_type(&agent, SUBAGENT_RECORD),
+        ["running", "interrupted"].map(|status| json!({
+            "harness": STOP_HARNESS, "update": {"id": "test-subagent", "status": status}
+        })),
+    );
     assert!(
         until_dead(pid).await,
         "process-group child {pid} survived Stop"

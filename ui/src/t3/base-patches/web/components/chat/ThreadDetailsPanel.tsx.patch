@@ -80,7 +80,7 @@
 +      <span className="ml-auto max-w-44 truncate font-normal text-muted-foreground tabular-nums">{value}</span>
 +    </ThreadDetailsControl>
 +  );
-@@ -142,195 +136,30 @@
+@@ -142,195 +136,38 @@
 -    <ThreadDetailsCard
 -      threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
 -      anchor={props.anchor}
@@ -286,6 +286,14 @@
 +          {goal ? row("Goal", goal) : null}
 +          {plan && plan.kind === "proposed_plan" && plan.markdown ? row("Plan", plan.markdown) : null}
 +        </ThreadDetailsSection> : null}
++        {props.isServerThread && visible.lineage ? (
++          <ThreadRelationshipsPanel
++            environmentId={props.environmentId}
++            threadId={props.threadId}
++            showLineage={visible.lineage}
++            showSideChats={visible.sideChats}
++          />
++        ) : null}
 +        {rows.length ? <ThreadDetailsSection headingId="chat-details-tokens-heading" title="Tokens">
 +          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 px-2.5 text-xs">
 +            <span>Type</span><span>Last turn</span><span>Total</span>

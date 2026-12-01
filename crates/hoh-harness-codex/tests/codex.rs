@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use hoh_external_harness::{
     AccessMode, ApprovalDecision, AuthState, ExternalHarness, HarnessEvent, HarnessGoalStatus,
-    HarnessPolicy, HarnessResponse, HarnessSession, InteractionMode, PromptImage, PromptParams,
-    QuestionAnswer, RespondParams, StartParams, Started, TitleRequest, TitleRouteBinding,
-    TitleWorkspace, VersionStatus, code,
+    HarnessPolicy, HarnessResponse, HarnessSession, HarnessSubagentStatus, InteractionMode,
+    PromptImage, PromptParams, QuestionAnswer, RespondParams, StartParams, Started, TitleRequest,
+    TitleRouteBinding, TitleWorkspace, VersionStatus, code,
 };
 use hoh_harness_codex::{CodexConfig, CodexHarness};
 use serde_json::Value;
@@ -2023,6 +2023,7 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
     let mut turns_started = 0;
     let mut text = String::new();
     let mut usage = Vec::new();
+    let mut subagents = Vec::new();
     loop {
         match event(&mut started.events).await {
             HarnessEvent::TurnStarted { turn_id } => {
@@ -2030,6 +2031,7 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
                 turns_started += 1;
             }
             HarnessEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+            HarnessEvent::SubagentUpdated { update } => subagents.push(update),
             HarnessEvent::Usage {
                 input_tokens,
                 cache_creation_input_tokens,
@@ -2058,6 +2060,29 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
     assert_eq!(turns_started, 1);
     assert_eq!(text, "part done");
     assert_eq!(usage, [(120, 0, 200, 30, Some(200_000))]);
+    use HarnessSubagentStatus::{Completed, Running};
+    assert_eq!(
+        subagents
+            .iter()
+            .map(|update| (update.id.as_str(), update.status))
+            .collect::<Vec<_>>(),
+        [
+            ("child-thread", Some(Running)),
+            ("child-thread", None),
+            ("modern-child", Some(Running)),
+            ("child-thread", Some(Completed)),
+            ("child-thread", None),
+        ],
+    );
+    assert_eq!(subagents[0].prompt.as_deref(), Some("Check the protocol"));
+    assert_eq!(subagents[1].title.as_deref(), Some("Backend Protocol"));
+    assert_eq!(subagents[2].title.as_deref(), Some("/root/frontend_chat"));
+    assert_eq!(subagents[4].result.as_deref(), Some("Protocol checked"));
+    let HarnessEvent::SubagentUpdated { update } = event(&mut started.events).await else {
+        panic!("child completion after the parent turn was lost");
+    };
+    assert_eq!(update.id, "modern-child");
+    assert_eq!(update.status, Some(Completed));
 }
 
 #[tokio::test]

@@ -498,6 +498,36 @@ pub struct EventParams {
 /// Ignorable session-log record that carries one raw provider telemetry frame.
 pub const TELEMETRY_RECORD: &str = "plugin:hoh-external-harness/telemetry";
 
+/// Lifecycle records for provider-native subagents, scoped to the owning HoH session.
+pub const SUBAGENT_RECORD: &str = "plugin:hoh-external-harness/subagent";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessSubagentStatus {
+    Pending,
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSubagentUpdate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<HarnessSubagentStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
 /// Durable record written for raw provider telemetry. The session log supplies ordering; these
 /// fields preserve the provider identity needed to recognise a replay or a process/session reset
 /// without deriving totals in the harness adapter.
@@ -782,6 +812,10 @@ pub enum HarnessEvent {
     /// stream. The external agent persists it as an ignorable plugin record.
     Telemetry {
         record: HarnessTelemetryRecord,
+    },
+    /// An update about a child of this session. It can arrive between parent turns.
+    SubagentUpdated {
+        update: HarnessSubagentUpdate,
     },
     /// The latest root model-message context snapshot. These are per-message counts, not the
     /// aggregate usage of every model call in a turn.
