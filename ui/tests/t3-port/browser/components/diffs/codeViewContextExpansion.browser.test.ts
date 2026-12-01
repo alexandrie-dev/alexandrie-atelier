@@ -49,9 +49,14 @@ it("expands hidden context after the host re-supplies an unchanged partial diff"
   const lines = () =>
     Array.from(shadowRoot()?.querySelectorAll("[data-line]") ?? [], (line) => line.textContent);
 
-  view.setItems([{ id: "notes", type: "diff", fileDiff: parsePartialDiff(), version: 1 }]);
+  const renderVersion = (version: number) => {
+    view.setItems([{ id: "notes", type: "diff", fileDiff: parsePartialDiff(), version }]);
+    // Flush this view's layout so a headless browser can throttle background frames.
+    view.render(true);
+  };
+  renderVersion(1);
   await vi.waitFor(() => expect(lines()).toContain("line 57"));
-  view.setItems([{ id: "notes", type: "diff", fileDiff: parsePartialDiff(), version: 2 }]);
+  renderVersion(2);
 
   shadowRoot()!.querySelector<HTMLElement>("[data-expand-button]")!.click();
 

@@ -5570,3 +5570,94 @@ async fn a_second_native_launch_completes_while_the_first_handshake_is_held() {
     assert_eq!(counter(&second, "starts"), 1);
     env.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn per_process_environment_keeps_empty_values_and_removals_local() {
+    use hoh_external_harness::{Frame, Supervisor, SupervisorLimits};
+
+    let launch = |home: Option<&str>, remove: bool| {
+        let spec = ProcessSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"
+                if test -z "${HOME+x}"; then state=absent
+                elif test -z "$HOME"; then state=empty
+                elif test "$HOME" = "fixture home"; then state=override
+                else state=inherited
+                fi
+                printf '{"home":"%s"}\n' "$state"
+            "#
+                .into(),
+            ],
+            env: home
+                .map(|value| vec![("HOME".into(), value.into())])
+                .unwrap_or_default(),
+            env_remove: if remove {
+                vec!["HOME".into()]
+            } else {
+                Vec::new()
+            },
+            ..ProcessSpec::default()
+        };
+        Supervisor::spawn(&spec, SupervisorLimits::default(), None).unwrap()
+    };
+    let inherited = match std::env::var_os("HOME") {
+        None => "absent",
+        Some(value) if value.is_empty() => "empty",
+        Some(value) if value == "fixture home" => "override",
+        Some(_) => "inherited",
+    };
+    let cases = [
+        (launch(Some(""), false), "empty"),
+        (launch(None, true), "absent"),
+        (launch(Some("fixture home"), false), "override"),
+        (launch(None, false), inherited),
+    ];
+    for (child, expected) in cases {
+        let mut frames = child.take_frames().unwrap();
+        assert!(
+            matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"home":expected}))
+        );
+        assert!(
+            child
+                .wait_timeout(Duration::from_secs(5))
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_does_not_copy_ordinary_protocol_payloads_into_the_diagnostic_sink() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let child = supervised_shell(
+        r#"
+        printf '%s\n' 'launcher notice' >&2
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+        printf '%s\n' 'completion notice' >&2
+    "#,
+        dir.path(),
+    );
+    let mut frames = child.take_frames().unwrap();
+    let protocol = json!({"method":"echo","params":{"note":"ordinary private prompt fixture"}});
+    child.send(&protocol).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == protocol)
+    );
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+    child.stderr_drained(Duration::from_secs(3)).await;
+    assert_eq!(child.stderr_tail(), "launcher notice\ncompletion notice");
+}

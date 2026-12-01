@@ -260,6 +260,12 @@ fn main() {
                 {"id":"hidden","model":"hidden","displayName":"Hidden","hidden":true,"isDefault":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[]}
             ],"nextCursor":null}})),
             Some("account/read") if let Some(discovery) = &discovery => {
+                if discovery["failAccount"] == true {
+                    send(
+                        json!({"id":id,"error":{"code":-32603,"message":"fixture account unavailable"}}),
+                    );
+                    continue;
+                }
                 send(json!({"id":id,"result":discovery["account"]}));
             }
             Some("account/read") => {

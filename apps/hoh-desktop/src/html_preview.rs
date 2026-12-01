@@ -181,6 +181,89 @@ mod tests {
     }
 
     #[test]
+    fn same_body_previews_get_distinct_handles_and_evict_in_insertion_order() {
+        let previews = HtmlPreviews::default();
+        let store = |body: &str| Url::parse(&previews.store(body.into()).unwrap()).unwrap();
+        let a = store("shared body");
+        let b = store("shared body");
+        let a = token(&a).unwrap();
+        let b = token(&b).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(previews.get(a), Some(b"shared body".to_vec()));
+        assert_eq!(previews.get(b), Some(b"shared body".to_vec()));
+
+        for _ in 2..LIMIT {
+            store("later");
+        }
+        let newest = store("newest");
+        assert_eq!(previews.get(a), None);
+        assert_eq!(previews.get(b), Some(b"shared body".to_vec()));
+        assert_eq!(
+            previews.get(token(&newest).unwrap()),
+            Some(b"newest".to_vec())
+        );
+    }
+
+    #[test]
+    fn expired_handles_resolve_to_no_document_and_are_removed_at_the_next_insert() {
+        let previews = HtmlPreviews::default();
+        let expired = Url::parse(&previews.store("old".into()).unwrap()).unwrap();
+        let live = Url::parse(&previews.store("fresh".into()).unwrap()).unwrap();
+        {
+            let mut docs = previews.0.lock().unwrap();
+            docs.front_mut().unwrap().inserted = Instant::now() - TTL;
+        }
+        assert_eq!(previews.get(token(&expired).unwrap()), None);
+        assert_eq!(previews.get(token(&live).unwrap()), Some(b"fresh".to_vec()));
+        let later = Url::parse(&previews.store("later".into()).unwrap()).unwrap();
+        let docs = previews.0.lock().unwrap();
+        let keys: Vec<_> = docs.iter().map(|doc| doc.token.as_str()).collect();
+        assert_eq!(keys, [token(&live).unwrap(), token(&later).unwrap()]);
+    }
+
+    #[test]
+    fn preview_actions_only_allow_the_exact_document_anchor_in_a_subframe() {
+        let previews = HtmlPreviews::default();
+        let doc = Url::parse(&previews.store("first".into()).unwrap()).unwrap();
+        let sibling = Url::parse(&previews.store("second".into()).unwrap()).unwrap();
+        let app = Url::parse("tauri://localhost/").unwrap();
+        let external = Url::parse("https://example.test/").unwrap();
+        let mut fragment = doc.clone();
+        fragment.set_fragment(Some("details"));
+        let mut query = doc.clone();
+        query.set_query(Some("mode=draft"));
+        for (source, destination, subframe, allowed) in [
+            (&app, &doc, true, true),
+            (&app, &doc, false, false),
+            (&doc, &fragment, true, true),
+            (&doc, &fragment, false, false),
+            (&doc, &query, true, false),
+            (&doc, &sibling, true, false),
+            (&doc, &external, true, false),
+        ] {
+            assert_eq!(
+                preview_action_allowed(Some(source), Some(destination), subframe),
+                allowed,
+                "{source} -> {destination}, subframe={subframe}"
+            );
+        }
+    }
+
+    #[test]
+    fn separate_preview_caches_never_share_document_bytes() {
+        let first = HtmlPreviews::default();
+        let second = HtmlPreviews::default();
+        let a = Url::parse(&first.store("first".into()).unwrap()).unwrap();
+        let b = Url::parse(&second.store("second".into()).unwrap()).unwrap();
+        let a = token(&a).unwrap();
+        let b = token(&b).unwrap();
+        assert_eq!(first.get(a), Some(b"first".to_vec()));
+        assert_eq!(second.get(b), Some(b"second".to_vec()));
+        assert_eq!(first.get(b), None);
+        assert_eq!(second.get(a), None);
+    }
+
+    #[test]
     fn previews_load_only_as_subframes_and_cannot_leave_their_document() {
         let app = Url::parse("tauri://localhost/").unwrap();
         let preview = Url::parse(&format!("{SCHEME}://localhost/{}", "0".repeat(48))).unwrap();

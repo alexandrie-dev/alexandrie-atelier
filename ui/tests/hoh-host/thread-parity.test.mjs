@@ -1012,3 +1012,87 @@ test('cold side-chat families keep renamed surviving members and lineage after s
     assert.deepEqual((await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id), ['archived']);
   } finally { connection.close(); }
 });
+
+test('a refused draft launch stays out of the cold inventory while an independent first send is retained', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const request = engine.request.bind(engine);
+  const entered = Promise.withResolvers();
+  const reject = Promise.withResolvers();
+  engine.request = async (method, params) => {
+    if (method === 'session/working-directory/get' && params.sessionId === 'refused') {
+      entered.resolve();
+      await reject.promise;
+      throw new Error('test draft folder refused');
+    }
+    return request(method, params);
+  };
+  const opts = { storage: storage() };
+  let connection = connect(engine, opts);
+  const launch = (id, text) => connection.client.call('orchestration.launchThread', {
+    threadId: id, projectId: 'hoh-project', commandId: 'start-' + id, title: 'Title for ' + id,
+    initialMessage: { messageId: 'first-' + id, text, attachments: [] },
+  });
+  try {
+    const refused = assert.rejects(launch('refused', 'Do not persist'), /test draft folder refused/);
+    await entered.promise;
+    const succeeded = launch('accepted', 'Retain this first send');
+    reject.resolve();
+    await refused;
+    assert.equal((await succeeded).threadId, 'accepted');
+    connection.host.flush();
+    assert.deepEqual(engine.requests.filter(item => item.method === 'session/prompt').map(item => item.params.sessionId), ['accepted']);
+    assert.equal(engine.store.has('refused'), false);
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), opts);
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    const { snapshot } = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length > 0);
+    assert.deepEqual(snapshot.threads.map(row => [row.id, row.title]), [['accepted', 'Title for accepted']]);
+    const accepted = await connection.client.call('orchestration.getThreadProjection', { threadId: 'accepted' });
+    assert.deepEqual(accepted.messages.filter(message => message.role === 'user').map(message => message.text), ['Retain this first send']);
+  } finally { reject.resolve(); connection.close(); }
+});
+
+for (const heldId of ['chat', 'sibling']) {
+  test(`cold history for ${heldId} does not block the other saved selection or transcript`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const sessions = [
+      ['chat', 'claude', 'claude-opus', 'First answer'],
+      ['sibling', 'codex', 'gpt-6-sol', 'Independent answer'],
+    ];
+    for (const [id, executor, model, answer] of sessions) {
+      Object.assign(engine.seed(id, id, turn(1, 'Prompt ' + id, answer)), { executor, model, runtimeMode: 'confirm' });
+    }
+    const before = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === heldId) {
+        before.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const { client, close } = connect(engine);
+    const read = threadId => client.call('orchestration.getThreadProjection', { threadId });
+    const check = ({ thread, messages }, id) => {
+      const [, executor, model, answer] = sessions.find(([session]) => session === id);
+      assert.equal(thread.modelSelection.model, model);
+      assert.equal(thread.providerInstanceId, executor === 'claude' ? 'claudeAgent' : 'codex');
+      assert.deepEqual(messages.map(message => [message.id, message.text]),
+        [['msg-question-1', 'Prompt ' + id], ['msg-a-reply-1', answer]]);
+    };
+    try {
+      const shell = await client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+      const held = read(heldId);
+      await before.promise;
+      const readyId = heldId === 'chat' ? 'sibling' : 'chat';
+      check(await read(readyId), readyId);
+      release.resolve();
+      check(await held, heldId);
+      check(await read(readyId), readyId);
+    } finally { release.resolve(); close(); }
+  });
+}

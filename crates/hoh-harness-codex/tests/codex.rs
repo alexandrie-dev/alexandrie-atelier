@@ -4599,3 +4599,109 @@ async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_cata
     assert_eq!(a.discover().await.unwrap().models[0].id, "recovered-a");
     assert_eq!(b.discover().await.unwrap().models[0].id, "owned-b");
 }
+
+#[tokio::test]
+async fn a_failed_account_refresh_does_not_publish_previously_discovered_models() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"previous"}]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.models[0].id, "previous");
+    assert_eq!(found.auth, AuthState::Authenticated);
+
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "failAccount":true,
+            "pages":{"":{"data":[{"model":"unverified"}]}}
+        }),
+    );
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unknown);
+    assert_eq!(found.auth, AuthState::Unknown);
+    assert!(found.models.is_empty());
+    assert!(found.detail.is_some());
+
+    write_discovery_fixture(
+        &log,
+        &json!({
+            "account":{"account":null,"requiresOpenaiAuth":true},
+            "pages":{"":{"data":[{"model":"recovered"}]}}
+        }),
+    );
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Unauthenticated);
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["recovered"]
+    );
+    let calls = lines(&log);
+    let account: Vec<_> = calls
+        .iter()
+        .filter(|e| e["method"] == "account/read")
+        .collect();
+    assert_eq!(account.len(), 3);
+    assert!(account.iter().all(|e| e["params"]["refreshToken"] == false));
+}
+
+#[tokio::test]
+async fn unknown_native_frame_does_not_suppress_known_output_or_terminal() {
+    use serde_json::json;
+
+    let seen = replay_codex_turn(vec![
+        replay_notification("future/item", json!({"state":"future"})),
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":"visible"}),
+        ),
+        replay_notification(
+            "future/turn",
+            json!({"turn":{"id":"turn-stub","status":"unknown"}}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text, .. },
+        HarnessEvent::TurnCompleted { .. },
+    ] if text == "visible"),
+        "{seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_non_executable_configured_codex_path_does_not_probe_a_healthy_sibling() {
+    let absent = TempDir::new().unwrap();
+    let healthy = TempDir::new().unwrap();
+    let denied = absent.path().join("codex");
+    fs::write(&denied, "#!/bin/sh\nexit 0\n").unwrap();
+    let (bad, bad_log) = harness_with_executable(&absent, "path-without-execute", denied);
+    let (good, good_log) = harness(&healthy, "discovery");
+    let (left, right) = tokio::join!(bad.discover(), good.discover());
+    assert!(!left.unwrap().installed);
+    assert!(right.unwrap().installed);
+    assert!(!bad_log.exists());
+    assert!(
+        lines(&good_log)
+            .iter()
+            .any(|e| e["method"] == "account/read")
+    );
+}

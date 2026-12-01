@@ -1,5 +1,5 @@
 // Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: follows terminal focus and the route thread's terminal while the modifier is held: Error: expect(element).toHaveTextContent()
+// The native app uses the right-panel terminal. Its integrated drawer never opens.
 import { EnvironmentId, ThreadId, type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig, isMacPlatform } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -7,7 +7,6 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../render";
 import { registerModelPickerContent } from "~/modelPickerVisibility";
-import { useTerminalUiStateStore } from "~/terminalUiStateStore";
 import {
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
   useSnoozeWakeClock,
@@ -83,7 +82,39 @@ describe("useThreadJumpHintsVisible", () => {
     await userEvent.keyboard(`{/${modifier}}`);
   });
 
+  it("hides jump hints while the right-panel terminal has focus and restores them on exit", async () => {
+    const keybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+1", command: "thread.jump.1", when: "!terminalFocus" },
+    ]);
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await using screen = await render(
+      <>
+        <JumpHints keybindings={keybindings} />
+        <div data-terminal-owner="right-panel">
+          <textarea aria-label="Terminal" />
+        </div>
+        <input aria-label="Chat composer" />
+      </>,
+      { router: false },
+    );
+    using _timers = fakeTimers();
+    const output = screen.getByRole("status");
+    const focus = (name: string) =>
+      act(() => (screen.getByRole("textbox", { name }).element() as HTMLElement).focus());
 
+    await userEvent.keyboard(`{${modifier}>}`);
+    try {
+      await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+      await expect.element(output).toHaveTextContent("shown");
+      await focus("Terminal");
+      await expect.element(output).toHaveTextContent("hidden");
+      await focus("Chat composer");
+      await expect.element(output).toHaveTextContent("shown");
+    } finally {
+      await userEvent.keyboard(`{/${modifier}}`);
+    }
+    await expect.element(output).toHaveTextContent("hidden");
+  });
 
   it("returns when the model picker closes while the modifier is still held", async () => {
     const keybindings = compileResolvedKeybindingsConfig([

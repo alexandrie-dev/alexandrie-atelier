@@ -1385,6 +1385,32 @@ fn t3_ready_handshake_refuses_early_actions_and_forwards_only_current_notices() 
 }
 
 #[test]
+fn repeated_stop_does_not_restart_the_host_before_or_after_initialization() {
+    for initialized in [false, true] {
+        let (engine, connections, events) = manual_engine(json!({}));
+        let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+        let initialize = connection.next();
+        assert_eq!(initialize["method"], "initialize");
+        if initialized {
+            connection.ready(&initialize);
+            wait_memory_ready(&events);
+        }
+
+        engine.stop();
+        engine.stop();
+
+        let sent: Vec<_> = connection.outgoing.try_iter().collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["method"], "shutdown");
+        assert!(connections.try_recv().is_err());
+        assert!(!events.try_iter().any(|event| matches!(event,
+            HostEvent::Status(value) if value["state"] == "ready"
+        )));
+        assert!(connection.inbox.send(Message::Restart).is_err());
+    }
+}
+
+#[test]
 fn t3_invalid_initialize_result_does_not_make_an_engine_generation_ready() {
     let (engine, connections, events) = manual_engine(json!({}));
     let first = connections.recv_timeout(Duration::from_secs(3)).unwrap();

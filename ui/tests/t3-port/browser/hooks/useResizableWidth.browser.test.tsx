@@ -1,17 +1,25 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render } from "../render";
+import { act, fakeTimers, render } from "../render";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "~/hooks/useResizableWidth";
 
 const STORAGE_KEY = "test:responsive-panel-width";
 
-function Panel({ defaultWidth }: { defaultWidth: number }) {
+function Panel({
+  defaultWidth,
+  edge = "left",
+  maxWidth = 560,
+}: {
+  defaultWidth: number;
+  edge?: "left" | "right";
+  maxWidth?: number;
+}) {
   const { width, setWidth, handlers } = useResizableWidth({
     storageKey: STORAGE_KEY,
     defaultWidth,
     minWidth: 160,
-    maxWidth: 560,
-    edge: "left",
+    maxWidth,
+    edge,
   });
   return (
     <>
@@ -82,4 +90,43 @@ describe("useResizableWidth", () => {
       else localStorage.setItem(STORAGE_KEY, previous);
     }
   });
+
+  it.each(["left", "right"] as const)(
+    "clamps a live %s drag to new bounds and ignores a different pointer's release",
+    async (edge) => {
+      const previous = localStorage.getItem(STORAGE_KEY);
+      localStorage.removeItem(STORAGE_KEY);
+      try {
+        await using screen = await render(<Panel defaultWidth={240} edge={edge} />, { router: false });
+        const handle = screen.getByRole("separator").element() as HTMLElement;
+        using _capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
+        using _frames = fakeTimers();
+        const dispatch = (type: string, clientX: number, pointerId = 1) =>
+          handle.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId, button: 0 }));
+        const width = () => screen.container.style.getPropertyValue(RESIZABLE_WIDTH_PROPERTY);
+        const dragEnd = edge === "left" ? 280 : 720;
+        await act(() => {
+          dispatch("pointerdown", 500);
+          dispatch("pointermove", dragEnd);
+          vi.advanceTimersToNextFrame();
+        });
+        expect(width()).toBe("460px");
+        expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+
+        await screen.rerender(<Panel defaultWidth={240} edge={edge} maxWidth={340} />);
+        expect(width()).toBe("340px");
+        await act(() => dispatch("pointerup", dragEnd, 2));
+        expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+        expect(width()).toBe("340px");
+
+        await act(() => dispatch("pointerup", dragEnd));
+        expect(localStorage.getItem(STORAGE_KEY)).toBe("340");
+        expect(screen.container.textContent).toBe("340");
+        expect(screen.container.style.getPropertyValue("transition-property")).toBe("");
+      } finally {
+        if (previous === null) localStorage.removeItem(STORAGE_KEY);
+        else localStorage.setItem(STORAGE_KEY, previous);
+      }
+    },
+  );
 });

@@ -586,3 +586,159 @@ async fn plugin_teardown_closes_the_service_before_future_mutations() {
     );
     harness.kernel.shutdown().await;
 }
+
+#[tokio::test]
+async fn weekly_rule_equivalence_preserves_a_paused_occurrence_across_reopen() {
+    let harness = Harness::new().await;
+    let service = harness.service();
+    let hour = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 3600
+        + 12)
+        % 24;
+    let time = format!("{hour:02}:00:00");
+    let weekly = |weekdays, suffix| ScheduleTiming::Weekly {
+        weekly: WeeklyInput {
+            time: format!("{time}{suffix}"),
+            time_zone: "UTC".into(),
+            weekdays,
+        },
+    };
+    let original = service
+        .remote_create(ScheduleCreateRequest {
+            timing: weekly(vec![3, 1], ".1"),
+            ..future_request("Weekly review")
+        })
+        .await
+        .unwrap();
+    let sibling = service
+        .remote_create(future_request("Independent"))
+        .await
+        .unwrap();
+    let id = original.record.id().clone();
+    let edit = |timing, active, expected_updated_at| ScheduleEditRequest::Update {
+        id: id.clone(),
+        patch: SchedulePatch {
+            timing: Some(timing),
+            active,
+            ..SchedulePatch::default()
+        },
+        expected_updated_at: Some(expected_updated_at),
+    };
+    let ScheduleEditResult::Entry(paused) = service
+        .remote_edit(edit(
+            weekly(vec![1, 3], ".100"),
+            Some(false),
+            original.updated_at,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("equivalent weekly edit was refused")
+    };
+    assert_eq!(paused.record.scheduled_at(), original.record.scheduled_at());
+    assert_eq!(paused.target, original.target);
+    assert_eq!(paused.status, ScheduleStatus::Paused);
+    drop(service);
+
+    let harness = harness.restart().await;
+    let service = harness.service();
+    assert_eq!(
+        service
+            .view(ScheduleViewRequest { id: id.clone() })
+            .await
+            .unwrap(),
+        ScheduleViewResult::Entry(paused.clone())
+    );
+    let ScheduleEditResult::Entry(rescheduled) = service
+        .remote_edit(edit(
+            weekly(vec![2, 4], ".100"),
+            Some(true),
+            paused.updated_at,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("different weekly edit was refused")
+    };
+    assert_ne!(
+        rescheduled.record.scheduled_at(),
+        original.record.scheduled_at()
+    );
+    assert_eq!(rescheduled.record.id(), &id);
+    assert_eq!(rescheduled.target, original.target);
+    assert_eq!(rescheduled.status, ScheduleStatus::Active);
+    assert_eq!(
+        service
+            .view(ScheduleViewRequest {
+                id: sibling.record.id().clone()
+            })
+            .await
+            .unwrap(),
+        ScheduleViewResult::Entry(Box::new(sibling))
+    );
+    harness.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_schedule_edit_cannot_revert_a_new_due_order_after_reopen() {
+    let harness = Harness::new().await;
+    let service = harness.service();
+    let first = service
+        .remote_create(future_request("Initially first"))
+        .await
+        .unwrap();
+    let second = service
+        .remote_create(ScheduleCreateRequest {
+            timing: ScheduleTiming::At {
+                at: AtInput::Instant("2099-01-02T00:00:00.000Z".into()),
+            },
+            ..future_request("Independent second")
+        })
+        .await
+        .unwrap();
+    let id = first.record.id().clone();
+    let stale_revision = first.updated_at.clone();
+    let ScheduleEditResult::Entry(moved) = service
+        .remote_edit(ScheduleEditRequest::Update {
+            id: id.clone(),
+            patch: SchedulePatch {
+                timing: Some(ScheduleTiming::At {
+                    at: AtInput::Instant("2099-01-03T00:00:00.000Z".into()),
+                }),
+                ..SchedulePatch::default()
+            },
+            expected_updated_at: Some(stale_revision.clone()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("rescheduling failed")
+    };
+    assert_ne!(moved.updated_at, stale_revision);
+    assert_eq!(moved.target, first.target);
+    drop(service);
+
+    let harness = harness.restart().await;
+    let service = harness.service();
+    let prior = service.catalog().await.unwrap();
+    assert_eq!(prior, vec![second, *moved.clone()]);
+    let stale = service
+        .remote_edit(ScheduleEditRequest::Update {
+            id,
+            patch: SchedulePatch {
+                timing: Some(ScheduleTiming::At {
+                    at: AtInput::Instant(first.record.scheduled_at().into()),
+                }),
+                ..SchedulePatch::default()
+            },
+            expected_updated_at: Some(stale_revision),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(stale, ScheduleEditResult::Conflict(_)));
+    assert_eq!(service.catalog().await.unwrap(), prior);
+    harness.kernel.shutdown().await;
+}
