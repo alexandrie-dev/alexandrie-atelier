@@ -144,6 +144,13 @@ for line in sys.stdin:
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
         saved.touch()
+        if request["message"] == "mixed-file-outcomes":
+            for item, name, path in [("failed", "write", "draft file.md"), ("done", "edit", "notes/kept.md")]:
+                emit({"type":"tool_execution_start", "toolCallId":item, "toolName":name, "args":{"path":path}})
+            for item, output, failure in [("failed", "write was refused", True), ("done", "updated", False)]:
+                emit({"type":"tool_execution_end", "toolCallId":item, "result":{"content":[{"type":"text","text":output}]}, "isError":failure})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
         if request["message"] in ["file-edit", "file-write", "file-non-string"]:
             tool = "write" if request["message"] == "file-write" else "edit"
             target = 42 if request["message"] == "file-non-string" else "docs/notes file.md"
@@ -1313,5 +1320,69 @@ async fn mixed_pi_tool_content_preserves_independent_text_deltas_and_final_outpu
         ["mixed:first", "other:peer", "mixed: second"]
     );
     assert_eq!(pairs(&finals), ["mixed:first second", "other:peer"]);
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn native_file_changes_preserve_distinct_paths_and_failed_or_completed_results() {
+    use hoh_external_harness::{FileChangeKind, ItemOutcome};
+
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(pi_prompt("mixed-file-outcomes"))
+        .await
+        .unwrap();
+    let mut changes = Vec::new();
+    let mut results = Vec::new();
+    loop {
+        match pi_event(&mut started.events).await {
+            HarnessEvent::ItemStarted {
+                item_id,
+                action: HarnessAction::FileChange { changes: files },
+                ..
+            } => {
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].kind, FileChangeKind::Update);
+                assert!(files[0].move_path.is_none());
+                changes.push((item_id, files[0].path.clone()));
+            }
+            HarnessEvent::ItemCompleted {
+                item_id,
+                output,
+                outcome,
+                ..
+            } => results.push((item_id, outcome, output.unwrap())),
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "mixed-file-outcomes");
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error:?}"),
+            HarnessEvent::SessionEnded { .. } => panic!("unexpected session end"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        changes,
+        [
+            ("failed".into(), "draft file.md".into()),
+            ("done".into(), "notes/kept.md".into())
+        ]
+    );
+    assert_eq!(
+        results,
+        [
+            (
+                "failed".into(),
+                ItemOutcome::Failed,
+                "write was refused".into()
+            ),
+            ("done".into(), ItemOutcome::Completed, "updated".into()),
+        ]
+    );
     started.session.terminate(Duration::from_secs(1)).await;
 }

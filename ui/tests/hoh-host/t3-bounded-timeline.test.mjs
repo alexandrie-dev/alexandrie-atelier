@@ -178,3 +178,43 @@ test('an unanswered question above the recent window can still be answered from 
   assert.equal(answered.projection.runtimeRequests.find(request => request.id === requestId).status, 'resolved');
   assert(!answered.projection.visibleTurnItems.some(row => row.item.requestId === requestId));
 });
+
+for (const firstId of ['older-approval', 'recent-approval']) {
+  test(`bounded attention settles ${firstId} without clearing the other approval`, { timeout: 5000 }, async t => {
+    const { engine, client } = connect(t, transcript(1).slice(0, 2));
+    const legacy = await client.stream('orchestration.subscribeThread', sessionOptions);
+    await legacy.until(loaded);
+    const ask = id => {
+      engine.emitEvent(threadId, 'tool/call', { turn: 1, callId: id, name: 'Bash', arguments: { command: `echo ${id}` } });
+      engine.askApproval(threadId, id, `Allow ${id}?`);
+    };
+    ask('older-approval');
+    for (let step = 0; step < 85; step++) {
+      engine.emitEvent(threadId, 'tool/call', { turn: 1, callId: `other-${step}`, name: 'Bash', arguments: { command: 'echo unaffected' } });
+    }
+    ask('recent-approval');
+    const bounded = await client.stream('orchestration.subscribeThread', boundedOptions);
+    const idsOf = value => value.projection.runtimeRequests.map(item => [item.id, item.status]);
+    const both = await bounded.until(value => loaded(value) && value.hasMoreHistory && value.projection.runtimeRequests.length === 2);
+    assert.deepEqual(idsOf(both), [['older-approval', 'pending'], ['recent-approval', 'pending']]);
+    const older = both.projection.visibleTurnItems.find(row => row.item.requestId === 'older-approval');
+    assert(older.item.ordinal < Number(both.historyCursor));
+
+    const secondId = firstId === 'older-approval' ? 'recent-approval' : 'older-approval';
+    const respond = requestId => client.call('orchestration.dispatchCommand', {
+      type: 'runtime-request.respond', threadId, requestId, commandId: 'respond-' + requestId, decision: 'decline',
+    });
+    await respond(firstId);
+    const hasOne = value => loaded(value) && value.projection.runtimeRequests.find(item => item.id === firstId)?.status === 'resolved';
+    const [recent, whole] = await Promise.all([bounded.until(hasOne), legacy.until(hasOne)]);
+    assert.deepEqual(idsOf(recent), idsOf(whole));
+    assert.deepEqual(idsOf(recent).find(([id]) => id === secondId), [secondId, 'pending']);
+    assert.equal(recent.projection.visibleTurnItems.filter(row => row.item.requestId === secondId).length, 1);
+
+    await respond(secondId);
+    assert.deepEqual(engine.decisions, [firstId, secondId].map(approvalId => ({ approvalId, outcome: 'rejected' })));
+    const done = await bounded.until(value => loaded(value) && idsOf(value).length === 2
+      && idsOf(value).every(([, status]) => status === 'resolved'));
+    assert.equal(done.projection.runtimeRequests.length, 2);
+  });
+}

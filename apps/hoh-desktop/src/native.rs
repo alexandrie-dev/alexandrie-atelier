@@ -1902,6 +1902,33 @@ mod tests {
     }
 
     #[test]
+    fn making_one_engine_profile_private_does_not_change_its_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let selected = fixture.path().join("selected");
+        let sibling = fixture.path().join("sibling");
+        for (profile, marker) in [(&selected, "selected"), (&sibling, "sibling")] {
+            std::fs::create_dir(profile).unwrap();
+            std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(profile.join("marker"), marker).unwrap();
+        }
+
+        create_private_dir(&selected).unwrap();
+        let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&selected), 0o700);
+        assert_eq!(mode(&sibling), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(selected.join("marker")).unwrap(),
+            "selected"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sibling.join("marker")).unwrap(),
+            "sibling"
+        );
+    }
+
+    #[test]
     fn engine_private_directory_rejects_file_collisions_without_replacing_them() {
         let fixture = tempfile::tempdir().unwrap();
         let blocker = fixture.path().join("blocked");

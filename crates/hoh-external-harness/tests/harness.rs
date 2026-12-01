@@ -5516,3 +5516,57 @@ async fn oversized_stderr_line_leaves_later_diagnostics_and_protocol_frames_inta
     child.stderr_drained(Duration::from_secs(3)).await;
     assert_eq!(child.stderr_tail(), "prefix…\nfollow-up");
 }
+
+#[tokio::test]
+async fn a_second_native_launch_completes_while_the_first_handshake_is_held() {
+    let first = dirs();
+    let second = dirs();
+    std::fs::write(first.state.join("hold-start"), "").unwrap();
+    let env = env_full(&first, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "8000".into()]);
+    })
+    .await;
+    let sibling_harness = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: STUB.into(),
+        args: vec!["--state".into(), second.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "independent-launch", Arc::new(sibling_harness))
+        .unwrap();
+    let blocked = env.create("held-native").await;
+    let ready = env
+        .create_with(
+            "independent-native",
+            AgentOptions {
+                provider: Some(Live::Value("independent-launch".into())),
+                ..env.options()
+            },
+        )
+        .await;
+
+    say(&blocked, "first echo");
+    until_file(&first.state.join("slow")).await;
+    say(&ready, "second echo");
+    tokio::time::timeout(Duration::from_secs(4), ready.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_answer(&ready), "second echo");
+    assert_eq!(last_turn_end(&ready)["kind"], "completed");
+    assert_eq!(started_with(&second)["sessionId"], "independent-native");
+    assert_eq!(counter(&first, "starts"), 0);
+
+    std::fs::write(first.state.join("release-start"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(4), blocked.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_answer(&blocked), "first echo");
+    assert_eq!(started_with(&first)["sessionId"], "held-native");
+    assert_eq!(counter(&first, "starts"), 1);
+    assert_eq!(counter(&second, "starts"), 1);
+    env.close().await;
+}

@@ -4316,3 +4316,51 @@ async fn mixed_native_tool_result_projects_its_own_text_without_media() {
         ]
     );
 }
+
+#[tokio::test]
+async fn unreadable_version_detail_bounds_unicode_by_complete_characters() {
+    use hoh_external_harness::VersionStatus;
+    let mut env = Env::new();
+    static BANNER: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{}界after-boundary", "🌿".repeat(79)));
+    env.version = Some(&BANNER);
+    let (found, status) = env.harness().discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(found.version.is_none());
+    let detail = found.detail.unwrap();
+    assert!(detail.contains(&format!("{}界", "🌿".repeat(79))));
+    assert!(!detail.contains("after-boundary"));
+    assert!(!detail.contains('�'));
+    assert!(!env.args_file().exists());
+}
+
+#[tokio::test]
+async fn named_and_unnamed_background_task_progress_keeps_distinct_native_identity() {
+    use serde_json::json;
+    let seen = replay_claude_turn(vec![
+        json!({"type":"system","subtype":"task_progress","uuid":"first","task_id":"task-a","description":"Index files"}),
+        json!({"type":"system","subtype":"task_progress","uuid":"second","task_id":"task-b"}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ]).await;
+    let tasks: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Telemetry { record } => match &record.payload {
+                HarnessTelemetry::BackgroundTask { update } => Some((
+                    record.provenance.source_id.as_deref(),
+                    update.task.task_id.as_str(),
+                    update.task.description.as_deref(),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            (Some("first"), "task-a", Some("Index files")),
+            (Some("second"), "task-b", None),
+        ]
+    );
+}

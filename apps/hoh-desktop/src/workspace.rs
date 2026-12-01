@@ -286,6 +286,80 @@ mod tests {
     }
 
     #[test]
+    fn startup_falls_back_from_invalid_workspace_records_without_rewriting_them() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        std::fs::create_dir(&config).unwrap();
+        let record = config.join(FILE);
+        let default = base.join("default");
+        let project = base.join("selected");
+        std::fs::create_dir(&project).unwrap();
+        let regular_file = base.join("notes.txt");
+        std::fs::write(&regular_file, "keep notes").unwrap();
+
+        for contents in [
+            "{".to_owned(),
+            "{}".to_owned(),
+            r#"{"folder":7}"#.to_owned(),
+            r#"{"folder":"relative"}"#.to_owned(),
+            serde_json::json!({"folder":base.join("absent")}).to_string(),
+            serde_json::json!({"folder":regular_file}).to_string(),
+        ] {
+            std::fs::write(&record, &contents).unwrap();
+            assert_eq!(load(&config), None, "{contents}");
+            assert_eq!(startup_folder(&config, &default).unwrap(), default);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), contents);
+        }
+
+        let sparse = serde_json::json!({"folder":project}).to_string();
+        std::fs::write(&record, &sparse).unwrap();
+        assert_eq!(startup_folder(&config, &default).unwrap(), project);
+        assert_eq!(std::fs::read_to_string(record).unwrap(), sparse);
+        assert_eq!(std::fs::read_to_string(regular_file).unwrap(), "keep notes");
+    }
+
+    #[test]
+    fn failed_workspace_save_does_not_replace_the_destination_or_sibling_record() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
+        let config = base.join("config");
+        let destination = config.join(FILE);
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("keep.txt"), "keep destination").unwrap();
+        let sibling = base.join("sibling-config");
+        let project = base.join("project");
+        std::fs::create_dir(&project).unwrap();
+        save(&sibling, &project).unwrap();
+        let sibling_before = std::fs::read(sibling.join(FILE)).unwrap();
+
+        assert!(save(&config, &project).is_err());
+        assert_eq!(
+            std::fs::read_to_string(destination.join("keep.txt")).unwrap(),
+            "keep destination"
+        );
+        assert_eq!(std::fs::read(sibling.join(FILE)).unwrap(), sibling_before);
+        assert_eq!(load(&sibling), Some(project));
+    }
+
+    #[test]
+    fn reading_or_resolving_a_workspace_choice_does_not_create_settings() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = fixture.path().join("config");
+        let fallback = fixture.path().join("workspace");
+        assert_eq!(load(&config), None);
+        assert_eq!(resolve_choice(DEFAULT_LABEL, &fallback).unwrap(), fallback);
+        assert!(!config.exists());
+        assert!(!fallback.exists());
+
+        assert_eq!(startup_folder(&config, &fallback).unwrap(), fallback);
+        assert!(fallback.is_dir());
+        assert!(!config.exists());
+        save(&config, &fallback).unwrap();
+        assert_eq!(load(&config), Some(fallback));
+    }
+
+    #[test]
     fn startup_reads_the_most_recent_saved_workspace_without_changing_the_previous_one() {
         let base = scratch("reselected");
         let config = base.join("config");

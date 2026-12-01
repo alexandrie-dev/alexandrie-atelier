@@ -4502,3 +4502,100 @@ async fn replay_ignores_stale_turn_and_invalid_usage_then_accepts_valid_usage() 
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn ordinary_failure_looking_assistant_text_does_not_fail_a_native_turn() {
+    use serde_json::json;
+    let text = "Error: connection interrupted is the diagnostic on the help screen.";
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":text}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text: output, .. },
+        HarnessEvent::TurnCompleted { .. },
+    ] if output == text),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn structured_native_failure_remains_a_terminal_after_assistant_text() {
+    use serde_json::json;
+    let text = "Error: temporarily unavailable";
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/agentMessage/delta",
+            json!({"itemId":"answer","delta":text}),
+        ),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"failed",
+            "error":{"message":text}}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(seen.as_slice(), [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::TextDelta { text: output, .. },
+        HarnessEvent::TurnFailed { error, .. },
+    ] if output == text && error.message == text),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_catalog() {
+    use serde_json::json;
+
+    let first = TempDir::new().unwrap();
+    let second = TempDir::new().unwrap();
+    let (a, a_log) = discovery_fixture(
+        &first,
+        &json!({
+            "firstPageDelayMs":3000, "pages":{"":{"data":[]}}
+        }),
+        Duration::from_millis(750),
+    );
+    let (b, b_log) = discovery_fixture(
+        &second,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"owned-b"}]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let (failed, healthy) = tokio::join!(a.discover(), b.discover());
+    let failed = failed.unwrap();
+    let healthy = healthy.unwrap();
+    assert!(failed.models.is_empty());
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|s| s.contains("model/list"))
+    );
+    assert_eq!(healthy.auth, AuthState::Authenticated);
+    assert_eq!(healthy.models[0].id, "owned-b");
+    assert!(!lines(&a_log).iter().any(|e| e["method"] == "account/read"));
+    assert!(lines(&b_log).iter().any(|e| e["method"] == "account/read"));
+    write_discovery_fixture(
+        &a_log,
+        &json!({
+            "account":{"account":{"type":"chatgpt"}},
+            "pages":{"":{"data":[{"model":"recovered-a"}]}}
+        }),
+    );
+    assert_eq!(a.discover().await.unwrap().models[0].id, "recovered-a");
+    assert_eq!(b.discover().await.unwrap().models[0].id, "owned-b");
+}

@@ -652,3 +652,71 @@ async fn plain_rebuild_finds_the_exact_accented_message_with_an_apostrophe() {
 async fn compressed_rebuild_finds_the_exact_accented_message_with_an_apostrophe() {
     exercise_exact_accented_search_after_rebuild("zstd").await;
 }
+
+async fn exercise_message_position_after_refused_append(compression: &str) {
+    let history = tempfile::tempdir().unwrap();
+    let derived = tempfile::tempdir().unwrap();
+    let id = SessionId::from("message-ordinal");
+    let (kernel, ctx) = open(history.path(), &derived.path().join("live.db"), compression).await;
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    let writer = store
+        .create(&SessionHeader::new(id.clone(), 10), None)
+        .await
+        .unwrap();
+    let initial = [
+        event(0, "earlier", "Early message"),
+        event(1, "selected", "Visible lookup phrase"),
+    ];
+    writer.append(&initial, None).await.unwrap();
+    writer.flush(None).await.unwrap();
+    let scan = ctx.get::<SessionQuery>().unwrap();
+    let hit = events(&scan, id.as_str(), "lookup").await;
+    assert_eq!(hit, [(1, "Visible lookup phrase".into())]);
+
+    let valid = event(2, "next", "Next message");
+    let invalid = event(4, "skipped", "Impossible lookup match");
+    let error = writer
+        .append(&[valid.clone(), invalid], None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("append seq mismatch"));
+    assert_eq!(events(&scan, id.as_str(), "lookup").await, hit);
+    let unchanged = writer.read(Some(hit[0].0), Some(2), None).await.unwrap();
+    assert_eq!(unchanged.events.len(), 1);
+    assert_eq!(unchanged.events[0].data()["id"], "selected");
+    writer.append(&[valid], None).await.unwrap();
+    writer.close().await.unwrap();
+    kernel.shutdown().await;
+
+    let (kernel, ctx) = open(
+        history.path(),
+        &derived.path().join("fresh.db"),
+        compression,
+    )
+    .await;
+    let scan = ctx.get::<SessionQuery>().unwrap();
+    assert_eq!(events(&scan, id.as_str(), "lookup").await, hit);
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    let reader = store.open(&id, SessionAccess::Read, None).await.unwrap();
+    let from_hit = reader.read(Some(hit[0].0), Some(2), None).await.unwrap();
+    assert_eq!(
+        from_hit
+            .events
+            .iter()
+            .map(|event| (event.seq().get(), event.data()["id"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [(1, "selected"), (2, "next")]
+    );
+    reader.close().await.unwrap();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn plain_message_hit_keeps_its_saved_position_after_a_refused_append_and_rebuild() {
+    exercise_message_position_after_refused_append("none").await;
+}
+
+#[tokio::test]
+async fn compressed_message_hit_keeps_its_saved_position_after_a_refused_append_and_rebuild() {
+    exercise_message_position_after_refused_append("zstd").await;
+}

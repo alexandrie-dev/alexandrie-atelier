@@ -1493,6 +1493,49 @@ mod unix {
         }
 
         #[test]
+        fn editor_lookup_uses_absolute_paths_and_skips_non_executable_candidates() {
+            use std::os::unix::fs::PermissionsExt;
+
+            const CHILD: &str = "HOH_TEST_EDITOR_SEARCH_ROOT";
+            const EDITOR: &str = "hoh-editor-search-fixture";
+            if let Some(root) = std::env::var_os(CHILD) {
+                let root = PathBuf::from(root);
+                let preferred = root.join("first").join(EDITOR);
+                let fallback = root.join("second").join(EDITOR);
+                assert_eq!(executable(&[EDITOR]), Some(fallback));
+                fs::set_permissions(&preferred, fs::Permissions::from_mode(0o700)).unwrap();
+                assert_eq!(executable(&[EDITOR]), Some(preferred));
+                return;
+            }
+
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let first = root.join("first");
+            let second = root.join("second");
+            for folder in [root.join("relative"), first.clone(), second.clone()] {
+                fs::create_dir(&folder).unwrap();
+                let file = folder.join(EDITOR);
+                fs::write(&file, "").unwrap();
+                let mode = if folder == first { 0o600 } else { 0o700 };
+                fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            }
+
+            let path = std::env::join_paths([PathBuf::from("relative"), first, second]).unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "project_files::unix::tests::editor_lookup_uses_absolute_paths_and_skips_non_executable_candidates"])
+                .current_dir(root)
+                .env(CHILD, root)
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

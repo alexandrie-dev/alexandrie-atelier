@@ -934,3 +934,81 @@ test('cold shell summarizes completed history without reviving approval details 
     assert.equal((await project(client)).messages.at(-1).text, answer);
   } finally { close(); }
 });
+
+test('shell consumers agree on ordered archive and removal deltas and a later sibling update', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Main', turn(1, 'First', 'Done.'));
+  engine.seed('sibling', 'Sibling', turn(1, 'Other', 'Done.'));
+  const { host, client, close } = connect(engine, { throttleMs: 600000 });
+  const slowClient = new WireClient(HohWebSocket, new WireServer(host.handlers()));
+  try {
+    const fast = await client.stream('orchestration.subscribeShell', {});
+    const slow = await slowClient.stream('orchestration.subscribeShell', {});
+    const bootstrap = value => value.kind === 'snapshot' && value.snapshot.threads.length === 2;
+    await Promise.all([fast.until(bootstrap), slow.until(bootstrap)]);
+    const baseline = fast.values.length;
+    const slowBaseline = slow.values.length;
+    const operations = [
+      ['thread.metadata.update', { title: 'Before archive' }],
+      ['thread.archive', {}],
+      ['thread.delete', {}],
+      ['thread.metadata.update', { threadId: 'sibling', title: 'Still active' }],
+    ];
+    for (const [type, fields] of operations) {
+      await command(client, type, { ...fields, commandId: fields.title ?? type });
+      host.flush();
+    }
+    const last = value => value.kind === 'thread.updated' && value.thread.id === 'sibling' && value.thread.title === 'Still active';
+    await Promise.all([fast.until(last, baseline), slow.until(last, slowBaseline)]);
+    const relevant = (stream, start) => stream.values.slice(start).flatMap(value => {
+      if (value.kind === 'thread.removed' && value.threadId === 'chat') return [[value.sequence, 'removed', value.location]];
+      if (value.kind !== 'thread.updated') return [];
+      if (value.thread.title === 'Before archive') return [[value.sequence, 'chat', value.location]];
+      if (last(value)) return [[value.sequence, 'sibling', value.location]];
+      return [];
+    });
+    const deltas = relevant(fast, baseline);
+    assert.deepEqual(relevant(slow, slowBaseline), deltas);
+    assert.deepEqual(deltas.map(([, id, location]) => [id, location]),
+      [['chat', 'active'], ['chat', 'archive'], ['removed', 'archive'], ['sibling', 'active']]);
+    assert(deltas.every(([seq], index) => index === 0 || seq > deltas[index - 1][0]));
+
+    const current = await client.stream('orchestration.subscribeShell', {});
+    const { snapshot } = await current.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 1);
+    assert.deepEqual(snapshot.threads.map(row => [row.id, row.title]), [['sibling', 'Still active']]);
+    assert.deepEqual(snapshot.archivedThreads, []);
+  } finally { slowClient.close(); close(); }
+});
+
+test('cold side-chat families keep renamed surviving members and lineage after source removal', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Source', turn(1, 'Source question', 'Source answer'));
+  const options = { storage: storage() };
+  let connection = connect(engine, options);
+  const family = async threadId => (await connection.client.call('orchestration.getThreadFamily', { threadId })).threads
+    .map(row => [row.id, row.title]).sort(([a], [b]) => a.localeCompare(b));
+  try {
+    await project(connection.client);
+    for (const id of ['kept', 'archived', 'deleted']) {
+      await command(connection.client, 'thread.fork', {
+        commandId: 'fork-' + id, sourceThreadId: 'chat', targetThreadId: id,
+        title: 'Side chat', sideChat: true, sourcePoint: { type: 'latest_stable' },
+      });
+    }
+    await command(connection.client, 'thread.metadata.update', { threadId: 'kept', title: 'Still here' });
+    await command(connection.client, 'thread.archive', { threadId: 'archived' });
+    await command(connection.client, 'thread.delete', { threadId: 'deleted' });
+    assert.deepEqual(await family('chat'), [['chat', 'Source'], ['kept', 'Still here']]);
+    await command(connection.client, 'thread.delete');
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual(await family('chat'), []);
+    assert.deepEqual(await family('kept'), [['kept', 'Still here']]);
+    const child = await connection.client.call('orchestration.getThreadProjection', { threadId: 'kept' });
+    assert.deepEqual(child.thread.lineage, {
+      parentThreadId: 'chat', relationshipToParent: 'fork', rootThreadId: 'chat', sideChat: true,
+    });
+    assert.deepEqual((await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id), ['archived']);
+  } finally { connection.close(); }
+});
