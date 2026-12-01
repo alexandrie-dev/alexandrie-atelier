@@ -1,6 +1,5 @@
-// Partial upstream suite; full source is in the pending-browser scratch archive.
-// Blocked: drawer focus restoration and fallback focus select the wrong textarea.
-// The whole parameterized restoration case is omitted, including its passing variants.
+// Partial port from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
+// Omitted: restores drawer focus and falls back after a drawer closes; Atelier disables the terminal drawer.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -118,6 +117,49 @@ function mountThread(threadId: string, environmentId = "env") {
 }
 
 describe("thread focus restoration", () => {
+  it.each(["composer", "panel", "remounted composer"] as const)(
+    "restores %s focus when returning to a thread with both terminals open",
+    (control) => {
+      using thread = mountThread(`return-${control}`);
+      using drawer = thread.mountTerminal("drawer");
+      using panel = thread.mountTerminal("panel");
+      const leave = thread.enter();
+      if (control === "panel") document.body.append(panel.input);
+      const remount = control === "remounted composer";
+      const initial =
+        control === "composer" || remount
+          ? thread.composer
+          : control === "drawer"
+            ? drawer.input
+            : panel.input;
+      initial.focus();
+      expect(document.activeElement).toBe(initial);
+      if (remount) focusTerminal(thread.ref, "not-ready");
+      leave();
+      thread.root.hidden = true;
+      if (!remount) enterOtherThread("other-thread");
+      drawer[Symbol.dispose]();
+      panel[Symbol.dispose]();
+      if (remount) thread.root.remove();
+      using remountedThread = remount ? mountThread(`return-${control}`) : undefined;
+      const returnedThread = remountedThread ?? thread;
+      returnedThread.root.hidden = false;
+      using remountedDrawer = returnedThread.mountTerminal("drawer");
+      using remountedPanel = returnedThread.mountTerminal("panel");
+      if (control === "panel") document.body.append(remountedPanel.input);
+      using _leave = { [Symbol.dispose]: returnedThread.enter() };
+      const expected =
+        control === "composer" || remount
+          ? returnedThread.composer
+          : control === "drawer"
+            ? remountedDrawer.input
+            : remountedPanel.input;
+
+      expect(document.activeElement).toBe(expected);
+    },
+  );
+
+
 
 
   it("keeps an explicit terminal navigation request ahead of remembered composer focus", () => {

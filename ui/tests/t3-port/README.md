@@ -2,7 +2,7 @@
 
 Upstream revision: T3 Code `803f21f6a5211dd83ca26e02f7382a2396338bee`. The [MIT license](LICENSE-T3) applies to the imported tests and fixtures.
 
-The tests import Atelier's sources under `ui/src/t3/base` using the production aliases. Paths and runtime imports were adapted to this checkout. Some assertions use Atelier's terminology or test its equivalent public behavior. Rust integration tests in the existing engine and desktop crates cover the corresponding native boundaries.
+The tests import Atelier's sources under `ui/src/t3/base` using the production aliases. Paths and runtime imports were adapted to this checkout. Some assertions use Atelier's terminology or test its equivalent public behavior. Rust integration tests in the existing engine and desktop crates cover the corresponding native boundaries. Tests under `ui/tests/hoh-host` also exercise the compiled window host over its RPC wire.
 
 ## Local checks
 
@@ -21,7 +21,7 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Current migration
 
-The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 234 files and 1,230 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Four Chromium cases are explicitly skipped: two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory include their reasons. One Chromium file is an Atelier regression for model label retention.
+The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 234 files and 1,242 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Four Chromium cases are explicitly skipped: two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory include their reasons. One Chromium file is an Atelier regression for model label retention.
 
 The migration adds 108 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
 

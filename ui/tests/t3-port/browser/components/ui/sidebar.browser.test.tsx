@@ -1,9 +1,8 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: hands focus to the outside trigger when it collapses around the focused control: Error: STACK_TRACE_ERROR
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import "~/index.css";
+import "../chat/timeline-fixture.css";
 
 import { render } from "../../render";
 import { Sidebar, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar } from "~/components/ui/sidebar";
@@ -37,7 +36,17 @@ function Harness(props: { readonly onResize?: (width: number) => void }) {
 }
 
 describe("Sidebar", () => {
+  it("hands focus to the outside trigger when it collapses around the focused control", async () => {
+    await page.viewport(1280, 800);
+    await using screen = await render(<Harness />, { router: false /* no routes involved */ });
 
+    await userEvent.click(screen.getByRole("button", { name: "Collapse" }));
+
+    const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar"]')!;
+    await vi.waitFor(() => expect(sidebar.inert).toBe(true));
+    const trigger = screen.container.querySelector('[data-slot="sidebar-trigger"]');
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
 
   it("abandons a rail drag when the sidebar collapses mid-drag", async () => {
     await page.viewport(1280, 800);

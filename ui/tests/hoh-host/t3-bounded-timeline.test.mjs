@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
+import { after, before, test } from 'node:test';
+import { buildHost } from './build.mjs';
+import { FakeEngine } from './fake-engine.mjs';
+import { WireClient } from './wire-client.mjs';
+
+let build, HohHost, HohWebSocket, WireServer;
+before(async () => {
+  build = await buildHost();
+  ({ HohHost } = await build.load('host'));
+  ({ HohWebSocket } = await build.load('socket'));
+  ({ WireServer } = await build.load('wire'));
+});
+after(async () => {
+  if (build) await rm(build.dir, { recursive: true, force: true });
+});
+
+const threadId = 'bounded-timeline';
+const sessionOptions = { threadId, requestCompletionMarker: true };
+const boundedOptions = { ...sessionOptions, acceptBoundedSnapshot: true };
+
+function transcript(turns) {
+  return Array.from({ length: turns }, (_, i) => {
+    const turn = i + 1;
+    return [
+      ['turn/start', { turn }],
+      ['user/message', {
+        id: `u${turn}`, source: { kind: 'user' },
+        content: [{ type: 'text', text: `Prompt ${turn}` }],
+      }],
+      ['assistant/message', {
+        turn, step: 1,
+        message: { id: `a${turn}`, content: [{ type: 'text', text: `Answer ${turn}` }] },
+      }],
+      ['turn/end', { turn, reason: { kind: 'completed' } }],
+    ];
+  }).flat();
+}
+
+function connect(t, events) {
+  const engine = new FakeEngine();
+  engine.seed(threadId, 'Bounded timeline', events);
+  const store = new Map();
+  const host = new HohHost({
+    engine, throttleMs: 0,
+    storage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+  });
+  const client = new WireClient(HohWebSocket, new WireServer(host.handlers()));
+  t.after(() => {
+    client.close();
+    host.stop();
+  });
+  return { engine, host, client };
+}
+
+const loaded = value => value.kind === 'snapshot' && value.snapshotSequence > 0;
+const ids = items => items.map(row => row.sourceItemId);
+
+// T3 threadHistoryPaging.test.ts: a recent window plus earlier pages yields the full timeline.
+// The Atelier host uses ordinal cursors and a row budget, rather than a byte budget.
+for (const turns of [39, 40, 41, 120, 121, 171]) {
+  test(`bounded timeline reconstructs all ${turns} turns in order without duplicate rows`, async t => {
+    const { host, client } = connect(t, transcript(turns));
+    const legacy = await client.stream('orchestration.subscribeThread', sessionOptions);
+    const complete = await legacy.until(loaded);
+    const recent = await host.readTimeline(threadId);
+    const all = complete.projection.visibleTurnItems;
+    assert.equal(all.length, turns * 2);
+    assert.deepEqual(ids(recent.projection.visibleTurnItems), ids(all.slice(-80)));
+    assert.equal(recent.hasMoreHistory, all.length > 80);
+
+    let rows = recent.projection.visibleTurnItems;
+    let cursor = recent.historyCursor;
+    while (cursor !== null) {
+      const page = await host.readTimeline(threadId, Number(cursor));
+      assert(page.items.length > 0);
+      assert.equal(page.items[0].item.type, 'user_message');
+      assert(page.items.at(-1).item.ordinal < rows[0].item.ordinal);
+      assert.equal(page.hasMoreHistory, page.nextCursor !== null);
+      if (page.nextCursor !== null) assert(Number(page.nextCursor) < Number(cursor));
+      rows = [...page.items, ...rows];
+      cursor = page.nextCursor;
+    }
+
+    assert.deepEqual(ids(rows), ids(all));
+    assert.equal(new Set(ids(rows)).size, turns * 2);
+    assert.equal(rows[0].item.text, 'Prompt 1');
+    assert.equal(rows.at(-1).item.text, `Answer ${turns}`);
+    const expanded = await host.readTimeline(threadId);
+    assert.deepEqual(ids(expanded.projection.visibleTurnItems), ids(all));
+    assert.equal(expanded.historyCursor, null);
+  });
+}
+
+// T3 boundedSnapshotTransport.test.ts: wire clients opt into a bounded view independently.
+test('bounded and legacy subscriptions see the same live answer with independent window policies', async t => {
+  const { engine, client } = connect(t, transcript(91));
+  const legacy = await client.stream('orchestration.subscribeThread', sessionOptions);
+  const bounded = await client.stream('orchestration.subscribeThread', boundedOptions);
+  const [whole, recent] = await Promise.all([legacy.until(loaded), bounded.until(loaded)]);
+  assert.equal(whole.historyCursor, undefined);
+  assert.equal(whole.projection.visibleTurnItems.length, 182);
+  assert.equal(recent.projection.visibleTurnItems.length, 80);
+  assert.deepEqual(ids(recent.projection.visibleTurnItems), ids(whole.projection.visibleTurnItems.slice(-80)));
+  assert.deepEqual(recent.projection.runs, whole.projection.runs);
+
+  await bounded.until(value => value.kind === 'synchronized');
+  const cancelledLength = bounded.values.length;
+  client.interrupt(bounded);
+  for (const [type, data] of transcript(92).slice(-4)) engine.emitEvent(threadId, type, data);
+  const updated = await legacy.until(value => loaded(value) && value.snapshotSequence > whole.snapshotSequence
+    && value.projection.visibleTurnItems.at(-1)?.item.text === 'Answer 92');
+  assert.equal(updated.historyCursor, undefined);
+  assert.equal(updated.projection.visibleTurnItems.length, 184);
+  assert.equal(bounded.values.length, cancelledLength);
+});
+
+// T3 threadHistoryPaging.test.ts: appends after the original snapshot do not move an older cursor.
+test('an original cursor returns the same earlier rows after a live append', async t => {
+  const { engine, host, client } = connect(t, transcript(160));
+  const bounded = await client.stream('orchestration.subscribeThread', boundedOptions);
+  const recent = await bounded.until(loaded);
+  const originalBoundary = Number(recent.historyCursor);
+  assert(originalBoundary > 0);
+
+  for (const [type, data] of transcript(161).slice(-4)) engine.emitEvent(threadId, type, data);
+  const appended = await bounded.until(value => loaded(value) && value.snapshotSequence > recent.snapshotSequence
+    && value.projection.visibleTurnItems.at(-1)?.item.text === 'Answer 161');
+  assert.equal(appended.historyCursor, recent.historyCursor);
+  const page = await host.readTimeline(threadId, originalBoundary);
+  assert.equal(page.items[0].item.text, 'Prompt 41');
+  assert.equal(page.items.at(-1).item.text, 'Answer 120');
+  assert.equal(page.items.length, 160);
+  assert(page.snapshotSequence >= appended.snapshotSequence);
+  assert.equal(page.hasMoreHistory, true);
+  assert(page.items.every(row => row.item.ordinal < originalBoundary));
+});
+
+// T3 threadHistoryPaging.test.ts: bounded snapshots preserve out-of-window control state.
+test('an unanswered question above the recent window can still be answered from the bounded view', async t => {
+  const { engine, client, host } = connect(t, transcript(1).slice(0, 2));
+  const legacy = await client.stream('orchestration.subscribeThread', sessionOptions);
+  await legacy.until(loaded);
+  const requestId = 'old-question';
+  engine.askQuestion({
+    requestId, sessionId: threadId,
+    questions: [{ id: 'target', question: 'Where should the report go?' }],
+  });
+  const first = await legacy.until(value => loaded(value)
+    && value.projection.runtimeRequests.some(request => request.id === requestId));
+  const card = first.projection.visibleTurnItems.find(row => row.item.requestId === requestId);
+  assert.equal(card.item.type, 'user_input_request');
+
+  for (let step = 1; step <= 98; step++) {
+    engine.emitEvent(threadId, 'tool/call', {
+      turn: 1, step, callId: `call-${step}`, name: 'read',
+      arguments: { file_path: `report-${step}.txt` },
+    });
+  }
+  const bounded = await client.stream('orchestration.subscribeThread', boundedOptions);
+  const recent = await bounded.until(value => loaded(value) && value.hasMoreHistory);
+  assert(Number(recent.historyCursor) > card.item.ordinal);
+  assert.equal(recent.projection.visibleTurnItems.filter(row => row.item.requestId === requestId).length, 1);
+  assert.equal(recent.projection.runtimeRequests.find(request => request.id === requestId).status, 'pending');
+  assert(recent.projection.visibleTurnItems.every(row =>
+    row.item.ordinal >= Number(recent.historyCursor) || row.item.requestId === requestId,
+  ));
+
+  await client.call('orchestration.dispatchCommand', {
+    type: 'runtime-request.respond', commandId: 'answer-old-question', threadId,
+    requestId, answers: { target: 'Reports' },
+  });
+  assert.deepEqual(engine.answers, [
+    { requestId, answer: { answers: [{ id: 'target', selected: [], custom: 'Reports' }] } },
+  ]);
+  const answered = await host.readTimeline(threadId);
+  assert.equal(answered.projection.runtimeRequests.find(request => request.id === requestId).status, 'resolved');
+  assert(!answered.projection.visibleTurnItems.some(row => row.item.requestId === requestId));
+});

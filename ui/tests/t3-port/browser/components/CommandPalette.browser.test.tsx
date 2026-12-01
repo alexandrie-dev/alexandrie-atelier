@@ -1,6 +1,5 @@
-// Partial upstream suite; complete original is preserved in the T3 source and the pending-browser scratch archive.
-// Blocked: highlights the first project when New thread in... opens from the root list: search placeholder was absent on retry.
-// Blocked: opens a search intent with its query in the focused input: Error: Cannot find element with locator: getByPlaceholder('Search commands, projects, and threads...')
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee (MIT).
+// Atelier labels threads as chats in the command palette.
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -80,7 +79,54 @@ function makeProject(title: string): Project {
   };
 }
 
+import "./chat/timeline-fixture.css";
+
 describe("CommandPalette open intents", () => {
+  it("highlights the first project when New thread in... opens from the root list", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const project = (id: string, title: string): Project => ({
+      id: ProjectId.make(id),
+      environmentId,
+      title,
+      workspaceRoot: `/work/${id}`,
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      scripts: [],
+    });
+    setup({
+      projects: [project("acme", "Acme"), project("beta", "Beta"), project("gamma", "Gamma")],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await expect
+      .element(page.getByPlaceholder("Search commands, projects, and chats..."))
+      .toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect
+      .element(page.getByRole("option", { name: /^New chat in\.\.\./ }))
+      .toHaveAttribute("data-highlighted");
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(page.getByPlaceholder("Search...")).toHaveFocus();
+    await expect.element(page.getByRole("option").first()).toHaveAttribute("data-highlighted");
+    await expect.element(page.getByRole("option").nth(1)).not.toHaveAttribute("data-highlighted");
+  });
+
+  it("opens a search intent with its query in the focused input", async () => {
+    setup();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "acme" });
+
+    const input = page.getByPlaceholder("Search commands, projects, and chats...");
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("acme");
+  });
+
+
   it("drags a searched thread into the current composer without navigating", async () => {
     const environmentId = EnvironmentId.make("remote");
     const threadId = ThreadId.make("dragged-thread");

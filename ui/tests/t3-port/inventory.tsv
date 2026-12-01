@@ -686,7 +686,7 @@ apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.test.ts	pending-native
 apps/server/src/orchestration-v2/ThreadManagementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	The index verifies ranking, scoped pagination and live changes. The resume suite also checks five live/cold listing filter intersections without starting cold agents.
+apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	The index verifies ranking, scoped pagination and live changes. The resume suite also checks five live/cold listing filter intersections without starting cold agents. Window-host wire tests also verify readable quotes, multilingual matching, ranking, streaming suppression and safe snippets.
 apps/server/src/orchestration-v2/ThreadSettlementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadStop.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Live and cold cursor parity. The SDK reconnect and cancellation cases also run in window.rs.
@@ -699,7 +699,7 @@ apps/server/src/orchestration-v2/UserFacingErrors.test.ts	partly-adapted-native	
 apps/server/src/orchestration-v2/WireProjection.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/WorktreeBranchSync.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/assistantStreaming.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/boundedSnapshotTransport.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/boundedSnapshotTransport.test.ts	partly-adapted-host	ui/tests/hoh-host/t3-bounded-timeline.test.mjs	Wire tests compare bounded and legacy subscribers, verify the bounded opt-in and stop it independently. The Atelier wire does not implement T3 ID/body deduplication.
 apps/server/src/orchestration-v2/http.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts	pending-native-mapping	—	—
@@ -723,7 +723,7 @@ apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.test.ts	pending-n
 apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts	partly-adapted-native	crates/hoh-external-harness/tests/harness.rs	Edit and side-chat forks preserve boundaries, reject invalid targets and keep distinct histories across reopening. Atelier seeds a new native session.
 apps/server/src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/threadHistoryPaging.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Five page sizes plus cursor and tail variants across live and cold reads.
+apps/server/src/orchestration-v2/threadHistoryPaging.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Five page sizes plus cursor and tail variants across live and cold reads. Window-host wire and paging tests now reconstruct exact histories at six sizes, keep an older cursor after append and preserve an old unanswered question.
 apps/server/src/orchestration-v2/toolOutputImageBytes.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/workflowAgentTranscript.test.ts	pending-native-mapping	—	—
@@ -1014,7 +1014,7 @@ apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	ported-brows
 apps/web/src/components/ChatView.logic.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/ChatView.logic.browser.test.ts	—
 apps/web/src/components/ChatView.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ChatView.logic.test.ts	—
 apps/web/src/components/ChatView.modelPick.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ChatView.modelPick.browser.test.tsx	Uses the production React Compiler and the upstream fake environment fixture.
-apps/web/src/components/CommandPalette.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/CommandPalette.partial.browser.test.tsx	5 pass. Remaining original cases include highlights the first project when New thread in... opens from the root list | opens a search intent with its query in the focused input
+apps/web/src/components/CommandPalette.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPalette.browser.test.tsx	—
 apps/web/src/components/CommandPalette.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPalette.composition.browser.test.tsx	—
 apps/web/src/components/CommandPalette.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/CommandPalette.logic.test.ts	—
 apps/web/src/components/CommandPaletteContent.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPaletteContent.browser.test.tsx	—
@@ -1043,7 +1043,7 @@ apps/web/src/components/ServerUpdateAction.browser.test.tsx	ported-browser	ui/te
 apps/web/src/components/Sidebar.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/Sidebar.browser.test.tsx	—
 apps/web/src/components/Sidebar.drag.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/Sidebar.drag.browser.test.tsx	—
 apps/web/src/components/Sidebar.drag.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/Sidebar.drag.test.ts	—
-apps/web/src/components/Sidebar.logic.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/Sidebar.logic.partial.browser.test.tsx	4 pass. Remaining original cases include follows terminal focus and the route thread's terminal while the modifier is held
+apps/web/src/components/Sidebar.logic.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/Sidebar.logic.partial.browser.test.tsx	4 pass. Remaining original cases include follows terminal focus and the route thread's terminal while the modifier is held The remaining terminal-drawer focus flow requires terminalOpen, which Atelier normalizes to false.
 apps/web/src/components/Sidebar.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/Sidebar.logic.test.ts	—
 apps/web/src/components/Sidebar.pointer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/Sidebar.pointer.browser.test.tsx	—
 apps/web/src/components/Sidebar.shiftGuard.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/Sidebar.shiftGuard.browser.test.ts	—
@@ -1249,7 +1249,7 @@ apps/web/src/components/media/AttachmentImage.browser.test.tsx	ported-browser	ui
 apps/web/src/components/media/MediaActions.test.tsx	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/media/MediaActions.test.tsx	—
 apps/web/src/components/media/MediaVideoPlayer.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/media/MediaVideoPlayer.browser.test.tsx	—
 apps/web/src/components/media/mediaContent.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/media/mediaContent.test.ts	—
-apps/web/src/components/onboarding/WelcomePage.import.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/onboarding/WelcomePage.import.partial.browser.test.tsx	14 pass. Remaining original cases include rechecks after project creation and can retry its history without recreating the project | finishes setup without landing when the imported project never reaches the client | leaves projects already in T3 Code out of the default import, unless the box is checked | keeps the started projects checked when the page opens again after a quit
+apps/web/src/components/onboarding/WelcomePage.import.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/onboarding/WelcomePage.import.browser.test.tsx	—
 apps/web/src/components/permissions/usePermissionStatus.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/permissions/usePermissionStatus.browser.test.tsx	—
 apps/web/src/components/permissions/usePermissionStatus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/permissions/usePermissionStatus.test.ts	—
 apps/web/src/components/preview/PreviewPanelShell.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/preview/PreviewPanelShell.browser.test.tsx	—
@@ -1350,7 +1350,7 @@ apps/web/src/components/settings/SourceControlWritingSettings.browser.test.tsx	p
 apps/web/src/components/settings/StorageSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/StorageSettings.browser.test.tsx	—
 apps/web/src/components/settings/TelemetryExportSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TelemetryExportSettings.browser.test.tsx	—
 apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ThemeEditorPanel.browser.test.tsx	—
-apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/ThemeImportDialog.partial.browser.test.tsx	5 pass. VS Code JSONC paste and file import cases produced no installed themes.
+apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/ThemeImportDialog.partial.browser.test.tsx	5 pass. VS Code JSONC paste and file import cases produced no installed themes. Atelier resolves jsonc-parser to a stub.
 apps/web/src/components/settings/ThemeSearchSection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ThemeSearchSection.test.ts	—
 apps/web/src/components/settings/TypographySettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TypographySettings.browser.test.tsx	—
 apps/web/src/components/settings/VoiceSettingsPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/VoiceSettingsPanel.browser.test.tsx	—
@@ -1387,9 +1387,9 @@ apps/web/src/components/terminal/terminalInputWriter.test.ts	ported-node	ui/test
 apps/web/src/components/threadActionMenu.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/threadActionMenu.logic.test.ts	—
 apps/web/src/components/threadSidebarWidth.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/threadSidebarWidth.test.ts	—
 apps/web/src/components/ui/dialog.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/dialog.browser.test.tsx	—
-apps/web/src/components/ui/middle-truncate.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/ui/middle-truncate.partial.browser.test.tsx	3 pass. Remaining original cases include does not clip a short value that replaces a truncated one | fits every head mounted in the same commit
+apps/web/src/components/ui/middle-truncate.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/middle-truncate.browser.test.tsx	—
 apps/web/src/components/ui/middle-truncate.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ui/middle-truncate.test.ts	—
-apps/web/src/components/ui/sidebar.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/ui/sidebar.partial.browser.test.tsx	5 pass. Remaining original cases include hands focus to the outside trigger when it collapses around the focused control
+apps/web/src/components/ui/sidebar.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/sidebar.browser.test.tsx	—
 apps/web/src/components/ui/toast.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/toast.browser.test.tsx	—
 apps/web/src/components/ui/tooltip.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ui/tooltip.browser.test.tsx	—
 apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/usage/UsageLimitsPooled.browser.test.tsx	—
@@ -1500,7 +1500,7 @@ apps/web/src/lib/syntaxHighlighting.test.ts	ported-node	ui/tests/t3-port/upstrea
 apps/web/src/lib/terminalCloseConfirm.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalCloseConfirm.test.ts	—
 apps/web/src/lib/terminalCloseShortcut.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalCloseShortcut.test.ts	—
 apps/web/src/lib/terminalContext.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalContext.test.ts	—
-apps/web/src/lib/terminalFocus.browser.test.ts	partly-ported-browser	ui/tests/t3-port/browser/lib/terminalFocus.partial.browser.test.ts	3 pass. Remaining original cases include restores drawer focus when returning to a thread with both terminals open | falls back to the composer when the remembered drawer terminal was closed
+apps/web/src/lib/terminalFocus.browser.test.ts	partly-ported-browser	ui/tests/t3-port/browser/lib/terminalFocus.partial.browser.test.ts	6 pass for mounted and remounted composer, panel and accessible focus paths. The two terminal-drawer cases remain pending because Atelier normalizes terminalOpen to false.
 apps/web/src/lib/terminalFocus.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/terminalFocus.test.ts	—
 apps/web/src/lib/threadContextAttachment.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/threadContextAttachment.test.ts	—
 apps/web/src/lib/toolCallDiff.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/toolCallDiff.test.ts	—
@@ -2060,7 +2060,7 @@ packages/shared/src/schemaJson.test.ts	ported-node	ui/tests/t3-port/upstream/pac
 packages/shared/src/schemaYaml.test.ts	needs-fixtures-or-modules	—	./schemaYaml.ts
 packages/shared/src/searchRanking.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/searchRanking.test.ts	—
 packages/shared/src/semver.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/semver.test.ts	—
-packages/shared/src/serverSettings.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/serverSettings.test.ts	—
+packages/shared/src/serverSettings.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/serverSettings.test.ts	Also adapted through the real window host in ui/tests/hoh-host/t3-settings-wire.test.mjs, including provider model isolation and staged preference migrations across restart.
 packages/shared/src/shell.test.ts	needs-fixtures-or-modules	—	./shell.ts; @t3tools/shared/HostProcess
 packages/shared/src/sourceControl.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/sourceControl.test.ts	—
 packages/shared/src/speech.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/speech.test.ts	—

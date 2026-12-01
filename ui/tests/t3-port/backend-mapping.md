@@ -239,7 +239,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ThreadManagementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadMessageIntake.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadPullRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/ThreadSearch.test.ts` | Direct for scoping, matched-event ranking, cursor paging, replacements and append ordering in `hoh-session-query-sqlite/tests/sqlite.rs`. Atelier exposes explicit child and replacement filters. |
+| `orchestration-v2/ThreadSearch.test.ts` | Direct for native scoped SQL paging, rank, replacement and live changes in `hoh-session-query-sqlite/tests/sqlite.rs`. Window-host wire tests cover Unicode quotes, visible labels, best-match ranking and suppression of partial replies in `ui/tests/hoh-host/t3-thread-search.test.mjs`. |
 | `orchestration-v2/ThreadSettlementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadStop.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/ThreadStream.test.ts` | Direct for history replay across live and cold reads in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs` and reader reconnect in `tests/window.rs`. |
@@ -252,7 +252,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/WireProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/WorktreeBranchSync.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/assistantStreaming.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/boundedSnapshotTransport.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/boundedSnapshotTransport.test.ts` | Direct for opt-in bounded and legacy subscriber behavior and independent disconnect in the window host. Atelier has no T3 compact ID/body deduplication in this transport. See `ui/tests/hoh-host/t3-bounded-timeline.test.mjs`. |
 | `orchestration-v2/http.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -276,7 +276,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/testkit/ProviderSwitch.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/testkit/ThreadFork.integration.test.ts` | Direct for edit and side-chat boundaries and persistence across reopen in `hoh-external-harness/tests/harness.rs`. Atelier seeds individual native sessions. |
 | `orchestration-v2/testkit/ThreadMergeBack.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/threadHistoryPaging.test.ts` | Direct for cursor and tail reads across multiple page sizes in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs`. Atelier returns an empty page for a cursor ahead of the history. |
+| `orchestration-v2/threadHistoryPaging.test.ts` | Direct for native cursor and tail reads in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs`; Atelier returns an empty page for a cursor ahead of the history. The window host checks reconstruction, stable cursors after append, and unanswered controls in `ui/tests/hoh-host/t3-bounded-timeline.test.mjs`. |
 | `orchestration-v2/toolOutputImageBytes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowAgentAnswers.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowAgentTranscript.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -427,3 +427,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 
 - `apps/hoh-desktop/src/external_ui/installation_tests.rs` exercises installing packaged UI-only plugins outside any checkout, parallel install outcomes, profile isolation, reviewed package identity, download retry and contract validation.
 - `ui/tests/e2e-t3/clipboard.py` exercises GTK clipboard owners in the packaged Linux window. The same composer pastes images and text with US and Russian keyboard layouts, then confirms exact copied text and no restored image.
+
+## Window-host settings wire
+
+- `ui/tests/hoh-host/t3-settings-wire.test.mjs` adapts preference and migration cases from `packages/shared/src/serverSettings.test.ts` through the real local host settings API.
