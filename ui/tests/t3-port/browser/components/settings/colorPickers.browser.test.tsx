@@ -107,6 +107,29 @@ describe("theme color field", () => {
     expect(slider(HUE).getAttribute("aria-valuenow")).toBe("10");
   });
 
+  it.each([
+    ["hex", "#ffe", "#112233"],
+    ["hex", "#00gg00", "#112233"],
+    ["RGB", "256, 34, 51", "17, 34, 51"],
+    ["RGB", "17, 34, 51, 128", "17, 34, 51"],
+    ["RGB", "17.5, 34, 51", "17, 34, 51"],
+  ] as const)("keeps %s draft %s local until the user enters a valid color", async (format, draft, valid) => {
+    await using screen = await renderThemeField("#22ccff80");
+    const field = byLabel<HTMLInputElement>(`Accent color picker ${format} value`);
+    const previous = field.value;
+
+    await userEvent.fill(field, draft);
+    expect(field.value).toBe(draft);
+    expect(screen.onChange).not.toHaveBeenCalled();
+    await act(async () => field.blur());
+    expect(field.value).toBe(previous);
+
+    await userEvent.fill(field, valid);
+    expect(screen.onChange).toHaveBeenCalledExactlyOnceWith("accent", "#11223380");
+    await screen.echo("#11223380");
+    expect(byLabel<HTMLInputElement>("Accent color picker hex value").value).toBe("#112233");
+  });
+
   it("keeps a translucent color's alpha when a hex value is typed", async () => {
     await using screen = await renderThemeField("#22ccff80");
     const { onChange } = screen;

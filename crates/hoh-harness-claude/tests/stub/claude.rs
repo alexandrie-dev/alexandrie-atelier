@@ -900,7 +900,8 @@ impl Stub {
             }));
             self.say(&message_id, 0, &["shown"]);
             self.result("success", false, "done");
-        } else if text == "parallel-subagents" {
+        } else if matches!(text, "parallel-subagents" | "parallel-subagent-failure") {
+            let beta_failed = text == "parallel-subagent-failure";
             write_line(&json!({
                 "type": "assistant", "session_id": self.session, "parent_tool_use_id": null,
                 "message": { "id": "root-agents", "role": "assistant", "content": [
@@ -933,7 +934,8 @@ impl Stub {
                 "parent_tool_use_id": "toolu_beta",
                 "message": { "role": "user", "content": [
                     { "type": "tool_result", "tool_use_id": "toolu_beta_grep",
-                      "content": "beta match" }
+                      "content": if beta_failed { "beta failed" } else { "beta match" },
+                      "is_error": beta_failed }
                 ] },
             }));
             write_line(&json!({

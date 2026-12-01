@@ -2008,3 +2008,47 @@ async fn invalid_utf8_in_an_acp_update_fails_instead_of_emitting_replacement_tex
     ));
     started.session.terminate(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn degraded_discovery_keeps_models_and_replaces_the_default_after_recovery() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let harness = stub(root, "with-api");
+    let found = harness.discover().await.unwrap();
+    assert!(found.models[1].is_default);
+    assert_eq!(found.models[1].id, "kimi-code/pro");
+
+    std::fs::write(root.join("fail-models"), "").unwrap();
+    std::fs::write(root.join("account-default-model"), "kimi-code/compact").unwrap();
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("default", true),
+            ("kimi-code/compact", false),
+            ("kimi-code/pro", false)
+        ]
+    );
+
+    std::fs::remove_file(root.join("fail-models")).unwrap();
+    let found = harness.discover().await.unwrap();
+    assert_eq!(
+        found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [
+            ("kimi-code/compact", true),
+            ("kimi-code/pro", false),
+            ("default", false)
+        ]
+    );
+    assert!(!root.join("created").exists());
+}

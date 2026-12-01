@@ -5060,3 +5060,178 @@ async fn executor_limits_reports_each_fresh_outcome_without_stale_windows_or_err
     }
     window.close().await;
 }
+
+#[tokio::test]
+async fn work_queued_during_a_native_handshake_shares_one_session_start() {
+    let dirs = dirs();
+    std::fs::write(dirs.state.join("hold-start"), "").unwrap();
+    let env = env_full(&dirs, quick(), STUB, |config| {
+        config
+            .spec
+            .args
+            .extend(["--slow-start".into(), "5000".into()]);
+    })
+    .await;
+    let agent = env.create("queued-handshake").await;
+    say(&agent, "first");
+    until_file(&dirs.state.join("slow")).await;
+    say(&agent, "second");
+    assert_eq!(counter(&dirs, "starts"), 0);
+    std::fs::write(dirs.state.join("release-start"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(counter(&dirs, "counter"), 1);
+    assert_eq!(
+        events(&agent)
+            .iter()
+            .filter(|(kind, data)| kind == "turn/end" && data["reason"]["kind"] == "completed")
+            .count(),
+        2
+    );
+    env.close().await;
+}
+
+#[cfg(unix)]
+fn supervised_shell(script: &str, cwd: &Path) -> hoh_external_harness::Supervisor {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+    Supervisor::spawn(
+        &ProcessSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                "fixture".into(),
+                "literal * with spaces".into(),
+            ],
+            cwd: Some(cwd.into()),
+            env: vec![("HOH_TEST_SCOPED_VALUE".into(), "fixture scope".into())],
+            ..ProcessSpec::default()
+        },
+        SupervisorLimits::default(),
+        None,
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+async fn next_process_frame(
+    frames: &mut tokio::sync::mpsc::Receiver<hoh_external_harness::Frame>,
+) -> hoh_external_harness::Frame {
+    tokio::time::timeout(Duration::from_secs(5), frames.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_preserves_literal_argv_cwd_env_and_stdin_across_exec() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("workspace with spaces");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("working-marker"), "").unwrap();
+    let child = supervised_shell(
+        r#"
+        test "$1" = 'literal * with spaces' || exit 10
+        test "$HOH_TEST_SCOPED_VALUE" = 'fixture scope' || exit 11
+        test -f working-marker || exit 12
+        IFS= read -r line || exit 13
+        test "$line" = 'native input with spaces' || exit 14
+        printf '%s\n' '{"checked":true}'
+    "#,
+        &cwd,
+    );
+    let mut frames = child.take_frames().unwrap();
+    child
+        .send_input_and_close(b"native input with spaces\n", 1024)
+        .await
+        .unwrap();
+    assert!(
+        matches!(next_process_frame(&mut frames).await, Frame::Message(reply) if reply == json!({"checked":true}))
+    );
+    assert!(matches!(
+        next_process_frame(&mut frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_short_supervised_child_reaches_eof_while_its_sibling_stays_writable() {
+    use hoh_external_harness::Frame;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sibling = supervised_shell(
+        r#"
+        printf '%s\n' '{"ready":true}'
+        IFS= read -r line || exit 12
+        printf '%s\n' "$line"
+    "#,
+        dir.path(),
+    );
+    let mut sibling_frames = sibling.take_frames().unwrap();
+    assert!(
+        matches!(next_process_frame(&mut sibling_frames).await, Frame::Message(reply) if reply == json!({"ready":true}))
+    );
+
+    let short = supervised_shell("exit 7", dir.path());
+    let mut short_frames = short.take_frames().unwrap();
+    assert!(matches!(
+        next_process_frame(&mut short_frames).await,
+        Frame::Closed { truncated: false }
+    ));
+    assert_eq!(
+        short
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .code,
+        Some(7)
+    );
+    sibling.send(&json!({"stillLive":true})).await.unwrap();
+    assert!(
+        matches!(next_process_frame(&mut sibling_frames).await, Frame::Message(reply) if reply == json!({"stillLive":true}))
+    );
+    assert!(
+        sibling
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_can_start_a_new_child_after_an_unavailable_program() {
+    use hoh_external_harness::{Supervisor, SupervisorLimits};
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = ProcessSpec {
+        program: dir.path().join("not-installed"),
+        ..ProcessSpec::default()
+    };
+    let error = Supervisor::spawn(&missing, SupervisorLimits::default(), None)
+        .err()
+        .expect("unavailable program");
+    assert_eq!(error.code, code::NOT_INSTALLED);
+    let child = supervised_shell("exit 0", dir.path());
+    assert!(
+        child
+            .wait_timeout(Duration::from_secs(5))
+            .await
+            .unwrap()
+            .success()
+    );
+}

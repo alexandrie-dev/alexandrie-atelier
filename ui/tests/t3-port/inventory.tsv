@@ -655,7 +655,7 @@ apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adap
 apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 1 added, 0 open, 6 require unavailable features.
-apps/server/src/orchestration-v2/ProviderSessionManager.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProviderSessionManager.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 4 existing, 1 added, 0 open, 3 require unavailable features.
 apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderSwitchService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts	partly-adapted-native	crates/hoh-user-approval/tests/host.rs	Comparable request scoping and independent reply/cancel lifecycle. Atelier verifies authenticated host decisions on the owning session. Scenario audit: 0 existing, 1 added, 0 open, 2 require unavailable features.
@@ -675,7 +675,7 @@ apps/server/src/orchestration-v2/RuntimeRequestService.test.ts	partly-adapted-na
 apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ShellStream.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_queued_input.rs	Direct for followup admission, ordered exactly-once history after reconnect, and another session proceeding independently. Atelier queues next-turn prompts.
-apps/server/src/orchestration-v2/SubagentProjection.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/SubagentProjection.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/orchestration-v2/ThreadDeletion.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/orchestration-v2/ThreadFind.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 5 existing, 2 added, 0 open, 8 require unavailable features.
 apps/server/src/orchestration-v2/ThreadFork.execution.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 6 added, 0 open, 14 require unavailable features.
@@ -756,7 +756,7 @@ apps/server/src/persistence/Migrations/063_DropUnusedV1Projections.test.ts	pendi
 apps/server/src/persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/069_ThreadMessageSearch.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 2 require unavailable features.
-apps/server/src/persistence/Migrations/077_RepairBooleanSettledOverride.test.ts	pending-native-mapping	—	—
+apps/server/src/persistence/Migrations/077_RepairBooleanSettledOverride.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/persistence/Migrations/081_ProjectionMessageSearchText.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/085_TurnItemCounts.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/086_QueuedTurnInputIndex.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 2 require unavailable features.
@@ -786,10 +786,10 @@ apps/server/src/preview/ServerBrowserPage.test.ts	pending-native-mapping	—	—
 apps/server/src/preview/ServerBrowserStream.test.ts	pending-native-mapping	—	—
 apps/server/src/preview/SessionControl.test.ts	pending-native-mapping	—	—
 apps/server/src/process/NonBlockingSpawner.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
-apps/server/src/process/SpawnWorker.test.ts	pending-native-mapping	—	—
-apps/server/src/process/agentScope.test.ts	pending-native-mapping	—	—
+apps/server/src/process/SpawnWorker.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 3 added, 0 open, 1 require unavailable features.
+apps/server/src/process/agentScope.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/process/externalLauncher.test.ts	pending-native-mapping	—	—
-apps/server/src/process/providerProcesses.test.ts	pending-native-mapping	—	—
+apps/server/src/process/providerProcesses.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/process/windowsVerbatimSpawn.test.ts	pending-native-mapping	—	—
 apps/server/src/processRunner.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 1 added, 0 open, 3 require unavailable features.
 apps/server/src/project/AgentSessionImporter.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 2 added, 0 open, 5 require unavailable features.
@@ -829,11 +829,11 @@ apps/server/src/provider/Drivers/AntigravityDriver.test.ts	pending-native-mappin
 apps/server/src/provider/Drivers/AntigravitySkills.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/Drivers/ClaudeExecutable.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 apps/server/src/provider/Drivers/ClaudeHome.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 4 require unavailable features.
-apps/server/src/provider/Drivers/ClaudeMaintenance.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/Drivers/ClaudeSkillDispatch.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/Drivers/ClaudeSkills.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/Drivers/CodexDriver.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/Drivers/CodexHomeLayout.test.ts	pending-native-mapping	—	—
+apps/server/src/provider/Drivers/ClaudeMaintenance.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
+apps/server/src/provider/Drivers/ClaudeSkillDispatch.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/provider/Drivers/ClaudeSkills.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 1 added, 0 open, 1 require unavailable features.
+apps/server/src/provider/Drivers/CodexDriver.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
+apps/server/src/provider/Drivers/CodexHomeLayout.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/provider/Drivers/antigravityUsageReader.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/Drivers/claudeUsage.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 8 require unavailable features.
 apps/server/src/provider/Drivers/codexUsage.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 2 existing, 5 added, 0 open, 25 require unavailable features.
@@ -1092,7 +1092,7 @@ apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx	ported-browser	
 apps/web/src/components/chat/MathTypeset.logic.test.ts	ported-node	ui/tests/t3-port/chat/MathTypeset.logic.test.ts	—
 apps/web/src/components/chat/McpAppFrame.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/McpAppFrame.browser.test.tsx	—
 apps/web/src/components/chat/MessageCopyButton.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessageCopyButton.browser.test.tsx	—
-apps/web/src/components/chat/MessagesTimeline.active-tools.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.active-tools.test.ts	—
+apps/web/src/components/chat/MessagesTimeline.active-tools.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.active-tools.test.ts	Scenario audit: 1 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessagesTimeline.browser.test.tsx	71 checks pass with production React Compiler and Tailwind source scanning. Uses Atelier wording and verifies the absence of the hidden automation edit action.
 apps/web/src/components/chat/MessagesTimeline.logic.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.logic.test.ts	—
 apps/web/src/components/chat/OpenInPicker.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/OpenInPicker.browser.test.tsx	—
@@ -1152,13 +1152,13 @@ apps/web/src/components/chat/queuedMessageEdit.test.ts	ported-node	ui/tests/t3-p
 apps/web/src/components/chat/threadContextDrag.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/threadContextDrag.browser.test.tsx	—
 apps/web/src/components/chat/threadContextDrop.logic.test.ts	ported-node	ui/tests/t3-port/chat/threadContextDrop.logic.test.ts	—
 apps/web/src/components/chat/threadDetailsItems.test.ts	ported-node	ui/tests/t3-port/chat/threadDetailsItems.test.ts	—
-apps/web/src/components/chat/threadFind.test.ts	ported-node	ui/tests/t3-port/chat/threadFind.test.ts	—
+apps/web/src/components/chat/threadFind.test.ts	ported-node	ui/tests/t3-port/chat/threadFind.test.ts	Scenario audit: 3 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/chat/threadFindHighlights.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/threadFindHighlights.browser.test.tsx	—
-apps/web/src/components/chat/threadFindStore.test.ts	ported-node	ui/tests/t3-port/chat/threadFindStore.test.ts	—
+apps/web/src/components/chat/threadFindStore.test.ts	ported-node	ui/tests/t3-port/chat/threadFindStore.test.ts	Scenario audit: 4 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/components/chat/timelineMinimapItems.test.ts	ported-node	ui/tests/t3-port/chat/timelineMinimapItems.test.ts	—
 apps/web/src/components/chat/timelineMinimapWheel.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/chat/timelineMinimapWheel.browser.test.ts	—
-apps/web/src/components/chat/timelineScrollAnchoring.test.tsx	ported-node	ui/tests/t3-port/chat/timelineScrollAnchoring.test.tsx	—
-apps/web/src/components/chat/timelineScrollTarget.test.ts	ported-node	ui/tests/t3-port/chat/timelineScrollTarget.test.ts	—
+apps/web/src/components/chat/timelineScrollAnchoring.test.tsx	ported-node	ui/tests/t3-port/chat/timelineScrollAnchoring.test.tsx	Scenario audit: 9 existing, 0 added, 0 open, 0 require unavailable features.
+apps/web/src/components/chat/timelineScrollTarget.test.ts	ported-node	ui/tests/t3-port/chat/timelineScrollTarget.test.ts	Scenario audit: 5 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/chat/timelineViewport.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/chat/timelineViewport.browser.test.tsx	2 pass. The original pointer-hover branch remains skipped because the nested browser-runner iframe did not receive CSS :hover. Keyboard-focus and scrollbar paths pass. Scenario audit: 2 existing, 0 added, 1 open, 0 require unavailable features.
 apps/web/src/components/chat/timelineViewport.test.ts	ported-node	ui/tests/t3-port/chat/timelineViewport.test.ts	—
 apps/web/src/components/chat/turnDetailAnnouncement.test.ts	ported-node	ui/tests/t3-port/chat/turnDetailAnnouncement.test.ts	—
@@ -1174,7 +1174,7 @@ apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx	porte
 apps/web/src/components/chat/usePromptSuggestion.test.ts	ported-node	ui/tests/t3-port/chat/usePromptSuggestion.test.ts	—
 apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useQueuedRunEdit.browser.test.tsx	Scenario audit: 11 existing, 0 added, 0 open, 1 require unavailable features.
 apps/web/src/components/chat/useThreadLifecycle.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/useThreadLifecycle.browser.test.tsx	Scenario audit: 3 existing, 0 added, 0 open, 0 require unavailable features.
-apps/web/src/components/chat/useTimelinePositionRestore.test.ts	ported-node	ui/tests/t3-port/chat/useTimelinePositionRestore.test.ts	—
+apps/web/src/components/chat/useTimelinePositionRestore.test.ts	ported-node	ui/tests/t3-port/chat/useTimelinePositionRestore.test.ts	Scenario audit: 1 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/chat/workspaceFileDrop.test.ts	ported-node	ui/tests/t3-port/chat/workspaceFileDrop.test.ts	—
 apps/web/src/components/clerk/authRedirect.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/clerk/authRedirect.test.ts	—
 apps/web/src/components/clerk/clerkAppearance.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/clerk/clerkAppearance.test.ts	—
@@ -1215,17 +1215,17 @@ apps/web/src/components/files/PdfViewer.browser.test.tsx	ported-browser	ui/tests
 apps/web/src/components/files/ProjectFilePicker.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/ProjectFilePicker.logic.test.ts	Scenario audit: 2 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/ReadOnlySourcePreview.browser.test.tsx	—
 apps/web/src/components/files/binaryPreview.worker.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/binaryPreview.worker.test.ts	—
-apps/web/src/components/files/fileContentRevision.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileContentRevision.test.ts	—
+apps/web/src/components/files/fileContentRevision.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileContentRevision.test.ts	Scenario audit: 1 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/fileEditorDismissal.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/fileEditorDismissal.browser.test.tsx	Scenario audit: 2 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/fileLineReveal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileLineReveal.test.ts	—
-apps/web/src/components/files/filePath.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/filePath.test.ts	—
-apps/web/src/components/files/fileSaveCoordinator.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveCoordinator.test.ts	—
+apps/web/src/components/files/filePath.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/filePath.test.ts	Scenario audit: 7 existing, 1 added, 0 open, 0 require unavailable features.
+apps/web/src/components/files/fileSaveCoordinator.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveCoordinator.test.ts	Scenario audit: 7 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/fileSaveSessions.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/fileSaveSessions.browser.test.tsx	—
-apps/web/src/components/files/fileSaveSessions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveSessions.test.ts	—
+apps/web/src/components/files/fileSaveSessions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileSaveSessions.test.ts	Scenario audit: 13 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/fileTreeDragMention.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileTreeDragMention.test.ts	—
-apps/web/src/components/files/fileTreePathReconciliation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileTreePathReconciliation.test.ts	—
+apps/web/src/components/files/fileTreePathReconciliation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/fileTreePathReconciliation.test.ts	Scenario audit: 6 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/imageDecode.browser.test.ts	pending-browser	—	The upstream HEIC fixture exists. The shipped Atelier HEIC dependency is a stub and does not provide equivalent conversion. Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
-apps/web/src/components/files/loadFileAncestors.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/loadFileAncestors.test.ts	—
+apps/web/src/components/files/loadFileAncestors.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/loadFileAncestors.test.ts	Scenario audit: 1 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/files/office/fonts.browser.test.ts	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/files/office/sheet-cells.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/office/sheet-cells.test.ts	—
 apps/web/src/components/files/office/sheet-resize.browser.test.ts	pending-browser	—	The upstream Office spreadsheet viewer requires archive behavior disabled by Atelier’s JSZip shim.
@@ -1349,13 +1349,13 @@ apps/web/src/components/settings/SourceControlAccountSettings.logic.test.ts	port
 apps/web/src/components/settings/SourceControlWritingSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/SourceControlWritingSettings.browser.test.tsx	—
 apps/web/src/components/settings/StorageSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/StorageSettings.browser.test.tsx	—
 apps/web/src/components/settings/TelemetryExportSettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TelemetryExportSettings.browser.test.tsx	—
-apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ThemeEditorPanel.browser.test.tsx	—
+apps/web/src/components/settings/ThemeEditorPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/ThemeEditorPanel.browser.test.tsx	Scenario audit: 5 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/settings/ThemeImportDialog.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/settings/ThemeImportDialog.partial.browser.test.tsx	5 pass. VS Code JSONC paste and file import cases produced no installed themes. Atelier resolves jsonc-parser to a stub.
-apps/web/src/components/settings/ThemeSearchSection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ThemeSearchSection.test.ts	—
-apps/web/src/components/settings/TypographySettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TypographySettings.browser.test.tsx	—
+apps/web/src/components/settings/ThemeSearchSection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/ThemeSearchSection.test.ts	Scenario audit: 7 existing, 0 added, 0 open, 0 require unavailable features.
+apps/web/src/components/settings/TypographySettings.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/TypographySettings.browser.test.tsx	Scenario audit: 1 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/components/settings/VoiceSettingsPanel.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/VoiceSettingsPanel.browser.test.tsx	—
 apps/web/src/components/settings/browserImportWizard.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/browserImportWizard.logic.test.ts	—
-apps/web/src/components/settings/colorPickers.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/colorPickers.browser.test.tsx	—
+apps/web/src/components/settings/colorPickers.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/settings/colorPickers.browser.test.tsx	Scenario audit: 10 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/components/settings/customModelEditor.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/customModelEditor.logic.test.ts	—
 apps/web/src/components/settings/customModelSaves.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/customModelSaves.logic.test.ts	—
 apps/web/src/components/settings/deviceHostConnectionChecks.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/settings/deviceHostConnectionChecks.test.ts	—
@@ -1423,7 +1423,7 @@ apps/web/src/connection/storage.test.ts	ported-node	ui/tests/t3-port/upstream/ap
 apps/web/src/contextMenuFallback.keyboard.browser.test.ts	ported-browser	ui/tests/t3-port/browser/contextMenuFallback.keyboard.browser.test.ts	—
 apps/web/src/contextMenuFallback.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/contextMenuFallback.test.ts	—
 apps/web/src/desktopAppActivation.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/desktopAppActivation.test.ts	—
-apps/web/src/diffFileActions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/diffFileActions.test.ts	—
+apps/web/src/diffFileActions.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/diffFileActions.test.ts	Scenario audit: 6 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/diffPanelStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/diffPanelStore.test.ts	—
 apps/web/src/editorPreferences.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/editorPreferences.test.ts	Scenario audit: 4 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/environmentGrouping.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/environmentGrouping.test.ts	—
@@ -1437,9 +1437,9 @@ apps/web/src/hooks/useAttachmentUploadProgress.browser.test.tsx	ported-browser	u
 apps/web/src/hooks/useCommitOnBlur.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useCommitOnBlur.browser.test.tsx	—
 apps/web/src/hooks/useCopyToClipboard.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useCopyToClipboard.test.ts	Scenario audit: 2 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/hooks/useDeadline.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useDeadline.browser.test.tsx	—
-apps/web/src/hooks/useDefaultTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useDefaultTheme.test.ts	—
+apps/web/src/hooks/useDefaultTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useDefaultTheme.test.ts	Scenario audit: 4 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/hooks/useEnvironmentDisconnectDelay.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useEnvironmentDisconnectDelay.browser.test.tsx	—
-apps/web/src/hooks/useEnvironmentTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useEnvironmentTheme.test.ts	—
+apps/web/src/hooks/useEnvironmentTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useEnvironmentTheme.test.ts	Scenario audit: 7 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/hooks/useHandleNewThread.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/hooks/useHandleNewThread.test.ts	—
 apps/web/src/hooks/useLegendListRef.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/hooks/useLegendListRef.partial.browser.test.tsx	1 pass. The scaled viewport case expects 200px row spacing with T3 @legendapp/list 3.7.3. Atelier uses 3.7.2 and returns 195px.
 apps/web/src/hooks/useLiveRefresh.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/hooks/useLiveRefresh.browser.test.tsx	—
@@ -1473,7 +1473,7 @@ apps/web/src/lib/color.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/sr
 apps/web/src/lib/composerContextRecords.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/composerContextRecords.test.ts	—
 apps/web/src/lib/contextWindow.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/contextWindow.test.ts	—
 apps/web/src/lib/diffCollapse.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffCollapse.test.ts	—
-apps/web/src/lib/diffFileContents.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffFileContents.test.ts	—
+apps/web/src/lib/diffFileContents.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffFileContents.test.ts	Scenario audit: 4 existing, 1 added, 0 open, 0 require unavailable features.
 apps/web/src/lib/diffRendering.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/diffRendering.test.ts	—
 apps/web/src/lib/discardComposerDraft.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/discardComposerDraft.test.ts	—
 apps/web/src/lib/documentActivity.browser.test.ts	ported-browser	ui/tests/t3-port/browser/lib/documentActivity.browser.test.ts	—
@@ -1488,7 +1488,7 @@ apps/web/src/lib/previewAnnotation.test.ts	ported-node	ui/tests/t3-port/upstream
 apps/web/src/lib/projectPaths.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/projectPaths.test.ts	Scenario audit: 1 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/lib/projectScriptKeybindings.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/projectScriptKeybindings.test.ts	—
 apps/web/src/lib/projectScriptTerminal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/projectScriptTerminal.test.ts	—
-apps/web/src/lib/readableSyntaxTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/readableSyntaxTheme.test.ts	—
+apps/web/src/lib/readableSyntaxTheme.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/readableSyntaxTheme.test.ts	Scenario audit: 4 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/lib/resourceTelemetryState.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/lib/resourceTelemetryState.browser.test.tsx	—
 apps/web/src/lib/revealThreadTerminal.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/revealThreadTerminal.test.ts	—
 apps/web/src/lib/runtime.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/lib/runtime.test.ts	—
@@ -1587,12 +1587,12 @@ apps/web/src/terminal/ghostty/surface.test.ts	ported-node	ui/tests/t3-port/upstr
 apps/web/src/terminalUiStateStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/terminalUiStateStore.test.ts	—
 apps/web/src/textDirection.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/textDirection.test.ts	—
 apps/web/src/textGenerators.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/textGenerators.test.ts	—
-apps/web/src/themeBackground.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBackground.test.ts	—
-apps/web/src/themeBoot.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBoot.test.ts	Uses the real external CSP-compatible boot script from the packaged UI.
-apps/web/src/themeCss.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themeCss.browser.test.ts	—
-apps/web/src/themeCssHooks.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeCssHooks.test.ts	—
-apps/web/src/themePalette.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themePalette.browser.test.ts	—
-apps/web/src/themePalette.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themePalette.test.ts	—
+apps/web/src/themeBackground.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBackground.test.ts	Scenario audit: 5 existing, 0 added, 0 open, 0 require unavailable features.
+apps/web/src/themeBoot.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeBoot.test.ts	Uses the real external CSP-compatible boot script from the packaged UI. Scenario audit: 8 existing, 0 added, 0 open, 0 require unavailable features.
+apps/web/src/themeCss.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themeCss.browser.test.ts	Scenario audit: 1 existing, 1 added, 0 open, 0 require unavailable features.
+apps/web/src/themeCssHooks.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themeCssHooks.test.ts	Scenario audit: 1 existing, 0 added, 0 open, 0 require unavailable features.
+apps/web/src/themePalette.browser.test.ts	ported-browser	ui/tests/t3-port/browser/themePalette.browser.test.ts	Scenario audit: 1 existing, 1 added, 0 open, 0 require unavailable features.
+apps/web/src/themePalette.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/themePalette.test.ts	Scenario audit: 21 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/threadNotifications.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/threadNotifications.test.ts	Scenario audit: 5 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/threadRoutes.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/threadRoutes.test.ts	Scenario audit: 9 existing, 0 added, 0 open, 0 require unavailable features.
 apps/web/src/threadSelectionStore.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/threadSelectionStore.test.ts	—
@@ -1737,7 +1737,7 @@ packages/client-runtime/src/rpc/session.test.ts	ported-node	ui/tests/t3-port/ups
 packages/client-runtime/src/scheduledTaskTimeZone.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/scheduledTaskTimeZone.test.ts	—
 packages/client-runtime/src/secretRequest.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/secretRequest.test.ts	Scenario audit: 7 existing, 9 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/sourceControlClients.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/sourceControlClients.test.ts	—
-packages/client-runtime/src/state/archivedThreads.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/archivedThreads.test.ts	—
+packages/client-runtime/src/state/archivedThreads.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/archivedThreads.test.ts	Scenario audit: 2 existing, 1 added, 0 open, 1 require unavailable features.
 packages/client-runtime/src/state/assets.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/assets.test.ts	—
 packages/client-runtime/src/state/attachmentUploads.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/attachmentUploads.test.ts	—
 packages/client-runtime/src/state/attachments.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/attachments.test.ts	—
@@ -1751,12 +1751,12 @@ packages/client-runtime/src/state/contextWindow.test.ts	ported-node	ui/tests/t3-
 packages/client-runtime/src/state/customSnooze.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/customSnooze.test.ts	—
 packages/client-runtime/src/state/entities.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/entities.test.ts	—
 packages/client-runtime/src/state/environmentHttpAuth.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/environmentHttpAuth.test.ts	—
-packages/client-runtime/src/state/fileMetadata.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/fileMetadata.test.ts	—
-packages/client-runtime/src/state/filesystem.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/filesystem.test.ts	—
+packages/client-runtime/src/state/fileMetadata.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/fileMetadata.test.ts	Scenario audit: 13 existing, 0 added, 0 open, 0 require unavailable features.
+packages/client-runtime/src/state/filesystem.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/filesystem.test.ts	Scenario audit: 12 existing, 1 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/gitActions.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/gitActions.test.ts	—
 packages/client-runtime/src/state/issues.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/issues.test.ts	—
 packages/client-runtime/src/state/itemSupport.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/itemSupport.test.ts	—
-packages/client-runtime/src/state/olderSettledThreads.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/olderSettledThreads.test.ts	—
+packages/client-runtime/src/state/olderSettledThreads.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/olderSettledThreads.test.ts	Scenario audit: 13 existing, 0 added, 0 open, 1 require unavailable features.
 packages/client-runtime/src/state/orchestrationV2Projection.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/orchestrationV2Projection.test.ts	—
 packages/client-runtime/src/state/pendingUserInput.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/pendingUserInput.test.ts	Scenario audit: 12 existing, 0 added, 0 open, 1 require unavailable features.
 packages/client-runtime/src/state/presentation.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/presentation.test.ts	—
@@ -1781,7 +1781,7 @@ packages/client-runtime/src/state/subagentDisplay.test.ts	ported-node	ui/tests/t
 packages/client-runtime/src/state/subagentRuntime.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/subagentRuntime.test.ts	—
 packages/client-runtime/src/state/terminal.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/terminal.test.ts	—
 packages/client-runtime/src/state/terminalSession.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/terminalSession.test.ts	Scenario audit: 13 existing, 1 added, 0 open, 0 require unavailable features.
-packages/client-runtime/src/state/threadActivityAnnouncement.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadActivityAnnouncement.test.ts	—
+packages/client-runtime/src/state/threadActivityAnnouncement.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadActivityAnnouncement.test.ts	Scenario audit: 12 existing, 0 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/threadCheckpoints.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadCheckpoints.test.ts	Scenario audit: 9 existing, 0 added, 0 open, 1 require unavailable features.
 packages/client-runtime/src/state/threadCommands.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadCommands.test.ts	—
 packages/client-runtime/src/state/threadDetail.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadDetail.test.ts	Scenario audit: 19 existing, 0 added, 0 open, 0 require unavailable features.
@@ -1793,9 +1793,9 @@ packages/client-runtime/src/state/threadHistoryMerge.test.ts	ported-node	ui/test
 packages/client-runtime/src/state/threadInbox.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadInbox.test.ts	Scenario audit: 11 existing, 0 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/threadRelationships.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadRelationships.test.ts	—
 packages/client-runtime/src/state/threadRequests.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadRequests.test.ts	Scenario audit: 17 existing, 0 added, 0 open, 0 require unavailable features.
-packages/client-runtime/src/state/threadSearch.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSearch.test.ts	—
+packages/client-runtime/src/state/threadSearch.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSearch.test.ts	Scenario audit: 10 existing, 0 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/threadShell.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadShell.test.ts	Scenario audit: 14 existing, 0 added, 0 open, 0 require unavailable features.
-packages/client-runtime/src/state/threadSnoozed.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSnoozed.test.ts	—
+packages/client-runtime/src/state/threadSnoozed.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSnoozed.test.ts	Scenario audit: 25 existing, 1 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/threadSort.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSort.test.ts	Scenario audit: 14 existing, 1 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/threadSubagents.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadSubagents.test.ts	—
 packages/client-runtime/src/state/threadTagFilter.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/threadTagFilter.test.ts	—
@@ -1807,9 +1807,9 @@ packages/client-runtime/src/state/turnItemPresentation.test.ts	ported-node	ui/te
 packages/client-runtime/src/state/usage.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/usage.test.ts	—
 packages/client-runtime/src/state/usageAccess.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/usageAccess.test.ts	—
 packages/client-runtime/src/state/usageProgress.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/usageProgress.test.ts	—
-packages/client-runtime/src/state/vcs.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/vcs.test.ts	—
+packages/client-runtime/src/state/vcs.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/vcs.test.ts	Scenario audit: 13 existing, 1 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/state/vcsAction.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/vcsAction.test.ts	—
-packages/client-runtime/src/state/vcsStatusRevalidation.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/vcsStatusRevalidation.test.ts	—
+packages/client-runtime/src/state/vcsStatusRevalidation.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/state/vcsStatusRevalidation.test.ts	Scenario audit: 4 existing, 1 added, 0 open, 0 require unavailable features.
 packages/client-runtime/src/t3ToolSummary.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/t3ToolSummary.test.ts	—
 packages/client-runtime/src/textPaste.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/textPaste.test.ts	—
 packages/client-runtime/src/threadPullRequestCompatibility.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/threadPullRequestCompatibility.test.ts	—
@@ -1894,7 +1894,7 @@ packages/provider-core/src/server/collectStreamText.test.ts	partly-adapted-nativ
 packages/provider-core/src/server/failure.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/instanceEnvironment.test.ts	partly-adapted-native	crates/hoh-credentials-local/tests/local.rs	Comparable credential precedence across project switches and restart. Stored values win until unset, after which the current project environment is used.
 packages/provider-core/src/server/maintenanceResolver.test.ts	pending-mapping	—	—
-packages/provider-core/src/server/managedProvider.test.ts	pending-mapping	—	—
+packages/provider-core/src/server/managedProvider.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 2 require unavailable features.
 packages/provider-core/src/server/mcpSession.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/mcpToolPresentation.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/notification.test.ts	pending-mapping	—	—
@@ -1965,7 +1965,7 @@ packages/provider-opencode/src/server/usage.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts	pending-mapping	—	—
-packages/provider-opencode/src/server/versionProbe.test.ts	pending-mapping	—	—
+packages/provider-opencode/src/server/versionProbe.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 1 added, 0 open, 1 require unavailable features.
 packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts and malformed RPC alongside abort, tool failure, non-assistant error isolation, and next-turn recovery. Scenario audit: 10 existing, 4 added, 0 open, 109 require unavailable features.
 packages/provider-pi/src/server/commands.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 packages/provider-pi/src/server/driver.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 3 added, 0 open, 1 require unavailable features.
@@ -2070,7 +2070,7 @@ packages/shared/src/telemetryId.test.ts	ported-node	ui/tests/t3-port/upstream/pa
 packages/shared/src/terminalLabels.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/terminalLabels.test.ts	Scenario audit: 3 existing, 0 added, 0 open, 0 require unavailable features.
 packages/shared/src/terminalOutput.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/terminalOutput.test.ts	Scenario audit: 23 existing, 2 added, 0 open, 0 require unavailable features.
 packages/shared/src/testing/gitEnv.test.ts	needs-fixtures-or-modules	—	./gitEnv.ts; ./gitRepositoryEnv.ts Scenario audit: 0 existing, 1 added, 0 open, 2 require unavailable features.
-packages/shared/src/themeCss.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/themeCss.test.ts	—
+packages/shared/src/themeCss.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/themeCss.test.ts	Scenario audit: 3 existing, 0 added, 0 open, 0 require unavailable features.
 packages/shared/src/thirdPartyLicenses.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/thirdPartyLicenses.test.ts	—
 packages/shared/src/threadFindText.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/threadFindText.test.ts	—
 packages/shared/src/threadLinks.test.ts	ported-node	ui/tests/t3-port/upstream/packages/shared/src/threadLinks.test.ts	—

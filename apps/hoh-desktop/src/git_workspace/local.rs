@@ -2253,6 +2253,106 @@ mod tests {
     }
 
     #[test]
+    fn diff_queries_preserve_whitespace_edges_in_modified_and_renamed_paths() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let original = " leading.txt";
+        let renamed = "renamed.txt ";
+        let modified = "trailing.txt ";
+        for path in [original, modified] {
+            fs::write(checkout.0.join(path), "before\n").unwrap();
+        }
+        checkout.git(&["add", "--", original, modified]);
+        checkout.git(&["commit", "-m", "Whitespace-edged paths"]);
+        checkout.git(&["mv", "--", original, renamed]);
+        fs::write(checkout.0.join(modified), "after\n").unwrap();
+        for (old, new, kind, expected) in [
+            (original, renamed, "rename-pure", "before\n"),
+            (modified, modified, "change", "after\n"),
+        ] {
+            let contents = checkout
+                .read(json!({
+                    "action":"diffFileContents","sourceKind":"working-tree","baseRef":"HEAD",
+                    "changeType":kind,"oldPath":old,"newPath":new
+                }))
+                .unwrap();
+            assert_eq!(
+                contents,
+                json!({"oldContents":"before\n","newContents":expected})
+            );
+            let preview = checkout.read(json!({
+                "action":"diffPreview",
+                "file":{"path":new,"previousPath":(old != new).then_some(old),"sourceKind":"working-tree"}
+            })).unwrap();
+            let source = &preview["sources"][0];
+            assert_eq!(source["files"].as_array().unwrap().len(), 1);
+            assert_eq!(source["files"][0]["path"], new);
+            assert_eq!(source["files"][0]["changeType"], kind);
+            let diff = source["diff"].as_str().unwrap();
+            if old != new {
+                assert_eq!(source["files"][0]["previousPath"], old);
+                assert!(diff.contains(&format!("rename from {old}\n")), "{diff}");
+                assert!(diff.contains(&format!("rename to {new}\n")), "{diff}");
+            } else {
+                assert!(diff.contains("-before\n+after\n"), "{diff}");
+            }
+        }
+    }
+
+    #[test]
+    fn default_ref_updates_after_external_remote_head_changes() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for name in ["main", "release"] {
+            checkout.git(&["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"]);
+        }
+        let refs = || {
+            checkout
+                .read(json!({"action":"listRefs","refKind":"remote"}))
+                .unwrap()
+        };
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        for (default, current_is_default) in [("main", true), ("release", false), ("main", true)] {
+            checkout.git(&[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                &format!("refs/remotes/origin/{default}"),
+            ]);
+            let listed = refs();
+            let entries = listed["refs"].as_array().unwrap();
+            assert_eq!(entries.len(), 2);
+            for name in ["main", "release"] {
+                let expected_name = format!("origin/{name}");
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry["name"] == expected_name)
+                    .expect("expected remote ref missing");
+                assert_eq!(entry["isDefault"], name == default);
+            }
+            assert_eq!(status()["isDefaultRef"], current_is_default);
+        }
+    }
+
+    #[test]
+    fn repeated_status_observes_dirty_then_clean_without_rewriting_the_index() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let file = checkout.0.join("tracked.txt");
+        let index = fs::read(checkout.0.join(".git/index")).unwrap();
+        for (contents, dirty) in [("first\n", false), ("other\n", true), ("first\n", false)] {
+            fs::write(&file, contents).unwrap();
+            let status = checkout.read(json!({"action":"status"})).unwrap();
+            assert_eq!(status["refName"], "main");
+            assert_eq!(status["hasWorkingTreeChanges"], dirty);
+            assert_eq!(
+                status["workingTree"]["files"].as_array().unwrap().len(),
+                usize::from(dirty)
+            );
+            assert_eq!(fs::read(checkout.0.join(".git/index")).unwrap(), index);
+        }
+    }
+
+    #[test]
     fn detached_branch_preview_accepts_an_explicit_base_and_rejects_an_absent_one() {
         let checkout = Checkout::new();
         checkout.init();

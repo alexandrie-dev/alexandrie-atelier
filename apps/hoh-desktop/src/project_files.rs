@@ -1298,6 +1298,74 @@ mod unix {
         }
 
         #[test]
+        fn project_reads_return_fresh_bytes_after_same_length_edits_and_replacement() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let file = root.join("notes.txt");
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let read = |expected| {
+                let result = read_text(root, identity, "notes.txt", false, &private).unwrap();
+                assert_eq!(result.byte_length, 5);
+                assert_eq!(result.contents, expected);
+            };
+
+            fs::write(&file, "first").unwrap();
+            read("first");
+            fs::write(&file, "other").unwrap();
+            read("other");
+            let replacement = root.join("replacement.txt");
+            fs::write(&replacement, "third").unwrap();
+            fs::rename(replacement, file).unwrap();
+            read("third");
+        }
+
+        #[test]
+        fn project_listing_and_read_treat_a_tilde_as_a_literal_child() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fs::create_dir(root.join("~")).unwrap();
+            fs::write(root.join("~/notes.txt"), "inside project").unwrap();
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+
+            let entries = list(root, identity, "~", &private).unwrap().entries;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].path, "~/notes.txt");
+            assert_eq!(
+                read_text(root, identity, "~/notes.txt", false, &private)
+                    .unwrap()
+                    .contents,
+                "inside project"
+            );
+        }
+
+        #[test]
+        fn removing_a_folder_leaves_a_sibling_with_the_same_prefix_readable() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            for (name, contents) in [("docs", "remove"), ("docs-old", "keep")] {
+                fs::create_dir(root.join(name)).unwrap();
+                fs::write(root.join(name).join("readme.txt"), contents).unwrap();
+            }
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let listing = || list(root, identity, "", &private).unwrap().entries;
+
+            assert_eq!(listing().len(), 2);
+            fs::remove_dir_all(root.join("docs")).unwrap();
+            let after = listing();
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].path, "docs-old");
+            assert_eq!(
+                read_text(root, identity, "docs-old/readme.txt", false, &private)
+                    .unwrap()
+                    .contents,
+                "keep"
+            );
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

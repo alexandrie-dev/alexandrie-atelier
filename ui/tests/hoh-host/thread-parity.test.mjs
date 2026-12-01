@@ -316,3 +316,211 @@ for (const completionOrder of ['during replay', 'after rewind']) {
     }
   });
 }
+
+for (const legacy of [true, false]) {
+  test(`cold native metadata normalizes legacy settledOverride=${legacy} without changing a canonical sibling`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Legacy metadata', turn(1, 'First', 'Done.'));
+    const sibling = engine.seed('sibling', 'Canonical metadata', turn(1, 'Second', 'Done.'));
+    const kv = storage();
+    const key = 'hoh-host.thread-metadata.v1';
+    const siblingMetadata = { settledOverride: 'active', unsettledAt: sibling.updatedAt, tags: ['Review'] };
+    kv.setItem(key, JSON.stringify({
+      chat: { settledOverride: legacy, settledAt: 'invalid-date', snoozedUntil: 'invalid-wake', tags: [' Old ', 'Old'] },
+      sibling: siblingMetadata,
+    }));
+    const options = { storage: kv, now: () => engine.clock + 60_000 };
+    let connection = connect(engine, options);
+    try {
+      const initial = await project(connection.client);
+      assert.deepEqual([initial.thread.settledOverride, initial.thread.settledAt, initial.thread.snoozedUntil, initial.thread.tags], [null, null, null, ['Old']]);
+      await command(connection.client, 'thread.settle', { expectedLatestRunId: initial.runs[0].id });
+      assert.equal(JSON.parse(kv.getItem(key)).chat.settledOverride, 'settled');
+      assert.deepEqual(JSON.parse(kv.getItem(key)).sibling, siblingMetadata);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.equal(restored.thread.settledOverride, 'settled');
+      assert(Date.parse(restored.thread.settledAt) > chat.updatedAt);
+      const canonical = await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' });
+      assert.deepEqual([canonical.thread.settledOverride, canonical.thread.unsettledAt, canonical.thread.tags],
+        ['active', iso(sibling.updatedAt), ['Review']]);
+    } finally { connection.close(); }
+  });
+}
+
+test('a chat archived during an in-flight cold search stays excluded until unarchived after reopening', { timeout: 5000 }, async () => {
+  const match = 'Watchtower codename';
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Archived search', turn(1, 'First question', match));
+  engine.seed('sibling', 'Active search', turn(1, match, 'Second answer'));
+  const kv = storage();
+  const options = { storage: kv };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'session/events' && params.sessionId === 'chat') {
+      entered.resolve();
+      await release.promise;
+    }
+    return result;
+  };
+  let connection = connect(engine, options);
+  const search = async () => {
+    const { matches } = await connection.client.call('orchestration.searchThreads', { query: match });
+    return matches.map(hit => [hit.threadId, hit.messageId]).sort(([a], [b]) => a.localeCompare(b));
+  };
+  const archived = async () => (await connection.client.call('orchestration.getArchivedShellSnapshot', {})).threads.map(row => row.id);
+  try {
+    const shell = await connection.client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    const pending = search();
+    await entered.promise;
+    await command(connection.client, 'thread.archive');
+    release.resolve();
+    assert.deepEqual(await pending, [['sibling', 'msg-question-1']]);
+    assert.deepEqual(await archived(), ['chat']);
+    connection.close();
+
+    connection = connect(new FakeEngine({ store: engine.store }), options);
+    assert.deepEqual(await archived(), ['chat']);
+    assert.deepEqual(await search(), [['sibling', 'msg-question-1']]);
+    await command(connection.client, 'thread.unarchive');
+    assert.deepEqual(await archived(), []);
+    assert.deepEqual(await search(), [['chat', 'msg-a-reply-1'], ['sibling', 'msg-question-1']]);
+  } finally { release.resolve(); connection.close(); }
+});
+
+test('progressive Find locates the same older occurrence after a matching turn is appended', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Moving search cursor', [
+    ...turn(1, 'First', 'Marble design, another marble design.'),
+    ...Array.from({ length: 95 }, (_, index) => turn(index + 2, 'Filler', 'Other content.')).flat(),
+  ]);
+  const { client, host, close } = connect(engine);
+  try {
+    const initial = await host.readTimeline('chat');
+    assert(initial.hasMoreHistory);
+    assert(!initial.projection.messages.some(message => message.id === 'msg-a-reply-1'));
+    const query = 'marble design';
+    const start = { entryId: 'msg-a-reply-1', occurrence: 1 };
+    const previous = await client.call('orchestration.searchThread', { threadId: 'chat', query, start });
+    assert.equal(previous.totalMatches, 2);
+    assert.deepEqual(previous.match, { ...start, runId: 'run-msg-question-1' });
+
+    for (const [type, data] of turn(97, 'Another marble design', 'Finished.')) engine.emitEvent('chat', type, data);
+    host.flush();
+    const stream = await client.stream('orchestration.searchThreadStream', { threadId: 'chat', query, start });
+    const final = await stream.until(result => result.complete !== false && result.totalMatches === 3);
+    assert.deepEqual(final.match, previous.match);
+    assert(final.snapshotSequence > previous.snapshotSequence);
+    assert.equal((await client.call('orchestration.searchThread', { threadId: 'chat', query, offset: -1 })).match.entryId, 'msg-question-97');
+
+    let cursor = initial.historyCursor;
+    let seen = false;
+    for (let page = 0; cursor !== null && page < 10; page++) {
+      const earlier = await host.readTimeline('chat', Number(cursor));
+      seen ||= earlier.items.some(row => row.item.messageId === previous.match.entryId);
+      cursor = earlier.nextCursor;
+    }
+    assert(seen);
+  } finally { close(); }
+});
+
+for (const outcome of ['completed', 'failed']) {
+  test(`paged active tools preserve order and their retained output after a live ${outcome} result`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const tool = (callId, command) => ['tool/call', { turn: 1, callId, name: 'Bash', arguments: { command } }];
+    const result = (toolCallId, text, isError = false) => ['tool/result', {
+      turn: 1, message: { toolCallId, isError, content: [{ type: 'text', text }] },
+    }];
+    const begin = [['turn/start', { turn: 1 }], user('question-1', 'Run two tools')];
+    engine.seed('chat', 'Paged active tools', [
+      ...begin,
+      tool('first', 'cat first.txt'),
+      result('first', 'first output'),
+      ...Array.from({ length: 996 }, () => ['padding', {}]),
+      tool('second', 'cat second.txt'),
+    ]);
+    engine.seed('sibling', 'Sibling with its own call', [
+      ...begin,
+      tool('second', 'cat sibling.txt'),
+      result('second', 'sibling output'),
+    ]);
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const response = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'chat' && params.afterSeq === 999) {
+        engine.emitStatus('chat', 'running');
+      }
+      return response;
+    };
+    const options = { storage: storage() };
+    let connection = connect(engine, options);
+    const detail = async (itemId, threadId = 'chat') => (await connection.client.call('orchestration.getTurnItem', { threadId, itemId })).item;
+    const tools = projection => projection.turnItems.filter(item => item.type === 'command_execution');
+    try {
+      const initial = tools(await project(connection.client));
+      assert.deepEqual(initial.map(item => [item.input, item.status]), [
+        ['cat first.txt', 'completed'], ['cat second.txt', 'running'],
+      ]);
+      assert(engine.requests.some(call => call.method === 'session/events' && call.params.sessionId === 'chat' && call.params.afterSeq === 999));
+      const [first, second] = initial.map(item => item.id);
+      assert.equal((await detail(second, 'sibling')).output, 'sibling output');
+      assert.equal((await detail(second)).status, 'running');
+
+      const output = 'Retained second report.\n'.repeat(1600) + 'End of second report.';
+      engine.emitEvent('chat', ...result('second', output, outcome === 'failed'));
+      engine.emitEvent('chat', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+      connection.host.flush();
+      const resolved = await project(connection.client);
+      assert.deepEqual(tools(resolved).map(item => [item.id, item.status]), [[first, 'completed'], [second, outcome]]);
+      assert.equal(resolved.visibleTurnItems.find(row => row.sourceItemId === second).item.outputOmitted, true);
+      assert.equal((await detail(second)).output, output);
+      assert.equal((await detail(second, 'sibling')).output, 'sibling output');
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      assert.deepEqual(tools(await project(connection.client)).map(item => [item.id, item.status]), [[first, 'completed'], [second, outcome]]);
+      assert.equal((await detail(second)).output, output);
+      assert.equal((await detail(first)).output, 'first output');
+    } finally { connection.close(); }
+  });
+}
+
+for (const wakeAction of ['expiry', 'manual']) {
+  test(`${wakeAction === 'expiry' ? 'an expired' : 'a manually cleared'} snooze records a wake for only the selected chat across reopen`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Snoozed', turn(1, 'One', 'Completed.'));
+    engine.seed('sibling', 'Still snoozed', turn(1, 'Two', 'Completed.'));
+    let now = engine.clock + 60_000;
+    const expectedCompletion = chat.events.at(-1).time;
+    const earlierWake = now + 60_000;
+    const siblingWake = now + 120_000;
+    const options = { storage: storage(), now: () => now };
+    let connection = connect(engine, options);
+    try {
+      await command(connection.client, 'thread.snooze', { snoozedUntil: iso(earlierWake) });
+      await command(connection.client, 'thread.snooze', { threadId: 'sibling', commandId: 'snooze-sibling', snoozedUntil: iso(siblingWake) });
+      assert.equal((await project(connection.client)).thread.snoozedUntil, iso(earlierWake));
+      now = wakeAction === 'expiry' ? earlierWake + 10_000 : earlierWake - 10_000;
+      if (wakeAction === 'expiry') await command(connection.client, 'thread.mark-unread');
+      else await command(connection.client, 'thread.unsnooze');
+      const observed = (await project(connection.client)).thread;
+      const expectedWake = iso(wakeAction === 'expiry' ? earlierWake : now);
+      assert.deepEqual([observed.snoozedUntil, observed.lastSnoozeWakeAt, observed.lastVisitedAt],
+        [null, expectedWake, wakeAction === 'expiry' ? iso(expectedCompletion - 1) : null]);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.deepEqual([restored.thread.snoozedUntil, restored.thread.lastSnoozeWakeAt, restored.thread.lastVisitedAt, restored.runs[0].completedAt],
+        [null, expectedWake, observed.lastVisitedAt, iso(expectedCompletion)]);
+      const sibling = (await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' })).thread;
+      assert.deepEqual([sibling.snoozedUntil, sibling.lastSnoozeWakeAt], [iso(siblingWake), null]);
+    } finally { connection.close(); }
+  });
+}

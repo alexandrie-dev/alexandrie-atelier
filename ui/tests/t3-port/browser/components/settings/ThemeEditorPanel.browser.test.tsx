@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../render";
 import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { ThemeEditorPanel } from "~/components/settings/ThemeEditorPanel";
+import { getCustomThemes, removeCustomTheme, type ThemeAppearance, type ThemeDefinition } from "~/themePalette";
 
 function dragHeader(panel: HTMLElement, toX: number, toY: number) {
   const header = panel.querySelector<HTMLElement>("h2")!.closest<HTMLElement>(".cursor-grab")!;
@@ -46,7 +47,15 @@ function pointerAt(target: HTMLElement, type: string, xFraction: number) {
   );
 }
 
-async function renderPanel() {
+async function renderPanel({
+  appearance = "dark",
+  onSaved = () => true,
+  onOpenChange = () => {},
+}: {
+  appearance?: ThemeAppearance;
+  onSaved?: (theme: ThemeDefinition) => boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
   await page.viewport(1280, 900);
   const stack = new AsyncDisposableStack();
   // Synthetic pointer ids are not active pointers, so the browser would reject capture.
@@ -59,10 +68,10 @@ async function renderPanel() {
     await render(
       <ThemeEditorPanel
         open
-        onOpenChange={() => {}}
-        onSaved={() => true}
+        onOpenChange={onOpenChange}
+        onSaved={onSaved}
         editingTheme={null}
-        initialAppearance="dark"
+        initialAppearance={appearance}
         restoreTheme={() => {}}
       />,
     ),
@@ -190,6 +199,36 @@ describe("ThemeEditorPanel", () => {
     });
     expect((hex.element() as HTMLInputElement).value).toBe(original);
   });
+
+  it.each(["light", "dark"] as const)(
+    "rolls back a newly created %s theme when it cannot be activated and allows retry",
+    async (appearance) => {
+      const label = `Atelier theme activation fixture ${appearance}`;
+      const onOpenChange = vi.fn();
+      const onSaved = vi.fn<(theme: ThemeDefinition) => boolean>()
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true);
+      const installed = () => getCustomThemes().filter((theme) => theme.label === label);
+      using _reset = { [Symbol.dispose]: () => {
+        for (const theme of installed()) removeCustomTheme(theme.id);
+      } };
+      await using _view = await renderPanel({ appearance, onSaved, onOpenChange });
+      const editor = page.getByRole("dialog", { name: "Create theme" });
+      await userEvent.fill(editor.getByRole("textbox", { name: "Theme name" }), label);
+      const submit = editor.getByRole("button", { name: "Create theme", exact: true });
+
+      await userEvent.click(submit);
+      await expect.element(editor.getByText("Theme saved, but it could not be made active. Try again.")).toBeVisible();
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(installed()).toEqual([]);
+
+      await userEvent.click(submit);
+      expect(onSaved).toHaveBeenCalledTimes(2);
+      expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+      expect(installed()).toEqual([expect.objectContaining({ label, appearance })]);
+    },
+  );
 
   it("closes on Escape without closing Settings", async () => {
     await using view = await renderBesideSettings();

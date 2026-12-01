@@ -193,6 +193,29 @@ mod tests {
     }
 
     #[test]
+    fn folder_completion_distinguishes_dot_prefixes_from_explicit_directory_listings() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("checkout");
+        for name in [".docs", "docs", "extra"] {
+            std::fs::create_dir_all(project.join(name)).unwrap();
+        }
+        std::fs::write(project.join(".draft"), "regular file").unwrap();
+        for (query, expected) in [
+            ("./d", vec!["docs"]),
+            ("./.d", vec![".docs"]),
+            ("./", vec![".docs", "docs", "extra"]),
+        ] {
+            let listing = list_folders(query, project.to_str(), home.path()).unwrap();
+            let names: Vec<_> = listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(names, expected, "{query}");
+        }
+    }
+
+    #[test]
     fn folder_browse_failures_name_the_requested_parent_without_os_details() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("notes.txt"), "file, not a folder").unwrap();

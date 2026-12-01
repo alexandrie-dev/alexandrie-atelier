@@ -4153,3 +4153,123 @@ async fn workflow_telemetry_filters_malformed_entries_and_preserves_sparse_attem
         (None, None, Some(2))
     );
 }
+
+#[tokio::test]
+async fn repeated_native_workspace_probe_observes_changed_commands_and_skills() {
+    let env = discovery_fixture(&serde_json::json!({}));
+    let harness = env.harness();
+    let cwd = env.dir.path().join("catalog workspace");
+    std::fs::create_dir(&cwd).unwrap();
+    for name in ["before", "after"] {
+        std::fs::write(cwd.join("catalog-name"), name).unwrap();
+        let catalog = harness.commands(cwd.clone()).await.unwrap();
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].name, name);
+        assert_eq!(catalog.skills.len(), 1);
+        assert_eq!(catalog.skills[0].name, format!("{name}-skill"));
+    }
+    assert!(!env.dir.path().join("prompt-sessions").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_discovery_uses_the_current_version_and_skips_unsupported_sdk_launches() {
+    use hoh_external_harness::VersionStatus;
+
+    let env = Env::new();
+    let executable = env.dir.path().join("version fixture");
+    let fixture = env.dir.path().join("version-current");
+    std::os::unix::fs::symlink(STUB, env.dir.path().join("packaged-claude")).unwrap();
+    std::fs::write(
+        &executable,
+        r#"#!/usr/bin/env python3
+from pathlib import Path
+import os
+import sys
+root = Path(__file__).parent
+if sys.argv[1:] == ["--version"]:
+    print((root / "version-current").read_text())
+else:
+    os.execv(root / "packaged-claude", sys.argv)
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = env;
+    env.executable = executable;
+    let harness = env.harness();
+    for (banner, expected) in [
+        ("1.99.99", VersionStatus::Unsupported),
+        ("2.0.0", VersionStatus::Supported),
+        ("2.99.99", VersionStatus::Supported),
+        ("3.0.0", VersionStatus::Unsupported),
+    ] {
+        std::fs::write(&fixture, banner).unwrap();
+        let (found, status) = harness.discover_with_status().await.unwrap();
+        assert_eq!(status, expected, "{banner}");
+        assert_eq!(found.version.as_deref(), Some(banner));
+        assert_eq!(
+            env.args_file().exists(),
+            expected == VersionStatus::Supported
+        );
+        if env.args_file().exists() {
+            std::fs::remove_file(env.args_file()).unwrap();
+            assert!(!found.models.is_empty());
+        } else {
+            assert!(found.models.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_child_tool_keeps_its_own_parent_and_does_not_fail_its_sibling_or_root() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "parallel-failure", "parallel-subagent-failure");
+    let seen = until(&mut events, turn_end).await;
+    let completions: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemCompleted {
+                item_id,
+                parent_item_id: Some(parent),
+                outcome,
+                output,
+                ..
+            } => Some((
+                item_id.as_str(),
+                parent.as_str(),
+                *outcome,
+                output.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completions,
+        [
+            (
+                "toolu_beta_grep",
+                "toolu_beta",
+                ItemOutcome::Failed,
+                Some("beta failed")
+            ),
+            (
+                "toolu_alpha_read",
+                "toolu_alpha",
+                ItemOutcome::Completed,
+                Some("alpha contents")
+            )
+        ]
+    );
+    assert!(seen.iter().any(|e| matches!(e, HarnessEvent::TextFinal { text, parent_item_id: None, .. } if text == "combined")));
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "parallel-failure")
+    );
+    session.terminate(Duration::from_secs(1)).await;
+}

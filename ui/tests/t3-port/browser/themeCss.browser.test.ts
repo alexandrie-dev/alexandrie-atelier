@@ -41,3 +41,30 @@ it("applies theme CSS and drops every rule that would load a remote file", () =>
   applyThemeCss(undefined);
   expect(getComputedStyle(probe).color).not.toBe("rgb(1, 2, 3)");
 });
+
+it.each(["replace", "clear"] as const)("can %s theme CSS without removing another stylesheet", (action) => {
+  const probe = document.body.appendChild(document.createElement("div"));
+  probe.dataset.themeCssLifecycle = "";
+  const unrelated = new CSSStyleSheet();
+  unrelated.replaceSync("[data-theme-css-lifecycle] { line-height: 23px }");
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, unrelated];
+  try {
+    const color = () => getComputedStyle(probe).color;
+    const opacity = () => getComputedStyle(probe).opacity;
+    const baseline = color();
+    applyThemeCss("[data-theme-css-lifecycle] { color: rgb(30, 40, 50); opacity: 0.4 }");
+    expect(color()).toBe("rgb(30, 40, 50)");
+    expect(opacity()).toBe("0.4");
+
+    applyThemeCss(action === "replace" ? "[data-theme-css-lifecycle] { color: rgb(60, 70, 80) }" : undefined);
+
+    expect(color()).toBe(action === "replace" ? "rgb(60, 70, 80)" : baseline);
+    expect(opacity()).toBe("1");
+    expect(document.adoptedStyleSheets).toContain(unrelated);
+    expect(getComputedStyle(probe).lineHeight).toBe("23px");
+  } finally {
+    applyThemeCss(undefined);
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== unrelated);
+    probe.remove();
+  }
+});

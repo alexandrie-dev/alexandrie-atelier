@@ -312,7 +312,15 @@ impl Stub {
     /// Hold the answer: the file `slow` (with the pid) says the stub is in the slow part.
     fn slow(&self, ms: u64) {
         let _ = std::fs::write(self.state.join("slow"), std::process::id().to_string());
-        std::thread::sleep(Duration::from_millis(ms));
+        if self.state.join("hold-start").exists() {
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            while !self.state.join("release-start").exists() {
+                assert!(Instant::now() < deadline, "test did not release handshake");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
     }
 
     fn text(&self, message_id: &str, text: &str) {
