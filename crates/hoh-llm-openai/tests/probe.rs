@@ -149,3 +149,41 @@ async fn first_listed_model_falls_back_without_a_list() {
         "fallback"
     );
 }
+
+// T3 provider status/auth tests exercise unavailable-to-ready transitions.
+// A failed probe must not poison a later probe with corrected credentials.
+#[tokio::test]
+async fn authentication_failure_does_not_cache_failure_or_credentials_for_the_next_probe() {
+    let body =
+        r#"{"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}"#;
+    let server = serve(vec![
+        (
+            "GET /v1/models",
+            vec![Reply::json(401, body), Reply::json(200, MODELS)],
+        ),
+        (
+            CHAT,
+            vec![Reply::json(401, body), Reply::json(200, COMPLETION)],
+        ),
+    ])
+    .await;
+    let failed = probe(&server.base_url, "qwen", Some("old-key"), &quick(), None).await;
+    assert!(!failed.ok);
+    assert_eq!(failed.error.unwrap().code, "AUTH");
+    let recovered = probe(&server.base_url, "qwen", Some("new-key"), &quick(), None).await;
+    assert!(recovered.ok, "{recovered:?}");
+    assert_eq!(recovered.models, ["qwen"]);
+    assert_eq!(recovered.model_listed, Some(true));
+    let requests = server.captured();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[..2]
+            .iter()
+            .all(|request| request.headers["authorization"] == "Bearer old-key")
+    );
+    assert!(
+        requests[2..]
+            .iter()
+            .all(|request| request.headers["authorization"] == "Bearer new-key")
+    );
+}

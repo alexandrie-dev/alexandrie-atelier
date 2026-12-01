@@ -1,0 +1,30 @@
+// Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/hooks/threadUndo.test.ts (MIT).
+import { describe, expect, it } from "vite-plus/test";
+
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+
+describe("thread action ownership", () => {
+  it("does not revive the first Undo after a later pin and unpin", () => {
+    const firstUnpin = ThreadUndo.begin("pin", "env/thread");
+    ThreadUndo.invalidate("pin", "env/thread");
+    const secondUnpin = ThreadUndo.begin("pin", "env/thread");
+    expect(firstUnpin.isCurrent()).toBe(false);
+    expect(secondUnpin.isCurrent()).toBe(true);
+    firstUnpin.finish();
+    expect(secondUnpin.isCurrent()).toBe(true);
+    secondUnpin.finish();
+    expect(firstUnpin.isCurrent()).toBe(false);
+  });
+
+  it("expires an Undo without invalidating another environment or thread", () => {
+    const first = ThreadUndo.begin("pin", "one/thread");
+    const otherEnvironment = ThreadUndo.begin("pin", "two/thread");
+    const otherThread = ThreadUndo.begin("pin", "one/other");
+    first.finish();
+    expect(first.isCurrent()).toBe(false);
+    expect(otherEnvironment.isCurrent()).toBe(true);
+    expect(otherThread.isCurrent()).toBe(true);
+    otherEnvironment.finish();
+    otherThread.finish();
+  });
+});

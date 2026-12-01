@@ -1,0 +1,388 @@
+# T3 backend mapping (803f21f6 → Atelier a0d67bd6a)
+
+Classification is per file, not a claim that every assertion is equivalent. Direct = comparable public behavior covered in Atelier; indirect = related behavior covered under a different model; gap = no mapped implementation or coverage confirmed. This is a working inventory, not a complete migration audit.
+
+Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspace/tests/workspace.rs`, `crates/hoh-session-persistence-jsonl/tests/jsonl.rs`, `generation.rs`, `review_regressions.rs`, `crates/hoh-llm/tests/{service,topology}.rs`, `crates/hoh-llm-openai/tests/{request,probe}.rs`.
+
+## project
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `project/AgentSessionImporter.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/AgentSessionJson.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/AgentSessionScanner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/ManagedProjectFolders.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/ProjectCloneTracker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/ProjectEnrichmentService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/ProjectFaviconResolver.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/ProjectMutation.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/ProjectService.deletion.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/ProjectService.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/ProjectSetupScriptRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/RepositoryIdentityResolver.test.ts` | Indirect — workspace registry create, canonical identity, rename/delete, persistence and recovery in `hoh-workspace/tests/workspace.rs`; project semantics differ. |
+| `project/T3ProjectFileLoader.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/WorktreeSetupTracker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `project/worktreeContainer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## workspace
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `workspace/IgnorePatterns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `workspace/WorkspaceEntries.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
+| `workspace/WorkspaceFileSystem.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `workspace/WorkspacePaths.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
+| `workspace/WorkspaceSearchIndex.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## persistence
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `persistence/DatabaseMaintenance.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/DatabaseStorage.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/Errors.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/016_CanonicalizeModelSelections.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/024_BackfillProjectionThreadShellSummary.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/025_CleanupInvalidProjectionPendingApprovals.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/026_CanonicalizeModelSelectionOptions.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/027_028_ProviderInstanceIdColumns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/031_AuthAuthorizationScopes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/046_RepairAutomaticSettlementTimestamps.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/049_ProjectionThreadsActiveOrderKey.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/050_ProjectionThreadPullRequests.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/051_ProjectionThreadMessageContext.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/054_ProjectionThreadsAutoSettleDisabledAt.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/055_OrchestrationV2.application-event-source.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/057_ScheduledTaskWebhooks.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/063_DropUnusedV1Projections.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/069_ThreadMessageSearch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/077_RepairBooleanSettledOverride.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/081_ProjectionMessageSearchText.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/085_TurnItemCounts.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/086_QueuedTurnInputIndex.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/087_ProjectionProjectsCustomTitle.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/094_TurnItemMessageOrdinalIndex.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/095_TurnItemInlineWorkOutput.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations/096_RepairStaleTitleRegeneration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Migrations.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/OrchestrationEventStore.sequence.test.ts` | Indirect — JSONL append, ordering, reopen, corruption and rollback in `hoh-session-persistence-jsonl/tests/jsonl.rs`; storage models differ. |
+| `persistence/OrchestrationEventStore.test.ts` | Indirect — JSONL append, ordering, reopen, corruption and rollback in `hoh-session-persistence-jsonl/tests/jsonl.rs`; storage models differ. |
+| `persistence/RepositoryErrorCorrelation.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `persistence/Sqlite.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/initializeV2Database.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/reconcileV2PreviewMigration.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+
+## provider
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `provider/AcpRegistryProbe.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/AgentContextBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/AntigravityAuth.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/AntigravityInstallation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/AntigravityProvider.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ClaudeCapabilitiesProbe.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ClaudeCodeModelRoutes.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ClaudeModelCatalog.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/CodexChatGptAuth.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexChatGptModels.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexChatGptSessionLock.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexDeveloperInstructions.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexInstallation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexManagedErrors.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexManagedRuntime.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexMcpElicitation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexProvider.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/CodexThreadRevert.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/AntigravityDriver.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/AntigravitySkills.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/ClaudeExecutable.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/ClaudeHome.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/ClaudeMaintenance.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/ClaudeSkillDispatch.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/ClaudeSkills.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/CodexDriver.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/CodexHomeLayout.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/antigravityUsageReader.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/claudeUsage.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/Drivers/codexUsage.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/EventNdjsonLogger.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/GrokProvider.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/KiroProvider.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ModelManifest.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/OpenCode2Client.events.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ProviderAuthService.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ProviderCredentialStore.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ProviderInstallationGate.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ProviderInstanceRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/ProviderInstanceRegistryHydration.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/ProviderOrchestrationAdapterInfrastructure.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/ProviderRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/TurnTokenUsage.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/acp/AcpJsonRpcConnection.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AcpSessionRuntime.processTree.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityAcpSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityChildWork.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityEditLocation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityProtocol.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravitySessionFiles.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/acp/AntigravityTurnOutcome.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/antigravityAuthSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/antigravityCallback.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/antigravityCliRelease.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/antigravityUsageLimits.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/claudeResetCredits.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/claudeUsageLimits.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/codexLaunchArgs.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/codexModelCatalog.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/codexUsageLimits.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/providerCompatibility.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
+| `provider/providerInstallation.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/providerMaintenanceCommandCoordinator.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/providerMaintenanceRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/providerStatusCache.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/resetCreditCoordinator.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `provider/userInputAttachments.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## orchestration-v2
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `orchestration-v2/Adapters/AcpAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/AntigravityAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/ClaudeAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/ClaudeTaskOutputTail.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/CodexAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/FxAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/GrokAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/KiroAdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Adapters/claudeWorkflowProgress.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/AttachmentClaims.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/BackgroundWorkStop.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CheckpointCaptureService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CheckpointRestoreSafety.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CheckpointRollbackService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CheckpointScopeOwnership.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CheckpointService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CommandOutputHub.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/CommandPolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ContextHandoffBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ContextHandoffService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/DelegatedCompletionDelivery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/DispatchModeLimit.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/EffectWorker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/EventSink.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/FoundationPersistence.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/GuestShare.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/IdleCompaction.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/LiveStreamBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/NativeChildWorkQuery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Orchestrator.control-reads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Orchestrator.migration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/Orchestrator.receipt-race.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProjectCommands.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectSettingsUpgrade.integration.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectStore.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectionControlReads.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectionRecovery.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProjectionSettlement.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ProjectionStore.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProviderAdapterRegistry.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes and disposal. |
+| `orchestration-v2/ProviderCommitBatch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderContinuationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderEventIngestor.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProviderRuntimeRecoveryService.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProviderSessionManager.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderSessionTransitionPolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderSwitchService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderTurnControlService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ProviderTurnStartService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/PullRequestSyncReactor.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/QueuedRunOrder.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RemoteDelegatedTask.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RestartBackgroundNote.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RestartContinuation.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RunCompletionReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RunExecutionService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RunFinalizationQueue.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RunFinalizationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RunMetrics.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RuntimePolicy.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/RuntimeRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/SelectionRestart.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ShellStream.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/SteeringCompletion.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/SubagentProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/ThreadDeletion.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadFind.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadFork.execution.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadForkService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadIssueService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadLaunchService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadLiveEventCoalescer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadManagementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadMessageIntake.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadPullRequestService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadSearch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadSettlementService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadStop.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadStream.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadTitleRegenerationService.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/ThreadTransportPerformance.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/TurnItemPositionStore.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/TurnStartReads.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/UsageLimitRecoveryWorker.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/UserFacingErrors.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/WireProjection.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
+| `orchestration-v2/WorktreeBranchSync.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/assistantStreaming.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/boundedSnapshotTransport.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/http.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/modelSwitch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/pullRequestWatch.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/runtimeLayer.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/AcpRegistryReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/CodexReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/CursorReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/FxReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/GrokReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/KiroReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/MuseReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/OpenCode2PendingSnapshots.evidence.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/OpenCodeReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/PiReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ProviderReplayHarness.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ProviderSwitch.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ThreadFork.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ThreadMergeBack.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/threadHistoryPaging.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/toolOutputImageBytes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/workflowAgentAnswers.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/workflowAgentTranscript.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/workflowScriptQuery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## Server settings
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `serverSettings.test.ts` | Direct in part — live settings updates, revision conflict/concurrency, secret redaction, external edits and malformed-file recovery in `hoh-settings/tests/settings.rs`; provider migration and secret-store flows remain gaps. |
+## Provider packages
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `packages/provider-acp/src/server/clientPolicy.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/clientTerminals.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/elicitationForm.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/mcpOverAcpBridge.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/nativeLogging.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp/src/server/runtimeModel.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-acp/src/server/sessionConfig.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-acp/src/server/stderr.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp-registry/src/server/AcpRegistrySupport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp-registry/src/server/auth.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |
+| `packages/provider-acp-registry/src/server/authenticationState.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |
+| `packages/provider-acp-registry/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-acp-registry/src/server/kimiAcp.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp-registry/src/server/mcpTransport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-acp-registry/src/server/opencodeAcp.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/ModelCatalog.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-core/src/server/ProviderLatestVersions.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/attachmentPrompt.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/collectStreamText.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/failure.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/instanceEnvironment.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/maintenanceResolver.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/managedProvider.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/mcpSession.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/mcpToolPresentation.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/notification.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/orchestrationInstructions.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/processGroup.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/providerAuthFlow.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |
+| `packages/provider-core/src/server/runtimeInstructions.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/snapshotProbe.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-core/src/server/subagentProjection.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/textGenerationOperations.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/textGenerationPrompts.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/textGenerationUtils.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/threadTitleContext.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/usageLimits.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/CursorAgentSdk.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/CursorSdk.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/CursorSdkCatalog.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-cursor/src/server/accountCache.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/accountUsage.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-cursor/src/server/auth.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |
+| `packages/provider-cursor/src/server/credentialStore.test.ts` | Gap — provider-specific authentication; no matching implementation confirmed. |
+| `packages/provider-cursor/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-cursor/src/server/sdk.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/sdkModel.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/skills.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-cursor/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/transportFailure.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-cursor/src/server/usageLimits.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-fx/src/server/acpSupport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-fx/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-fx/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-fx/src/server/maintenance.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-fx/src/server/skills.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-fx/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-grok/src/server/acpSupport.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-grok/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-grok/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-grok/src/server/skills.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-grok/src/server/usage.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-grok/src/server/xaiAcpExtension.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-kiro/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-muse/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-muse/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-muse/src/server/itemPresentation.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/maintenance.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/modelCatalog.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-muse/src/server/protocol.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/sdk.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-muse/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/usage.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-muse/src/server/usageLimits.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeRuntime.cliParsers.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeRuntime.environment.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeRuntime.inventory.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeRuntime.permissions.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeServerLedger.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-opencode/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-opencode/src/server/openCode2Catalog.test.ts` | Indirect — `hoh-llm/tests/service.rs` provider/model metadata discovery; provider-specific catalog policy unconfirmed. |
+| `packages/provider-opencode/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-opencode/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/toolItems.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/usage.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-opencode/src/server/versionProbe.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-pi/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-pi/src/server/commands.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-pi/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-pi/src/server/mcpExtensionSource.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-pi/src/server/mcpInjection.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-pi/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-pi/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |

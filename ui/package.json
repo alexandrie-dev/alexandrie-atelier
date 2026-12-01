@@ -10,6 +10,7 @@
     "build:offline": "/bin/bash -p scripts/build.sh",
     "check": "/bin/bash -p scripts/build.sh --check",
     "test:unit": "TMPDIR=${TMPDIR:-${XDG_RUNTIME_DIR:-/tmp}} node --test --test-concurrency=2 tests/hoh-host/*.test.mjs tests/*.test.mjs tests/chat/*.test.mjs tests/screens-a/core.test.mjs tests/screens-a/folder-trust.test.mjs",
+    "test:t3": "npm --prefix tests/t3-port test --",
     "test:chat:core": "/usr/bin/env -i /usr/bin/python3 -I scripts/offline.py node tests/chat/run.mjs",
     "test:chat": "/usr/bin/env -i /usr/bin/python3 -I scripts/offline.py node tests/chat/behavior.mjs"
   },

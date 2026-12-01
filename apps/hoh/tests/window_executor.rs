@@ -4507,3 +4507,103 @@ async fn side_chat_forks_the_stable_context_while_the_parent_waits() {
     assert!(!text.contains("stable-parent-context"), "{text}");
     reopened.shutdown().await;
 }
+
+/// T3 ThreadLaunchService.test.ts launches independent threads in their own workspaces;
+/// RestartContinuation.test.ts distinguishes stopped work from later continuation. Atelier binds
+/// a native executor to each conversation and exposes its durable history through session RPC.
+#[tokio::test]
+async fn project_chats_keep_separate_folders_and_outcomes_across_engine_restart() {
+    let workspace = Workspace::new();
+    let other = workspace.root.path().join("project-two");
+    std::fs::create_dir(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    let mut host = Host::start(&workspace);
+    host.initialize(&workspace).await;
+    host.select_claude().await;
+    for (chat, cwd) in [("project-b", &other)] {
+        host.ok("session/working-directory/get", json!({"sessionId": chat}))
+            .await;
+        let result = host
+            .privileged(
+                "session/working-directory/set",
+                json!({"sessionId":chat,"path":cwd}),
+                "allowed-once",
+            )
+            .await;
+        assert!(result.get("result").is_some(), "{result}");
+    }
+    host.turn("project-a", "remember blue", None).await;
+    host.turn("project-b", "hello", None).await;
+    host.turn_then_stop("project-a", "hang").await;
+    assert_eq!(host.turn_end("project-a")["kind"], "aborted");
+    assert_eq!(host.turn_end("project-b")["kind"], "completed");
+    let starts = workspace.sessions();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[0].cwd, workspace.folder);
+    assert_eq!(starts[1].cwd, other);
+    let native_a = starts[0].value_of("--session-id").unwrap().to_owned();
+    let native_b = starts[1].value_of("--session-id").unwrap().to_owned();
+    assert_ne!(native_a, native_b);
+    let mut histories = Vec::new();
+    for chat in ["project-a", "project-b"] {
+        histories.push(
+            host.ok("session/events", json!({"sessionId":chat,"limit":1000}))
+                .await,
+        );
+    }
+    let user_messages = |history: &Value| {
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["type"] == "user/message")
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let messages_a = user_messages(&histories[0]);
+    let messages_b = user_messages(&histories[1]);
+    assert!(messages_a.contains("remember blue"));
+    assert!(messages_a.contains(r#""text":"hang""#));
+    assert!(!messages_b.contains(r#""text":"hang""#));
+    assert!(!messages_b.contains("remember blue"));
+    host.shutdown().await;
+
+    let mut host = Host::start(&workspace);
+    host.initialize(&workspace).await;
+    for (chat, cwd, history) in [
+        ("project-a", &workspace.folder, &histories[0]),
+        ("project-b", &other, &histories[1]),
+    ] {
+        let cold = host
+            .ok("session/events", json!({"sessionId":chat,"limit":1000}))
+            .await;
+        assert!(
+            cold["events"]
+                .as_array()
+                .unwrap()
+                .starts_with(history["events"].as_array().unwrap())
+        );
+        host.ok("session/resume", json!({"sessionId":chat})).await;
+        let selected = host
+            .ok("session/working-directory/get", json!({"sessionId":chat}))
+            .await;
+        assert_eq!(selected["cwd"], json!(cwd));
+    }
+    host.turn("project-b", "hello", None).await;
+    assert_eq!(host.turn_end("project-b")["kind"], "completed");
+    host.turn("project-a", "recall", None).await;
+    assert_eq!(host.turn_end("project-a")["kind"], "completed");
+    assert!(
+        host.frames
+            .iter()
+            .any(|frame| frame.to_string().contains("you said: blue"))
+    );
+    let starts = workspace.sessions();
+    assert_eq!(starts.len(), 4, "{starts:?}");
+    assert_eq!(starts[2].cwd, other);
+    assert_eq!(starts[2].value_of("--resume"), Some(native_b.as_str()));
+    assert_eq!(starts[3].cwd, workspace.folder);
+    assert_eq!(starts[3].value_of("--resume"), Some(native_a.as_str()));
+    host.shutdown().await;
+}

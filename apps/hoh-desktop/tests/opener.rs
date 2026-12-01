@@ -140,3 +140,50 @@ fn a_link_opens_in_the_system_browser_only_after_a_click_and_only_http() {
         assert_eq!(clicked(bad), None, "{bad}");
     }
 }
+
+// T3 apps/desktop/src/ipc/methods/fileDrag.test.ts verifies that only existing
+// local paths are handed to the native operation. Atelier opens/reveals paths
+// within a session's folder instead of exposing T3's environment-scoped drag IPC.
+#[test]
+fn native_file_targets_keep_spaces_and_recheck_existence_for_each_operation() {
+    let base = scratch("native-target");
+    let folder = base.join("work");
+    let file = folder.join("sub/file with spaces.txt");
+    fs::write(&file, "content").unwrap();
+    let canonical = fs::canonicalize(&file).unwrap();
+    for target in ["sub/file with spaces.txt", file.to_str().unwrap()] {
+        assert_eq!(
+            PathBuf::from(resolve(Kind::File, target, &folder).unwrap()),
+            canonical
+        );
+        assert_eq!(
+            PathBuf::from(resolve(Kind::Reveal, target, &folder).unwrap()),
+            canonical.parent().unwrap()
+        );
+    }
+    assert!(resolve(Kind::File, &format!("{}:12", file.display()), &folder).is_err());
+    fs::remove_file(&file).unwrap();
+    for kind in [Kind::File, Kind::Reveal] {
+        assert!(resolve(kind, file.to_str().unwrap(), &folder).is_err());
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn native_reveal_uses_the_directory_itself_and_rejects_a_missing_root() {
+    let base = scratch("native-directory");
+    let folder = base.join("work");
+    let child = fs::canonicalize(folder.join("sub")).unwrap();
+    assert_eq!(
+        PathBuf::from(resolve(Kind::File, "sub", &folder).unwrap()),
+        child
+    );
+    assert_eq!(
+        PathBuf::from(resolve(Kind::Reveal, "sub", &folder).unwrap()),
+        child
+    );
+    fs::rename(&folder, base.join("moved-work")).unwrap();
+    assert!(resolve(Kind::File, "sub", &folder).is_err());
+    assert!(resolve(Kind::Reveal, "sub", &folder).is_err());
+    fs::remove_dir_all(base).unwrap();
+}

@@ -2744,3 +2744,60 @@ async fn reindexing_clears_and_reestablishes_the_missing_path_exemption() {
         serde_json::json!([])
     );
 }
+
+// T3 project lifecycle coverage adapted to Atelier's workspace registry:
+// reopen the durable store as successive windows, retaining folder identity and
+// session membership, then persist removal without deleting the actual folder.
+#[tokio::test]
+async fn workspace_folder_and_membership_survive_reopen_and_removal_survives_another_reopen() {
+    let medium = Arc::new(Medium::default());
+    let temp = TempDir::new().unwrap();
+    let folder = temp.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("keep.txt"), "project data").unwrap();
+    let path = folder.to_str().unwrap();
+    let headers = vec![header("thread", Some(path), 1)];
+
+    let first = Harness::with_medium(vec![], medium.clone()).await;
+    let workspace = first
+        .registry
+        .create(path, Some("Original".into()))
+        .await
+        .unwrap();
+    let id = workspace.id().clone();
+    *first.persistence.headers.lock().unwrap() = headers.clone();
+    workspace.set_title("Renamed").await.unwrap();
+    workspace.attach_session("thread".into()).await.unwrap();
+    first.registry.domain().close().await.unwrap();
+    drop(first);
+
+    let second = Harness::with_medium(headers.clone(), medium.clone()).await;
+    let restored = second
+        .registry
+        .resolve_by_path(path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.id(), &id);
+    assert_eq!(restored.title(), "Renamed");
+    assert_eq!(restored.session_ids(), vec![SessionId::from("thread")]);
+    assert!(second.registry.delete(&id).await.unwrap());
+    second.registry.domain().close().await.unwrap();
+    drop(second);
+
+    let third = Harness::with_medium(headers, medium).await;
+    assert!(
+        third
+            .registry
+            .resolve_by_path(path)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(third.registry.list().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("keep.txt")).unwrap(),
+        "project data"
+    );
+    third.registry.domain().close().await.unwrap();
+}

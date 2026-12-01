@@ -129,3 +129,67 @@ fn an_engine_that_cannot_be_started_ends_in_a_reported_failure_with_a_reason() {
     engine.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// T3 DesktopLifecycle.test.ts waits for child shutdown before application exit.
+// This exercises the equivalent engine process boundary with a real child.
+#[test]
+fn a_cooperative_engine_finishes_shutdown_and_is_reaped_without_a_restart() {
+    let dir = std::env::temp_dir().join(format!("hoh-graceful-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = r#"
+        echo start >> "$TRACE"
+        echo "$$" > "$PIDFILE"
+        read -r line
+        id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]*)".*/\1/')
+        printf '{"jsonrpc":"2.0","id":"%s","result":{"serverInfo":{"name":"fake","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}}\n' "$id"
+        while read -r line; do
+            case "$line" in
+                *'"method":"shutdown"'*) echo shutdown >> "$TRACE"; exit 0 ;;
+            esac
+        done
+    "#;
+    let trace = dir.join("trace");
+    let pidfile = dir.join("pid");
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: "/bin/bash".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![
+                ("TRACE".into(), trace.to_str().unwrap().into()),
+                ("PIDFILE".into(), pidfile.to_str().unwrap().into()),
+            ],
+            stderr_file: None,
+            cwd: dir.clone(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":dir,"provider":"mock","model":"mock","capabilities":{"approvals":"host"},"hoh":{"protocolVersion":1,"approvalKey":"42".repeat(32)}}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    loop {
+        if matches!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), HostEvent::Status(v) if v["state"] == "ready")
+        {
+            break;
+        }
+    }
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    engine.stop();
+    assert!(
+        !alive(pid),
+        "the engine child must be reaped before stop returns"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&trace).unwrap(),
+        "start\nshutdown\n"
+    );
+    assert!(engine.request("hoh/settings/get", json!({})).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
