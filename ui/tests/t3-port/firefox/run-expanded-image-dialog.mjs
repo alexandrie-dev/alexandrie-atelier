@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { build, preview } from "vite";
 import browserConfig from "../vitest.browser.config.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -99,16 +99,20 @@ async function focusCase(url, modality, focusVisible) {
 }
 
 try {
-  vite = await createServer({
+  const outDir = join(cacheDir, "dist");
+  const entry = join(root, "firefox", "expanded-image-dialog.html");
+  // Compile the actual renderer before the browser starts its navigation deadline.
+  await build({
     root,
     configFile: false,
     cacheDir,
+    base: "./",
+    logLevel: "warn",
     plugins: browserConfig.plugins,
     resolve: browserConfig.resolve,
-    optimizeDeps: { ...browserConfig.optimizeDeps, entries: ["firefox/expanded-image-dialog.html"] },
-    server: { ...browserConfig.server, host, port: 0, watch: null },
+    build: { outDir, rolldownOptions: { input: entry } },
   });
-  await vite.listen();
+  vite = await preview({ root, configFile: false, build: { outDir }, preview: { host, port: 0 } });
   const address = vite.httpServer.address();
   assert.ok(address && typeof address === "object");
   const url = `http://${host}:${address.port}/firefox/expanded-image-dialog.html`;
