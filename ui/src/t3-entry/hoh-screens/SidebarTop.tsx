@@ -36,7 +36,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
     announcedUpdate = update.version;
     toastManager.add({
       type: 'info',
-      title: `HoH ${update.version} is available`,
+      title: `Atelier ${update.version} is available`,
       description: update.kind === 'manualUpdateAvailable'
         ? 'Use Update next to Settings to open GitHub Releases.'
         : 'Use Update next to Settings to install.',

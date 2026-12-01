@@ -229,12 +229,12 @@ fn is_macos_preview(version: &Version) -> bool {
 }
 
 fn select_macos_preview(
-    releases: &[Release],
+    releases: Vec<Release>,
     package: Package,
     installed: &Version,
-) -> Option<Version> {
+) -> Option<(Release, Version)> {
     releases
-        .iter()
+        .into_iter()
         .filter(|release| release.prerelease && !release.draft)
         .filter_map(|release| {
             let asset = release.asset(package)?;
@@ -243,9 +243,9 @@ fn select_macos_preview(
             }
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
             (is_macos_preview(&version) && version.cmp_precedence(installed).is_gt())
-                .then_some(version)
+                .then_some((release, version))
         })
-        .max_by(Version::cmp_precedence)
+        .max_by(|(_, left), (_, right)| left.cmp_precedence(right))
 }
 
 fn installed_macos_preview(bundle: &Path, base: &Version) -> Option<Version> {
@@ -254,6 +254,52 @@ fn installed_macos_preview(bundle: &Path, base: &Version) -> Option<Version> {
     (is_macos_preview(&version)
         && (version.major, version.minor, version.patch) == (base.major, base.minor, base.patch))
         .then_some(version)
+}
+
+enum UpdateSelection {
+    Installable(Release, Version),
+    Status(UpdateOutcome),
+}
+
+fn select_update(
+    release: Option<Release>,
+    package: Package,
+    installed: &Version,
+    installed_preview: Option<&Version>,
+    macos_previews: impl FnOnce() -> Result<Vec<Release>, String>,
+) -> Result<UpdateSelection, String> {
+    let current = installed_preview.unwrap_or(installed);
+    let fallback = if let Some(release) = release {
+        match (
+            release.asset(package).is_some(),
+            available_version(&release, current)?,
+        ) {
+            (true, Some(version)) => return Ok(UpdateSelection::Installable(release, version)),
+            (true, None) if installed_preview.is_none() => {
+                return Ok(UpdateSelection::Status(UpdateOutcome::UpToDate));
+            }
+            (false, Some(version)) if installed_preview.is_none() => {
+                UpdateOutcome::NoCompatiblePackage(version)
+            }
+            _ => UpdateOutcome::UpToDate,
+        }
+    } else if installed_preview.is_some() {
+        UpdateOutcome::UpToDate
+    } else {
+        UpdateOutcome::NoRelease
+    };
+    if package.extension != "zip" {
+        return Ok(UpdateSelection::Status(fallback));
+    }
+    let Some((release, version)) = select_macos_preview(macos_previews()?, package, current) else {
+        return Ok(UpdateSelection::Status(fallback));
+    };
+    if installed_preview.is_none() {
+        return Ok(UpdateSelection::Status(
+            UpdateOutcome::MacosPreviewAvailable(version),
+        ));
+    }
+    Ok(UpdateSelection::Installable(release, version))
 }
 
 enum Response {
@@ -558,14 +604,12 @@ fn latest_release(
     Ok((Some(release), token))
 }
 
-fn latest_macos_preview(
+fn fetch_macos_previews(
     api: &str,
     destination: &Path,
     token: Option<&str>,
-    package: Package,
-    installed: &Version,
     cancelled: impl Fn() -> bool,
-) -> Result<Option<Version>, StagingError> {
+) -> Result<Vec<Release>, StagingError> {
     let url = format!("{api}/releases?per_page=30");
     let status = fetch(&url, destination, token, Response::Metadata, cancelled)?;
     if status != 200 {
@@ -573,9 +617,8 @@ fn latest_macos_preview(
     }
     let json = fs::read(destination)
         .map_err(|error| format!("Could not read the macOS Previews ({error})."))?;
-    let releases: Vec<Release> = serde_json::from_slice(&json)
-        .map_err(|_| "GitHub returned unreadable macOS Preview metadata.")?;
-    Ok(select_macos_preview(&releases, package, installed))
+    serde_json::from_slice(&json)
+        .map_err(|_| "GitHub returned unreadable macOS Preview metadata.".into())
 }
 
 impl Asset {
@@ -619,7 +662,15 @@ fn validate_bundle_layout(bundle: &Path, package: Package, version: &Version) ->
     package_directory(bundle, marker.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let bin = package_directory(bundle, Path::new(package.binary_dir))?;
     let version_marker = read_install_metadata(&bundle.join(marker))?;
-    if version_marker.trim() != version.to_string() {
+    let mut base_version = version.clone();
+    if package.extension == "zip" {
+        base_version.pre = semver::Prerelease::EMPTY;
+        let preview = installed_macos_preview(bundle, &base_version);
+        if preview.as_ref().unwrap_or(&base_version) != version {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    if version_marker.trim() != base_version.to_string() {
         return Err(io::ErrorKind::InvalidData.into());
     }
     for program in ["hoh-desktop", "hoh"] {
@@ -762,7 +813,6 @@ fn update(
     } else {
         None
     };
-    let installed_version = preview.as_ref().unwrap_or(installed_version);
     let cancelled = || installation.cancelled();
     let metadata = tempfile::tempdir()
         .map_err(|error| format!("Could not prepare the update check ({error})."))?;
@@ -770,36 +820,29 @@ fn update(
     let api = format!("https://api.github.com/repos/{repo}");
     let release = latest_release(&api, &metadata.path().join("release.json"), cancelled);
     let ((release, token), metadata) = retain_if_shutdown_unconfirmed(release, metadata)?;
-    let preview_or = |fallback| {
-        if package.extension != "zip" {
-            return Ok(fallback);
-        }
-        let preview = latest_macos_preview(
-            &api,
-            &metadata.path().join("previews.json"),
-            token.as_deref(),
-            package,
-            installed_version,
-            cancelled,
-        );
-        let (preview, _) = retain_if_shutdown_unconfirmed(preview, metadata)?;
-        Ok(preview.map_or(fallback, UpdateOutcome::MacosPreviewAvailable))
+    let selection = select_update(
+        release,
+        package,
+        installed_version,
+        preview.as_ref(),
+        || {
+            let previews = fetch_macos_previews(
+                &api,
+                &metadata.path().join("previews.json"),
+                token.as_deref(),
+                cancelled,
+            );
+            let (previews, _) = retain_if_shutdown_unconfirmed(previews, metadata)?;
+            Ok(previews)
+        },
+    )?;
+    let (release, version) = match selection {
+        UpdateSelection::Installable(release, version) => (release, version),
+        UpdateSelection::Status(status) => return Ok(status),
     };
-    let Some(release) = release else {
-        return preview_or(UpdateOutcome::NoRelease);
-    };
-    let asset = release.asset(package);
-    let Some(version) = available_version(&release, installed_version)? else {
-        return if asset.is_some() {
-            Ok(UpdateOutcome::UpToDate)
-        } else {
-            preview_or(UpdateOutcome::UpToDate)
-        };
-    };
-    let Some(asset) = asset else {
-        return preview_or(UpdateOutcome::NoCompatiblePackage(version));
-    };
-    drop(preview_or);
+    let asset = release
+        .asset(package)
+        .ok_or("The update package is missing.")?;
     #[cfg(target_os = "linux")]
     let inspection_error = |error| format!("Could not inspect the HoH installation ({error}).");
     #[cfg(target_os = "linux")]
@@ -1015,21 +1058,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selects_the_newest_usable_macos_preview_for_manual_installation() {
-        let mac = package_for("macos", "aarch64").unwrap();
-        let preview = |tag: &str| Release {
+    fn release_with_package(tag: &str, package: Package, prerelease: bool) -> Release {
+        Release {
             tag_name: tag.into(),
             draft: false,
-            prerelease: true,
+            prerelease,
             assets: vec![Asset {
                 id: 1,
-                name: mac.asset_name(),
+                name: package.asset_name(),
                 state: "uploaded".into(),
                 size: 256,
                 digest: Some(format!("sha256:{}", "a".repeat(64))),
             }],
-        };
+        }
+    }
+
+    #[test]
+    fn selects_the_newest_usable_macos_preview_with_its_package() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let preview = |tag: &str| release_with_package(tag, mac, true);
         let mut draft = preview("v0.2.0-macos-preview");
         draft.draft = true;
         let mut wrong_platform = preview("v0.2.1-macos-preview");
@@ -1040,33 +1087,109 @@ mod tests {
         unchecked.assets[0].digest = None;
         let mut stable = preview("v0.2.4-macos-preview");
         stable.prerelease = false;
-        let releases = [
+        let mut oversized = preview("v0.2.5-macos-preview");
+        oversized.assets[0].size = MAX_ASSET_SIZE + 1;
+        let mut newest = preview("v0.1.1-macos-preview.10");
+        newest.assets[0].id = 10;
+        let releases = vec![
             preview("v0.1.1-macos-preview.2"),
             preview("v0.1.1-macos-preview"),
+            newest,
             draft,
             wrong_platform,
             incomplete,
             unchecked,
             stable,
+            oversized,
             preview("v0.2.5-beta.1"),
             preview("v0.2.6-macos-preview.extra"),
             preview("v0.2.7-macos-preview+rebuilt"),
         ];
-        let found = select_macos_preview(&releases, mac, &Version::new(0, 1, 0)).unwrap();
-        assert_eq!(found, Version::parse("0.1.1-macos-preview.2").unwrap());
+        let installed = Version::parse("0.1.1-macos-preview.2").unwrap();
+        let (release, version) = select_macos_preview(releases, mac, &installed).unwrap();
+        assert_eq!(version, Version::parse("0.1.1-macos-preview.10").unwrap());
+        assert_eq!(release.tag_name, "v0.1.1-macos-preview.10");
+        assert_eq!(release.asset(mac).unwrap().id, 10);
+    }
+
+    #[test]
+    fn installed_preview_can_install_a_new_revision_or_move_to_stable() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let linux = package_for("linux", "x86_64").unwrap();
+        let base = Version::new(0, 1, 2);
+        let installed = Version::parse("0.1.2-macos-preview.1").unwrap();
+        let next = Version::parse("0.1.2-macos-preview.2").unwrap();
+        let previews = || {
+            Ok(vec![release_with_package(
+                "v0.1.2-macos-preview.2",
+                mac,
+                true,
+            )])
+        };
+        for stable in [
+            None,
+            Some(release_with_package("v0.1.1", mac, false)),
+            Some(release_with_package("v0.1.2", linux, false)),
+        ] {
+            assert!(matches!(
+                select_update(stable, mac, &base, Some(&installed), previews).unwrap(),
+                UpdateSelection::Installable(release, version)
+                    if release.tag_name == "v0.1.2-macos-preview.2" && version == next
+            ));
+        }
+        let stable = Some(release_with_package("v0.1.2", mac, false));
+        assert!(matches!(
+            select_update(stable, mac, &base, Some(&installed), || {
+                panic!("a compatible stable update takes priority")
+            })
+            .unwrap(),
+            UpdateSelection::Installable(release, version)
+                if release.tag_name == "v0.1.2" && version == base
+        ));
+        let linux_only = Some(release_with_package("v0.1.3", linux, false));
+        for stable in [None, linux_only] {
+            assert!(matches!(
+                select_update(stable, mac, &base, Some(&next), previews).unwrap(),
+                UpdateSelection::Status(UpdateOutcome::UpToDate)
+            ));
+        }
+    }
+
+    #[test]
+    fn other_installations_stay_on_the_stable_feed_for_in_app_updates() {
+        let mac = package_for("macos", "aarch64").unwrap();
+        let linux = package_for("linux", "x86_64").unwrap();
+        let installed = Version::new(0, 1, 1);
+        let stable = || Some(release_with_package("v0.1.2", linux, false));
+        let selection = select_update(stable(), mac, &installed, None, || {
+            Ok(vec![release_with_package(
+                "v0.1.2-macos-preview.2",
+                mac,
+                true,
+            )])
+        })
+        .unwrap();
+        let UpdateSelection::Status(outcome) = selection else {
+            panic!("a markerless macOS installation must not auto-install a Preview");
+        };
         assert_eq!(
-            serde_json::to_value(UpdateOutcome::MacosPreviewAvailable(found.clone())).unwrap(),
-            serde_json::json!({"kind": "macosPreviewAvailable", "version": "0.1.1-macos-preview.2"}),
+            serde_json::to_value(outcome).unwrap(),
+            serde_json::json!({"kind": "macosPreviewAvailable", "version": "0.1.2-macos-preview.2"}),
         );
-        assert_eq!(
-            select_macos_preview(&releases, mac, &Version::new(0, 1, 1)),
-            None
-        );
-        let installed = Version::parse("0.1.1-macos-preview").unwrap();
-        assert_eq!(
-            select_macos_preview(&releases, mac, &installed),
-            Some(found)
-        );
+        assert!(matches!(
+            select_update(stable(), linux, &installed, None, || {
+                panic!("Linux must not check macOS previews")
+            })
+            .unwrap(),
+            UpdateSelection::Installable(_, version) if version == Version::new(0, 1, 2)
+        ));
+        assert!(matches!(
+            select_update(None, linux, &installed, None, || {
+                panic!("Linux must not check macOS previews")
+            })
+            .unwrap(),
+            UpdateSelection::Status(UpdateOutcome::NoRelease)
+        ));
     }
 
     #[test]
@@ -1191,6 +1314,28 @@ mod tests {
             package.staged_in(&unpacked).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn staged_macos_bundle_must_match_the_selected_preview_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let package = package_for("macos", "aarch64").unwrap();
+        let bundle = directory.path().join("Atelier.app");
+        let base = Version::new(0, 0, 1);
+        let selected = Version::parse("0.0.1-macos-preview.10").unwrap();
+        write_bundle_layout(&bundle, package);
+        assert!(validate_bundle_layout(&bundle, package, &selected).is_err());
+
+        let marker = bundle.join(MACOS_PREVIEW_MARKER);
+        fs::write(&marker, "0.0.1-macos-preview.9\n").unwrap();
+        assert!(validate_bundle_layout(&bundle, package, &selected).is_err());
+
+        fs::write(&marker, format!("{selected}\n")).unwrap();
+        assert!(validate_bundle_layout(&bundle, package, &selected).is_ok());
+        assert!(validate_bundle_layout(&bundle, package, &base).is_err());
+
+        fs::write(bundle.join(package.version_file), "0.0.2\n").unwrap();
+        assert!(validate_bundle_layout(&bundle, package, &selected).is_err());
     }
 
     #[test]

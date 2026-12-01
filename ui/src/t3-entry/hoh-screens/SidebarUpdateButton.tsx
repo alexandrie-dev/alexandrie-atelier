@@ -12,7 +12,7 @@ import { checkForUpdate, desktopUpdate, installUpdate, openUpdateReleases, updat
 function updateMessage(state: UpdateState): string {
   switch (state.kind) {
     case 'idle':
-      return 'Check GitHub for the latest stable release.';
+      return 'Check GitHub for Atelier updates.';
     case 'checking':
       return 'Checking GitHub for updates…';
     case 'unsupportedInstall':

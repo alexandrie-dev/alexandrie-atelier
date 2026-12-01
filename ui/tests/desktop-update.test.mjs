@@ -9,12 +9,12 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-test('desktop checks at startup and on the timer, and installs only on request', async () => {
+test('desktop checks automatically and installs the requested Preview revision in-app', async () => {
   const commands = [];
   const timers = [];
   let tauri = false;
   let answerCheck;
-  const available = { kind: 'available', version: '0.0.2' };
+  const available = { kind: 'available', version: '0.1.2-macos-preview.2' };
   const modules = {
     '@tauri-apps/api/core': {
       isTauri: () => tauri,
@@ -25,9 +25,9 @@ test('desktop checks at startup and on the timer, and installs only on request',
         commands.push(command);
         if (command === 'check_for_update') return new Promise(resolve => { answerCheck = resolve; });
         assert.equal(command, 'auto_update');
-        assert.equal(args.expectedVersion, '0.0.2');
-        args.onProgress.onmessage({ kind: 'downloading', version: '0.0.2' });
-        return Promise.resolve({ kind: 'restarting', version: '0.0.2' });
+        assert.equal(args.expectedVersion, available.version);
+        args.onProgress.onmessage({ kind: 'downloading', version: available.version });
+        return Promise.resolve({ kind: 'restarting', version: available.version });
       },
     },
     'zustand/vanilla': { createStore },
@@ -60,10 +60,10 @@ test('desktop checks at startup and on the timer, and installs only on request',
 
   await controls.installUpdate();
   assert.deepEqual(commands, ['check_for_update', 'check_for_update', 'auto_update']);
-  assert.deepEqual(controls.desktopUpdate.getState(), { kind: 'restarting', version: '0.0.2' });
+  assert.deepEqual(controls.desktopUpdate.getState(), { kind: 'restarting', version: available.version });
 });
 
-test('an available macOS Preview leaves installation manual', async () => {
+test('switching a non-Preview Mac installation to Preview opens its release', async () => {
   const commands = [];
   const preview = { kind: 'macosPreviewAvailable', version: '0.1.1-macos-preview.2' };
   const modules = {
