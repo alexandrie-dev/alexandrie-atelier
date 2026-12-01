@@ -1053,3 +1053,109 @@ async fn restart_repairs_only_the_unfinished_session_and_preserves_a_user_stop()
         env.close().await;
     }
 }
+
+#[tokio::test]
+async fn long_cold_pages_keep_their_prefix_when_resume_repairs_one_abandoned_turn() {
+    async fn journal(h: &Env, id: &str) -> Vec<Value> {
+        let mut after = -1;
+        let mut events = Vec::new();
+        for _ in 0..64 {
+            let page = h
+                .server
+                .handle_request(
+                    "session/events",
+                    json!({"sessionId":id,"limit":37,"afterSeq":after}),
+                )
+                .await
+                .unwrap();
+            let rows = page["events"].as_array().unwrap();
+            let next = page["nextSeq"].as_i64().unwrap();
+            if rows.is_empty() {
+                assert_eq!(next, after);
+                return events;
+            }
+            assert!(rows.len() <= 37);
+            for row in rows {
+                after += 1;
+                assert_eq!(row["seq"], after);
+                events.push(row.clone());
+            }
+            assert_eq!(next, after);
+        }
+        panic!("journal paging did not terminate for {id}");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "long-abandoned";
+    seeded(root.path(), id).await;
+    let h = Env::persistent(root.path()).await;
+    let store = h.ctx.get::<SessionPersistenceService>().unwrap();
+    let handle = store
+        .open(&id.into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let saved = handle.read(None, None, None).await.unwrap().events;
+    let last = saved.last().unwrap();
+    let mut appended = Vec::new();
+    let user_template = serde_json::to_value(
+        saved
+            .iter()
+            .find(|row| row.event_type() == "user/message")
+            .unwrap(),
+    )
+    .unwrap();
+    let mut push = |mut row: Value| {
+        let offset = appended.len() + 1;
+        row["seq"] = json!(last.seq().get() + offset as u64);
+        row["time"] = json!(last.time() + offset as i64);
+        appended.push(Arc::new(SessionEvent::from_value(row)));
+    };
+    for turn in 2..=260 {
+        push(json!({"type":"turn/start","data":{"turn":turn}}));
+        let mut user = user_template.clone();
+        user["data"]["id"] = json!(format!("u-{turn}"));
+        user["data"]["content"][0]["text"] = json!(format!("Prompt {turn}"));
+        push(user);
+        push(json!({"type":"turn/end","data":{"turn":turn,"reason":{"kind":"completed"}}}));
+    }
+    push(json!({"type":"turn/start","data":{"turn":261}}));
+    push(json!({"type":"step/start","data":{"turn":261,"step":1}}));
+    handle.append(&appended, None).await.unwrap();
+    handle.close().await.unwrap();
+
+    h.initialize().await;
+    let before = journal(&h, id).await;
+    assert_eq!(before.len(), saved.len() + appended.len());
+    assert_eq!(before.last().unwrap()["type"], "step/start");
+    resume(&h, id).await.unwrap();
+    let repaired = journal(&h, id).await;
+    assert!(repaired.starts_with(&before));
+    let interrupted = repaired[before.len()..]
+        .iter()
+        .filter(|event| event["type"] == "turn/end")
+        .map(|event| {
+            (
+                event["data"]["turn"].clone(),
+                event["data"]["reason"]["kind"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(interrupted, [(json!(261), json!("interrupted"))]);
+    h.close().await;
+
+    let reopened = Env::persistent(root.path()).await;
+    reopened.initialize().await;
+    assert_eq!(journal(&reopened, id).await, repaired);
+    resume(&reopened, id).await.unwrap();
+    reopened.prompt(id, "continue after page repair").await;
+    reopened.wait(id).await;
+    let continued = journal(&reopened, id).await;
+    assert!(continued.starts_with(&repaired));
+    let last_end = continued
+        .iter()
+        .rfind(|row| row["type"] == "turn/end")
+        .unwrap();
+    assert_eq!(last_end["data"]["turn"], 262);
+    assert_eq!(last_end["data"]["reason"]["kind"], "completed");
+    reopened.close().await;
+}

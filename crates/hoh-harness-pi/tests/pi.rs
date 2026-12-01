@@ -65,6 +65,8 @@ else:
 endpoint = root / "endpoint"
 model = {"provider": "mock", "id": "model", "name": "Test Model", "api": "openai-completions",
          "baseUrl": endpoint.read_text() if endpoint.exists() else "https://original.example/v1"}
+active_tool = False
+pending_prompt = None
 for line in sys.stdin:
     request = json.loads(line)
     method = request["type"]
@@ -143,10 +145,24 @@ for line in sys.stdin:
         data = model
     elif method == "set_thinking_level":
         assert request["level"] == "high"
+    elif method == "abort":
+        assert active_tool or pending_prompt is not None
+        emit({"id":request["id"], "type":"response", "command":method, "success":True})
+        if active_tool:
+            active_tool = False
+            emit({"type":"tool_execution_end","toolCallId":"held-tool","result":{"content":[{"type":"text","text":"cancelled"}]},"isError":True})
+        else:
+            emit({"id":pending_prompt, "type":"response", "command":"prompt", "success":True, "data":{"disposition":"started"}})
+            pending_prompt = None
+        emit({"type":"agent_settled", "aborted":True})
+        continue
     elif method == "prompt":
         assert request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
         if (root / "trace-prompt").exists():
             (root / "prompt.json").write_text(json.dumps(request))
+        if request["message"] == "hold-prompt-ack":
+            pending_prompt = request["id"]
+            continue
         if request["message"] == "exit-before-ack":
             sys.exit(7)
         if request["message"] in ["reject", "reject-secret"]:
@@ -162,6 +178,11 @@ for line in sys.stdin:
     emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
     if method == "prompt" and data["disposition"] == "started":
         saved.touch()
+        if request["message"] == "hold-active-tool":
+            active_tool = True
+            emit({"type":"tool_execution_start", "toolCallId":"held-tool", "toolName":"bash", "args":{"command":"pwd"}})
+            emit({"type":"tool_execution_update", "toolCallId":"held-tool", "partialResult":{"content":[{"type":"text","text":"running"}]}})
+            continue
         if request["message"] == "mixed-file-outcomes":
             for item, name, path in [("failed", "write", "draft file.md"), ("done", "edit", "notes/kept.md")]:
                 emit({"type":"tool_execution_start", "toolCallId":item, "toolName":name, "args":{"path":path}})
@@ -1074,6 +1095,105 @@ async fn assert_process_exit_interrupts_active_tool(prompt: &str) {
             .is_none()
     );
     started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn triggering_native_abort_during_a_pi_tool_leaves_both_sessions_usable() {
+    let a_dir = TempDir::new().unwrap();
+    let b_dir = TempDir::new().unwrap();
+    let mut a = stub(a_dir.path())
+        .start_with_access(params(a_dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let mut b = stub(b_dir.path())
+        .start_with_access(params(b_dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    for session in [&mut a, &mut b] {
+        session
+            .session
+            .prompt(pi_prompt("hold-active-tool"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            pi_event(&mut session.events).await,
+            HarnessEvent::TurnStarted { turn_id } if turn_id == "hold-active-tool"
+        ));
+        assert!(matches!(
+            pi_event(&mut session.events).await,
+            HarnessEvent::ItemStarted { item_id, .. } if item_id == "held-tool"
+        ));
+        assert!(matches!(
+            pi_event(&mut session.events).await,
+            HarnessEvent::ItemOutput { item_id, text, .. }
+                if item_id == "held-tool" && text == "running"
+        ));
+    }
+    for (session, followup) in [(&mut a, "a-after-abort"), (&mut b, "b-after-abort")] {
+        tokio::time::timeout(Duration::from_secs(5), session.session.interrupt())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            pi_event(&mut session.events).await,
+            HarnessEvent::ItemCompleted { item_id, .. } if item_id == "held-tool"
+        ));
+        assert!(matches!(
+            pi_event(&mut session.events).await,
+            HarnessEvent::TurnAborted { turn_id } if turn_id == "hold-active-tool"
+        ));
+        assert_pi_followup_completes(session, followup).await;
+    }
+    a.session.terminate(Duration::from_secs(1)).await;
+    b.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn abort_crosses_an_unacknowledged_pi_prompt_and_allows_the_next_turn() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let pending = started.session.prompt(pi_prompt("hold-prompt-ack"));
+    let pending = tokio::spawn(pending);
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnStarted { turn_id } if turn_id == "hold-prompt-ack"
+    ));
+    assert!(!pending.is_finished());
+    tokio::time::timeout(Duration::from_secs(5), started.session.interrupt())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnAborted { turn_id } if turn_id == "hold-prompt-ack"
+    ));
+    assert_pi_followup_completes(&mut started, "after-early-abort").await;
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+async fn assert_pi_followup_completes(started: &mut hoh_external_harness::Started, text: &str) {
+    started.session.prompt(pi_prompt(text)).await.unwrap();
+    for _ in 0..15 {
+        match pi_event(&mut started.events).await {
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, text);
+                return;
+            }
+            HarnessEvent::TurnFailed { .. } | HarnessEvent::TurnAborted { .. } => {
+                panic!("unexpected failure on next turn");
+            }
+            _ => {}
+        }
+    }
+    panic!("Pi did not complete the next turn");
 }
 
 #[tokio::test]

@@ -1465,6 +1465,86 @@ mod unix {
         }
 
         #[test]
+        fn capped_nested_listing_leaves_sibling_entries_and_reads_intact() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let wide = "src/wide";
+            let sibling = "src/sibling";
+            for directory in [wide, sibling] {
+                fs::create_dir_all(root.join(directory)).unwrap();
+                fs::write(root.join(directory).join("readme.txt"), directory).unwrap();
+            }
+            for index in 0..MAX_DIRECTORY_ENTRIES {
+                fs::write(root.join(wide).join(format!("page-{index:04}.txt")), "").unwrap();
+            }
+            let listing = |path| list(root, identity, path, &private).unwrap();
+            let capped = listing(wide);
+            assert!(capped.truncated);
+            assert_eq!(capped.entries.len(), MAX_DIRECTORY_ENTRIES);
+            assert!(
+                capped
+                    .entries
+                    .iter()
+                    .all(|entry| entry.path.starts_with("src/wide/"))
+            );
+
+            let assert_sibling = || {
+                let listing = listing(sibling);
+                assert!(!listing.truncated);
+                assert_eq!(listing.entries.len(), 1);
+                assert_eq!(listing.entries[0].path, "src/sibling/readme.txt");
+                let text =
+                    read_text(root, identity, "src/sibling/readme.txt", false, &private).unwrap();
+                assert_eq!(text.contents, sibling);
+            };
+            assert_sibling();
+            fs::remove_file(root.join(wide).join("page-0000.txt")).unwrap();
+            let complete = listing(wide);
+            assert!(!complete.truncated);
+            assert_eq!(complete.entries.len(), MAX_DIRECTORY_ENTRIES);
+            assert_eq!(complete.entries.last().unwrap().path, "src/wide/readme.txt");
+            assert_sibling();
+        }
+
+        #[test]
+        fn project_source_read_keeps_fragment_like_names_and_markup_literal() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            fs::create_dir(root.join("src")).unwrap();
+            let files = [
+                ("src/guide", "Plain sibling"),
+                (
+                    "src/guide#topic.txt",
+                    "\t<div>café &amp; text</div> \n\nLast line  ",
+                ),
+                ("src/guide?draft.txt", "  # Header\r\n\t**literal**"),
+            ];
+            for (path, body) in files {
+                fs::write(root.join(path), body).unwrap();
+            }
+            let listing = list(root, identity, "src", &private).unwrap();
+            assert_eq!(
+                listing
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.as_str())
+                    .collect::<Vec<_>>(),
+                files.map(|(path, _)| path),
+            );
+            for (path, body) in files {
+                let text = read_text(root, identity, path, false, &private).unwrap();
+                assert_eq!(text.relative_path, path);
+                assert_eq!(text.contents, body);
+                assert_eq!(text.byte_length, body.len() as u64);
+                assert!(!text.truncated);
+            }
+        }
+
+        #[test]
         fn source_preview_preserves_crlf_and_an_unterminated_last_line_at_the_byte_limit() {
             let fixture = Fixture::new();
             let root = &fixture.0;

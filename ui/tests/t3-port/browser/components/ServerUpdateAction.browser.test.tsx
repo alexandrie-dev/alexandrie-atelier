@@ -56,7 +56,13 @@ vi.mock(import("~/components/ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: testState.toast } };
 });
 
-import { resetConfirmDialogForTests } from "~/confirmDialog";
+import {
+  completeConfirmDialogClose,
+  isConfirmDialogActive,
+  resetConfirmDialogForTests,
+  respondToConfirmDialog,
+  subscribeConfirmDialogHost,
+} from "~/confirmDialog";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   ServerUpdateAction,
@@ -179,6 +185,35 @@ describe("ServerUpdateAction", () => {
     await click(screen, "Update");
     expect(testState.updateServer).not.toHaveBeenCalled();
   });
+
+  it("rechecks maintenance access after a desktop confirmation and allows a fresh retry", async () => {
+    using _state = setup();
+    using _dialog = { [Symbol.dispose]: subscribeConfirmDialogHost(() => {}) };
+    testState.updateServer.mockResolvedValue(success("desktop-app"));
+    await using screen = await renderAction({ selfUpdate: "desktop-managed", desktopAppUpdate: true });
+
+    await click(screen, "Update");
+    expect(isConfirmDialogActive()).toBe(true);
+    expect(testState.updateServer).not.toHaveBeenCalled();
+    await act(() => {
+      setSession(AsyncResult.success({ ...currentSession, scopes: [] }));
+      respondToConfirmDialog(true);
+      completeConfirmDialogClose();
+    });
+    expect(button(screen, "Update")!.disabled).toBe(true);
+    expect(testState.updateServer).not.toHaveBeenCalled();
+
+    await act(() => setSession(AsyncResult.success(currentSession)));
+    await click(screen, "Update");
+    await act(() => {
+      respondToConfirmDialog(true);
+      completeConfirmDialogClose();
+    });
+    expect(testState.updateServer).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "env-test",
+      input: { targetVersion: "0.0.31" },
+    });
+  });
 });
 
 describe("ServerUpdatesAction", () => {
@@ -235,6 +270,34 @@ describe("ServerUpdatesAction", () => {
     expect(testState.updateServer).toHaveBeenCalledTimes(1);
     expect(testState.toast).toHaveBeenCalledWith(
       expect.objectContaining({ type: "success", title: "Office updated" }),
+    );
+  });
+
+  it("keeps the batch pending until the slow update settles without dispatching duplicates", async () => {
+    using _state = setup();
+    const slow = Promise.withResolvers<ReturnType<typeof success>>();
+    testState.updateServer.mockImplementation(({ environmentId }) =>
+      environmentId === "batch-a" ? slow.promise : Promise.resolve(success()),
+    );
+    await using screen = await mount();
+    try {
+      await click(screen, "Update all");
+      expect(testState.updateServer.mock.calls.map(([request]) => request.environmentId)).toEqual([
+        "batch-a",
+        "batch-b",
+      ]);
+      expect(button(screen, "Update all")!.disabled).toBe(true);
+      expect(testState.toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "success", title: "Office updated" }),
+      );
+      await click(screen, "Update all");
+      expect(testState.updateServer).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(() => slow.resolve(success()));
+    }
+    expect(button(screen, "Update all")!.disabled).toBe(false);
+    expect(testState.toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "success", title: "Laptop updated" }),
     );
   });
 });

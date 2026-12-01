@@ -250,3 +250,42 @@ test('an older command keeps its bounded cursor position after late and duplicat
   assert.equal(item.ordinal, original.item.ordinal);
   assert.equal(item.runId, original.item.runId);
 });
+
+test('cold snoozes straddling midnight clear only the expired deadline when marked unread', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const first = 'before-midnight';
+  const second = 'after-midnight';
+  for (const id of [first, second]) engine.seed(id, id, transcript(1));
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
+  let now = Date.parse('2026-03-29T23:45:00.000Z');
+  function open(engine) {
+    const host = new HohHost({ engine, throttleMs: 0, storage, now: () => now });
+    const client = new WireClient(HohWebSocket, new WireServer(host.handlers()));
+    return { client, close: () => { client.close(); host.stop(); } };
+  }
+  let connection = open(engine);
+  const projection = async threadId => (await connection.client.call('orchestration.getThreadProjection', { threadId })).thread;
+  const command = (type, threadId, extra) => connection.client.call('orchestration.dispatchCommand', {
+    type, threadId, commandId: type + '-' + threadId, ...extra,
+  });
+  const firstUntil = '2026-03-29T23:55:00.000Z';
+  const secondUntil = '2026-03-30T00:15:00.000Z';
+
+  try {
+    await Promise.all([first, second].map(projection));
+    await command('thread.snooze', first, { snoozedUntil: firstUntil });
+    await command('thread.snooze', second, { snoozedUntil: secondUntil });
+    connection.close();
+
+    now = Date.parse('2026-03-30T00:00:00.000Z');
+    connection = open(new FakeEngine({ store: engine.store }));
+    assert.deepEqual((await Promise.all([first, second].map(projection))).map(thread => thread.snoozedUntil),
+      [firstUntil, secondUntil]);
+    await command('thread.mark-unread', first, {});
+    await command('thread.mark-unread', second, {});
+    const [expired, pending] = await Promise.all([first, second].map(projection));
+    assert.deepEqual([expired.snoozedUntil, expired.lastSnoozeWakeAt], [null, firstUntil]);
+    assert.deepEqual([pending.snoozedUntil, pending.lastSnoozeWakeAt], [secondUntil, null]);
+  } finally { connection.close(); }
+});

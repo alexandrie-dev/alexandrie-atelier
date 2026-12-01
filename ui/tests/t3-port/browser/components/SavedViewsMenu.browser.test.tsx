@@ -145,4 +145,47 @@ describe("SavedViewsMenu", () => {
     await choose("Other queue");
     expect(screen.container.textContent).toContain("Other queue");
   });
+
+  it("keeps the typed name and other views when storage rejects a save, then retries once", async () => {
+    using fixture = setup();
+    const sibling = {
+      id: "sibling",
+      name: "My PRs",
+      preferences: { involvement: "authored", state: "open" },
+    } as const;
+    localStorage.setItem(PULL_REQUEST_SAVED_VIEWS_KEY, JSON.stringify([sibling]));
+    await using screen = await render(fixture.menu());
+    await openMenu(screen);
+    await choose("Save current view…");
+    await nameView("My review queue");
+
+    const originalSetItem = Storage.prototype.setItem;
+    using storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === PULL_REQUEST_SAVED_VIEWS_KEY) {
+        throw new DOMException("Test quota reached", "QuotaExceededError");
+      }
+      originalSetItem.call(this, key, value);
+    });
+    using log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await submit();
+    expect(log).toHaveBeenCalledOnce();
+    expect(toastAdd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "error", title: "Could not save PR views" }),
+    );
+    expect(document.querySelector("input")?.value).toBe("My review queue");
+    expect(storedViews()).toEqual([sibling]);
+
+    storage.mockRestore();
+    await submit();
+    expect(storedViews()).toEqual([
+      sibling,
+      { id: expect.any(String), name: "My review queue", preferences: reviewing },
+    ]);
+    expect(screen.container.textContent).toContain("My review queue");
+    expect(fixture.onApply).not.toHaveBeenCalled();
+  });
 });
