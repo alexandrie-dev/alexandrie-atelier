@@ -193,3 +193,43 @@ fn a_cooperative_engine_finishes_shutdown_and_is_reaped_without_a_restart() {
     assert!(engine.request("hoh/settings/get", json!({})).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// T3 apps/desktop/src/backend/DesktopBackendManager.test.ts reports backend startup failures.
+// A real process launch failure here must reach the window as a safe, actionable status.
+#[test]
+fn t3_unexecutable_engine_reports_failure_without_leaking_its_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("private-engine-name");
+    std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (events, rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ProcessConfig {
+            path: executable,
+            args: vec![],
+            env: vec![],
+            stderr_file: None,
+            cwd: dir.path().into(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        }),
+        json!({"cwd":dir.path()}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let message = loop {
+        assert!(Instant::now() < deadline, "no startup failure status");
+        if let Ok(HostEvent::Status(value)) = rx.recv_timeout(Duration::from_secs(1))
+            && value["state"] == "failed"
+        {
+            break value["message"].as_str().unwrap().to_owned();
+        }
+    };
+    assert!(message.contains("нет прав на запуск"), "{message}");
+    assert!(!message.contains("private-engine-name"));
+    assert!(!message.contains(dir.path().to_str().unwrap()));
+    engine.stop();
+}

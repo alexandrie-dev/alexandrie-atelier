@@ -44,7 +44,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 
 | T3 test | Classification and mapping |
 | --- | --- |
-| `persistence/DatabaseMaintenance.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
+| `persistence/DatabaseMaintenance.test.ts` | Indirect — safe failure and retry of stale generation publication in `hoh-session-persistence-jsonl/tests/generation.rs`. T3 maintains SQLite, Atelier preserves immutable JSONL generations. |
 | `persistence/DatabaseStorage.test.ts` | Gap — T3 SQLite schema/migration-specific; Atelier JSONL generation/migration is a different storage model. |
 | `persistence/Errors.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `persistence/Migrations/016_CanonicalizeModelSelections.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -126,8 +126,8 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/ProviderInstanceRegistryHydration.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
 | `provider/ProviderOrchestrationAdapterInfrastructure.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `provider/ProviderRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
-| `provider/TurnTokenUsage.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `provider/acp/AcpJsonRpcConnection.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/TurnTokenUsage.test.ts` | Direct for cumulative usage deduplication, late prior-turn notifications and retry after malformed updates in `hoh-session-stats/tests/recorded_streams.rs`. |
+| `provider/acp/AcpJsonRpcConnection.test.ts` | Direct for session update isolation, authentication retry and idle disconnect recovery using the Kimi ACP subprocess in `hoh-harness-kimi/tests/kimi.rs`. |
 | `provider/acp/AcpSessionRuntime.processTree.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityAcpSupport.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/acp/AntigravityChildWork.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
@@ -184,7 +184,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/DispatchModeLimit.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EffectWorker.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/EventSink.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/FoundationPersistence.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/FoundationPersistence.test.ts` | Direct for bounded replay across live append and reopen in `hoh-session-persistence-jsonl/tests/jsonl.rs` and independent cache replay in `hoh-session-projection-cache/tests/cache.rs`. |
 | `orchestration-v2/GuestShare.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/IdleCompaction.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/LiveStreamBudget.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -198,7 +198,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/ProjectStore.test.ts` | Direct for durable rename, deletion, recreation and recovery after a failed write in `hoh-workspace/tests/workspace.rs`. |
 | `orchestration-v2/ProjectionControlReads.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionMaintenance.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
-| `orchestration-v2/ProjectionRecovery.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
+| `orchestration-v2/ProjectionRecovery.test.ts` | Direct for observing a torn suffix without mutation, repair on the next write, and a fresh read of the repaired log in `hoh-session-persistence-jsonl/tests/jsonl.rs`. |
 | `orchestration-v2/ProjectionSettlement.test.ts` | Indirect — workspace registry persistence and recovery; T3 project command semantics differ. |
 | `orchestration-v2/ProjectionStore.test.ts` | Indirect — JSONL reopen, torn record recovery, revisions and rollback; T3 projection/event architecture differs. |
 | `orchestration-v2/ProviderAdapterRegistry.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes and disposal. |
@@ -280,6 +280,28 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/workflowAgentAnswers.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowAgentTranscript.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/workflowScriptQuery.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+
+## terminal
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `terminal/NodePtyAdapter.test.ts` | Direct for observable immediate exits and a stable exit result after output drains in `hoh-subprocess-local/tests/terminal.rs`. T3 also covers Windows-specific node-pty handoff. |
+| `terminal/nodePtyFlushDataAndCleanUp.test.ts` | Direct for preserving the complete native output at exit, including multi-byte text across read sizes, in `hoh-subprocess-local/tests/terminal.rs`. |
+| `terminal/Manager.test.ts` | Direct for propagating a resize to the live PTY in `hoh-subprocess-local/tests/terminal.rs`. T3 manages shared views separately. |
+
+## MCP
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `mcp/McpInvocationContext.test.ts`, `mcp/McpToolAccess.test.ts` | Direct for caller scope isolation and visibility across scope disposal in `hoh-mcp-resources/tests/resources.rs`. Atelier uses scoped agent trees in place of T3’s thread-bound MCP credentials. |
+
+## desktop
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `app/DesktopAppActivation.test.ts` | Indirect — message and request isolation across engine transport generations in `apps/hoh-desktop/tests/bridge.rs`. The activation socket is specific to T3. |
+| `backend/DesktopBackendManager.test.ts` | Direct for startup permission diagnostics in `apps/hoh-desktop/tests/lifecycle.rs`. |
+| `electron/ElectronShell.test.ts` | Direct for opener admission in `apps/hoh-desktop/tests/opener.rs`, applying Atelier’s HTTP-only policy to T3’s custom schemes. |
 
 ## Server settings
 
@@ -385,7 +407,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-opencode/src/server/versionProbe.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-pi/src/server/adapter.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
+| `packages/provider-pi/src/server/adapter.test.ts` | Direct for nested model routing, failed-turn continuation and missing-history retry through the native subprocess in `hoh-harness-pi/tests/pi.rs`. |
 | `packages/provider-pi/src/server/commands.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-pi/src/server/driver.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
 | `packages/provider-pi/src/server/mcpExtensionSource.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |

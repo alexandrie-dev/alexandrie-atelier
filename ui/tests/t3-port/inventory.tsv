@@ -9,7 +9,7 @@ apps/desktop/scripts/verify-preload-bundle.test.mjs	pending-native-mapping	—	�
 apps/desktop/src/app/ClerkTokenStore.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/CodexAuthCallback.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopApp.test.ts	pending-native-mapping	—	—
-apps/desktop/src/app/DesktopAppActivation.test.ts	pending-native-mapping	—	—
+apps/desktop/src/app/DesktopAppActivation.test.ts	partly-adapted-native	apps/hoh-desktop/tests/bridge.rs	Desktop transport generations isolate replaced connections, disconnects, active requests and stale host replies.
 apps/desktop/src/app/DesktopAppActivationBroker.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopAppIdentity.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopClerk.test.ts	pending-native-mapping	—	—
@@ -30,7 +30,7 @@ apps/desktop/src/app/DesktopUserData.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopWebLinks.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/stdioErrors.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopBackendConfiguration.test.ts	pending-native-mapping	—	—
-apps/desktop/src/backend/DesktopBackendManager.test.ts	pending-native-mapping	—	—
+apps/desktop/src/backend/DesktopBackendManager.test.ts	partly-adapted-native	apps/hoh-desktop/tests/lifecycle.rs	A startup permission failure explains the launch problem without revealing the engine’s local path.
 apps/desktop/src/backend/DesktopBackendPool.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopHomeOwner.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopLocalEnvironmentAuth.test.ts	pending-native-mapping	—	—
@@ -40,7 +40,7 @@ apps/desktop/src/electron/ElectronApp.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronAudio.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronHttpExecutor.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronProtocol.test.ts	pending-native-mapping	—	—
-apps/desktop/src/electron/ElectronShell.test.ts	pending-native-mapping	—	—
+apps/desktop/src/electron/ElectronShell.test.ts	partly-adapted-native	apps/hoh-desktop/tests/opener.rs	Applies Atelier’s HTTP-only external opener contract to upstream editor, SSH and bot deep links and valid HTTP links.
 apps/desktop/src/electron/ElectronTheme.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronUpdater.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronWindow.test.ts	pending-native-mapping	—	—
@@ -571,10 +571,10 @@ apps/server/src/launcherWatch.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/AcpMcpStdioBridge.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpDeviceToolkit.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpHttpServer.test.ts	pending-native-mapping	—	—
-apps/server/src/mcp/McpInvocationContext.test.ts	pending-native-mapping	—	—
+apps/server/src/mcp/McpInvocationContext.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Scopes same-named resources to separate agent trees. Calls without an agent cannot see private registrations.
 apps/server/src/mcp/McpSessionRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpToolAccess.race.test.ts	pending-native-mapping	—	—
-apps/server/src/mcp/McpToolAccess.test.ts	pending-native-mapping	—	—
+apps/server/src/mcp/McpToolAccess.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Same-named registrations in sibling agent trees stay isolated through scope disposal.
 apps/server/src/mcp/OrchestratorMcpService.activity.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/OrchestratorMcpService.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts	pending-native-mapping	—	—
@@ -632,7 +632,7 @@ apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts	pending-nat
 apps/server/src/orchestration-v2/DispatchModeLimit.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/EffectWorker.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/EventSink.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/FoundationPersistence.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/FoundationPersistence.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs	Bounded raw and Zstd reads span live append and fresh reopen. Tests of independent cached projections also run in hoh-session-projection-cache/tests/cache.rs.
 apps/server/src/orchestration-v2/GuestShare.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/IdleCompaction.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/LiveStreamBudget.test.ts	pending-native-mapping	—	—
@@ -646,7 +646,7 @@ apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	pend
 apps/server/src/orchestration-v2/ProjectStore.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Rename, delete and recreation across restart, including failed-write recovery.
 apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs	A read-only open observes a torn raw suffix without rewriting it. A writer repairs it and a fresh reader sees the full recovered log.
 apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProjectionStore.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
@@ -735,7 +735,7 @@ apps/server/src/peer/PeerLinkRequests.test.ts	pending-native-mapping	—	—
 apps/server/src/peer/PeerLinks.test.ts	pending-native-mapping	—	—
 apps/server/src/peer/PeerMcpClient.test.ts	pending-native-mapping	—	—
 apps/server/src/peer/RemoteDelegation.test.ts	pending-native-mapping	—	—
-apps/server/src/persistence/DatabaseMaintenance.test.ts	pending-native-mapping	—	—
+apps/server/src/persistence/DatabaseMaintenance.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/generation.rs	Rejects stale generation publication, preserves the historical source bytes, then reprepares from the changed historical source and publishes a new generation.
 apps/server/src/persistence/DatabaseStorage.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Errors.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations.test.ts	pending-native-mapping	—	—
@@ -849,8 +849,8 @@ apps/server/src/provider/ProviderInstanceRegistry.test.ts	pending-native-mapping
 apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderRegistry.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/TurnTokenUsage.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	pending-native-mapping	—	—
+apps/server/src/provider/TurnTokenUsage.test.ts	partly-adapted-native	crates/hoh-session-stats/tests/recorded_streams.rs	Codex replay covers cumulative usage deduplication, late prior-turn reports and malformed-update recovery.
+apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native fake ACP process checks foreign-session filtering, idle exit and cold resume, quota failure recovery, and retry after authentication.
 apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityAcpSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityChildWork.test.ts	pending-native-mapping	—	—
@@ -933,11 +933,11 @@ apps/server/src/telemetry/FeatureUsage.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/Identify.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/ProviderDimensions.test.ts	pending-native-mapping	—	—
 apps/server/src/telemetry/ProviderUsageAnalytics.test.ts	pending-native-mapping	—	—
-apps/server/src/terminal/Manager.test.ts	pending-native-mapping	—	—
-apps/server/src/terminal/NodePtyAdapter.test.ts	pending-native-mapping	—	—
+apps/server/src/terminal/Manager.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Applies a terminal resize and observes the changed dimensions from inside the running PTY.
+apps/server/src/terminal/NodePtyAdapter.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Native immediate exit remains observable after output is drained. Checks zero and nonzero exit codes.
 apps/server/src/terminal/OutputProtocol.test.ts	pending-native-mapping	—	—
 apps/server/src/terminal/nodePtyConsoleList.test.ts	pending-native-mapping	—	—
-apps/server/src/terminal/nodePtyFlushDataAndCleanUp.test.ts	pending-native-mapping	—	—
+apps/server/src/terminal/nodePtyFlushDataAndCleanUp.test.ts	partly-adapted-native	crates/hoh-subprocess-local/tests/terminal.rs	Checks the entire native PTY byte stream and delimiters around UTF-8 data across four sizes when the child exits.
 apps/server/src/textGeneration/AntigravityTextGeneration.test.ts	pending-native-mapping	—	—
 apps/server/src/textGeneration/ClaudeTextGeneration.test.ts	pending-native-mapping	—	—
 apps/server/src/textGeneration/CodexTextGeneration.test.ts	pending-native-mapping	—	—
@@ -1966,7 +1966,7 @@ packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts	pending-mapping
 packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/versionProbe.test.ts	pending-mapping	—	—
-packages/provider-pi/src/server/adapter.test.ts	pending-mapping	—	—
+packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks nested provider/model routing, failed-turn continuation and resume, and new work after missing history.
 packages/provider-pi/src/server/commands.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/driver.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/mcpExtensionSource.test.ts	pending-mapping	—	—

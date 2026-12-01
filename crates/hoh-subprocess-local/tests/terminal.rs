@@ -6,6 +6,105 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncReadExt;
+
+// T3 terminal/NodePtyAdapter.test.ts checks exits during PTY readiness and late observers.
+// The native terminal exposes the same stable result through a repeatably awaitable future.
+#[tokio::test]
+async fn observes_immediate_terminal_exit_after_spawn_and_after_draining_output() {
+    let (kernel, _, runtime) = setup();
+    for (command, code, expected) in [
+        ("exit 0", 0, ""),
+        ("printf ready; exit 7", 7, "ready"),
+        ("printf '%s' \"$TERM\"; exit 23", 23, "xterm-256color"),
+    ] {
+        let mut spec = terminal_spec();
+        spec.argv = vec!["/bin/sh".into(), "-c".into(), command.into()];
+        spec.shell_activity = None;
+        let mut terminal = runtime.spawn_terminal(spec).await.unwrap();
+        assert!(terminal.pid > 0);
+        let (first, output) = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut output = String::new();
+            let (exit, read) =
+                tokio::join!(terminal.done.clone(), terminal.output.read_to_string(&mut output));
+            read.unwrap();
+            (exit.unwrap(), output)
+        })
+        .await
+        .unwrap();
+        assert_eq!(output, expected);
+        assert_eq!(first.exit_code, Some(code));
+        assert_eq!(first.signal, None);
+        assert_eq!(terminal.done.clone().await.unwrap(), first);
+        terminal.terminate().await.unwrap();
+    }
+    shutdown(kernel).await;
+}
+
+// T3 terminal/nodePtyFlushDataAndCleanUp.test.ts preserves buffered data after exit.
+// Read the actual native PTY stream and verify multi-byte text across buffer boundaries.
+#[tokio::test]
+async fn drains_terminal_output_in_order_across_read_boundaries_when_child_exits() {
+    let (kernel, _, runtime) = setup();
+    for padding in [8_191, 8_192, 8_193, 65_535] {
+        let prefix = "x".repeat(padding);
+        let mut spec = terminal_spec();
+        spec.argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '%s' \"$1\"; printf 'Привет🚀'; printf '%s' \"$1\"; printf 'end'; exit 11"
+                .into(),
+            "test-terminal".into(),
+            prefix.clone(),
+        ];
+        spec.shell_activity = None;
+        let mut terminal = runtime.spawn_terminal(spec).await.unwrap();
+        let mut output = String::new();
+        let (exit, read) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(terminal.done.clone(), terminal.output.read_to_string(&mut output))
+        })
+        .await
+        .unwrap();
+        assert_eq!(exit.unwrap().exit_code, Some(11));
+        assert_eq!(read.unwrap(), output.len());
+        assert_eq!(output, format!("{prefix}Привет🚀{prefix}end"), "padding {padding}");
+        terminal.terminate().await.unwrap();
+    }
+    shutdown(kernel).await;
+}
+
+// T3 terminal/Manager.test.ts checks that a change in grid dimensions reaches the native PTY.
+#[tokio::test]
+async fn applies_terminal_resize_to_the_running_process() {
+    let (kernel, _, runtime) = setup();
+    let mut spec = terminal_spec();
+    spec.argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "stty -echo && stty size && read -r acknowledgment && stty size".into(),
+    ];
+    spec.env = Some([("PATH".into(), "/usr/bin:/bin".into())].into());
+    spec.shell_activity = None;
+    let mut terminal = runtime.spawn_terminal(spec).await.unwrap();
+    let observed = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut initial = [0; 7];
+        terminal.output.read_exact(&mut initial).await?;
+        terminal.resize(132, 45).await?;
+        terminal.write("go\n").await?;
+        let mut output = String::new();
+        terminal.output.read_to_string(&mut output).await?;
+        let exit = terminal.done.clone().await?;
+        Ok::<_, hoh_error::BoxError>((initial, output, exit))
+    })
+    .await;
+    let terminated = terminal.terminate().await;
+    shutdown(kernel).await;
+    terminated.unwrap();
+    let (initial, output, exit) = observed.unwrap().unwrap();
+    assert_eq!(&initial, b"24 80\r\n");
+    assert_eq!(output, "45 132\r\n");
+    assert_eq!(exit.exit_code, Some(0));
+}
+
 async fn until(output: &Arc<Mutex<String>>, expected: &str) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !output.lock().unwrap().contains(expected) {

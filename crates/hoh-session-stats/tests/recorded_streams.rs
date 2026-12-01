@@ -537,3 +537,122 @@ fn unknown_values_serialize_as_absent_not_zeroes() {
     assert!(value.get("subagents").is_none());
     assert!(value["tokens"].get("conversation").is_none());
 }
+
+fn codex_notification(
+    turn: &str,
+    total: (u64, u64, u64, u64),
+    last: (u64, u64, u64, u64),
+) -> Value {
+    let counters = |(input, cached, output, reasoning)| {
+        json!({
+            "inputTokens":input, "cachedInputTokens":cached,
+            "outputTokens":output, "reasoningOutputTokens":reasoning,
+        })
+    };
+    json!({"method":"thread/tokenUsage/updated", "params":{
+        "turnId":turn, "tokenUsage":{"total":counters(total),"last":counters(last)}
+    }})
+}
+
+// T3 TurnTokenUsage.test.ts: resumed cumulative counters are not billed again,
+// and a replay of the same notification contributes zero additional usage.
+#[test]
+fn codex_notification_replay_counts_only_new_usage_after_a_resumed_baseline() {
+    let mut stats = SessionStats::new();
+    stats.apply_codex_notification(
+        &json!({"method":"turn/started","params":{"turn":{"id":"turn"}}}),
+    );
+    let first = codex_notification("turn", (1010, 505, 102, 11), (10, 5, 2, 1));
+    stats.apply_codex_notification(&first);
+    let revision = stats.snapshot().revision;
+    assert_eq!(stats.apply_codex_notification(&first), 0);
+    assert_eq!(stats.snapshot().revision, revision);
+    stats.apply_codex_notification(&codex_notification(
+        "turn",
+        (1030, 515, 108, 13),
+        (20, 10, 6, 2),
+    ));
+    stats.apply_codex_notification(
+        &json!({"method":"turn/completed","params":{"turn":{"id":"turn"}}}),
+    );
+    assert_eq!(
+        stats.snapshot().tokens.turn,
+        Some(TokenUsage {
+            input_tokens: Some(30),
+            cache_read_tokens: Some(15),
+            cache_write_tokens: None,
+            output_tokens: Some(8),
+            reasoning_tokens: Some(3),
+        })
+    );
+    assert_eq!(
+        stats
+            .snapshot()
+            .tokens
+            .conversation
+            .as_ref()
+            .unwrap()
+            .input_tokens,
+        Some(1030)
+    );
+}
+
+// A late update advances the provider baseline, but does not charge the next turn.
+#[test]
+fn late_codex_notification_is_not_charged_to_the_active_turn() {
+    let mut stats = SessionStats::new();
+    stats.apply_codex_notification(
+        &json!({"method":"turn/started","params":{"turn":{"id":"next"}}}),
+    );
+    stats.apply_codex_notification(&codex_notification(
+        "previous",
+        (100, 10, 20, 3),
+        (100, 10, 20, 3),
+    ));
+    stats.apply_codex_notification(&codex_notification("next", (104, 12, 21, 4), (4, 2, 1, 1)));
+    stats.apply_codex_notification(
+        &json!({"method":"turn/completed","params":{"turn":{"id":"next"}}}),
+    );
+    assert_eq!(
+        stats.snapshot().tokens.turn,
+        Some(TokenUsage {
+            input_tokens: Some(4),
+            cache_read_tokens: Some(2),
+            cache_write_tokens: None,
+            output_tokens: Some(1),
+            reasoning_tokens: Some(1),
+        })
+    );
+    assert_eq!(stats.snapshot().turn_count, Some(1));
+}
+
+// A malformed update cannot seed a baseline or change a previously observed
+// snapshot; a following valid notification remains usable.
+#[test]
+fn malformed_codex_usage_updates_leave_projection_unchanged_and_allow_retry() {
+    let mut stats = SessionStats::new();
+    stats.apply_codex_notification(
+        &json!({"method":"turn/started","params":{"turn":{"id":"next"}}}),
+    );
+    let before = stats.snapshot().clone();
+    for payload in [
+        json!({}),
+        json!({"total":{},"last":{}}),
+        json!({"total":{"inputTokens":-1},"last":{"inputTokens":1}}),
+    ] {
+        assert_eq!(stats.apply_codex_notification(&json!({"method":"thread/tokenUsage/updated","params":{"turnId":"next","tokenUsage":payload}})), 0);
+        assert_eq!(stats.snapshot(), &before);
+    }
+    stats.apply_codex_notification(&codex_notification("next", (12, 4, 3, 1), (12, 4, 3, 1)));
+    stats.apply_codex_notification(
+        &json!({"method":"turn/completed","params":{"turn":{"id":"next"}}}),
+    );
+    assert_eq!(
+        stats.snapshot().tokens.turn.as_ref().unwrap().input_tokens,
+        Some(12)
+    );
+    assert_eq!(
+        stats.snapshot().tokens.turn.as_ref().unwrap().output_tokens,
+        Some(3)
+    );
+}

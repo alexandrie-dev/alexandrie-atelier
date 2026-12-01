@@ -801,6 +801,63 @@ async fn scoped_tools_are_invisible_to_unrelated_callers_without_global_servers(
     h.kernel.shutdown().await;
 }
 
+// T3 mcp/McpInvocationContext.test.ts and McpToolAccess.test.ts scope capabilities
+// to the caller. Atelier scopes resources to the agent tree that registered them.
+#[tokio::test]
+async fn sibling_agent_trees_keep_same_named_mcp_resources_isolated_during_disposal() {
+    let h = setup().await;
+    let runtime = service(&h.ctx);
+    let a_key = ScopeKey::new();
+    let b_key = ScopeKey::new();
+    let child_a = ScopeKey::new();
+    let child_b = ScopeKey::new();
+    bind_scope_parent(&child_a, a_key.clone()).unwrap();
+    bind_scope_parent(&child_b, b_key.clone()).unwrap();
+    let a_scope = create_scope(&h.ctx, a_key, Default::default()).unwrap();
+    let b_scope = create_scope(&h.ctx, b_key, Default::default()).unwrap();
+    let a = Probe::responding(json!({ "source": "a" }));
+    let b = Probe::responding(json!({ "source": "b" }));
+    runtime
+        .register(&a_scope.ctx, "docs", Arc::new(a.clone()))
+        .unwrap();
+    runtime
+        .register(&b_scope.ctx, "docs", Arc::new(b.clone()))
+        .unwrap();
+    let a_agent = TestAgent::new(&h.ctx, "child-a", child_a.clone());
+    let b_agent = TestAgent::new(&h.ctx, "child-b", child_b.clone());
+
+    for (agent, expected) in [(a_agent.clone(), "a"), (b_agent.clone(), "b")] {
+        let result = call(
+            &h.ctx,
+            "read_mcp_resource",
+            json!({ "server": "docs", "uri": "docs://guide" }),
+            Some(agent),
+        )
+        .await;
+        assert_eq!(success_value(&result), &json!({ "source": expected }));
+    }
+    assert_resource_tools_unknown(&h.ctx, None).await;
+
+    a_scope.dispose().await;
+    assert!(visible_tools(&h.ctx, Some(&child_a)).is_empty());
+    assert_eq!(visible_tools(&h.ctx, Some(&child_b)), TOOL_NAMES);
+    assert_resource_tools_unknown(&h.ctx, Some(a_agent)).await;
+    let result = call(
+        &h.ctx,
+        "read_mcp_resource",
+        json!({ "server": "docs", "uri": "docs://guide" }),
+        Some(b_agent),
+    )
+    .await;
+    assert_eq!(success_value(&result), &json!({ "source": "b" }));
+    assert_eq!(lock(&a.calls).len(), 1);
+    assert_eq!(lock(&b.calls).len(), 2);
+
+    b_scope.dispose().await;
+    assert!(visible_tools(&h.ctx, Some(&child_b)).is_empty());
+    h.kernel.shutdown().await;
+}
+
 #[tokio::test]
 async fn prompt_lists_only_visible_names_in_utf16_order_and_preserves_literals() {
     let h = setup().await;

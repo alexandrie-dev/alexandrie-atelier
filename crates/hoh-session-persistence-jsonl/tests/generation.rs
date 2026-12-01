@@ -1093,3 +1093,43 @@ async fn batches_exact_threshold_encoded_rows_without_retaining_a_final_partial_
     assert!(tokio::fs::metadata(o.current_path).await.unwrap().len() > 8 * mib as u64);
     f.finish().await;
 }
+
+// T3 database maintenance tests retry interrupted maintenance without losing
+// the durable source. Atelier publishes immutable generations, so a stale
+// preparation must leave the historical file available to a fresh migration.
+#[tokio::test]
+async fn stale_generation_publication_can_be_reprepared_without_losing_historical_bytes() {
+    let (f, options, format, original) = setup(JsonlCompression::None).await;
+    let stale = prepare_jsonl_migration(options.clone()).await.unwrap();
+    let torn = b"{\"type\":\"turn/start\"";
+    append_bytes(&options.source_path, torn).await;
+    let changed = [original, torn.to_vec()].concat();
+    assert!(has_class::<JsonlGenerationSourceChangedError>(
+        fail(stale.publish().await, "changed during migration").as_ref()
+    ));
+    assert_eq!(
+        tokio::fs::read(&options.source_path).await.unwrap(),
+        changed
+    );
+    assert!(!std::path::Path::new(&options.current_path).exists());
+
+    let retry = prepare_jsonl_migration(options.clone()).await.unwrap();
+    assert_eq!(retry.artifact.events.len(), 6);
+    retry.publish().await.unwrap();
+    verify_jsonl_current_generation(
+        &options.current_path,
+        JsonlCompression::None,
+        "generation",
+        6,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::fs::read(&options.source_path).await.unwrap(),
+        changed
+    );
+    assert_eq!(format.created.load(Ordering::SeqCst), 2);
+    assert_eq!(names(&options.source_path).await.len(), 2);
+    f.finish().await;
+}

@@ -187,3 +187,43 @@ fn native_reveal_uses_the_directory_itself_and_rejects_a_missing_root() {
     assert!(resolve(Kind::Reveal, "sub", &folder).is_err());
     fs::remove_dir_all(base).unwrap();
 }
+
+// T3 apps/desktop/src/electron/ElectronShell.test.ts enumerates editor, SSH and bot deep links.
+// Atelier's browser-link action permits only HTTP(S), including when a real user clicked.
+#[test]
+fn t3_editor_and_bot_deep_links_never_escape_the_browser_link_policy() {
+    for url in [
+        "vscode://vscode-remote/ssh-remote+user%40example.com/home/user/project",
+        "jetbrains://gateway/ssh/environment?h=example.com&launchIde=true",
+        "grokbot://app/v1/prompt?text=hello",
+        "cursor://file/Users/me/repo/file.md:186",
+        "vscode://file/Users/me/repo/file.md:3:7",
+        "VSCode://file/Users/me/repo/file.md:3",
+        "cursor://user@file/Users/me/repo/file.md",
+        "cursor://:secret@file/Users/me/repo/file.md",
+        "vscode://vscode.git/clone?url=https%3A%2F%2Fexample.com%2Frepo.git",
+        "zed://extension/attacker",
+        "jetbrains://user@gateway/ssh/environment?h=example.com",
+    ] {
+        assert!(check_url(url).is_err(), "{url}");
+        assert_eq!(clicked_link(url, true), None, "{url}");
+        assert_eq!(clicked_link(url, false), None, "{url}");
+    }
+}
+
+#[test]
+fn t3_clicked_http_links_preserve_the_exact_address_and_obey_the_length_limit() {
+    for url in [
+        "https://Example.COM/path?x=1&y=two#part",
+        "http://localhost:3000/a%20b",
+        "https://[::1]:443/",
+    ] {
+        assert_eq!(check_url(url).unwrap(), url);
+        assert_eq!(clicked_link(url, true), Some(url.into()));
+        assert_eq!(clicked_link(url, false), None);
+    }
+    let prefix = "https://example.com/";
+    let at_limit = format!("{prefix}{}", "x".repeat(2048 - prefix.len()));
+    assert!(check_url(&at_limit).is_ok());
+    assert!(check_url(&(at_limit + "x")).is_err());
+}

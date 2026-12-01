@@ -2487,3 +2487,124 @@ async fn del2_inventory_ignores_a_nested_foreign_trash_but_keeps_a_chat_named_tr
     );
     f.finish().await;
 }
+
+// T3 FoundationPersistence.test.ts tests bounded catch-up across a live append.
+// Atelier exposes an indexed log reader, so continue from the consumed event
+// count and verify the same cursor against a newly opened handle.
+#[tokio::test]
+async fn bounded_log_reads_continue_across_live_append_and_reopen_without_duplicates() {
+    for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let f = Fixture::new(compression).await;
+        let writer = f
+            .backend
+            .create(&meta("paged-history"), None)
+            .await
+            .unwrap();
+        let initial = log();
+        writer.append(&arcs(&initial), None).await.unwrap();
+        let first = values(&writer.read(Some(0), Some(2), None).await.unwrap().events);
+        assert_eq!(first, initial[..2]);
+
+        let later = vec![
+            event("turn/start", 6, json!({"turn":2})),
+            event(
+                "turn/end",
+                7,
+                json!({"turn":2,"reason":{"kind":"completed"}}),
+            ),
+        ];
+        writer.append(&arcs(&later), None).await.unwrap();
+        let mut expected = initial;
+        expected.extend(later);
+        let mut assembled = first;
+        while assembled.len() < expected.len() {
+            let page = writer
+                .read(Some(assembled.len() as u64), Some(2), None)
+                .await
+                .unwrap();
+            assert!(!page.events.is_empty());
+            assembled.extend(values(&page.events));
+        }
+        assert_eq!(assembled, expected);
+        writer.close().await.unwrap();
+
+        let reader = f
+            .backend
+            .open(&"paged-history".into(), SessionAccess::Read, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            values(&reader.read(Some(2), Some(2), None).await.unwrap().events),
+            expected[2..4]
+        );
+        assert_eq!(
+            values(&reader.read(Some(6), Some(2), None).await.unwrap().events),
+            expected[6..8]
+        );
+        assert!(
+            reader
+                .read(Some(8), Some(2), None)
+                .await
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        reader.close().await.unwrap();
+        f.finish().await;
+    }
+}
+
+// T3 ProjectionRecovery distinguishes observing recoverable history from
+// repairing durable state. An Atelier read-only open must not truncate a torn
+// suffix; resuming a writer can repair it and persist the next complete turn.
+#[tokio::test]
+async fn torn_suffix_observation_is_read_only_until_a_writer_resumes_and_reopens() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let (path, committed) = f.store(&meta("recovery-observe"), &log()).await;
+    let torn = b"{\"type\":\"turn/start\",\"seq\":";
+    append_bytes(&path, torn).await;
+    let before = tokio::fs::read(&path).await.unwrap();
+    assert_eq!(before, [committed, torn.to_vec()].concat());
+
+    let observer = f
+        .backend
+        .open(&"recovery-observe".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(observer.as_ref()).await, log());
+    observer.close().await.unwrap();
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), before);
+
+    let writer = f
+        .backend
+        .open(&"recovery-observe".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let next = vec![
+        event("turn/start", 6, json!({"turn":2})),
+        event(
+            "turn/end",
+            7,
+            json!({"turn":2,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    writer.append(&arcs(&next), None).await.unwrap();
+    writer.close().await.unwrap();
+    let reader = f
+        .backend
+        .open(&"recovery-observe".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    let mut expected = log();
+    expected.extend(next);
+    assert_eq!(read(reader.as_ref()).await, expected);
+    let repaired = tokio::fs::read_to_string(&path).await.unwrap();
+    let rows = repaired
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), expected.len() + 1);
+    assert_eq!(rows.last().unwrap()["seq"], 7);
+    reader.close().await.unwrap();
+    f.finish().await;
+}

@@ -77,6 +77,7 @@ for line in sys.stdin:
             {"name": "run-extension", "source": "extension"},
         ]}
     elif method == "set_model":
+        (root / "selected-model.json").write_text(json.dumps({"provider":request["provider"], "modelId":request["modelId"]}))
         assert request["provider"] in {"mock", "another"}
         assert request["modelId"] in {"model", "nested/model"}
         model.update(provider=request["provider"], id=request["modelId"])
@@ -270,4 +271,171 @@ async fn requires_full_access_before_starting_pi() {
         .unwrap();
     assert_eq!(error.code, code::POLICY_UNAVAILABLE);
     assert!(!dir.path().join("sessions").exists());
+}
+
+// T3 packages/provider-pi/src/server/adapter.test.ts selects a provider and a model id containing
+// a slash separately. Atelier's public model id uses the first slash as the provider separator.
+#[tokio::test]
+async fn t3_model_selection_keeps_nested_model_ids_intact_on_the_native_wire() {
+    for (model, expected) in [
+        (
+            "mock/nested/model",
+            serde_json::json!({"provider":"mock","modelId":"nested/model"}),
+        ),
+        (
+            "another/nested/model",
+            serde_json::json!({"provider":"another","modelId":"nested/model"}),
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let pi = stub(dir.path());
+        let mut options = params(dir.path());
+        options.model = Some(model.into());
+        let started = pi
+            .start_with_access(options, AccessMode::Full)
+            .await
+            .unwrap();
+        let recorded: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("selected-model.json")).unwrap())
+                .unwrap();
+        assert_eq!(recorded, expected);
+        started.session.terminate(Duration::from_secs(1)).await;
+    }
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut options = params(dir.path());
+    options.model = Some("default".into());
+    let started = pi
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(!dir.path().join("selected-model.json").exists());
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 Pi adapter tests cover error settlement followed by later work. The native session should
+// retain the same identity after a failed turn, a successful turn, and a cold resume.
+#[tokio::test]
+async fn t3_failed_pi_turn_does_not_poison_a_followup_or_saved_session() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut options = params(dir.path());
+    let mut started = pi
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    let native = started.result.native_session_id.clone();
+    for (turn, expect_failure) in [("fail", true), ("retry", false)] {
+        started
+            .session
+            .prompt(PromptParams {
+                text: turn.into(),
+                turn_id: turn.into(),
+                images: vec![PromptImage {
+                    media_type: "image/png".into(),
+                    data: "aW1n".into(),
+                    name: None,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let terminal = matches!(
+                event,
+                HarnessEvent::TurnCompleted { .. } | HarnessEvent::TurnFailed { .. }
+            );
+            events.push(event);
+            if terminal {
+                break;
+            }
+            assert!(events.len() < 30);
+        }
+        assert!(matches!(&events[0], HarnessEvent::TurnStarted { turn_id } if turn_id == turn));
+        if expect_failure {
+            assert!(
+                matches!(events.last(), Some(HarnessEvent::TurnFailed {turn_id,error}) if turn_id == turn && error.message == "provider error")
+            );
+        } else {
+            assert!(
+                matches!(events.last(), Some(HarnessEvent::TurnCompleted {turn_id}) if turn_id == turn)
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, HarnessEvent::TextDelta {text,..} if text == "Hello"))
+            );
+        }
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+    options.resume = Some(native.clone());
+    let resumed = pi
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(resumed.result.resumed);
+    assert_eq!(resumed.result.native_session_id, native);
+    resumed.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 provider-pi/adapter.test.ts creates usable fresh work after an unsuccessful native resume.
+// This fake uses a fixed native ID, so the assertion concerns failed-resume cleanup and retry,
+// not T3's distinct-ID allocation policy.
+#[tokio::test]
+async fn t3_missing_pi_history_does_not_prevent_a_later_fresh_start() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut options = params(dir.path());
+    options.resume = Some(ID.into());
+    let error = pi
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::SESSION_NOT_FOUND);
+    options.resume = None;
+    let mut started = pi
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(!started.result.resumed);
+    started
+        .session
+        .prompt(PromptParams {
+            text: "retry".into(),
+            turn_id: "retry".into(),
+            images: vec![PromptImage {
+                media_type: "image/png".into(),
+                data: "aW1n".into(),
+                name: None,
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut completed = false;
+    for _ in 0..30 {
+        let event = tokio::time::timeout(Duration::from_secs(5), started.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if matches!(event, HarnessEvent::TurnCompleted {turn_id} if turn_id == "retry") {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "retry did not complete");
+    started.session.terminate(Duration::from_secs(1)).await;
+    options.resume = Some(ID.into());
+    let resumed = pi
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(resumed.result.resumed);
+    resumed.session.terminate(Duration::from_secs(1)).await;
 }

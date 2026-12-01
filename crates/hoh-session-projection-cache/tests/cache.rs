@@ -1861,3 +1861,150 @@ async fn v3_whole_unit_archive_bootstraps_and_malformed_records_are_backed_up() 
     assert_eq!(rewritten.rows["title"].val, Some(json!("重写标题")));
     h.stop().await;
 }
+
+// T3 FoundationPersistence.test.ts replays bounded history independently per
+// thread. Atelier stores per-session projection checkpoints with per-row cuts;
+// reopening the real JSON storage must retain those cuts and replay each tail.
+#[tokio::test]
+async fn interleaved_session_tails_survive_checkpoint_refresh_and_two_restarts() {
+    let h = Harness::new(config(100, 60_000)).await;
+    for (id, created, value) in [("alpha", 10, "alpha-old"), ("beta", 20, "beta-old")] {
+        h.table()
+            .put(
+                id.into(),
+                CheckpointRecord {
+                    identity: identity(created),
+                    rows: IndexMap::from([(
+                        "cache-test/marks".into(),
+                        row(1, 0, json!({"marks":[value]})),
+                    )]),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let root = h.stop_keep().await;
+    let reopened = Harness::at(root, config(100, 60_000)).await;
+    let alpha = vec![
+        raw("cache-test/mark", 0, json!({"marks":["alpha-old"]})),
+        raw("cache-test/mark", 1, json!({"marks":["alpha-new"]})),
+        raw(
+            "turn/end",
+            2,
+            json!({"turn":1,"reason":{"kind":"completed"}}),
+        ),
+    ];
+    let beta = vec![
+        raw("cache-test/mark", 0, json!({"marks":["beta-old"]})),
+        raw("cache-test/mark", 1, json!({"marks":["beta-new"]})),
+    ];
+    for (id, created, events, expected) in [
+        ("beta", 20, &beta, "beta-new"),
+        ("alpha", 10, &alpha, "alpha-new"),
+    ] {
+        let snapshot = reopened
+            .cache()
+            .cold_snapshot(
+                &header(id, created),
+                SessionLogOffset::new(0).unwrap(),
+                events,
+            )
+            .unwrap();
+        assert_eq!(snapshot.as_of_seq, cursor(events.len() as i64 - 1));
+        assert_eq!(
+            snapshot.values["cache-test/marks"].as_ref(),
+            &json!({"marks":[expected]})
+        );
+        row_at(&reopened, id, events.len() as i64 - 1).await;
+    }
+    let root = reopened.stop_keep().await;
+    let final_reader = Harness::at(root, config(100, 60_000)).await;
+    for (id, created, events, expected) in [
+        ("alpha", 10, &alpha, "alpha-new"),
+        ("beta", 20, &beta, "beta-new"),
+    ] {
+        let persisted = final_reader.table().get(&id.into()).unwrap().unwrap();
+        assert_eq!(
+            persisted.rows["cache-test/marks"].seq,
+            cursor(events.len() as i64 - 1)
+        );
+        let snapshot = final_reader
+            .cache()
+            .cold_snapshot(
+                &header(id, created),
+                SessionLogOffset::new(0).unwrap(),
+                events,
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot.values["cache-test/marks"].as_ref(),
+            &json!({"marks":[expected]})
+        );
+    }
+    final_reader.stop().await;
+}
+
+// A stale version for one session must refold from that session's own log,
+// without changing another session's valid checkpoint.
+#[tokio::test]
+async fn stale_projection_version_refolds_only_its_own_session_after_restart() {
+    let h = Harness::new(config(100, 60_000)).await;
+    for (id, ver, cached) in [("stale", 0, "obsolete"), ("current", 1, "current-cache")] {
+        h.table()
+            .put(
+                id.into(),
+                CheckpointRecord {
+                    identity: identity(10),
+                    rows: IndexMap::from([(
+                        "cache-test/marks".into(),
+                        row(ver, 0, json!({"marks":[cached]})),
+                    )]),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let root = h.stop_keep().await;
+    let h = Harness::at(root, config(100, 60_000)).await;
+    let events = vec![raw("cache-test/mark", 0, json!({"marks":["log-value"]}))];
+    let stale = h
+        .cache()
+        .cold_snapshot(
+            &header("stale", 10),
+            SessionLogOffset::new(0).unwrap(),
+            &events,
+        )
+        .unwrap();
+    assert_eq!(
+        stale.values["cache-test/marks"].as_ref(),
+        &json!({"marks":["log-value"]})
+    );
+    let current = h
+        .cache()
+        .cold_snapshot(
+            &header("current", 10),
+            SessionLogOffset::new(0).unwrap(),
+            &events,
+        )
+        .unwrap();
+    assert_eq!(
+        current.values["cache-test/marks"].as_ref(),
+        &json!({"marks":["current-cache"]})
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let updated = h.table().get(&"stale".into()).unwrap().unwrap();
+            if updated.rows["cache-test/marks"].ver == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        h.table().get(&"current".into()).unwrap().unwrap().rows["cache-test/marks"].ver,
+        1
+    );
+    h.stop().await;
+}

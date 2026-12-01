@@ -112,6 +112,9 @@ for line in sys.stdin:
             send(id=request["id"], error={"code": -32000, "message": "Authentication required"})
             continue
     elif method == "session/new":
+        if (root / "require-login").exists():
+            send(id=request["id"], error={"code":-32000, "message":"Authentication required"})
+            continue
         (root / "created").touch()
         assert Path(params["cwd"]).is_absolute()
         assert params["mcpServers"] == []
@@ -155,6 +158,13 @@ for line in sys.stdin:
             pending = request["id"]
             update("agent_message_chunk", content={"type":"text","text":"waiting"})
             continue
+        if text == "foreign":
+            send(method="session/update", params={"sessionId":"other-session", "update":{
+                "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"foreign secret"}}})
+        if text == "close-after":
+            (root / "history").touch()
+            send(id=request["id"], result={"stopReason":"end_turn"})
+            sys.exit(0)
         (root / "history").touch()
         update("agent_thought_chunk", content={"type":"text","text":"thinking"})
         update("agent_message_chunk", content={"type":"text","text":"hello"})
@@ -596,4 +606,157 @@ async fn scopes_subscription_quota_to_the_effective_model() {
         }
         started.session.terminate(Duration::from_secs(2)).await;
     }
+}
+
+// T3 apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts: foreign session updates are
+// dropped, and the next owned session's events still describe the right turn and tool result.
+#[tokio::test]
+async fn t3_foreign_session_update_does_not_enter_the_owned_turn_or_poison_the_next() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "kimi");
+    let mut started = kimi
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    for turn in ["foreign", "next"] {
+        started.session.prompt(prompt(turn)).await.unwrap();
+        let mut events = Vec::new();
+        loop {
+            let event = next(&mut started).await;
+            let done = matches!(event, HarnessEvent::TurnCompleted { .. });
+            events.push(event);
+            if done {
+                break;
+            }
+            assert!(events.len() < 12, "unexpected event sequence {events:?}");
+        }
+        assert!(matches!(&events[0], HarnessEvent::TurnStarted { turn_id } if turn_id == turn));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, HarnessEvent::TextDelta { text, .. } if text == "hello"))
+        );
+        assert!(events.iter().any(|e| matches!(e, HarnessEvent::ItemCompleted { outcome: ItemOutcome::Completed, output: Some(text), .. } if text == "project")));
+        assert!(!format!("{events:?}").contains("foreign secret"));
+    }
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 AcpJsonRpcConnection.test.ts reports idle child exit and rejects later prompts. A fresh
+// process may still resume the history the exited process durably created.
+#[tokio::test]
+async fn t3_child_exit_after_settlement_rejects_new_work_but_history_can_resume() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "kimi");
+    let mut options = params(dir.path());
+    let mut started = kimi
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("close-after")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "close-after")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnCompleted { turn_id } if turn_id == "close-after")
+    );
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded { .. }
+    ));
+    assert!(started.session.prompt(prompt("too-late")).await.is_err());
+    started.session.terminate(Duration::from_secs(1)).await;
+    options.resume = Some(ID.into());
+    let mut reopened = kimi
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(reopened.result.resumed);
+    assert_eq!(reopened.result.native_session_id.as_str(), ID);
+    reopened
+        .session
+        .prompt(prompt("after-reopen"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut reopened).await, HarnessEvent::TurnStarted { turn_id } if turn_id == "after-reopen")
+    );
+    reopened.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 provider ACP runtime scenarios distinguish quota/rate failures from loss of session state.
+#[tokio::test]
+async fn t3_rate_and_quota_failures_leave_the_native_session_usable_and_resumable() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "legacy-managed");
+    let mut options = params(dir.path());
+    options.model = Some("kimi-code/pro".into());
+    let mut started = kimi
+        .start_with_access(options.clone(), AccessMode::Full)
+        .await
+        .unwrap();
+    for (turn, expected) in [("rate", code::HARNESS), ("quota", "kimi-usage-limit")] {
+        started.session.prompt(prompt(turn)).await.unwrap();
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnStarted { turn_id } if turn_id == turn)
+        );
+        assert!(
+            matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, error } if turn_id == turn && error.code == expected)
+        );
+    }
+    started.session.prompt(prompt("recovery")).await.unwrap();
+    let mut events = Vec::new();
+    loop {
+        let event = next(&mut started).await;
+        let done = matches!(event, HarnessEvent::TurnCompleted { .. });
+        events.push(event);
+        if done {
+            break;
+        }
+        assert!(events.len() < 12);
+    }
+    assert!(matches!(&events[0], HarnessEvent::TurnStarted { turn_id } if turn_id == "recovery"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::TextDelta { text, .. } if text == "hello"))
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+    options.resume = Some(ID.into());
+    let resumed = kimi
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(resumed.result.resumed);
+    assert_eq!(resumed.result.native_session_id.as_str(), ID);
+    resumed.session.terminate(Duration::from_secs(1)).await;
+}
+
+// T3 AcpJsonRpcConnection.test.ts refuses unauthenticated lifecycle requests and allows a later
+// session creation after authentication. Here the fake changes readiness between native processes.
+#[tokio::test]
+async fn t3_auth_required_session_creation_can_retry_after_login() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "kimi");
+    let flag = dir.path().join("require-login");
+    std::fs::write(&flag, "").unwrap();
+    let error = harness
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "kimi-auth-required");
+    assert!(error.message.contains("kimi login"));
+    assert!(!dir.path().join("created").exists());
+    std::fs::remove_file(flag).unwrap();
+    let mut started = harness
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    assert!(dir.path().join("created").exists());
+    started.session.prompt(prompt("after-login")).await.unwrap();
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnStarted {turn_id} if turn_id == "after-login")
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
 }

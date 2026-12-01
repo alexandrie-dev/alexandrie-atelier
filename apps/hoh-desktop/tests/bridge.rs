@@ -695,12 +695,17 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
     );
     // 47 methods before the executor ones, the ten executor ones, `hoh/workspace/entries` and
     // `hoh/workspace/add` (HOH-41), delete, two folder-rebinding methods, plugin inventory,
-    // dictation and side-chat forks.
+    // dictation, side-chat forks and persisted chat titles.
     assert_eq!(
         bridge::WINDOW_METHODS.len(),
-        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1
+        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1 + 1
     );
     assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    let title_method = "session/chat-title/set";
+    let title = json!({"sessionId":"chat","chatTitle":{"kind":"manual","title":"Notes"}});
+    assert!(bridge::check_main("main", title_method, &title).is_ok());
+    assert!(bridge::check_main("other", title_method, &title).is_err());
+    assert!(bridge::check_main("main", title_method, &json!({"sessionId":"chat"})).is_err());
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/status"));
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/rebind"));
     assert!(bridge::needs_approval(
@@ -1038,4 +1043,185 @@ fn kimi_stop_generation_is_accepted_only_with_a_prompt_model_or_with_cancel() {
         cancel["kimiStopGeneration"] = bad;
         assert!(bridge::check_main("main", "session/cancel", &cancel).is_err());
     }
+}
+
+// T3 apps/desktop/src/app/DesktopAppActivation.test.ts keeps a newer app's socket when an older
+// one quits. Atelier replaces engine transports instead; late frames and disconnects from the old
+// generation must not affect its successor.
+#[test]
+fn t3_old_engine_generation_cannot_deliver_or_disconnect_after_restart() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames,
+            launches: launches.clone(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (old_generation, old_inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    old_inbox
+        .send(Message::Disconnected(old_generation))
+        .unwrap();
+    wait_memory_ready(&event_rx);
+    let (generation, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(generation > old_generation);
+    old_inbox
+        .send(Message::Incoming(
+            old_generation,
+            classify(framing::notification(
+                "approval.resolved",
+                json!({"approvalId":"stale","outcome":"rejected"}),
+            ))
+            .unwrap(),
+        ))
+        .unwrap();
+    old_inbox
+        .send(Message::Disconnected(old_generation))
+        .unwrap();
+    inbox
+        .send(Message::Incoming(
+            generation,
+            classify(framing::notification(
+                "approval.resolved",
+                json!({"approvalId":"current","outcome":"rejected"}),
+            ))
+            .unwrap(),
+        ))
+        .unwrap();
+    let mut notifications = Vec::new();
+    loop {
+        let event = event_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        if let HostEvent::Notification(value) = event {
+            let current = value["params"]["approvalId"] == "current";
+            notifications.push(value);
+            if current {
+                break;
+            }
+        }
+    }
+    assert_eq!(notifications.len(), 1, "{notifications:?}");
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    assert!(
+        bridge::request(
+            &engine,
+            "main",
+            "session/cancel",
+            json!({"sessionId":"current"})
+        )
+        .is_ok()
+    );
+    engine.stop();
+}
+
+// T3 DesktopAppActivation.test.ts cancels a queued request when its client disconnects.
+// Atelier fails in-flight engine requests on transport loss and never replays their effects.
+#[test]
+fn t3_disconnect_fails_inflight_request_without_replaying_it_after_reconnect() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: launches.clone(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (generation, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (reply, response) = mpsc::channel();
+    let (sent, sent_rx) = mpsc::channel();
+    inbox.send(Message::Request {
+        method:"hoh/executor/title/generate".into(),
+        params:json!({"executor":"pi","sessionId":"held","prompt":"Title","cancellationId":"once"}),
+        reply,
+        on_send:Some(Box::new(move |g, id| {let _ = sent.send((g, id.to_owned()));})),
+    }).unwrap();
+    assert_eq!(
+        sent_rx.recv_timeout(Duration::from_secs(3)).unwrap().0,
+        generation
+    );
+    inbox.send(Message::Disconnected(generation)).unwrap();
+    let error = response
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, hoh_desktop::errors::CONNECTION_INTERRUPTED);
+    wait_memory_ready(&event_rx);
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|frame| frame["method"] == "hoh/executor/title/generate")
+            .count(),
+        1
+    );
+    assert!(
+        bridge::request(
+            &engine,
+            "main",
+            "session/cancel",
+            json!({"sessionId":"still-live"})
+        )
+        .is_ok()
+    );
+    engine.stop();
+}
+
+#[test]
+fn t3_host_answers_cannot_cross_the_engine_generation_boundary() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    wait_memory_ready(&event_rx);
+    let (old, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    inbox.send(Message::Disconnected(old)).unwrap();
+    wait_memory_ready(&event_rx);
+    let (current, _) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let old_answer = framing::success(json!("old-request"), json!({"value":"stale"}));
+    let new_answer = framing::success(json!("new-request"), json!({"value":"current"}));
+    engine.respond(old, old_answer.clone()).unwrap();
+    engine.respond(current, new_answer.clone()).unwrap();
+    // The following response is a barrier: earlier messages have been handled by the supervisor.
+    bridge::request(
+        &engine,
+        "main",
+        "session/cancel",
+        json!({"sessionId":"current"}),
+    )
+    .unwrap();
+    let sent = frames.lock().unwrap();
+    assert!(!sent.contains(&old_answer));
+    assert!(sent.contains(&new_answer));
+    drop(sent);
+    engine.stop();
 }
