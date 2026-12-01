@@ -651,7 +651,7 @@ apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-map
 apps/server/src/orchestration-v2/ProjectionStore.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Cold reopen preserves session history after native provider crash and successful retry.
+apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native crash and cold reopen preserve the session. A transient SDK restore hook failure releases the lease and permits a retry without rewriting the existing history.
 apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts	pending-native-mapping	—	—
@@ -681,12 +681,12 @@ apps/server/src/orchestration-v2/ThreadFind.test.ts	pending-native-mapping	—	�
 apps/server/src/orchestration-v2/ThreadFork.execution.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadForkService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadIssueService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadLaunchService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs	Invalid query and prompt fields leave the session and provider untouched. Valid sends are covered in window.rs.
+apps/server/src/orchestration-v2/ThreadLaunchService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs	Rejected query/prompt cases leave the session and provider untouched. The resume suite verifies queued input during a slow restore while another session restores and completes.
 apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadManagementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	Project scope, ranking, pagination and live changes with explicit Atelier visibility filters.
+apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	The index verifies ranking, scoped pagination and live changes. The resume suite also checks five live/cold listing filter intersections without starting cold agents.
 apps/server/src/orchestration-v2/ThreadSettlementService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadStop.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Live and cold cursor parity. The SDK reconnect and cancellation cases also run in window.rs.
@@ -721,7 +721,7 @@ apps/server/src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote
 apps/server/src/orchestration-v2/testkit/PiReplayFixtures.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts	partly-adapted-native	crates/hoh-external-harness/tests/harness.rs	Edit and side-chat forks preserve boundaries, reject invalid targets and keep distinct histories across reopening. Atelier seeds a new native session.
 apps/server/src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/threadHistoryPaging.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Five page sizes plus cursor and tail variants across live and cold reads.
 apps/server/src/orchestration-v2/toolOutputImageBytes.test.ts	pending-native-mapping	—	—
@@ -850,7 +850,7 @@ apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-nativ
 apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/TurnTokenUsage.test.ts	partly-adapted-native	crates/hoh-session-stats/tests/recorded_streams.rs	Codex replay covers cumulative usage deduplication, late prior-turn reports and malformed-update recovery.
-apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native fake ACP process checks foreign-session filtering, idle exit and cold resume, quota failure recovery, and retry after authentication.
+apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi subprocess covers auth retry, session update isolation and idle resume. The SDK duplex transport also verifies EOF releases all pending requests.
 apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityAcpSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityChildWork.test.ts	pending-native-mapping	—	—
@@ -967,10 +967,10 @@ apps/server/src/vcs/VcsStatusBroadcaster.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/gitIndexStat.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/worktreeCheckoutCache.test.ts	pending-native-mapping	—	—
 apps/server/src/workspace/IgnorePatterns.test.ts	pending-native-mapping	—	—
-apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Six workspace RPC cases across nested, ignored, symlink, case-insensitive and trimmed queries.
-apps/server/src/workspace/WorkspaceFileSystem.test.ts	pending-native-mapping	—	—
+apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native workspace RPC tests cover nested, ignored, symlink and normalized queries. File reference tests also cover literal metacharacters, Unicode names and independent parent/nested indexes.
+apps/server/src/workspace/WorkspaceFileSystem.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/integration.rs	Files with NUL or a truncated UTF-8 sequence are rejected without exposing the readable prefix or recording write authorization. A later text read succeeds.
 apps/server/src/workspace/WorkspacePaths.test.ts	pending-native-mapping	—	—
-apps/server/src/workspace/WorkspaceSearchIndex.test.ts	pending-native-mapping	—	—
+apps/server/src/workspace/WorkspaceSearchIndex.test.ts	partly-adapted-native	crates/hoh-file-reference-local/tests/search.rs	A directory replaced by a symlink disappears from direct completion and both stale and live entries converge after a scoped refresh.
 apps/server/src/ws.test.ts	pending-native-mapping	—	—
 apps/web/src/appearanceFonts.browser.test.ts	ported-browser	ui/tests/t3-port/browser/appearanceFonts.browser.test.ts	—
 apps/web/src/assets/longLivedAssetUrls.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/assets/longLivedAssetUrls.test.ts	—
@@ -1210,7 +1210,7 @@ apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx	pending-brow
 apps/web/src/components/files/FileBrowserPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/files/FileExplorerPane.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/files/FileExplorerPane.browser.test.tsx	—
 apps/web/src/components/files/FilePreviewPanel.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/files/FilePreviewPanel.test.ts	needs-adaptation	—	The full upstream suite requires archive and extended preview dependencies disabled in Atelier.
+apps/web/src/components/files/FilePreviewPanel.test.ts	partly-ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/FilePreviewPanel.test.ts	14 of 39 pass for shipped text/raster routing, annotation remapping, Markdown recognition and path handling. The 25 rich-document parser cases remain in the pinned upstream file.
 apps/web/src/components/files/PdfViewer.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/files/ProjectFilePicker.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/files/ProjectFilePicker.logic.test.ts	—
 apps/web/src/components/files/ReadOnlySourcePreview.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
@@ -1866,7 +1866,7 @@ packages/effect-acp/src/protocol.test.ts	pending-mapping	—	—
 packages/effect-acp/src/schema.test.ts	pending-mapping	—	—
 packages/effect-codex-app-server/src/_internal/shared.test.ts	pending-mapping	—	—
 packages/effect-codex-app-server/src/_internal/stdio.test.ts	pending-mapping	—	—
-packages/effect-codex-app-server/src/client.test.ts	pending-mapping	—	—
+packages/effect-codex-app-server/src/client.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_transport_lifecycle.rs	Duplex transport correlates reverse replies, skips malformed messages and lets notifications continue while an inbound RPC is pending.
 packages/effect-codex-app-server/src/protocol.test.ts	pending-mapping	—	—
 packages/effect-codex-app-server/src/schema.test.ts	pending-mapping	—	—
 packages/issue-tracker-linear/src/server/LinearIssueTracker.test.ts	pending-mapping	—	—

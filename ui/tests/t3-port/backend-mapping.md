@@ -30,9 +30,9 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | --- | --- |
 | `workspace/IgnorePatterns.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `workspace/WorkspaceEntries.test.ts` | Direct for workspace RPC queries in `apps/hoh/tests/window_executor.rs`. Covers nested paths, ignored entries, symlinks, case and whitespace. The `.gitignore` cases use Atelier’s supported subset. |
-| `workspace/WorkspaceFileSystem.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `workspace/WorkspaceFileSystem.test.ts` | Direct for binary-read rejection without content exposure in `hoh-tool-fs/tests/integration.rs`. A rejected read does not authorize an overwrite. |
 | `workspace/WorkspacePaths.test.ts` | Indirect — registry canonical path/identity tests in `hoh-workspace/tests/workspace.rs`; file browsing assertions need individual mapping. |
-| `workspace/WorkspaceSearchIndex.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `workspace/WorkspaceSearchIndex.test.ts` | Direct for cached vs live traversal and invalidation after changed entries in `hoh-file-reference-local/tests/search.rs`. Atelier omits symlinks and does not implement the upstream content index here. |
 
 ## assets
 
@@ -273,7 +273,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `orchestration-v2/testkit/PiReplayFixtures.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/testkit/ProviderReplayHarness.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/testkit/ProviderSwitch.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
-| `orchestration-v2/testkit/ThreadFork.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
+| `orchestration-v2/testkit/ThreadFork.integration.test.ts` | Direct for edit and side-chat boundaries and persistence across reopen in `hoh-external-harness/tests/harness.rs`. Atelier seeds individual native sessions. |
 | `orchestration-v2/testkit/ThreadMergeBack.integration.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
 | `orchestration-v2/threadHistoryPaging.test.ts` | Direct for cursor and tail reads across multiple page sizes in `hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs`. Atelier returns an empty page for a cursor ahead of the history. |
 | `orchestration-v2/toolOutputImageBytes.test.ts` | Gap — no equivalent established; inspect feature and assertions individually. |
@@ -414,3 +414,9 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-pi/src/server/mcpInjection.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-pi/src/server/status.test.ts` | Indirect — `hoh-llm/tests/{service,topology}.rs` registration, routes, disposal and provider errors; wire-specific behavior unconfirmed. |
 | `packages/provider-pi/src/server/textGeneration.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+
+## SDK transport and fork integration
+
+| T3 test | Classification and mapping |
+| --- | --- |
+| `packages/effect-codex-app-server/src/client.test.ts` | Direct for duplex request/notification delivery and recovery before and after malformed messages in `hoh-sdk-jsonrpc-server/tests/t3_transport_lifecycle.rs`. |

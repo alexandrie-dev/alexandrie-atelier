@@ -679,3 +679,174 @@ async fn t3_interrupted_turn_repair_and_admitted_message_survive_a_second_restar
     );
     reopened.close().await;
 }
+
+// T3 ThreadLaunchService.test.ts provisions independent threads concurrently. Atelier restores
+// existing sessions rather than replaying T3 launch commands: an attaching session must not
+// block a different restoration, and input queued against it must enter exactly its own history.
+#[tokio::test]
+async fn t3_slow_restoration_keeps_queued_input_isolated_from_another_reopened_session() {
+    let root = tempfile::tempdir().unwrap();
+    seeded(root.path(), "slow").await;
+    seeded(root.path(), "fast").await;
+    let h = Env::persistent(root.path()).await;
+    h.initialize().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (e, r) = (entered.clone(), release.clone());
+    h.ctx
+        .on_serial::<AgentCreated, (), _>(move |event| {
+            let (e, r) = (e.clone(), r.clone());
+            async move {
+                if event.source == SessionStartSource::Resume
+                    && event.agent.session().id().as_str() == "slow"
+                {
+                    e.notify_one();
+                    r.acquire().await.unwrap().forget();
+                }
+                Ok(None)
+            }
+        })
+        .unwrap();
+    let server = h.server.clone();
+    let slow = tokio::spawn(async move {
+        server
+            .resume(SessionResumeParams {
+                session_id: "slow".into(),
+                preserve_model: None,
+            })
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    let server = h.server.clone();
+    let queued = tokio::spawn(async move {
+        server.handle_request("session/prompt", json!({"sessionId":"slow","contentBlocks":[{"type":"text","text":"slow followup"}]})).await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), resume(&h, "fast"))
+        .await
+        .expect("other restore blocked")
+        .unwrap();
+    h.prompt("fast", "fast followup").await;
+    h.wait("fast").await;
+    assert!(!slow.is_finished());
+    release.add_permits(1);
+    slow.await.unwrap().unwrap();
+    let receipt = queued.await.unwrap().unwrap();
+    assert!(receipt["messageId"].is_string());
+    h.wait("slow").await;
+    for (id, own, other) in [
+        ("slow", "slow followup", "fast followup"),
+        ("fast", "fast followup", "slow followup"),
+    ] {
+        let page = h
+            .server
+            .handle_request("session/events", json!({"sessionId":id,"limit":1000}))
+            .await
+            .unwrap();
+        let messages: Vec<_> = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "user/message" && e["data"]["content"][0]["text"] == own)
+            .collect();
+        assert_eq!(messages.len(), 1, "{id}");
+        assert!(!page.to_string().contains(other), "{id}");
+    }
+    h.close().await;
+}
+
+// T3 ThreadSearch.test.ts scopes results to the selected project/thread. Atelier's session/list
+// exposes exact session and employee filters rather than T3's projection search API.
+#[tokio::test]
+async fn t3_session_listing_filters_intersect_for_live_and_cold_sessions_without_opening_them() {
+    async fn check(h: &Env) {
+        for (params, expected) in [
+            (json!({"sessionId":"list-a"}), vec!["list-a"]),
+            (
+                json!({"sessionId":"list-b","employeeId":"default"}),
+                vec!["list-b"],
+            ),
+            (json!({"sessionId":"list-a","employeeId":"other"}), vec![]),
+            (json!({"sessionId":"missing"}), vec![]),
+            (json!({"employeeId":"other"}), vec![]),
+        ] {
+            let page = h
+                .server
+                .handle_request("session/list", params.clone())
+                .await
+                .unwrap();
+            let ids: Vec<_> = page["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{params}");
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let h = Env::persistent(root.path()).await;
+    h.initialize().await;
+    for id in ["list-a", "list-b"] {
+        h.prompt(id, "session content").await;
+        h.wait(id).await;
+    }
+    check(&h).await;
+    h.close().await;
+    let reopened = Env::persistent(root.path()).await;
+    reopened.initialize().await;
+    check(&reopened).await;
+    assert!(reopened.ctx.get::<Agents>().unwrap().list().is_empty());
+    assert!(lock(&reopened.model.requests).is_empty());
+    reopened.close().await;
+}
+
+// T3 ProviderContinuationService.test.ts retries recovery after a failed continuation. Atelier
+// retries restoration itself; a failed AgentCreated hook must not strand the write lease or
+// silently replace the stored history with a fresh session.
+#[tokio::test]
+async fn t3_failed_restore_hook_releases_the_session_for_a_history_preserving_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let original = seeded(root.path(), "retry-restore").await;
+    let h = Env::persistent(root.path()).await;
+    h.initialize().await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    h.ctx
+        .on_serial::<AgentCreated, (), _>(move |event| {
+            let count = count.clone();
+            async move {
+                if event.source == SessionStartSource::Resume
+                    && count.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    return Err("temporary restore hook failure".into());
+                }
+                Ok(None)
+            }
+        })
+        .unwrap();
+    let failure = resume(&h, "retry-restore").await.unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("temporary restore hook failure"),
+        "{failure}"
+    );
+    assert!(h.ctx.get::<Agents>().unwrap().list().is_empty());
+    assert!(lock(&h.model.requests).is_empty());
+    resume(&h, "retry-restore").await.unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let restored = h.agent("retry-restore");
+    let events = restored.session().snapshot_events(None, None);
+    assert!(events.starts_with(&original));
+    assert!(
+        events.iter().any(|e| e.event_type() == "user/message"
+            && e.data()["content"][0]["text"] == "remember kiwi")
+    );
+    h.prompt("retry-restore", "continue after failed restore")
+        .await;
+    h.wait("retry-restore").await;
+    assert_eq!(lock(&h.model.requests).len(), 1);
+    h.close().await;
+}

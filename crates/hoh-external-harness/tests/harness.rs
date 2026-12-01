@@ -4850,3 +4850,134 @@ async fn del3_failed_close_tail_rejects_delete_and_retry_until_saved() {
     );
     window.close().await;
 }
+
+// T3 apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts checks the selected
+// boundary and independent fork history. Atelier creates a seeded conversation and starts a
+// fresh native session on its first turn, rather than asking the provider to clone its thread.
+#[tokio::test]
+async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, full_access_args).await;
+    let ctx = &window.base.ctx;
+    let _claude = window
+        .base
+        .harnesses
+        .register(
+            ctx,
+            "claude",
+            Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                program: PathBuf::from(STUB),
+                args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                ..ProcessSpec::default()
+            }))),
+        )
+        .unwrap();
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext": false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory": dirs.work}))
+        .await;
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor":"claude","model":"stub-small"}),
+        )
+        .await
+        .unwrap();
+    let send = |id: &'static str, text: &'static str| {
+        let window = &window;
+        async move {
+            let receipt = window
+                .call(
+                    "session/prompt",
+                    json!({"sessionId":id,"contentBlocks":[{"type":"text","text":text}]}),
+                )
+                .await
+                .unwrap();
+            window
+                .call("session/wait", json!({"sessionId":id}))
+                .await
+                .unwrap();
+            receipt
+        }
+    };
+    send("source", "echo first context").await;
+    let edited = send("source", "echo edit boundary").await;
+    send("source", "echo later source").await;
+    for params in [
+        json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"source"}),
+        json!({"sessionId":"source","messageId":"not-a-message","targetSessionId":"missing-boundary"}),
+        json!({"sessionId":"missing-source","messageId":edited["messageId"],"targetSessionId":"missing-source-branch"}),
+    ] {
+        assert!(
+            window
+                .call("session/fork-for-edit", params.clone())
+                .await
+                .is_err(),
+            "{params}"
+        );
+    }
+    let branch = window.call("session/fork-for-edit", json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"edited"})).await.unwrap();
+    assert_eq!(branch, json!({"sessionId":"edited","attachments":[]}));
+    assert!(window.call("session/fork-for-edit", json!({"sessionId":"source","messageId":edited["messageId"],"targetSessionId":"edited"})).await.is_err());
+    let side = window
+        .call(
+            "session/fork-side-chat",
+            json!({"sessionId":"source","targetSessionId":"side"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(side["sessionId"], "side");
+    assert!(side["seedEndSeq"].as_u64().is_some());
+    assert!(
+        window
+            .call(
+                "session/fork-side-chat",
+                json!({"sessionId":"side","targetSessionId":"nested-side"})
+            )
+            .await
+            .is_err()
+    );
+    send("edited", "echo edited continuation").await;
+    send("side", "echo side continuation").await;
+    send("source", "echo newest source").await;
+    let mut pages = Vec::new();
+    for id in ["source", "edited", "side"] {
+        pages.push(
+            window
+                .call("session/events", json!({"sessionId":id,"limit":1000}))
+                .await
+                .unwrap()
+                .to_string(),
+        );
+    }
+    for page in &pages {
+        assert!(page.contains("echo first context"));
+    }
+    assert!(pages[0].contains("echo newest source"));
+    assert!(!pages[0].contains("echo edited continuation"));
+    assert!(!pages[1].contains("echo edit boundary"));
+    assert!(!pages[1].contains("echo later source"));
+    assert!(pages[1].contains("echo edited continuation"));
+    assert!(pages[2].contains("echo later source"));
+    assert!(pages[2].contains("echo side continuation"));
+    assert!(!pages[2].contains("echo newest source"));
+    assert!(!pages[2].contains("echo edited continuation"));
+    window.close().await;
+
+    let reopened = crate::window(&dirs, quick(), Host::Allows, full_access_args).await;
+    for (id, must_include, must_exclude) in [
+        ("source", "echo newest source", "echo edited continuation"),
+        ("edited", "echo edited continuation", "echo later source"),
+        ("side", "echo side continuation", "echo newest source"),
+    ] {
+        let history = reopened
+            .call("session/events", json!({"sessionId":id,"limit":1000}))
+            .await
+            .unwrap()
+            .to_string();
+        assert!(history.contains("echo first context"), "{id}");
+        assert!(history.contains(must_include), "{id}");
+        assert!(!history.contains(must_exclude), "{id}");
+    }
+    reopened.close().await;
+}

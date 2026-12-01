@@ -211,6 +211,111 @@ async fn does_not_traverse_directory_symlinks_during_direct_completion() {
     assert_eq!(files.list("escape/outside", &signal).await.unwrap(), vec![]);
 }
 
+// T3 WorkspaceEntries.test.ts indexes binary files and matches query metacharacters literally.
+#[tokio::test]
+async fn finds_unicode_and_binary_names_without_interpreting_glob_characters() {
+    let workspace = workspace();
+    for (name, bytes) in [
+        ("Фото[1].PNG", &[0x89, b'P', b'N', b'G'][..]),
+        ("Фото1.PNG", &[0, 0xff][..]),
+        ("📎 notes+(draft)?.txt", b"draft"),
+        ("📎 notes-draft.txt", b"older"),
+    ] {
+        std::fs::write(workspace.root.join("docs").join(name), bytes).unwrap();
+    }
+    let files = search(&workspace.text(), default_config());
+    let signal = signal();
+    for (query, expected) in [
+        ("фото[1]", "docs/Фото[1].PNG"),
+        ("docs/фото[1]", "docs/Фото[1].PNG"),
+        ("notes+(draft)?", "docs/📎 notes+(draft)?.txt"),
+        ("docs/📎 notes+(draft)?", "docs/📎 notes+(draft)?.txt"),
+    ] {
+        assert_eq!(
+            files.list(query, &signal).await.unwrap(),
+            vec![file(expected)],
+            "query {query}"
+        );
+    }
+    files.dispose();
+}
+
+// T3 WorkspaceSearchIndex.test.ts refreshes changed directory entries and symlinks.
+// Atelier serves a stale index during refresh and omits symlinks from the rebuilt index.
+#[tokio::test]
+async fn rechecks_live_directory_type_and_drops_replaced_entries_after_index_refresh() {
+    let workspace = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    let selected = workspace.root.join("docs/resource");
+    let old_name = selected.join("old-candidate.txt");
+    std::fs::create_dir(&selected).unwrap();
+    write(&old_name, "old");
+    write(outside.path().join("outside-candidate.txt"), "outside fixture");
+    let files = search(&workspace.text(), default_config());
+    let signal = signal();
+    assert_eq!(
+        files.list("candidate", &signal).await.unwrap(),
+        vec![file("docs/resource/old-candidate.txt")]
+    );
+
+    std::fs::remove_file(old_name).unwrap();
+    std::fs::remove_dir(&selected).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &selected).unwrap();
+    write(workspace.root.join("docs/new-candidate.txt"), "new");
+    assert!(
+        files
+            .list("docs/resource/", &signal)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    files.invalidate();
+    eventually(|| async {
+        files.list("candidate", &signal).await.unwrap() == vec![file("docs/new-candidate.txt")]
+    })
+    .await;
+    files.dispose();
+}
+
+// T3 WorkspaceEntries.test.ts lists related folders from their respective roots.
+#[tokio::test]
+async fn keeps_nested_index_identity_and_invalidation_scoped_to_its_own_root() {
+    let workspace = workspace();
+    let nested = workspace.root.join("docs");
+    write(nested.join("shared-needle.txt"), "nested");
+    let parent_index = search(&workspace.text(), default_config());
+    let nested_index = search(nested.to_str().unwrap(), default_config());
+    let signal = signal();
+    let (parent, child) = tokio::join!(
+        parent_index.list("needle", &signal),
+        nested_index.list("needle", &signal),
+    );
+    assert_eq!(parent.unwrap(), vec![file("docs/shared-needle.txt")]);
+    assert_eq!(child.unwrap(), vec![file("shared-needle.txt")]);
+
+    std::fs::rename(
+        nested.join("shared-needle.txt"),
+        nested.join("renamed-needle.txt"),
+    )
+    .unwrap();
+    nested_index.invalidate();
+    eventually(|| async {
+        nested_index.list("needle", &signal).await.unwrap() == vec![file("renamed-needle.txt")]
+    })
+    .await;
+    assert_eq!(
+        parent_index.list("needle", &signal).await.unwrap(),
+        vec![file("docs/shared-needle.txt")]
+    );
+    parent_index.invalidate();
+    eventually(|| async {
+        parent_index.list("needle", &signal).await.unwrap() == vec![file("docs/renamed-needle.txt")]
+    })
+    .await;
+    parent_index.dispose();
+    nested_index.dispose();
+}
+
 #[tokio::test]
 async fn ranks_basename_and_subsequence_fuzzy_matches_across_the_bounded_workspace_index() {
     let workspace = workspace();
@@ -380,7 +485,8 @@ async fn disposing_a_search_aborts_its_pending_first_traversal() {
 
     // Poll once to create the traversal on this single-threaded runtime.
     // Dispose synchronously before the traversal task can run.
-    assert!(futures_util::poll!(&mut pending).is_pending());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(pending.as_mut().poll(&mut context).is_pending());
     files.dispose();
     let error = pending.await.expect_err("search is aborted");
     assert_eq!(error.to_string(), "file search index disposed");
