@@ -54,14 +54,24 @@ it("reaches Permissions with arrow keys, previews, and picks with Enter", async 
     .toHaveAccessibleDescription("Ask before commands and file changes.");
 
   await userEvent.keyboard("{ArrowRight}");
-  await expect
-    .element(page.getByRole("menuitemradio", { name: "Auto-accept edits" }))
-    .toHaveFocus();
+  const acceptEdits = page.getByRole("menuitemradio", { name: "Auto-accept edits" });
+  await expect.element(acceptEdits).toHaveFocus();
+  const acceptEditsDisabled =
+    options.find((option) => option.mode === "auto-accept-edits")?.disabledReason !== undefined;
+  const status = screen.getByRole("status");
+  if (acceptEditsDisabled) {
+    await expect.element(acceptEdits).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(status).toHaveTextContent("full-access");
+    await expect.element(acceptEdits).toHaveFocus();
+  }
   await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
-  await expect.element(page.getByRole("menuitemradio", { name: "Supervised" })).toHaveFocus();
+  await expect.element(supervised).toHaveFocus();
 
-  await userEvent.keyboard("{ArrowDown}{Enter}");
-  await expect.element(screen.getByRole("status")).toHaveTextContent("auto-accept-edits");
+  await userEvent.keyboard(acceptEditsDisabled ? "{Enter}" : "{ArrowDown}{Enter}");
+  await expect
+    .element(status)
+    .toHaveTextContent(acceptEditsDisabled ? "approval-required" : "auto-accept-edits");
   await expect
     .element(page.getByRole("menuitemradio", { name: "Supervised" }))
     .not.toBeInTheDocument();

@@ -1,4 +1,5 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/sidebar/updateEverything.logic.test.ts (MIT).
+import { APP_BASE_NAME } from "~/branding";
 import { EnvironmentId, type ServerSelfUpdateCapability } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -125,7 +126,7 @@ describe("collectServerUpdateTargets", () => {
         entry.label,
         entry.reason,
       ]),
-    ).toEqual([["off", "Example Corp manages Atelier updates."]]);
+    ).toEqual([["off", `Example Corp manages ${APP_BASE_NAME} updates.`]]);
     expect(
       collectServerUpdateTargets(
         machines.map((entry) => ({
@@ -258,7 +259,7 @@ describe("collectChannelSwitchTargets", () => {
       ["old-desktop", "needs a newer desktop app"],
       [
         "no-nightly",
-        "Example Corp manages Atelier updates. Only stable releases can be installed.",
+        `Example Corp manages ${APP_BASE_NAME} updates. Only stable releases can be installed.`,
       ],
     ]);
   });

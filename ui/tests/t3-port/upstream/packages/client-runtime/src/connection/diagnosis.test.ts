@@ -1,4 +1,5 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, packages/client-runtime/src/connection/diagnosis.test.ts (MIT).
+import { APP_BASE_NAME } from "~/branding";
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts";
 import {
   RelayEnvironmentEndpointUnavailableError,
@@ -57,7 +58,7 @@ const results = (state: SupervisorConnectionState, via?: "relay" | "direct") =>
 describe("presentConnectionDiagnosis", () => {
   it("tells a working tunnel apart from T3 Code not answering", () => {
     expect(diagnose(backoff(unavailable("origin_unreachable")))?.headline).toBe(
-      "Tunnel works, but Atelier on Mac mini did not answer",
+      `Tunnel works, but ${APP_BASE_NAME} on Mac mini did not answer`,
     );
     expect(results(backoff(unavailable("origin_unreachable")), "direct")).toEqual([
       "device:ok",

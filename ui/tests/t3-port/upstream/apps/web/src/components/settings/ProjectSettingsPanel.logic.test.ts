@@ -1,4 +1,5 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts (MIT).
+import { APP_BASE_NAME } from "~/branding";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@t3tools/contracts";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
@@ -137,7 +138,7 @@ describe("project removal confirmation", () => {
     });
     expect(plan.projectThreads).toHaveLength(3);
     expect(plan.confirmationMessage).toBe(
-      'Remove checkout "Repo" and delete its 1 chat?\nPath: /work/repo\nEnvironment: Local\nThose chats and any archived chats are deleted from Atelier. Provider sessions are kept.\nOther entries in this grouped project are unaffected.\nThis action cannot be undone.',
+      `Remove checkout "Repo" and delete its 1 chat?\nPath: /work/repo\nEnvironment: Local\nThose chats and any archived chats are deleted from ${APP_BASE_NAME}. Provider sessions are kept.\nOther entries in this grouped project are unaffected.\nThis action cannot be undone.`,
     );
   });
 
@@ -155,7 +156,7 @@ describe("project removal confirmation", () => {
       "Other entries in this grouped project are unaffected.",
     );
     expect(plan.confirmationMessage).toContain(
-      "Any archived chats are deleted from Atelier. Provider sessions are kept.",
+      `Any archived chats are deleted from ${APP_BASE_NAME}. Provider sessions are kept.`,
     );
   });
 

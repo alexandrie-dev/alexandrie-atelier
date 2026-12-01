@@ -1,4 +1,5 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, apps/web/src/components/settings/scopedSettings.test.ts (MIT).
+import { APP_BASE_NAME } from "~/branding";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentAuthorizationError,
@@ -284,7 +285,7 @@ describe("scoped settings writes", () => {
     const unsupported = [
       {
         label: server.label,
-        message: "This environment does not support this setting. Update Atelier on it.",
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
       },
     ];
 

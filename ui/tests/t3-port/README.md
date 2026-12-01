@@ -15,13 +15,13 @@ npm --prefix ui/tests/t3-port run test:browser
 npm --prefix ui/tests/t3-port run test:window
 ```
 
-The browser suites use Chromium. Set `HOH_CHROMIUM` to an installed Chrome or Chromium executable as needed. The window test requires `ui/dist` from the same Atelier checkout. Use `HOH_T3_DIST` to point it at that build. The Vitest dependencies are locked separately from the shipping UI dependencies.
+The browser suites use Chromium and the same React Compiler transform as the production T3 UI. Set `HOH_CHROMIUM` to an installed Chrome or Chromium executable as needed. The window test requires `ui/dist` from the same Atelier checkout. Use `HOH_T3_DIST` to point it at that build. The Vitest dependencies are locked separately from the shipping UI dependencies.
 
 [Upstream inventory](inventory.tsv) records verified ports and work still needed. The [backend mapping](backend-mapping.md) identifies the Rust integration tests for comparable behaviors and documents the differences in their contracts. T3 suites coupled to Electron, the T3 server runtime, or a hosted service need a corresponding Atelier interface.
 
 ## Current migration
 
-The verified Node port contains 666 files with 9,633 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 156 files and 525 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. One Chromium file is an Atelier regression for model label retention.
+The verified Node port contains 666 files with 9,633 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 160 files and 612 passing tests covering components including chat, editor, navigation, settings, pull requests, previews, and device controls. Two original ChatView scenarios are explicitly skipped with their reasons in the test file and inventory. One Chromium file is an Atelier regression for model label retention.
 
 The migration adds 54 native Rust tests across the engine, adapter, and desktop suites. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch.
 

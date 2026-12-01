@@ -3,6 +3,7 @@ import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../render";
+import { APP_BASE_NAME } from "~/branding";
 import type { TimelineEntry } from "~/session-logic";
 import { ThreadActivityAnnouncer } from "~/components/chat/ThreadActivityAnnouncer";
 
@@ -129,9 +130,9 @@ describe("ThreadActivityAnnouncer", () => {
 
     expect(heard).toEqual([
       ["Working", ""],
-      ["Working", "Atelier: Checking the repo"],
-      ["Needs approval", "Atelier: Checking the repo"],
-      ["Needs approval", "Atelier: Checking the repo"],
+      ["Working", `${APP_BASE_NAME}: Checking the repo`],
+      ["Needs approval", `${APP_BASE_NAME}: Checking the repo`],
+      ["Needs approval", `${APP_BASE_NAME}: Checking the repo`],
       ["Needs approval", "Running rg"],
     ]);
   });
@@ -151,7 +152,9 @@ describe("ThreadActivityAnnouncer", () => {
       }),
     );
 
-    await expect.element(detail).toHaveTextContent("Atelier: Checking the repo. Needs approval");
+    await expect
+      .element(detail)
+      .toHaveTextContent(`${APP_BASE_NAME}: Checking the repo. Needs approval`);
     await expect.element(status).toHaveTextContent("Working");
   });
 });

@@ -1009,11 +1009,11 @@ apps/web/src/components/AppSidebarLayout.browser.test.tsx	ported-browser	ui/test
 apps/web/src/components/BranchToolbar.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/BranchToolbar.logic.test.ts	—
 apps/web/src/components/ChatMarkdown.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/ChatMarkdown.permissions.browser.test.tsx	pending-browser	—	Needs browser component validation.
-apps/web/src/components/ChatView.browser.test.tsx	pending-browser	—	The broad suite still needs verification with an Atelier-compatible environment. The two targeted ChatView suites hit initialization failures with the upstream fixture.
-apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	pending-browser	—	The upstream fake environment fails to provide the Atelier shell and enters the ChatView render-loop error before assertions. The packaged Atelier chat workflow uses its own host fixture.
+apps/web/src/components/ChatView.browser.test.tsx	partly-ported-browser	ui/tests/t3-port/browser/components/ChatView.browser.test.tsx	13 of 15 cases pass with the production React Compiler. Preserved pending cases cover the missing linked-issue badge in the fixture and the absent Reply action for /side attachments.
+apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ChatView.handoffCompaction.browser.test.tsx	Uses the production React Compiler and the upstream fake environment fixture.
 apps/web/src/components/ChatView.logic.browser.test.ts	ported-browser	ui/tests/t3-port/browser/components/ChatView.logic.browser.test.ts	—
 apps/web/src/components/ChatView.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/ChatView.logic.test.ts	—
-apps/web/src/components/ChatView.modelPick.browser.test.tsx	pending-browser	—	The upstream fake environment fails to provide the Atelier shell and enters the ChatView render-loop error before assertions. The packaged Atelier chat workflow uses its own host fixture.
+apps/web/src/components/ChatView.modelPick.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/ChatView.modelPick.browser.test.tsx	Uses the production React Compiler and the upstream fake environment fixture.
 apps/web/src/components/CommandPalette.browser.test.tsx	pending-browser	—	Needs browser component validation.
 apps/web/src/components/CommandPalette.composition.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/CommandPalette.composition.browser.test.tsx	—
 apps/web/src/components/CommandPalette.logic.test.ts	ported-node	ui/tests/t3-port/upstream/apps/web/src/components/CommandPalette.logic.test.ts	—
@@ -1093,7 +1093,7 @@ apps/web/src/components/chat/MathTypeset.logic.test.ts	ported-node	ui/tests/t3-p
 apps/web/src/components/chat/McpAppFrame.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/McpAppFrame.browser.test.tsx	—
 apps/web/src/components/chat/MessageCopyButton.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessageCopyButton.browser.test.tsx	—
 apps/web/src/components/chat/MessagesTimeline.active-tools.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.active-tools.test.ts	—
-apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	pending-browser	—	61 of 71 cases passed. Gallery interactions, changed-file row sizes, and approval text selection need adaptation.
+apps/web/src/components/chat/MessagesTimeline.browser.test.tsx	ported-browser	ui/tests/t3-port/browser/components/chat/MessagesTimeline.browser.test.tsx	71 checks pass with production React Compiler and Tailwind source scanning. Uses Atelier wording and verifies the absence of the hidden automation edit action.
 apps/web/src/components/chat/MessagesTimeline.logic.test.ts	ported-node	ui/tests/t3-port/chat/MessagesTimeline.logic.test.ts	—
 apps/web/src/components/chat/OpenInPicker.browser.test.tsx	pending-browser	—	Candidate failed browser verification or could not import. Needs a fixture or product-specific adaptation.
 apps/web/src/components/chat/OpenInPicker.logic.test.ts	ported-node	ui/tests/t3-port/chat/OpenInPicker.logic.test.ts	—

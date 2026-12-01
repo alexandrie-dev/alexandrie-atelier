@@ -181,10 +181,12 @@ it("can still add conflict resolution to an existing composer without checkout s
 
 it("reads the first diff page once the pointer rests on the Code tab", async () => {
   setup();
-  await using screen = await render(panel());
+  // Install the clock before mount so no real pointer-intent timer can outlive it.
   using _timers = fakeTimers({ now: 0 });
+  await using screen = await render(panel());
   const code = screen.getByRole("button", { name: "Code", exact: true });
   await expect.element(code).toBeVisible();
+  expect(reads.diff).toEqual([]);
 
   await userEvent.hover(code);
   await act(() => vi.advanceTimersByTime(149));

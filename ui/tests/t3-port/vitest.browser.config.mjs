@@ -1,10 +1,12 @@
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
 import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
 import { atelierAliases } from './vitest.config.mjs';
 
 export default defineConfig({
-  plugins: [tailwindcss()],
+  // Match Atelier's production T3 React Compiler transform.
+  plugins: [react({ compiler: true }), tailwindcss()],
   cacheDir: './node_modules/.vite-t3-browser',
   optimizeDeps: { include: ['@base-ui/react/dialog', '@base-ui/react/scroll-area', '@base-ui/react/toast'] },
   resolve: {

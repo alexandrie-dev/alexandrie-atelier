@@ -1,4 +1,5 @@
 // Ported from T3 Code 803f21f6a5211dd83ca26e02f7382a2396338bee, packages/client-runtime/src/connection/resolver.test.ts (MIT).
+import { APP_BASE_NAME } from "~/branding";
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -186,7 +187,7 @@ describe("ConnectionResolver", () => {
       const error = yield* Effect.flip(broker.prepare(catalogEntry(target)));
 
       expect(error).toMatchObject({ reason: "unsupported" });
-      expect(error.message).toContain("Update Atelier on Compatible environment");
+      expect(error.message).toContain(`Update ${APP_BASE_NAME} on Compatible environment`);
     }),
   );
 
