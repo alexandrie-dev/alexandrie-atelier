@@ -21,7 +21,7 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 ## Scenario audit
 
-The [scenario ledger](backend-scenarios.tsv) audits 1,762 T3 source files across history and persistence, providers and RPC, Git, workspace files, terminal, desktop, MCP, interactive requests, attachment handling, provider discovery, and usage reporting. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
+The [scenario ledger](backend-scenarios.tsv) audits 1,812 T3 source files across history and persistence, providers and RPC, Git, workspace files, terminal, desktop, MCP, interactive requests, attachment handling, provider discovery, and usage reporting. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
 
 - `covered` identifies an existing Atelier test by file and name.
 - `added` identifies a new Atelier test that passed locally.
@@ -36,7 +36,7 @@ The inventory summarizes these statuses per upstream file. Several source scenar
 
 The verified Node port contains 668 files with 9,662 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 241 files and 1,447 passing tests covering chat, editor, navigation, settings, pull requests, previews, and device controls. Atelier regressions cover model label retention, invalid height reports from a real HTML iframe, and project switching from the chat composer. The three explicit skips cover the linked issue in ChatView, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory record the reasons.
 
-The migration adds 602 native Rust tests across the engine, adapter, and desktop suites. The backend audit covers chat history, edit forks, provider replay and settlement, MCP resource isolation, credential and question lifecycles, attachment streaming, desktop engine shutdown, preservation of real Git indexes, local file search, PTY and output lifecycle, and correlation of desktop and SDK replies during restarts. The 669 app unit and host wire checks include configuration broadcast and replay, shared preferences across restarts, bounded timeline reconstruction, and journal-backed message search. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
+The migration adds 604 native Rust tests across the engine, adapter, and desktop suites. The backend audit covers chat history, edit forks, provider replay and settlement, MCP resource isolation, credential and question lifecycles, attachment streaming, desktop engine shutdown, preservation of real Git indexes, local file search, PTY and output lifecycle, and correlation of desktop and SDK replies during restarts. The 670 app unit and host wire checks include configuration broadcast and replay, shared preferences across restarts, bounded timeline reconstruction, and journal-backed message search. The packaged UI check exercises chat switching, long history during live updates, draft restoration, sending, Markdown copying, image paste and removal, and approval dispatch. The separate Linux native clipboard check pastes PNG and UTF-8 text with US and Russian layouts.
 
 The 39 recovered attachment cases cover native TAR navigation and authorization retry, malformed UTF-8 recovery, virtual text scrolling, fonts, Mermaid and HTML preview, saved notebook outputs, RTF, and PDF assets. The asset tests caught an incorrect relative path to PDF.js font, map, and decoder files in the vendored UI. Native libraries omitted from the shipping UI still limit ZIP, SQLite, TIFF, HEIC, and some rich-document cases.
 
@@ -83,5 +83,7 @@ The Office worker checks bound the ZIP central directory, reject over-budget emb
 The native SDK checks keep a sibling turn pending through cancellation and verify JSONL Unicode dispatch and EOF at three chunk sizes. Image tests retry one failed preview without replacing an independent cached image and keep desktop preview reads separate from insertion-order eviction.
 
 The native checks verify that image revisions track file bytes even with unchanged metadata, subprocess reattachment reads the exact retained suffix, restored branches keep independent tool definitions, and credential replacement preserves both store permissions and peer values.
+
+The recovery fixtures verify Git hunks with lines resembling diff headers, rejected queued credential writes during disposal, per-session telemetry retry without duplicate records, and stale chat settlement after a cold reopen.
 
 The inventory includes 2,157 upstream files. Each native mapping covers specific behaviors. Candidate files with unresolved failures remain outside the default suites.

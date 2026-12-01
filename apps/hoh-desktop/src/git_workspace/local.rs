@@ -2132,6 +2132,59 @@ mod tests {
     }
 
     #[test]
+    fn selected_commit_patch_keeps_header_like_source_in_its_own_file() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let fixtures = [
+            ("guide.txt", "-- a/other.txt\n", "++ b/other.txt\n"),
+            ("other.txt", "old sibling text\n", "new sibling text\n"),
+        ];
+        for (path, old, _) in fixtures {
+            fs::write(checkout.0.join(path), old).unwrap();
+            checkout.git(&["add", "--", path]);
+        }
+        checkout.git(&["commit", "-m", "Original source"]);
+        let base = checkout.git(&["rev-parse", "HEAD"]);
+        for (path, _, new) in fixtures {
+            fs::write(checkout.0.join(path), new).unwrap();
+        }
+        checkout.git(&["commit", "-am", "Change both documents"]);
+        let head = checkout.git(&["rev-parse", "HEAD"]);
+
+        for (path, old, new) in fixtures {
+            let preview = checkout
+                .read(json!({
+                    "action":"diffPreview","commitSha":head.trim(),
+                    "file":{"sourceKind":"commit","path":path}
+                }))
+                .unwrap();
+            let source = &preview["sources"][0];
+            assert_eq!(
+                source["files"],
+                json!([{
+                    "path":path,"previousPath":null,"changeType":"change","additions":1,"deletions":1
+                }])
+            );
+            let patch = source["diff"].as_str().unwrap();
+            assert!(
+                patch.contains(&format!("diff --git a/{path} b/{path}\n")),
+                "{patch}"
+            );
+            assert!(
+                patch.contains(&format!("@@ -1 +1 @@\n-{old}+{new}")),
+                "{patch}"
+            );
+            let contents = checkout
+                .read(json!({
+                    "action":"diffFileContents","sourceKind":"commit","changeType":"change",
+                    "baseRef":base.trim(),"headRef":head.trim(),"oldPath":path,"newPath":path
+                }))
+                .unwrap();
+            assert_eq!(contents, json!({"oldContents":old,"newContents":new}));
+        }
+    }
+
+    #[test]
     fn committed_empty_and_binary_additions_list_files_without_text_hunks() {
         let checkout = Checkout::new();
         checkout.init();

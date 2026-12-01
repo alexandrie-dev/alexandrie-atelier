@@ -774,6 +774,67 @@ async fn contains_each_backend_failure_independently_while_replaying_a_prefix() 
 }
 
 #[tokio::test]
+async fn retries_a_rejected_tail_without_replaying_accepted_records_across_sessions() {
+    let env = setup(SessionTelemetryCapture::OnDemand, false).await;
+    let first = live(&env, "first");
+    let peer = live(&env, "peer");
+    for (session, origin) in [(&first, "first"), (&peer, "peer")] {
+        for n in 0..2 {
+            append(
+                session,
+                "telemetry-test/opaque",
+                json!({"origin":origin, "n":n}),
+            );
+        }
+    }
+    let accepted = || {
+        env.backend
+            .ledger()
+            .iter()
+            .map(|record| {
+                (
+                    attr_str(record.attributes.get("session.id")).unwrap(),
+                    attr_u64(record.attributes.get("event.seq")).unwrap(),
+                    record.body.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let record = |origin: &str, n: u64| (origin.to_owned(), n, json!({"origin":origin, "n":n}));
+
+    *lock(&env.backend.reject_seq) = Some(1);
+    env.coordinator.capture_session(&first, None);
+    env.coordinator.capture_session(&first, None);
+    assert_eq!(accepted(), [record("first", 0)]);
+
+    *lock(&env.backend.reject_seq) = None;
+    env.coordinator.capture_session(&peer, None);
+    assert_eq!(
+        accepted(),
+        [record("first", 0), record("peer", 0), record("peer", 1)]
+    );
+    append(
+        &first,
+        "telemetry-test/opaque",
+        json!({"origin":"first", "n":2}),
+    );
+    env.coordinator.capture_session(&first, None);
+    env.coordinator.capture_session(&peer, None);
+    env.coordinator.capture_session(&first, None);
+    assert_eq!(
+        accepted(),
+        [
+            record("first", 0),
+            record("peer", 0),
+            record("peer", 1),
+            record("first", 1),
+            record("first", 2),
+        ]
+    );
+    env.kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn captures_a_pending_prefix_after_coordinator_reload_without_retained_records() {
     let env = setup(SessionTelemetryCapture::OnDemand, false).await;
     let session = live(&env, "reload-on-demand");

@@ -83,9 +83,28 @@ async fn lets_the_in_flight_write_land_and_fails_the_queued_one_after_disposal()
 #[tokio::test]
 async fn fails_a_queued_record_write_after_disposal_on_the_same_terms() {
     let dir = temp_dir();
+    let path = doc(&dir);
+    let alpha = key("llm-drain", "alpha");
+    let beta = key("llm-drain", "beta");
+    let sibling = CredentialRecord::Grant(GrantRecord {
+        payload: json!({"v": "unchanged"}),
+    });
+    let seed = boot(config(&path)).await;
+    seed.credentials()
+        .modify_record(
+            &beta,
+            Box::new({
+                let sibling = sibling.clone();
+                move |_| Box::pin(async move { Ok(Some(sibling)) })
+            }),
+        )
+        .await
+        .unwrap();
+    seed.shutdown().await;
+
     let (writer, open) = gated_writer();
     let booted = boot_seamed(
-        config(&doc(&dir)),
+        config(&path),
         Seams {
             writer: Some(writer),
             watcher: None,
@@ -93,8 +112,6 @@ async fn fails_a_queued_record_write_after_disposal_on_the_same_terms() {
     )
     .await;
     let service = booted.credentials();
-    let alpha = key("llm-drain", "alpha");
-    let beta = key("llm-drain", "beta");
     let record = CredentialRecord::Grant(GrantRecord {
         payload: json!({"v": 1}),
     });
@@ -136,7 +153,7 @@ async fn fails_a_queued_record_write_after_disposal_on_the_same_terms() {
     open.send(true).unwrap();
     disposal.await.unwrap();
 
-    assert_eq!(first.await.unwrap().unwrap(), Some(record));
+    assert_eq!(first.await.unwrap().unwrap(), Some(record.clone()));
     for queued in [
         queued_modify.await.unwrap().unwrap_err(),
         queued_delete.await.unwrap().unwrap_err(),
@@ -146,6 +163,15 @@ async fn fails_a_queued_record_write_after_disposal_on_the_same_terms() {
             "{queued}"
         );
     }
-    assert_eq!(service.read_record(&beta).await.unwrap(), None);
+    assert_eq!(
+        service.read_record(&beta).await.unwrap(),
+        Some(sibling.clone())
+    );
     booted.kernel.shutdown().await;
+
+    let reopened = boot(config(&path)).await;
+    let saved = reopened.credentials();
+    assert_eq!(saved.read_record(&alpha).await.unwrap(), Some(record));
+    assert_eq!(saved.read_record(&beta).await.unwrap(), Some(sibling));
+    reopened.shutdown().await;
 }
