@@ -121,7 +121,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `provider/ModelManifest.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
 | `provider/OpenCode2Client.events.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/ProviderAuthService.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
-| `provider/ProviderCredentialStore.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
+| `provider/ProviderCredentialStore.test.ts` | `hoh-credentials-local/tests/records.rs` — Comparable provider-key isolation, redacted metadata, durable deletion and surviving sibling credentials across restart. |
 | `provider/ProviderInstallationGate.test.ts` | Gap — T3-specific CLI, authentication or protocol; no equivalent established. |
 | `provider/ProviderInstanceRegistry.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
 | `provider/ProviderInstanceRegistryHydration.test.ts` | Indirect — adapter registration/discovery/metadata in `hoh-llm/tests/{service,topology}.rs`; T3 provider instance semantics differ. |
@@ -335,7 +335,7 @@ Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspa
 | `packages/provider-core/src/server/attachmentPrompt.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-core/src/server/collectStreamText.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-core/src/server/failure.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
-| `packages/provider-core/src/server/instanceEnvironment.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
+| `packages/provider-core/src/server/instanceEnvironment.test.ts` | `hoh-credentials-local/tests/local.rs` — Comparable credential precedence across project switches and restart. Stored values win until unset, after which the current project environment is used. |
 | `packages/provider-core/src/server/maintenanceResolver.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-core/src/server/managedProvider.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |
 | `packages/provider-core/src/server/mcpSession.test.ts` | Gap — package-specific behavior not mapped to an Atelier API; inspect assertions individually. |

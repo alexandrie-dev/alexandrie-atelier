@@ -843,7 +843,7 @@ apps/server/src/provider/KiroProvider.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ModelManifest.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/OpenCode2Client.events.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderAuthService.test.ts	pending-native-mapping	—	—
-apps/server/src/provider/ProviderCredentialStore.test.ts	pending-native-mapping	—	—
+apps/server/src/provider/ProviderCredentialStore.test.ts	partly-adapted-native	crates/hoh-credentials-local/tests/records.rs	Comparable provider-key isolation, redacted metadata, durable deletion and surviving sibling credentials across restart.
 apps/server/src/provider/ProviderInstallationGate.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderInstanceRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-native-mapping	—	—
@@ -1892,7 +1892,7 @@ packages/provider-core/src/server/ProviderLatestVersions.test.ts	pending-mapping
 packages/provider-core/src/server/attachmentPrompt.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/collectStreamText.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/failure.test.ts	pending-mapping	—	—
-packages/provider-core/src/server/instanceEnvironment.test.ts	pending-mapping	—	—
+packages/provider-core/src/server/instanceEnvironment.test.ts	partly-adapted-native	crates/hoh-credentials-local/tests/local.rs	Comparable credential precedence across project switches and restart. Stored values win until unset, after which the current project environment is used.
 packages/provider-core/src/server/maintenanceResolver.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/managedProvider.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/mcpSession.test.ts	pending-mapping	—	—

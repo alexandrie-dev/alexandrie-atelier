@@ -1153,3 +1153,61 @@ async fn publishes_external_edits_replaces_the_snapshot_wholesale_and_suppresses
     );
     booted.shutdown().await;
 }
+
+// T3 packages/provider-core/src/server/instanceEnvironment.test.ts: per-instance
+// environment overrides. Project environment is supplied anew at each launch.
+#[tokio::test]
+async fn switching_projects_after_restart_preserves_store_and_reveals_current_project_on_unset() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let key = reference("DSH_CRED_TEST");
+    let project_a = [layer(
+        ProjectEnv,
+        Some("/work/a/.env"),
+        &[("DSH_CRED_TEST", "project-a")],
+    )];
+    let project_b = [layer(
+        ProjectEnv,
+        Some("/work/b/.env"),
+        &[("DSH_CRED_TEST", "project-b")],
+    )];
+
+    let first = boot_layered(config(&path), &project_a).await;
+    assert_eq!(
+        first
+            .credentials()
+            .resolve(&key)
+            .await
+            .unwrap()
+            .unwrap()
+            .value,
+        "project-a"
+    );
+    first.credentials().set(&key, "stored").await.unwrap();
+    first.shutdown().await;
+
+    let second = boot_layered(config(&path), &project_b).await;
+    assert_eq!(
+        second.credentials().resolve(&key).await.unwrap(),
+        file("stored")
+    );
+    second.credentials().unset(&key).await.unwrap();
+    assert_eq!(
+        second.credentials().resolve(&key).await.unwrap(),
+        Some(ResolvedCredential {
+            value: "project-b".into(),
+            source: "project-env".into()
+        })
+    );
+    second.shutdown().await;
+
+    let third = boot_layered(config(&path), &project_a).await;
+    assert_eq!(
+        third.credentials().resolve(&key).await.unwrap(),
+        Some(ResolvedCredential {
+            value: "project-a".into(),
+            source: "project-env".into()
+        })
+    );
+    third.shutdown().await;
+}

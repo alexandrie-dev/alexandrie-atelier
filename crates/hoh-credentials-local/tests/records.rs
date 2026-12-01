@@ -567,3 +567,52 @@ async fn refuses_record_writes_once_disposed() {
     assert!(failure.to_string().contains("disposed"), "{failure}");
     booted.kernel.shutdown().await;
 }
+
+// T3 apps/server/src/provider/ProviderCredentialStore.test.ts: provider bindings
+// remain isolated across removal. Exercise the durable record store across boots.
+#[tokio::test]
+async fn deleting_one_provider_binding_survives_restart_without_touching_other_bindings() {
+    let dir = temp_dir();
+    let path = doc(&dir);
+    let first = boot(config(&path)).await;
+    let opaque = grant(json!({"bytes": [0, 255, 128, 1], "nested": {"refresh": "private"}}));
+    put(&first, &codex(), opaque.clone()).await.unwrap();
+    put(&first, &other_owner(), grant(json!({"owner": "other"})))
+        .await
+        .unwrap();
+    put(&first, &bedrock(), api_key(Some("bedrock-secret"), &[]))
+        .await
+        .unwrap();
+    first.shutdown().await;
+
+    let second = boot(config(&path)).await;
+    assert_eq!(
+        second.credentials().read_record(&codex()).await.unwrap(),
+        Some(opaque)
+    );
+    second.credentials().delete_record(&codex()).await.unwrap();
+    second.shutdown().await;
+
+    let third = boot(config(&path)).await;
+    assert_eq!(
+        third.credentials().read_record(&codex()).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        third
+            .credentials()
+            .read_record(&other_owner())
+            .await
+            .unwrap(),
+        Some(grant(json!({"owner": "other"})))
+    );
+    assert_eq!(
+        third.credentials().read_record(&bedrock()).await.unwrap(),
+        Some(api_key(Some("bedrock-secret"), &[]))
+    );
+    let metadata =
+        serde_json::to_string(&third.credentials().list_records().await.unwrap()).unwrap();
+    assert!(!metadata.contains("bedrock-secret"));
+    assert!(!metadata.contains("private"));
+    third.shutdown().await;
+}
