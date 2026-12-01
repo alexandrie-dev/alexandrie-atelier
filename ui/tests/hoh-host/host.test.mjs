@@ -6528,3 +6528,59 @@ for (const heldRequest of ['approval', 'question']) {
     assert.equal(pending(questions, 'question-1'), 'resolved');
   });
 }
+
+for (const heldPage of ['first', 'continuation']) {
+  test(`deleting a cold chat discards its held ${heldPage} history page without changing a sibling`, { timeout: 5000 }, async t => {
+    const removed = 'held-history-chat';
+    const kept = 'independent-history-chat';
+    const engine = new FakeEngine();
+    const begin = text => [
+      ['user/message', { id: 'local-u1', source: { kind: 'user' }, content: [{ type: 'text', text }] }],
+      ['turn/start', { turn: 1 }],
+    ];
+    engine.seed(removed, 'Removed', begin('deleted journal'));
+    engine.seed(kept, 'Kept', begin('kept journal'));
+    if (heldPage === 'continuation') {
+      while (engine.store.get(removed).events.length < 1000) engine.persist(removed, 'padding', {});
+    }
+    engine.persist(removed, 'assistant/message', { turn: 1, message: { id: 'removed-a1', content: [{ type: 'text', text: 'deleted result' }] } });
+    engine.persist(removed, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      const requiredCursor = heldPage === 'first' ? undefined : 999;
+      if (method === 'session/events' && params.sessionId === removed && params.afterSeq === requiredCursor) {
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const { client, host } = connect(engine, { throttleMs: 600000 });
+    t.after(() => { release.resolve(); host.stop(); client.close(); });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+    await entered.promise;
+    // Join the background Home replay after the released page reaches it.
+    const homeReplay = host.peekInFlight;
+    assert(homeReplay instanceof Promise);
+
+    await client.call('orchestration.dispatchCommand', { type: 'thread.delete', commandId: 'remove-held-history', threadId: removed });
+    const deletion = await shell.until(value => value.kind === 'thread.removed' && value.threadId === removed);
+    engine.emitEvent(kept, 'assistant/message', { turn: 1, message: { id: 'kept-a1', content: [{ type: 'text', text: 'kept result' }] } });
+    engine.emitEvent(kept, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    const sibling = await client.stream('orchestration.subscribeThread', { threadId: kept });
+    await sibling.until(value => value.kind === 'snapshot' && value.projection.runs[0]?.status === 'completed');
+    release.resolve();
+    await homeReplay;
+    host.flush();
+    const survivingProjection = await client.call('orchestration.getThreadProjection', { threadId: kept });
+
+    assert.equal(host.thread(removed), undefined);
+    assert.deepEqual(host.home.entries().map(row => row.id), [kept]);
+    assert(!shell.values.some(value => value.sequence > deletion.sequence && value.kind === 'thread.updated' && value.thread.id === removed));
+    assert.deepEqual(survivingProjection.turnItems.filter(item => item.type === 'assistant_message').map(item => item.text), ['kept result']);
+  });
+}

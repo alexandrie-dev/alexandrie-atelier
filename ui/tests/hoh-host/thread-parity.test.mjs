@@ -262,3 +262,57 @@ test('a side chat leaves its running parent alone and uses a separate durable co
     connection.close();
   }
 });
+
+for (const completionOrder of ['during replay', 'after rewind']) {
+  test(`a cold unread watermark survives a newer completion ${completionOrder} and reopens independently`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const chat = engine.seed('chat', 'Cold unread', turn(1, 'First prompt', 'First answer'));
+    const sibling = engine.seed('sibling', 'Sibling', turn(1, 'Sibling prompt', 'Sibling answer'));
+    const firstCompletedAt = chat.events.at(-1).time;
+    const siblingCompletedAt = sibling.events.at(-1).time;
+    const options = { storage: storage(), now: () => engine.clock + 60_000 };
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'session/events' && params.sessionId === 'chat') {
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    let connection = connect(engine, options);
+    try {
+      const shell = await connection.client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 2);
+      await entered.promise;
+      await command(connection.client, 'thread.visit', { threadId: 'sibling', visitedAt: iso(siblingCompletedAt) });
+      const markingUnread = command(connection.client, 'thread.mark-unread');
+      const complete = () => {
+        for (const [type, data] of turn(2, 'Second prompt', 'Second answer')) engine.emitEvent('chat', type, data);
+        return chat.events.at(-1).time;
+      };
+      let secondCompletedAt;
+      if (completionOrder === 'during replay') secondCompletedAt = complete();
+      release.resolve();
+      await markingUnread;
+      if (completionOrder === 'after rewind') secondCompletedAt = complete();
+
+      const expected = iso((completionOrder === 'during replay' ? secondCompletedAt : firstCompletedAt) - 1);
+      await command(connection.client, 'thread.visit', { commandId: 'stale-visit', visitedAt: iso(firstCompletedAt - 10) });
+      assert.equal((await project(connection.client)).thread.lastVisitedAt, expected);
+      connection.close();
+
+      connection = connect(new FakeEngine({ store: engine.store }), options);
+      const restored = await project(connection.client);
+      assert.equal(restored.thread.lastVisitedAt, expected);
+      assert.deepEqual(restored.runs.map(run => run.completedAt), [iso(firstCompletedAt), iso(secondCompletedAt)]);
+      const restoredSibling = await connection.client.call('orchestration.getThreadProjection', { threadId: 'sibling' });
+      assert.equal(restoredSibling.thread.lastVisitedAt, iso(siblingCompletedAt));
+    } finally {
+      release.resolve();
+      connection.close();
+    }
+  });
+}

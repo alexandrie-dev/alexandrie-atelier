@@ -1275,6 +1275,29 @@ mod unix {
         }
 
         #[test]
+        fn project_reads_keep_numeric_colons_and_percent_sequences_literal() {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let identity = Fixture::identity(root);
+            let private = PrivateDirectory::default();
+            let files = [
+                ("report", "plain"),
+                ("report:123", "literal colon"),
+                ("file name.txt", "literal space"),
+                ("file%20name.txt", "literal percent"),
+            ];
+            for (name, contents) in files {
+                fs::write(root.join(name), contents).unwrap();
+            }
+
+            for (name, contents) in files {
+                let result = read_text(root, identity, name, false, &private).unwrap();
+                assert_eq!(result.relative_path, name);
+                assert_eq!(result.contents, contents);
+            }
+        }
+
+        #[test]
         fn constructs_editor_arguments_for_spaces_and_numeric_colons() {
             let vs_code = EDITORS.iter().find(|editor| editor.id == "vscode").unwrap();
             assert_eq!(vs_code.commands, &["code"]);

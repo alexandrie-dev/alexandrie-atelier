@@ -166,6 +166,33 @@ mod tests {
     }
 
     #[test]
+    fn folder_browse_preserves_punctuation_and_spaces_in_selected_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("Bob's Board");
+        let child = project.join("My Notes");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let matches = list_folders("~/Bob's B", None, home.path()).unwrap();
+        assert_eq!(
+            matches.entries,
+            [FolderEntry {
+                name: "Bob's Board".into(),
+                full_path: project.to_str().unwrap().into(),
+            }]
+        );
+
+        let nested = list_folders("~/Bob's Board/", None, home.path()).unwrap();
+        assert_eq!(nested.parent_path, project.to_str().unwrap());
+        assert_eq!(
+            nested.entries,
+            [FolderEntry {
+                name: "My Notes".into(),
+                full_path: child.to_str().unwrap().into(),
+            }]
+        );
+    }
+
+    #[test]
     fn folder_browse_failures_name_the_requested_parent_without_os_details() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("notes.txt"), "file, not a folder").unwrap();

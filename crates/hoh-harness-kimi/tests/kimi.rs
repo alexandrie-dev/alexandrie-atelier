@@ -178,6 +178,9 @@ for line in sys.stdin:
                 continue
         selected = next(item for item in catalog["configOptions"] if item["id"] == params["configId"])
         selected["currentValue"] = params["value"]
+        fixture = root / "model-dependent-effort"
+        if params["configId"] == "model" and fixture.exists():
+            catalog["configOptions"][1]["options"] = [{"value":"off"}, {"value":fixture.read_text()}]
         result = catalog
     elif method == "session/set_mode":
         mode = params["modeId"]
@@ -255,6 +258,19 @@ for line in sys.stdin:
             update("agent_message_chunk", content={"type":"future-content","text":"future payload"})
         if text == "blank-line":
             print("  ", flush=True)
+        if text == "literal-replacement":
+            update("agent_message_chunk", content={"type":"text","text":"literal �"})
+        if text == "invalid-utf8":
+            frame = json.dumps({
+                "jsonrpc":"2.0", "method":"session/update", "params":{
+                    "sessionId":session, "update":{
+                        "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"INVALID_BYTE"}
+                    }
+                }
+            }).encode("utf-8").replace(b"INVALID_BYTE", bytes([255]))
+            sys.stdout.buffer.write(frame + b"\n")
+            sys.stdout.buffer.flush()
+            continue
         if text == "malformed-turn":
             print("not-json", flush=True)
             continue
@@ -1902,5 +1918,93 @@ async fn late_update_cannot_reopen_or_replace_a_completed_native_tool() {
         }
     }
     assert_eq!(lifecycle, ["started", "completed"]);
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn model_write_can_advertise_the_selected_effort() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("model-dependent-effort"), "max").unwrap();
+    let harness = stub(root, "kimi");
+    let mut options = params(root);
+    options.effort = Some("max".into());
+    let started = harness
+        .start_with_access(options, AccessMode::Full)
+        .await
+        .unwrap();
+    let calls = acp_calls(root);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "session/set_config_option")
+            .map(|call| (
+                call["params"]["configId"].as_str().unwrap(),
+                call["params"]["value"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("model", "model-2"), ("thinking", "max")]
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn model_write_can_remove_a_previously_advertised_effort() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("model-dependent-effort"), "max").unwrap();
+    let error = stub(root, "kimi")
+        .start_with_access(params(root), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::HARNESS);
+    assert_eq!(
+        error.message,
+        "Kimi Code does not offer the selected thinking option."
+    );
+    let calls = acp_calls(root);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["initialize", "session/new", "session/set_config_option"]
+    );
+    assert_eq!(calls[2]["params"]["configId"], "model");
+    assert_eq!(calls[2]["params"]["value"], "model-2");
+}
+
+#[tokio::test]
+async fn literal_replacement_character_in_a_valid_acp_update_is_preserved() {
+    assert_eq!(
+        read_native_turn_text("literal-replacement").await,
+        ["literal �", "hello"]
+    );
+}
+
+#[tokio::test]
+async fn invalid_utf8_in_an_acp_update_fails_instead_of_emitting_replacement_text() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "kimi")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(prompt("invalid-utf8"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded {
+            reason: EndReason::ProtocolError,
+            ..
+        }
+    ));
     started.session.terminate(Duration::from_secs(1)).await;
 }

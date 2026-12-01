@@ -2068,6 +2068,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result["refName"], "project");
+            assert_eq!(result["hasWorkingTreeChanges"], false);
+            assert_eq!(result["workingTree"]["files"], json!([]));
             return;
         }
 
@@ -2077,18 +2079,102 @@ mod tests {
         let decoy = Checkout::new();
         decoy.init();
         decoy.git(&["switch", "-c", "decoy"]);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "git_workspace::local::tests::desktop_git_uses_project_metadata_despite_inherited_git_dir"])
-            .env(PROJECT, &project.0)
-            .env("GIT_DIR", decoy.0.join(".git"))
-            .env("GIT_WORK_TREE", &decoy.0)
-            .output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        fs::write(decoy.0.join("decoy.txt"), "decoy").unwrap();
+        decoy.git(&["add", "decoy.txt"]);
+        let decoy_git = decoy.0.join(".git");
+        for (selector, value) in [
+            ("GIT_DIR", decoy_git.clone()),
+            ("GIT_WORK_TREE", decoy.0.clone()),
+            ("GIT_INDEX_FILE", decoy_git.join("index")),
+            ("GIT_COMMON_DIR", decoy_git),
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "git_workspace::local::tests::desktop_git_uses_project_metadata_despite_inherited_git_dir",
+                ])
+                .env(PROJECT, &project.0)
+                .env(selector, value)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{selector}: {stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_bare_config_keeps_a_working_checkout_distinct_from_a_bare_repository() {
+        let checkout = Checkout::new();
+        checkout.init();
+        for value in ["0", "00"] {
+            checkout.git(&["config", "core.bare", value]);
+            let status = checkout.read(json!({"action":"status"})).unwrap();
+            assert_eq!(status["isRepo"], true, "{value}");
+            assert_eq!(status["refName"], "main", "{value}");
+        }
+        for value in ["1", "2"] {
+            checkout.git(&["config", "core.bare", value]);
+            assert!(
+                checkout.read(json!({"action":"status"})).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_detection_reads_quoted_local_urls_without_confusing_other_remotes() {
+        let checkout = Checkout::new();
+        checkout.init();
+        let remote = checkout.0.join("checkout with spaces.git");
+        let remote_path = remote.to_str().unwrap();
+        checkout.git(&["init", "--bare", "--template=", remote_path]);
+        checkout.git(&["remote", "add", "backup", remote_path]);
+        let status = || checkout.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status()["hasPrimaryRemote"], false);
+
+        let config_path = checkout.0.join(".git/config");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        config.push_str(&format!("[remote \"origin\"]\n\turl = \"{remote_path}\"\n"));
+        fs::write(config_path, config).unwrap();
+        assert_eq!(status()["hasPrimaryRemote"], true);
+        checkout.git(&["remote", "rename", "origin", "mirror"]);
+        assert_eq!(status()["hasPrimaryRemote"], false);
+    }
+
+    #[test]
+    fn growing_ref_queries_keep_local_and_origin_matches_distinct() {
+        let checkout = Checkout::new();
+        checkout.init();
+        checkout.git(&["branch", "maintenance"]);
+        checkout.git(&["branch", "topic"]);
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        for (query, expected) in [
+            ("m", vec!["main", "maintenance", "origin/main"]),
+            ("mai", vec!["main", "maintenance", "origin/main"]),
+            ("main", vec!["main", "maintenance", "origin/main"]),
+            ("origin/main", vec!["origin/main"]),
+        ] {
+            let refs = checkout
+                .read(json!({"action":"listRefs","query":query}))
+                .unwrap();
+            let names: Vec<_> = refs["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected, "{query}");
+        }
+        checkout.git(&["branch", "-D", "maintenance"]);
+        let refs = checkout
+            .read(json!({"action":"listRefs","query":"main"}))
+            .unwrap();
+        assert_eq!(refs["totalCount"], 2);
+        assert_eq!(refs["refs"][0]["current"], true);
+        assert_eq!(refs["refs"][1]["isRemote"], true);
     }
 
     #[test]

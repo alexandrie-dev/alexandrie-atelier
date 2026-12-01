@@ -3922,3 +3922,234 @@ os.execv(root / "packaged-claude", sys.argv)
             .any(|args| args == ["--output-format", "stream-json"])
     );
 }
+
+fn title_trace(env: &Env) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(env.dir.path().join("title-trace.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn title_retry_after_unsupported_persistence_uses_an_isolated_config() {
+    let mut env = Env::new();
+    env.mode = Some("title-retry");
+    let prompt = "Name this thread.\n\nUse the actual topic: UTF-8 🌿.";
+    let result = env
+        .harness()
+        .generate_title(TitleRequest {
+            prompt: prompt.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, "Context Window Indicator");
+    let trace = title_trace(&env);
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0]["configDir"], "/synthetic/Claude config");
+    assert_eq!(trace[0]["cwd"], trace[1]["cwd"]);
+    let cwd = Path::new(trace[1]["cwd"].as_str().unwrap());
+    assert_eq!(
+        Path::new(trace[1]["configDir"].as_str().unwrap()),
+        cwd.with_file_name("config")
+    );
+    assert!(!cwd.parent().unwrap().exists());
+    for (record, persistence) in trace.iter().zip([true, false]) {
+        assert_eq!(record["prompt"], prompt);
+        let args = record["args"].as_array().unwrap();
+        assert_eq!(
+            args.iter().any(|arg| arg == "--no-session-persistence"),
+            persistence
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--tools" && pair[1] == "")
+        );
+    }
+}
+
+async fn check_title_failure(mode: &'static str, expected_code: &str, expected_message: &str) {
+    let mut env = Env::new();
+    env.mode = Some(mode);
+    let error = env
+        .harness()
+        .generate_title(TitleRequest {
+            prompt: "title this conversation".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, expected_code);
+    assert_eq!(error.message.trim_end(), expected_message);
+    assert!(!error.message.contains("private fixture output"));
+}
+
+#[tokio::test]
+async fn title_rejects_an_empty_transport_and_multiple_responses() {
+    check_title_failure(
+        "title-no-response",
+        code::PROTOCOL,
+        "Claude returned no title response",
+    )
+    .await;
+    check_title_failure(
+        "title-extra-response",
+        code::PROTOCOL,
+        "Claude returned more than one title response",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_rejects_an_incomplete_response_at_eof() {
+    check_title_failure(
+        "title-truncated",
+        code::PROTOCOL,
+        "Claude returned a truncated title response",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_nonzero_exit_does_not_echo_the_raw_result() {
+    check_title_failure(
+        "title-failed",
+        code::HARNESS,
+        "Claude title request exited unsuccessfully:",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn title_keeps_internal_quotes_and_rejects_over_limit_unicode_whole() {
+    let mut env = Env::new();
+    env.mode = Some("title-prompt-value");
+    let call = |prompt: String| {
+        env.harness().generate_title(TitleRequest {
+            prompt,
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        call("  Open \"Find\" menu 🌿  ".into()).await.unwrap(),
+        "Open \"Find\" menu 🌿"
+    );
+    let fits = format!("{}🌿", "x".repeat(252));
+    assert_eq!(call(fits.clone()).await.unwrap(), fits);
+    let error = call(format!("x{fits}")).await.unwrap_err();
+    assert_eq!(error.code, code::PROTOCOL);
+    assert_eq!(error.message, "Claude returned an invalid title");
+}
+
+#[tokio::test]
+async fn native_text_deltas_preserve_markdown_split_across_frames() {
+    use serde_json::json;
+    let stream = |event| json!({"type":"stream_event","parent_tool_use_id":null,"event":event});
+    let chunks = ["## Sum", "mary\n\n``", "`rust\n", "let x = 1;\n", "```\n"];
+    let mut frames = vec![
+        stream(json!({"type":"message_start","message":{"id":"split-root","role":"assistant"}})),
+        stream(
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+    ];
+    frames.extend(chunks.iter().map(|text| {
+        stream(json!({
+            "type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}
+        }))
+    }));
+    frames.extend([
+        stream(json!({"type":"content_block_stop","index":0})),
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{
+            "id":"split-root","role":"assistant","content":[{"type":"text","text":chunks.concat()}]
+        }}),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ]);
+    let seen = replay_claude_turn(frames).await;
+    let deltas: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::TextDelta {
+                message_id, text, ..
+            } => Some((message_id, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas.iter().map(|(_, text)| *text).collect::<Vec<_>>(),
+        chunks
+    );
+    assert!(deltas.iter().all(|(id, _)| *id == deltas[0].0));
+    assert!(
+        matches!(seen.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == "recorded")
+    );
+}
+
+#[tokio::test]
+async fn workflow_telemetry_filters_malformed_entries_and_preserves_sparse_attempt_frames() {
+    use serde_json::json;
+    let progress = |id, entries| {
+        json!({
+            "type":"system","subtype":"task_progress","uuid":id,"task_id":"workflow","run_id":"run",
+            "workflow_progress":entries
+        })
+    };
+    let seen = replay_claude_turn(vec![
+        progress(
+            "initial",
+            json!([
+                {"type":"agent","agentId":"member","state":"started","startedAt":7,
+                    "phaseIndex":0,"phaseTitle":"work","attempt":1,"durationMs":0},
+                "bad entry",
+                {"agentId":"missing-type"}
+            ]),
+        ),
+        progress(
+            "sparse",
+            json!([
+                {"type":"agent","agentId":"member","state":"future-state","attempt":2}
+            ]),
+        ),
+        json!({"type":"result","subtype":"success","num_turns":1,"is_error":false}),
+    ])
+    .await;
+    let records: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Telemetry { record } => match &record.payload {
+                HarnessTelemetry::BackgroundTask { update } => Some((&record.provenance, update)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].0.source_id.as_deref(), Some("initial"));
+    assert_eq!(records[1].0.source_id.as_deref(), Some("sparse"));
+    for (source, update) in &records {
+        assert!(source.turn_id.is_none());
+        assert_eq!(update.task.run_id.as_deref(), Some("run"));
+        assert_eq!(update.workflow_progress.len(), 1);
+        assert_eq!(
+            update.workflow_progress[0].agent_id.as_deref(),
+            Some("member")
+        );
+    }
+    let initial = &records[0].1.workflow_progress[0];
+    assert_eq!(
+        (
+            initial.started_at,
+            initial.phase_index,
+            initial.duration_ms,
+            initial.attempt
+        ),
+        (Some(7), Some(0), Some(0), Some(1))
+    );
+    assert_eq!(initial.phase_title.as_deref(), Some("work"));
+    let sparse = &records[1].1.workflow_progress[0];
+    assert_eq!(sparse.state.as_deref(), Some("future-state"));
+    assert_eq!(
+        (sparse.started_at, sparse.phase_index, sparse.attempt),
+        (None, None, Some(2))
+    );
+}

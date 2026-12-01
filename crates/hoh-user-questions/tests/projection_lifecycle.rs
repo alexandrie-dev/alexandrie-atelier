@@ -414,3 +414,80 @@ async fn interruption_repair_preserves_a_continued_question_until_a_later_replay
     assert_eq!(&replayed.snapshot.values["userQuestions"], view);
     kernel.shutdown().await;
 }
+
+async fn exercise_question_replay_with_sibling(first_turn_reason: &str) {
+    let (kernel, registry, header) = registered_questions().await;
+    let mut history = vec![
+        timed_header(0),
+        event("turn/start", 1, json!({"turn":1})),
+        call("before", 2, "Earlier question?"),
+        pending("before", 3),
+        event(
+            "turn/end",
+            4,
+            json!({"turn":1,"reason":{"kind":first_turn_reason}}),
+        ),
+    ];
+    let prefix = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    let later = [
+        event("turn/start", 5, json!({"turn":2})),
+        call("after", 6, "Later question?"),
+        pending("after", 7),
+    ];
+    let both = registry
+        .restore(&prefix.checkpoint, &later, offset(5), &header, offset(0))
+        .unwrap();
+    let view = &both.snapshot.values["userQuestions"];
+    assert_eq!(view["active"][0]["callId"], "before");
+    assert_eq!(
+        view["active"][0]["questions"][0]["question"],
+        "Earlier question?"
+    );
+    assert_eq!(view["active"][1]["callId"], "after");
+    assert_eq!(
+        view["active"][1]["questions"][0]["question"],
+        "Later question?"
+    );
+
+    let settlements = [
+        answer("before", 8, "answer earlier"),
+        answer("before", 9, "stale duplicate"),
+    ];
+    let settled = registry
+        .restore(
+            &both.checkpoint,
+            &settlements,
+            offset(8),
+            &header,
+            offset(0),
+        )
+        .unwrap();
+    let view = &settled.snapshot.values["userQuestions"];
+    assert_eq!(view["active"].as_array().unwrap().len(), 1);
+    assert_eq!(view["active"][0]["callId"], "after");
+    assert_eq!(view["settled"].as_array().unwrap().len(), 1);
+    assert_eq!(view["settled"][0]["callId"], "before");
+    assert_eq!(
+        view["settled"][0]["answers"][0]["selected"],
+        json!(["answer earlier"])
+    );
+    history.extend(later);
+    history.extend(settlements);
+    let reopened = registry
+        .restore(&Default::default(), &history, offset(0), &header, offset(0))
+        .unwrap();
+    assert_eq!(view, &reopened.snapshot.values["userQuestions"]);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn replay_keeps_the_later_question_active_after_the_completed_turns_question_is_answered() {
+    exercise_question_replay_with_sibling("completed").await;
+}
+
+#[tokio::test]
+async fn replay_keeps_the_later_question_active_after_the_interrupted_turns_question_is_answered() {
+    exercise_question_replay_with_sibling("interrupted").await;
+}

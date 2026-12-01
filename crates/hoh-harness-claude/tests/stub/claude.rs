@@ -92,10 +92,44 @@ fn main() {
         let _ = std::io::stdin().read_to_string(&mut prompt);
         if let Some(dir) = env("STUB_STATE") {
             let cwd = std::env::current_dir().unwrap();
-            let _ = std::fs::write(
-                PathBuf::from(dir).join("title-cwd"),
-                cwd.to_string_lossy().as_bytes(),
-            );
+            let root = PathBuf::from(dir);
+            let mode = env("STUB_MODE");
+            if matches!(mode.as_deref(), Some("title-retry" | "title-inspect")) {
+                let mut trace = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(root.join("title-trace.jsonl"))
+                    .unwrap();
+                writeln!(trace, "{}", json!({
+                    "args":args, "prompt":prompt, "configDir":env("CLAUDE_CONFIG_DIR"), "cwd":cwd,
+                })).unwrap();
+            }
+            if mode.as_deref() == Some("title-retry")
+                && args.iter().any(|arg| arg == "--no-session-persistence")
+            {
+                eprintln!("unknown option --no-session-persistence");
+                std::process::exit(2);
+            }
+            match mode.as_deref() {
+                Some("title-no-response") => return,
+                Some("title-extra-response") => {
+                    println!("{}", json!({"structured_output":{"title":"extra"}}))
+                }
+                Some("title-failed") => {
+                    println!("{}", json!({"result":"private fixture output"}));
+                    std::process::exit(1);
+                }
+                Some("title-truncated") => {
+                    print!("{{");
+                    return;
+                }
+                Some("title-prompt-value") => {
+                    println!("{}", json!({"structured_output":{"title":prompt}}));
+                    return;
+                }
+                _ => {}
+            }
+            let _ = std::fs::write(root.join("title-cwd"), cwd.to_string_lossy().as_bytes());
         }
         let title = if prompt == "no recognizable subject" {
             ""

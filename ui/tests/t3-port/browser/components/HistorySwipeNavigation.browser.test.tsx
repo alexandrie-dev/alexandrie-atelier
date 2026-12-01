@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { render } from "../render";
+import { render, stubGlobal } from "../render";
 import { HistorySwipeNavigation } from "~/components/HistorySwipeNavigation";
 
 const navigateHistory = vi.hoisted(() => vi.fn());
@@ -59,6 +59,39 @@ describe("HistorySwipeNavigation", () => {
 
     expect(navigateHistory).toHaveBeenCalledTimes(navigates ? 1 : 0);
   });
+
+  it.each([
+    ["back", 0, -135],
+    ["forward", 800, 135],
+  ] as const)(
+    "navigates %s on a new gesture only at the exhausted edge of a horizontal scroller",
+    async (direction, offset, deltaX) => {
+      navigateHistory.mockReset();
+      using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      let endScroll: (() => void) | undefined;
+      using _bridge = stubGlobal("desktopBridge", {
+        onTrackpadScrollBegin: () => () => {},
+        onTrackpadScrollEnd: (listener: () => void) => {
+          endScroll = listener;
+          return () => { endScroll = undefined; };
+        },
+      });
+      await using screen = await render(<HistorySwipeNavigation />);
+      const viewport = screen.container.appendChild(document.createElement("div"));
+      viewport.style.cssText = "width: 200px; overflow-x: auto";
+      const content = viewport.appendChild(document.createElement("div"));
+      content.style.cssText = "height: 20px; width: 1000px";
+      viewport.scrollLeft = offset;
+
+      swipe(content, -deltaX);
+      expect(endScroll).toBeTypeOf("function");
+      endScroll?.();
+      expect(navigateHistory).not.toHaveBeenCalled();
+      swipe(content, deltaX);
+      endScroll?.();
+      expect(navigateHistory).toHaveBeenCalledExactlyOnceWith(direction);
+    },
+  );
 
   it("a horizontal mouse wheel tick off macOS keeps the thread", async () => {
     navigateHistory.mockReset();

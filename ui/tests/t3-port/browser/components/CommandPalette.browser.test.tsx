@@ -126,6 +126,32 @@ describe("CommandPalette open intents", () => {
     await expect.element(input).toHaveValue("acme");
   });
 
+  it.each(["pointer", "keyboard"] as const)(
+    "restores %s focus to the command palette opener after dismissing search",
+    async (activation) => {
+      setup();
+      await using screen = await render(
+        <CommandPalette>
+          <button type="button" onClick={() => openCommandPalette({ query: "acme" })}>
+            Open search
+          </button>
+        </CommandPalette>,
+      );
+      const opener = screen.getByRole("button", { name: "Open search" });
+      if (activation === "pointer") {
+        await userEvent.click(opener);
+      } else {
+        await userEvent.keyboard("{Tab}{Enter}");
+      }
+      const input = page.getByPlaceholder("Search commands, projects, and chats...");
+      await expect.element(input).toHaveFocus();
+      await expect.element(input).toHaveValue("acme");
+
+      await userEvent.keyboard("{Escape}");
+      await expect.element(input).not.toBeInTheDocument();
+      await expect.element(opener).toHaveFocus();
+    },
+  );
 
   it("drags a searched thread into the current composer without navigating", async () => {
     const environmentId = EnvironmentId.make("remote");

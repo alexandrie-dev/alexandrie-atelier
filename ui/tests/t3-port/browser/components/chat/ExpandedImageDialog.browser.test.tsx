@@ -66,6 +66,25 @@ describe("ExpandedImageDialog", () => {
     });
   });
 
+  it.each(["pointer", "Escape"] as const)(
+    "returns focus to a pointer opener after closing with %s",
+    async (dismissal) => {
+      await using screen = await render(<ImagePreviewOpener />, { router: false });
+      const opener = screen.getByRole("button", { name: "Open preview" });
+      await userEvent.click(opener);
+      const close = page.getByRole("button", { name: "Back, close image preview" });
+      await expect.element(close).toHaveFocus();
+      if (dismissal === "pointer") {
+        await userEvent.click(close);
+      } else {
+        await userEvent.keyboard("{Escape}");
+      }
+      await expect.element(close).not.toBeInTheDocument();
+      await expect.element(opener).toHaveFocus();
+      if (dismissal === "pointer") expect(opener.element().matches(":focus-visible")).toBe(false);
+    },
+  );
+
   it.each(["/work/pipeline.svg", "/work/diagram#v2.svg", "/work/diagram?v2.svg"])(
     "fits a markdown SVG without intrinsic size to the viewer: %s",
     async (path) => {

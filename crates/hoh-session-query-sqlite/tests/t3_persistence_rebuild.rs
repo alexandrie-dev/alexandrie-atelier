@@ -490,3 +490,104 @@ async fn search_hit_sequence_addresses_its_saved_event_and_adjacent_records() {
     handle.close().await.unwrap();
     kernel.shutdown().await;
 }
+
+async fn exercise_attachment_search_rebuild(compression: &str) {
+    let history = tempfile::tempdir().unwrap();
+    let derived = tempfile::tempdir().unwrap();
+    let index = derived.path().join("original.db");
+    let (kernel, ctx) = open(history.path(), &index, compression).await;
+    let store = ctx.get::<SessionPersistenceService>().unwrap();
+    let doomed = store
+        .create(&SessionHeader::new("discarded".into(), 10), None)
+        .await
+        .unwrap();
+    doomed
+        .append(&[event(0, "discarded-user", "matchword discarded")], None)
+        .await
+        .unwrap();
+    doomed.close().await.unwrap();
+
+    let kept = store
+        .create(&SessionHeader::new("retained".into(), 20), None)
+        .await
+        .unwrap();
+    let plain = |seq: u64, kind: &str, data: serde_json::Value| {
+        Arc::new(SessionEvent::from_value(
+            json!({"type":kind,"seq":seq,"time":100+seq,"data":data}),
+        ))
+    };
+    let mut image = event(2, "image-only", "placeholder").as_value().clone();
+    image["data"]["content"] = json!([{
+        "type":"image",
+        "attachment":{"attachmentId":"attachmentmarker","mediaType":"image/png","bytes":1,"width":1,"height":1,"name":"attachmentmarker.png"}
+    }]);
+    let assistant = Arc::new(SessionEvent::from_value(json!({
+        "type":"assistant/message","seq":4,"time":104,"surfaceOp":"append",
+        "data":{"turn":1,"step":1,"message":{"id":"answer","role":"assistant",
+            "source":{"kind":"model","provider":"mock","model":"mock"},
+            "content":[{"type":"text","text":"matchword assistant"}]},
+            "stream":[]}
+    })));
+    kept.append(
+        &[
+            plain(0, "turn/start", json!({"turn":1})),
+            event(1, "kept-user", "matchword user"),
+            Arc::new(SessionEvent::from_value(image)),
+            plain(3, "step/start", json!({"turn":1,"step":1})),
+            assistant,
+            plain(5, "step/end", json!({"turn":1,"step":1})),
+            plain(
+                6,
+                "turn/end",
+                json!({"turn":1,"reason":{"kind":"completed"}}),
+            ),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    kept.close().await.unwrap();
+
+    let search = ctx.get::<SessionQuery>().unwrap();
+    let expected = vec![
+        (1, "matchword user".to_owned()),
+        (4, "matchword assistant".to_owned()),
+    ];
+    assert_eq!(
+        sessions(&search, "matchword").await,
+        ["discarded", "retained"]
+    );
+    assert_eq!(events(&search, "retained", "matchword").await, expected);
+    assert!(
+        events(&search, "retained", "attachmentmarker")
+            .await
+            .is_empty()
+    );
+    store.trash(&SessionId::from("discarded")).await.unwrap();
+    assert_eq!(sessions(&search, "matchword").await, ["retained"]);
+    kernel.shutdown().await;
+
+    for db in [&index, &derived.path().join("rebuilt.db")] {
+        let (kernel, ctx) = open(history.path(), db, compression).await;
+        let search = ctx.get::<SessionQuery>().unwrap();
+        assert_eq!(sessions(&search, "matchword").await, ["retained"]);
+        assert_eq!(events(&search, "retained", "matchword").await, expected);
+        assert!(
+            events(&search, "retained", "attachmentmarker")
+                .await
+                .is_empty()
+        );
+        kernel.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn plain_rebuild_indexes_user_and_assistant_text_after_trash_without_attachment_labels() {
+    exercise_attachment_search_rebuild("none").await;
+}
+
+#[tokio::test]
+async fn compressed_rebuild_indexes_user_and_assistant_text_after_trash_without_attachment_labels()
+{
+    exercise_attachment_search_rebuild("zstd").await;
+}

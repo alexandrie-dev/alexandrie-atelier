@@ -130,6 +130,35 @@ describe("command dispatcher", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it.each(["handled", "declined"] as const)(
+    "reports a targeted key as consumed after the capture command is %s",
+    (decision) => {
+      const calls: string[] = [];
+      const control = document.createElement("button");
+      using stack = new DisposableStack();
+      document.body.append(control);
+      stack.defer(() => control.remove());
+      control.focus();
+      stack.defer(registerCommands({ "chat.new": () => void calls.push("bubble") }, { keybindings }));
+      stack.defer(registerCommands({ "chat.new": (event) => {
+        calls.push("capture");
+        if (decision === "handled") event.preventDefault();
+        return false;
+      } }, { keybindings, capture: true }));
+      stack.defer(registerCommands({}, {
+        observe: (event, consumed) => calls.push(`observe:${event.target === control}:${consumed}`),
+      }));
+
+      const event = new KeyboardEvent("keydown", { key: "k", cancelable: true, bubbles: true });
+      control.dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(decision === "handled");
+      expect(calls).toEqual(decision === "handled"
+        ? ["capture", "observe:true:true"]
+        : ["capture", "bubble", "observe:true:true"]);
+    },
+  );
+
   it("routes a menu action to its newest handler", () => {
     const older = vi.fn();
     const newer = vi.fn();
