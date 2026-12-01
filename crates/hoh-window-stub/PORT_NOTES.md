@@ -246,4 +246,4 @@ ui/src/protocol.ts — только разрешённые окну методы
 
 ## HOH-40 (i7, 22.11)
 
-- Флаги `hoh/executor/access/get` (confirm и full) называют `--setting-sources user,project,local`, как движок после HOH-40 (`hoh-harness-claude`, `PERSONAL_SETTING_SOURCES`). Тесты `confirm_flags_are_those_of_the_real_launch` и `every_hoh_method_uses_fixture_result` ждут это значение.
+- Флаги `hoh/executor/access/get` (confirm и full) называют `--setting-sources user`, как движок для папки без подтверждённого доверия (`hoh-harness-claude`, `PERSONAL_SETTING_SOURCES`). Тесты `confirm_flags_are_those_of_the_real_launch` и `every_hoh_method_uses_fixture_result` ждут это значение.

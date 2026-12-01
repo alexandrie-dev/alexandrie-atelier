@@ -277,7 +277,7 @@ impl<W: Write> Engine<W> {
                             "--permission-mode",
                             "bypassPermissions",
                             "--setting-sources",
-                            "user,project,local",
+                            "user",
                             "--permission-prompt-tool",
                             "stdio",
                             "--allow-dangerously-skip-permissions"
@@ -307,7 +307,7 @@ impl<W: Write> Engine<W> {
                             "--permission-mode",
                             permission_mode,
                             "--setting-sources",
-                            "user,project,local",
+                            "user",
                             "--permission-prompt-tool",
                             "stdio",
                             "--disallowedTools",

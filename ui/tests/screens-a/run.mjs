@@ -549,7 +549,9 @@ async function openApproval(view, viewport, options = {}) {
   const allow = page.getByRole('button', { name: 'Allow once' });
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Decline', '«Отклонить» в фокусе');
   assert(await allow.isDisabled(), '«Разрешить» закрыта в первую секунду');
-  await page.getByText('HoH confirmation').waitFor();
+  const title = page.locator('.ap-title');
+  await title.waitFor();
+  assert.match(await title.innerText(), /^HoH confirmation\b/);
   await page.getByText('Why this could be risky').waitFor();
   await page.getByText('The files will not go to the trash and cannot be restored.').waitFor();
   await page.getByText('Assistant explanation').waitFor();
