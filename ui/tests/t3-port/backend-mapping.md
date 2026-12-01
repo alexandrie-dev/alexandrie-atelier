@@ -2,6 +2,8 @@
 
 Classification is per file, not a claim that every assertion is equivalent. Direct = comparable public behavior covered in Atelier; indirect = related behavior covered under a different model; gap = no mapped implementation or coverage confirmed. This is a working inventory, not a complete migration audit.
 
+The [scenario ledger](backend-scenarios.tsv) records the source lines, existing or added Atelier tests, and remaining gaps for the first 50 audited backend files.
+
 Atelier references: `crates/hoh-settings/tests/settings.rs`, `crates/hoh-workspace/tests/workspace.rs`, `crates/hoh-session-persistence-jsonl/tests/jsonl.rs`, `generation.rs`, `review_regressions.rs`, `crates/hoh-llm/tests/{service,topology}.rs`, `crates/hoh-llm-openai/tests/{request,probe}.rs`.
 
 ## project

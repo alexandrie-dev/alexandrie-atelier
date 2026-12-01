@@ -9,7 +9,7 @@ apps/desktop/scripts/verify-preload-bundle.test.mjs	pending-native-mapping	—	�
 apps/desktop/src/app/ClerkTokenStore.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/CodexAuthCallback.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopApp.test.ts	pending-native-mapping	—	—
-apps/desktop/src/app/DesktopAppActivation.test.ts	partly-adapted-native	apps/hoh-desktop/tests/bridge.rs	Desktop transport generations isolate replaced connections, disconnects, active requests and stale host replies.
+apps/desktop/src/app/DesktopAppActivation.test.ts	partly-adapted-native	apps/hoh-desktop/tests/bridge.rs	Desktop transport generations isolate replaced connections, disconnects, active requests and stale host replies. Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 apps/desktop/src/app/DesktopAppActivationBroker.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopAppIdentity.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopClerk.test.ts	pending-native-mapping	—	—
@@ -19,19 +19,19 @@ apps/desktop/src/app/DesktopConnectionCatalogStore.test.ts	pending-native-mappin
 apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopEnvironment.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopExitChildren.test.ts	pending-native-mapping	—	—
-apps/desktop/src/app/DesktopLifecycle.test.ts	partly-adapted-native	apps/hoh-desktop/tests/lifecycle.rs	Matching behavior covered by targeted Atelier integration tests.
+apps/desktop/src/app/DesktopLifecycle.test.ts	partly-adapted-native	apps/hoh-desktop/tests/lifecycle.rs	Matching behavior covered by targeted Atelier integration tests. Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
 apps/desktop/src/app/DesktopLinuxUrlHandler.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopObservability.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopPreReadyFileSystem.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopPreReadyPlatform.test.ts	pending-native-mapping	—	—
-apps/desktop/src/app/DesktopPrimaryPaste.test.ts	pending-native-mapping	—	—
-apps/desktop/src/app/DesktopStartupRecovery.test.ts	pending-native-mapping	—	—
+apps/desktop/src/app/DesktopPrimaryPaste.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 4 require unavailable features.
+apps/desktop/src/app/DesktopStartupRecovery.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 9 require unavailable features.
 apps/desktop/src/app/DesktopUserData.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/DesktopWebLinks.test.ts	pending-native-mapping	—	—
 apps/desktop/src/app/stdioErrors.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopBackendConfiguration.test.ts	pending-native-mapping	—	—
-apps/desktop/src/backend/DesktopBackendManager.test.ts	partly-adapted-native	apps/hoh-desktop/tests/lifecycle.rs	A startup permission failure explains the launch problem without revealing the engine’s local path.
-apps/desktop/src/backend/DesktopBackendPool.test.ts	pending-native-mapping	—	—
+apps/desktop/src/backend/DesktopBackendManager.test.ts	partly-adapted-native	apps/hoh-desktop/tests/lifecycle.rs	A startup permission failure explains the launch problem without revealing the engine’s local path. Scenario audit: 0 existing, 0 added, 1 open, 12 require unavailable features.
+apps/desktop/src/backend/DesktopBackendPool.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 6 require unavailable features.
 apps/desktop/src/backend/DesktopHomeOwner.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopLocalEnvironmentAuth.test.ts	pending-native-mapping	—	—
 apps/desktop/src/backend/DesktopServerExposure.test.ts	pending-native-mapping	—	—
@@ -40,10 +40,10 @@ apps/desktop/src/electron/ElectronApp.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronAudio.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronHttpExecutor.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronProtocol.test.ts	pending-native-mapping	—	—
-apps/desktop/src/electron/ElectronShell.test.ts	partly-adapted-native	apps/hoh-desktop/tests/opener.rs	Applies Atelier’s HTTP-only external opener contract to upstream editor, SSH and bot deep links and valid HTTP links.
+apps/desktop/src/electron/ElectronShell.test.ts	partly-adapted-native	apps/hoh-desktop/tests/opener.rs	Applies Atelier’s HTTP-only external opener contract to upstream editor, SSH and bot deep links and valid HTTP links. Scenario audit: 1 existing, 0 added, 4 open, 5 require unavailable features.
 apps/desktop/src/electron/ElectronTheme.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/ElectronUpdater.test.ts	pending-native-mapping	—	—
-apps/desktop/src/electron/ElectronWindow.test.ts	pending-native-mapping	—	—
+apps/desktop/src/electron/ElectronWindow.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 4 require unavailable features.
 apps/desktop/src/electron/LinuxColorScheme.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/WindowsForeground.test.ts	pending-native-mapping	—	—
 apps/desktop/src/electron/WindowsForegroundFocusThread.test.ts	pending-native-mapping	—	—
@@ -552,8 +552,8 @@ apps/server/src/environment/ServerEnvironment.test.ts	pending-native-mapping	—
 apps/server/src/environment/ServerEnvironmentLabel.test.ts	pending-native-mapping	—	—
 apps/server/src/environment/staleWhileRevalidate.test.ts	pending-native-mapping	—	—
 apps/server/src/environmentTheme.test.ts	pending-native-mapping	—	—
-apps/server/src/git/GitManager.test.ts	partly-adapted-native	crates/hoh-workspace-changes/src/tests.rs; apps/hoh-desktop/src/git_workspace/local.rs	Real linked-worktree snapshots; divergent branch counts, origin default, disambiguated refs and preservation of dirty checkout and index in desktop reads.
-apps/server/src/git/GitWorkflowService.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Desktop ref search paginates local and remote refs. T3 exact lookup also searches custom namespaces.
+apps/server/src/git/GitManager.test.ts	partly-adapted-native	crates/hoh-workspace-changes/src/tests.rs; apps/hoh-desktop/src/git_workspace/local.rs	Real linked-worktree snapshots; divergent branch counts, origin default, disambiguated refs and preservation of dirty checkout and index in desktop reads. Scenario audit: 0 existing, 0 added, 0 open, 108 require unavailable features.
+apps/server/src/git/GitWorkflowService.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Desktop ref search paginates local and remote refs. T3 exact lookup also searches custom namespaces. Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/git/linkCreatedPullRequest.test.ts	pending-native-mapping	—	—
 apps/server/src/guest/GuestShareService.test.ts	pending-native-mapping	—	—
 apps/server/src/guest/guestAttachments.test.ts	pending-native-mapping	—	—
@@ -568,11 +568,11 @@ apps/server/src/issue/IssueService.test.ts	pending-native-mapping	—	—
 apps/server/src/issue/linkedThreads.test.ts	pending-native-mapping	—	—
 apps/server/src/keybindings.test.ts	pending-native-mapping	—	—
 apps/server/src/launcherWatch.test.ts	pending-native-mapping	—	—
-apps/server/src/mcp/AcpMcpStdioBridge.test.ts	partly-adapted-native	crates/hoh-mcp-manager/tests/manager.rs	Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal. Atelier covers the native MCP manager without an ACP relay.
+apps/server/src/mcp/AcpMcpStdioBridge.test.ts	partly-adapted-native	crates/hoh-mcp-manager/tests/manager.rs	Direct for malformed stdio peer failure, isolation from a healthy sibling, cancellation of concurrent probes, and tool routing through replacement and removal. Atelier covers the native MCP manager without an ACP relay. Scenario audit: 0 existing, 0 added, 0 open, 11 require unavailable features.
 apps/server/src/mcp/McpDeviceToolkit.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpHttpServer.test.ts	pending-native-mapping	—	—
 apps/server/src/mcp/McpInvocationContext.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Scopes same-named resources to separate agent trees. Calls without an agent cannot see private registrations.
-apps/server/src/mcp/McpSessionRegistry.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Removes a scoped provider, restoring the nearest binding without altering the sibling route.
+apps/server/src/mcp/McpSessionRegistry.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Removes a scoped provider, restoring the nearest binding without altering the sibling route. Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
 apps/server/src/mcp/McpToolAccess.race.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	A resource read stays with its admitted provider while the next read uses the replacement. T3 also rechecks tool permissions.
 apps/server/src/mcp/McpToolAccess.test.ts	partly-adapted-native	crates/hoh-mcp-resources/tests/resources.rs	Same-named registrations in sibling agent trees stay isolated through scope disposal.
 apps/server/src/mcp/OrchestratorMcpService.activity.test.ts	pending-native-mapping	—	—
@@ -638,17 +638,17 @@ apps/server/src/orchestration-v2/IdleCompaction.test.ts	pending-native-mapping	�
 apps/server/src/orchestration-v2/LiveStreamBudget.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/NativeChildWorkQuery.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Cold reader refreshes one renamed session without starting the provider.
+apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Cold reader refreshes one renamed session without starting the provider. Scenario audit: 3 existing, 0 added, 1 open, 16 require unavailable features.
 apps/server/src/orchestration-v2/Orchestrator.migration.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/orchestration-v2/ProjectCommands.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Duplicate canonical roots reuse the same registration after restart.
 apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts	partly-adapted-native	crates/hoh-storage-sqlite/tests/sqlite_backend.rs; crates/hoh-storage-json/tests/json_backend.rs	Project record and unit updates, corruption, and repair across reopen. Maps the storage behavior rather than the T3 service.
 apps/server/src/orchestration-v2/ProjectStore.test.ts	partly-adapted-native	crates/hoh-workspace/tests/workspace.rs	Rename, delete and recreation across restart, including failed-write recovery.
-apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	partly-adapted-native	crates/hoh-session-projection/tests/registry.rs	Checks equivalent final projection after restore at seven checkpoint cuts. T3 SQL cleanup/retention uses a separate storage model.
-apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs; crates/hoh-session-projection/tests/registry.rs	Four damaged-tail repairs, isolation of committed corruption, and replay from arbitrary checkpoint cuts.
-apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ProjectionStore.test.ts	partly-adapted-native	crates/hoh-user-questions/tests/projection_lifecycle.rs	Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore.
+apps/server/src/orchestration-v2/ProjectionControlReads.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 1 open, 2 require unavailable features.
+apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts	partly-adapted-native	crates/hoh-session-projection/tests/registry.rs	Checks equivalent final projection after restore at seven checkpoint cuts. T3 SQL cleanup/retention uses a separate storage model. Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
+apps/server/src/orchestration-v2/ProjectionRecovery.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/jsonl.rs; crates/hoh-session-projection/tests/registry.rs	Four damaged-tail repairs, isolation of committed corruption, and replay from arbitrary checkpoint cuts. Scenario audit: 1 existing, 0 added, 0 open, 9 require unavailable features.
+apps/server/src/orchestration-v2/ProjectionSettlement.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 5 require unavailable features.
+apps/server/src/orchestration-v2/ProjectionStore.test.ts	partly-adapted-native	crates/hoh-user-questions/tests/projection_lifecycle.rs	Comparable long pending question replay, session scoping of duplicate native call IDs and equivalent checkpoint/tail restore. Scenario audit: 4 existing, 0 added, 1 open, 15 require unavailable features.
 apps/server/src/orchestration-v2/ProviderAdapterRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ProviderContinuationService.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native crash and cold reopen preserve the session. A transient SDK restore hook failure releases the lease and permits a retry without rewriting the existing history.
@@ -661,13 +661,13 @@ apps/server/src/orchestration-v2/ProviderSwitchService.test.ts	pending-native-ma
 apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts	partly-adapted-native	crates/hoh-user-approval/tests/host.rs	Comparable request scoping and independent reply/cancel lifecycle. Atelier verifies authenticated host decisions on the owning session.
 apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/QueuedRunOrder.test.ts	partly-adapted-native	crates/hoh-agent-loop/tests/inbox.rs	Direct for manual turn order across journal reconstruction and step-before-turn claim delivery. Atelier has independent step and turn queues.
+apps/server/src/orchestration-v2/QueuedRunOrder.test.ts	partly-adapted-native	crates/hoh-agent-loop/tests/inbox.rs	Direct for manual turn order across journal reconstruction and step-before-turn claim delivery. Atelier has independent step and turn queues. Scenario audit: 2 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RestartBackgroundNote.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RestartContinuation.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/resume.rs	Native SDK preserves admitted history and repairs an interrupted turn once across two restarts. A Codex subprocess test also covers retrying the same thread binding explicitly after a transient rejection.
-apps/server/src/orchestration-v2/RunCompletionReads.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/RunCompletionReads.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
 apps/server/src/orchestration-v2/RunExecutionService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/orchestration-v2/RunFinalizationService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RunMetrics.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/RuntimePolicy.test.ts	pending-native-mapping	—	—
@@ -676,20 +676,20 @@ apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts	pending-na
 apps/server/src/orchestration-v2/ShellStream.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_queued_input.rs	Direct for followup admission, ordered exactly-once history after reconnect, and another session proceeding independently. Atelier queues next-turn prompts.
 apps/server/src/orchestration-v2/SubagentProjection.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadDeletion.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadFind.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ThreadDeletion.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 2 require unavailable features.
+apps/server/src/orchestration-v2/ThreadFind.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 5 existing, 0 added, 2 open, 8 require unavailable features.
 apps/server/src/orchestration-v2/ThreadFork.execution.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadForkService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadIssueService.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadLaunchService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_request_admission.rs	Rejected query/prompt cases leave the session and provider untouched. The resume suite verifies queued input during a slow restore while another session restores and completes.
 apps/server/src/orchestration-v2/ThreadLiveEventCoalescer.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/ThreadManagementService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts	pending-native-mapping	—	—
+apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 4 require unavailable features.
 apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	The index verifies ranking, scoped pagination and live changes. The resume suite also checks five live/cold listing filter intersections without starting cold agents. Window-host wire tests also verify readable quotes, multilingual matching, ranking, streaming suppression and safe snippets.
+apps/server/src/orchestration-v2/ThreadSearch.test.ts	partly-adapted-native	crates/hoh-session-query-sqlite/tests/sqlite.rs	The index verifies ranking, scoped pagination and live changes. The resume suite also checks five live/cold listing filter intersections without starting cold agents. Window-host wire tests also verify readable quotes, multilingual matching, ranking, streaming suppression and safe snippets. Scenario audit: 7 existing, 0 added, 0 open, 12 require unavailable features.
 apps/server/src/orchestration-v2/ThreadSettlementService.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadStop.test.ts	pending-native-mapping	—	—
-apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Live and cold cursor parity. The SDK reconnect and cancellation cases also run in window.rs.
+apps/server/src/orchestration-v2/ThreadStop.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 4 existing, 0 added, 1 open, 12 require unavailable features.
+apps/server/src/orchestration-v2/ThreadStream.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_history_matrix.rs	Live and cold cursor parity. The SDK reconnect and cancellation cases also run in window.rs. Scenario audit: 2 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/orchestration-v2/ThreadTitleRegenerationService.test.ts	partly-adapted-native	crates/hoh-sdk-jsonrpc-server/tests/t3_title_metadata.rs	Direct for title kind precedence, idempotent retry, superseded regeneration and durable title state. Atelier uses title kinds and sequence preconditions.
 apps/server/src/orchestration-v2/ThreadTransportPerformance.test.ts	pending-native-mapping	—	—
 apps/server/src/orchestration-v2/TurnItemPositionStore.test.ts	pending-native-mapping	—	—
@@ -736,8 +736,8 @@ apps/server/src/peer/PeerLinks.test.ts	pending-native-mapping	—	—
 apps/server/src/peer/PeerMcpClient.test.ts	pending-native-mapping	—	—
 apps/server/src/peer/RemoteDelegation.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/DatabaseMaintenance.test.ts	partly-adapted-native	crates/hoh-session-persistence-jsonl/tests/generation.rs	Rejects stale generation publication, preserves the historical source bytes, then reprepares from the changed historical source and publishes a new generation.
-apps/server/src/persistence/DatabaseStorage.test.ts	pending-native-mapping	—	—
-apps/server/src/persistence/Errors.test.ts	pending-native-mapping	—	—
+apps/server/src/persistence/DatabaseStorage.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
+apps/server/src/persistence/Errors.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 0 open, 2 require unavailable features.
 apps/server/src/persistence/Migrations.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/016_CanonicalizeModelSelections.test.ts	pending-native-mapping	—	—
 apps/server/src/persistence/Migrations/024_BackfillProjectionThreadShellSummary.test.ts	pending-native-mapping	—	—
@@ -850,8 +850,8 @@ apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts	pending-nativ
 apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/ProviderRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/TurnTokenUsage.test.ts	partly-adapted-native	crates/hoh-session-stats/tests/recorded_streams.rs	Codex replay covers cumulative usage deduplication, late prior-turn reports and malformed-update recovery.
-apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs; crates/hoh-protocol/tests/t3_transport.rs	Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume. Protocol tests add concurrent request correlation, cancellation, connection isolation, and stdio framing.
-apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	pending-native-mapping	—	—
+apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs; crates/hoh-protocol/tests/t3_transport.rs	Native Kimi subprocess covers new/resume setup errors and retries, exact model/effort validation, malformed-frame retirement, native history reopen and independent process stop. Claude also covers process crash and native session resume. Protocol tests add concurrent request correlation, cancellation, connection isolation, and stdio framing. Scenario audit: 7 existing, 0 added, 5 open, 28 require unavailable features.
+apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 3 existing, 0 added, 0 open, 17 require unavailable features.
 apps/server/src/provider/acp/AntigravityAcpSupport.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityChildWork.test.ts	pending-native-mapping	—	—
 apps/server/src/provider/acp/AntigravityEditLocation.test.ts	pending-native-mapping	—	—
@@ -958,16 +958,16 @@ apps/server/src/usage/usageScanCache.test.ts	pending-native-mapping	—	—
 apps/server/src/usage/usageTranscriptReader.test.ts	pending-native-mapping	—	—
 apps/server/src/usage/usageTranscriptStreaming.test.ts	pending-native-mapping	—	—
 apps/server/src/utils/subscribeBeforeSnapshot.test.ts	pending-native-mapping	—	—
-apps/server/src/vcs/GitVcsDriver.test.ts	pending-native-mapping	—	—
-apps/server/src/vcs/GitVcsDriverCore.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Parses parenthesized branch names, separates detached checkout, reports local upstream without contacting a remote, and marks the active ref.
+apps/server/src/vcs/GitVcsDriver.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 4 existing, 0 added, 13 open, 48 require unavailable features.
+apps/server/src/vcs/GitVcsDriverCore.test.ts	partly-adapted-native	apps/hoh-desktop/src/git_workspace/local.rs	Parses parenthesized branch names, separates detached checkout, reports local upstream without contacting a remote, and marks the active ref. Scenario audit: 7 existing, 0 added, 23 open, 212 require unavailable features.
 apps/server/src/vcs/VcsDriverRegistry.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/VcsProcess.test.ts	pending-native-mapping	—	—
 apps/server/src/vcs/VcsProjectConfig.test.ts	pending-native-mapping	—	—
-apps/server/src/vcs/VcsStatusBroadcaster.test.ts	pending-native-mapping	—	—
+apps/server/src/vcs/VcsStatusBroadcaster.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 46 require unavailable features.
 apps/server/src/vcs/gitIndexStat.test.ts	pending-native-mapping	—	—
-apps/server/src/vcs/worktreeCheckoutCache.test.ts	pending-native-mapping	—	—
+apps/server/src/vcs/worktreeCheckoutCache.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 8 require unavailable features.
 apps/server/src/workspace/IgnorePatterns.test.ts	pending-native-mapping	—	—
-apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native workspace RPC tests cover nested, ignored, symlink and normalized queries. Native Git snapshots also verify a literal path containing pathspec metacharacters.
+apps/server/src/workspace/WorkspaceEntries.test.ts	partly-adapted-native	apps/hoh/tests/window_executor.rs	Native workspace RPC tests cover nested, ignored, symlink and normalized queries. Native Git snapshots also verify a literal path containing pathspec metacharacters. Scenario audit: 0 existing, 0 added, 4 open, 31 require unavailable features.
 apps/server/src/workspace/WorkspaceFileSystem.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/integration.rs	Native file tools reject undecodable text and keep authorization scoped to observed file identity. Composition tests verify a retargeted in-workspace alias needs a fresh read before overwrite.
 apps/server/src/workspace/WorkspacePaths.test.ts	partly-adapted-native	crates/hoh-tool-fs/tests/real_composition.rs	Comparable sandbox refusal after a previously observed symlink is retargeted outside its workspace.
 apps/server/src/workspace/WorkspaceSearchIndex.test.ts	partly-adapted-native	crates/hoh-file-reference-local/tests/search.rs	A directory replaced by a symlink disappears from direct completion and both stale and live entries converge after a scoped refresh.
@@ -1732,8 +1732,8 @@ packages/client-runtime/src/relay/errorPresentation.test.ts	ported-node	ui/tests
 packages/client-runtime/src/relay/managedRelay.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/relay/managedRelay.test.ts	—
 packages/client-runtime/src/relay/managedRelayState.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/relay/managedRelayState.test.ts	—
 packages/client-runtime/src/reviewGuideTour.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/reviewGuideTour.test.ts	—
-packages/client-runtime/src/rpc/client.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/rpc/client.test.ts	—
-packages/client-runtime/src/rpc/session.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/rpc/session.test.ts	—
+packages/client-runtime/src/rpc/client.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/rpc/client.test.ts	Scenario audit: 1 existing, 0 added, 0 open, 12 require unavailable features.
+packages/client-runtime/src/rpc/session.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/rpc/session.test.ts	Scenario audit: 4 existing, 0 added, 1 open, 14 require unavailable features.
 packages/client-runtime/src/scheduledTaskTimeZone.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/scheduledTaskTimeZone.test.ts	—
 packages/client-runtime/src/secretRequest.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/secretRequest.test.ts	—
 packages/client-runtime/src/sourceControlClients.test.ts	ported-node	ui/tests/t3-port/upstream/packages/client-runtime/src/sourceControlClients.test.ts	—
@@ -1873,19 +1873,19 @@ packages/issue-tracker-linear/src/server/LinearIssueTracker.test.ts	pending-mapp
 packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.test.ts	pending-mapping	—	—
 packages/provider-acp-registry/src/server/AcpRegistrySupport.test.ts	pending-mapping	—	—
 packages/provider-acp-registry/src/server/auth.test.ts	pending-mapping	—	—
-packages/provider-acp-registry/src/server/authenticationState.test.ts	pending-mapping	—	—
+packages/provider-acp-registry/src/server/authenticationState.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 3 require unavailable features.
 packages/provider-acp-registry/src/server/driver.test.ts	pending-mapping	—	—
-packages/provider-acp-registry/src/server/kimiAcp.test.ts	pending-mapping	—	—
+packages/provider-acp-registry/src/server/kimiAcp.test.ts	mapped-needs-native-tests	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 1 open, 0 require unavailable features.
 packages/provider-acp-registry/src/server/mcpTransport.test.ts	pending-mapping	—	—
 packages/provider-acp-registry/src/server/opencodeAcp.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/clientPolicy.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/clientTerminals.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/elicitationForm.test.ts	pending-mapping	—	—
+packages/provider-acp/src/server/clientPolicy.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 13 require unavailable features.
+packages/provider-acp/src/server/clientTerminals.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 3 existing, 0 added, 1 open, 12 require unavailable features.
+packages/provider-acp/src/server/elicitationForm.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 2 require unavailable features.
 packages/provider-acp/src/server/mcpOverAcpBridge.test.ts	pending-mapping	—	—
 packages/provider-acp/src/server/nativeLogging.test.ts	pending-mapping	—	—
-packages/provider-acp/src/server/runtimeModel.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Kimi ACP subprocess runs model/effort selection combinations and provider-declared options.
-packages/provider-acp/src/server/sessionConfig.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi session configuration verifies explicit and default settings over stdio.
-packages/provider-acp/src/server/stderr.test.ts	pending-mapping	—	—
+packages/provider-acp/src/server/runtimeModel.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Kimi ACP subprocess runs model/effort selection combinations and provider-declared options. Scenario audit: 1 existing, 0 added, 0 open, 52 require unavailable features.
+packages/provider-acp/src/server/sessionConfig.test.ts	partly-adapted-native	crates/hoh-harness-kimi/tests/kimi.rs	Native Kimi session configuration verifies explicit and default settings over stdio. Scenario audit: 0 existing, 0 added, 1 open, 5 require unavailable features.
+packages/provider-acp/src/server/stderr.test.ts	partly-adapted-native	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 1 existing, 0 added, 2 open, 1 require unavailable features.
 packages/provider-core/src/modelShortName.test.ts	ported-node	ui/tests/t3-port/upstream/packages/provider-core/src/modelShortName.test.ts	—
 packages/provider-core/src/server/ModelCatalog.test.ts	pending-mapping	—	—
 packages/provider-core/src/server/ProviderLatestVersions.test.ts	pending-mapping	—	—
@@ -1966,9 +1966,9 @@ packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts	pending-mapping
 packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/v2/OpenCode2Service.test.ts	pending-mapping	—	—
 packages/provider-opencode/src/server/versionProbe.test.ts	pending-mapping	—	—
-packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts and malformed RPC alongside abort, tool failure, non-assistant error isolation, and next-turn recovery.
-packages/provider-pi/src/server/commands.test.ts	pending-mapping	—	—
-packages/provider-pi/src/server/driver.test.ts	pending-mapping	—	—
+packages/provider-pi/src/server/adapter.test.ts	partly-adapted-native	crates/hoh-harness-pi/tests/pi.rs	Native subprocess checks rejected prompts and malformed RPC alongside abort, tool failure, non-assistant error isolation, and next-turn recovery. Scenario audit: 10 existing, 0 added, 4 open, 108 require unavailable features.
+packages/provider-pi/src/server/commands.test.ts	no-native-equivalent	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 0 open, 1 require unavailable features.
+packages/provider-pi/src/server/driver.test.ts	mapped-needs-native-tests	ui/tests/t3-port/backend-scenarios.tsv	Scenario audit: 0 existing, 0 added, 3 open, 1 require unavailable features.
 packages/provider-pi/src/server/mcpExtensionSource.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/mcpInjection.test.ts	pending-mapping	—	—
 packages/provider-pi/src/server/status.test.ts	pending-mapping	—	—

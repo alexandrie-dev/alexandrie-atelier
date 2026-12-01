@@ -19,6 +19,17 @@ The browser suites use Chromium and the same React Compiler transform as the pro
 
 [Upstream inventory](inventory.tsv) records verified ports and work still needed. The [backend mapping](backend-mapping.md) identifies the Rust integration tests for comparable behaviors and documents the differences in their contracts. T3 suites coupled to Electron, the T3 server runtime, or a hosted service need a corresponding Atelier interface.
 
+## Backend scenario audit
+
+The [scenario ledger](backend-scenarios.tsv) audits 50 T3 source files across history and persistence, providers and RPC, and Git and desktop. Each row cites the declaration line in the pinned source. A row can group cases with the same contract or track one facet of a test that exercises several contracts.
+
+- `covered` identifies an existing Atelier test by file and name.
+- `added` identifies a new Atelier test that passed locally.
+- `needs-test` identifies the Atelier API for a scenario awaiting coverage.
+- `missing-feature` identifies the T3-specific operation and the corresponding limit in Atelier.
+
+The inventory summarizes these statuses per upstream file. Several source scenarios can share an Atelier test. The totals for scenario rows and executable test cases count different things.
+
 ## Current migration
 
 The verified Node port contains 667 files with 9,647 passing checks, including 1,574 React Compiler checks across the vendored web source files. The Chromium suite contains 236 files and 1,271 passing tests covering chat, editor, navigation, settings, pull requests, previews, and device controls. Atelier regressions cover model label retention, invalid height reports from a real HTML iframe, and project switching from the chat composer. The four explicit skips cover two ChatView scenarios, pointer-focus restoration in the expanded image preview, and pointer hover in an embedded timeline frame. The test files and inventory record the reasons.
