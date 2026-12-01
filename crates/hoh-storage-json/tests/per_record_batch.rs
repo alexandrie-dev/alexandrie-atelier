@@ -426,3 +426,64 @@ async fn rejects_with_unknown_state_when_a_failed_batch_cannot_restore_its_stage
     assert_eq!(js_json_parse(&residue).unwrap()["record"], json!({"v":1}));
     hoh_storage::StorageBackend::close(&backend).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_queued_edit_survives_rollback_of_a_preceding_batch_deletion() {
+    let (root, gates, unit) = setup();
+    seed(&unit).await;
+    unit.set_global(json!({"tabOrder":["history","settings"]}))
+        .await
+        .unwrap();
+    let sibling_path = root.path().join("batch/t/b.json");
+    let sibling_before = fs::read(&sibling_path).await.unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (e, r) = (entered.clone(), release.clone());
+    let failure = SharedError::new(Sentinel("delete sync failed"));
+    let injected = failure.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    *lock(&gates.sync) = Some(Arc::new(move |_| {
+        let (entered, release, injected) = (e.clone(), r.clone(), injected.clone());
+        let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                entered.notify_one();
+                release.notified().await;
+                return Err(injected.into());
+            }
+            Ok(false)
+        })
+    }));
+
+    let keys = vec!["a".into(), "b".into()];
+    let deleting = unit.delete_records("t", &keys);
+    tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    let mut editing = unit.put_record("t", "a", json!({"v":3}));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(
+            Pin::new(&mut editing).poll(cx).is_pending()
+        ))
+        .await
+    );
+
+    release.notify_one();
+    same(&deleting.await.unwrap_err(), &failure);
+    editing.await.unwrap();
+    assert_eq!(fs::read(sibling_path).await.unwrap(), sibling_before);
+    unit.close().await.unwrap();
+
+    let backend = crate::JsonStorageBackend::new(root.path().to_str().unwrap());
+    let reopened = hoh_storage::KvFacet::open(&backend, descriptor())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened.load_all().await.unwrap()).unwrap(),
+        json!({
+            "tables":{"t":{"a":{"v":3},"b":{"v":2}}},
+            "global":{"tabOrder":["history","settings"]}
+        })
+    );
+    hoh_storage::StorageBackend::close(&backend).await.unwrap();
+}

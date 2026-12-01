@@ -844,6 +844,34 @@ describe("rightPanelStore", () => {
     );
   });
 
+  it("ignores a closed file tab's navigation while the same tab still exists in another environment", () => {
+    const sibling = scopeThreadRef("other-env" as EnvironmentId, refA.threadId);
+    const store = useRightPanelStore.getState();
+    const state = (ref: typeof refA) =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    const file = "src/index.ts";
+    store.openFile(refA, file, 20);
+    store.openFile(sibling, file, 40);
+    store.openFile(refA, "README.md");
+    store.closeSurface(refA, `file:${file}`);
+    const first = state(refA);
+    const second = state(sibling);
+
+    store.navigateFolder(refA, `file:${file}`, "src", file, true);
+    expect(state(refA)).toBe(first);
+    expect(state(sibling)).toBe(second);
+
+    store.navigateFolder(sibling, `file:${file}`, "src", file, true);
+    expect(state(refA)).toBe(first);
+    expect(state(sibling)).toMatchObject({
+      activeSurfaceId: "file:src",
+      surfaces: [
+        { id: `file:${file}`, relativePath: file, revealLine: 40 },
+        { id: "file:src", folderTrail: file },
+      ],
+    });
+  });
+
   it("replaces the standalone explorer with peer file surfaces", () => {
     useRightPanelStore.getState().open(refA, "files");
     useRightPanelStore.getState().openFile(refA, "src/index.ts");

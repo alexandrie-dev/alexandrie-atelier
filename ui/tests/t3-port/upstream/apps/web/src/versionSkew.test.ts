@@ -148,4 +148,27 @@ describe("versionSkew", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([
+    ["environment", "sibling-environment", "0.0.34", "0.0.33"],
+    ["client version", "scoped-environment", "0.0.35", "0.0.33"],
+    ["server version", "scoped-environment", "0.0.34", "0.0.32"],
+  ] as const)(
+    "keeps a dismissed version warning scoped when the %s changes",
+    (_, environment, clientVersion, serverVersion) => {
+      const original = buildVersionMismatchDismissalKey(EnvironmentId.make("scoped-environment"), {
+        clientVersion: "0.0.34",
+        serverVersion: "0.0.33",
+      });
+      dismissVersionMismatch(original);
+
+      const sibling = buildVersionMismatchDismissalKey(EnvironmentId.make(environment), {
+        clientVersion,
+        serverVersion,
+      });
+      expect(sibling).not.toBe(original);
+      expect(isVersionMismatchDismissed(sibling)).toBe(false);
+      expect(isVersionMismatchDismissed(original)).toBe(true);
+    },
+  );
 });

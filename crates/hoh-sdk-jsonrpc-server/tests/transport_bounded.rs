@@ -200,6 +200,33 @@ async fn slow_client_gets_gap_response_durable_message_and_end_from_a_bounded_qu
         frame["method"] == "session.assistant-stream" && frame["params"]["frame"]["type"] == "chunk"
     }));
 
+    for (kind, index) in [("start", 0), ("chunk", 0), ("chunk", 1), ("end", 2)] {
+        let mut frame = stream_frame(kind, index);
+        frame["frame"]["attemptId"] = json!("slow:2");
+        transport
+            .notify("session.assistant-stream", Some(frame))
+            .unwrap();
+    }
+    transport.flush().await.unwrap();
+    let recovered = output.frames();
+    let next: Vec<_> = recovered[frames.len()..]
+        .iter()
+        .map(|record| {
+            let frame = &record["params"]["frame"];
+            assert_eq!(frame["attemptId"], "slow:2");
+            (frame["type"].as_str().unwrap(), frame["index"].as_u64())
+        })
+        .collect();
+    assert_eq!(
+        next,
+        [
+            ("start", None),
+            ("chunk", Some(0)),
+            ("chunk", Some(1)),
+            ("end", Some(2))
+        ]
+    );
+
     transport.close();
     kernel.shutdown().await;
 }

@@ -1607,6 +1607,134 @@ async fn t3_empty_ignore_query_does_not_require_a_git_process() {
 }
 
 #[tokio::test]
+async fn snapshots_keep_two_worktrees_of_one_bare_repository_independent() {
+    let source = repository();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let root = fixture_dir.path().canonicalize().unwrap();
+    let common = root.join("common.git");
+    git(
+        &root,
+        &[
+            "clone",
+            "--bare",
+            "--local",
+            "--",
+            source.path().to_str().unwrap(),
+            common.to_str().unwrap(),
+        ],
+    );
+    let fixture = SnapshotFixture::new().await;
+    let mut cases = Vec::new();
+
+    for branch in ["alpha", "beta"] {
+        let path = root.join(branch);
+        git(
+            &common,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let workspace = fixture.workspace(&path).await;
+        assert_eq!(workspace.root, path);
+        assert!(workspace.git_dir.starts_with(common.join("worktrees")));
+        let baseline = fixture.capture(&workspace).await;
+        let file = path.join("a.txt");
+        std::fs::write(&file, format!("{branch} staged\n")).unwrap();
+        git(&path, &["add", "--", "a.txt"]);
+        let index = workspace.git_dir.join("index");
+        let index_bytes = std::fs::read(&index).unwrap();
+        let working = format!("{branch} working\n");
+        std::fs::write(&file, &working).unwrap();
+        let after = fixture.capture(&workspace).await;
+        cases.push((
+            workspace,
+            baseline,
+            after,
+            index,
+            index_bytes,
+            branch,
+            working,
+        ));
+    }
+
+    for (workspace, before, after, index, bytes, branch, working) in cases {
+        fixture
+            .assert_files(&workspace, &before, &[("a.txt", Some("one\ntwo\n"))])
+            .await;
+        fixture
+            .assert_files(&workspace, &after, &[("a.txt", Some(&working))])
+            .await;
+        assert_eq!(std::fs::read(index).unwrap(), bytes);
+        assert_eq!(
+            git(&workspace.root, &["branch", "--show-current"]).trim(),
+            branch
+        );
+        assert_eq!(
+            git(&workspace.root, &["show", ":a.txt"]),
+            format!("{branch} staged\n")
+        );
+        assert_no_private_indexes(&workspace);
+    }
+
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn completed_snapshot_range_remains_readable_after_new_capture_and_checkout() {
+    let repo = repository();
+    let root = repo.path();
+    let fixture = SnapshotFixture::new().await;
+    let workspace = fixture.workspace(root).await;
+    let start = fixture.capture(&workspace).await;
+    std::fs::write(root.join("a.txt"), "one\ntwo\nturn edit\n").unwrap();
+    let end = fixture.capture(&workspace).await;
+    git(root, &["restore", "--", "a.txt"]);
+    git(root, &["switch", "-c", "later"]);
+    std::fs::write(root.join("same.txt"), "separate change\n").unwrap();
+    let later = fixture.capture(&workspace).await;
+
+    fixture
+        .assert_files(
+            &workspace,
+            &later,
+            &[
+                ("a.txt", Some("one\ntwo\n")),
+                ("same.txt", Some("separate change\n")),
+            ],
+        )
+        .await;
+    let entries = diff_trees(
+        &fixture.runner,
+        &workspace,
+        &start,
+        &end,
+        fixture.controller.signal(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, "a.txt");
+    assert_eq!((entries[0].added, entries[0].deleted), (1, 0));
+    fixture
+        .assert_files(
+            &workspace,
+            &end,
+            &[
+                ("a.txt", Some("one\ntwo\nturn edit\n")),
+                ("same.txt", Some("same\n")),
+            ],
+        )
+        .await;
+    assert_no_private_indexes(&workspace);
+    fixture.kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn t3_sha256_linked_worktree_snapshot_preserves_both_indexes() {
     let repo = repository_with_object_format("sha256");
     let alternate = tempfile::tempdir().unwrap();
