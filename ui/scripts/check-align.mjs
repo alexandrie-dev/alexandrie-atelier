@@ -113,19 +113,28 @@ async function open(browser, engine, width, height, path = '/', stored = {}) {
   });
   await page.exposeBinding('__hohT3Request', (_, method, params) => engine.request(method, params).catch(error => ({ __hohError: String(error?.message ?? error) })));
   if (engine.readImageAsset) await page.exposeBinding('__hohT3ReadImageAsset', (_, input) => engine.readImageAsset(input));
-  await page.addInitScript(({ stored, canReadImage }) => {
+  const hasProjectFiles = Boolean(engine.readProjectFile && engine.listProjectEntries);
+  if (hasProjectFiles) {
+    await page.exposeBinding('__hohT3ReadProjectFile', (_, input) => engine.readProjectFile(input));
+    await page.exposeBinding('__hohT3ListProjectEntries', (_, input) => engine.listProjectEntries(input));
+  }
+  await page.addInitScript(({ stored, canReadImage, hasProjectFiles }) => {
     for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
     window.__HOH_T3_TEST_REQUESTS__ = [];
     const listeners = new Set();
     window.__hohT3Notify = notification => { for (const listener of listeners) listener(notification); };
     window.__HOH_T3_TEST_ENGINE__ = {
       ...(canReadImage ? { readImageAsset: input => window.__hohT3ReadImageAsset(input) } : {}),
+      ...(hasProjectFiles ? {
+        readProjectFile: input => window.__hohT3ReadProjectFile(input),
+        listProjectEntries: input => window.__hohT3ListProjectEntries(input),
+      } : {}),
       request: async (method, params) => { const result = await window.__hohT3Request(method, params); if (result?.__hohError) throw new Error(result.__hohError); return result; },
       subscribe: async listener => { listeners.add(listener); return () => listeners.delete(listener); },
       subscribeStatus: async listener => { setTimeout(() => listener({ state: 'ready' }), 0); return () => {}; },
       subscribeQuestions: async () => () => {}, answerQuestion: async () => {}, decideApproval: async () => {},
     };
-  }, { stored, canReadImage: Boolean(engine.readImageAsset) });
+  }, { stored, canReadImage: Boolean(engine.readImageAsset), hasProjectFiles });
   const off = engine.subscribe(notification => { page.evaluate(value => window.__hohT3Notify?.(value), notification).catch(() => {}); });
   await page.goto(ORIGIN + path);
   return { context, page, problems, off };
@@ -215,8 +224,10 @@ const scenarios = [
   {
     name: 'agent-setup', engine: () => { const e = new FakeEngine(); e.access = 'confirm'; e.claude = { installed: false, version: null, auth: 'unknown', models: [] }; return e; }, stored: () => ({}),
     prepare: async (page) => {
-      await page.getByText('Set up an agent', { exact: true }).click();
-      await page.getByText('Coming Soon', { exact: true }).first().waitFor();
+      // Welcome automatically opens the list once discovery finds no installed agents.
+      const install = page.getByRole('link', { name: 'Install: Claude', exact: true });
+      await install.waitFor();
+      assert.equal(new URL(await install.getAttribute('href'), ORIGIN).pathname, '/settings/providers');
       if (await page.getByRole('button', { name: /^Install:/ }).count()) throw new Error('Unsupported agent installation button is visible');
       if (await page.getByText('This connection cannot control terminals.').count()) throw new Error('Unsupported terminal error is visible');
     }, blocks: ['onboarding'],
@@ -224,7 +235,9 @@ const scenarios = [
   {
     name: 'agent-signin', engine: () => { const e = new FakeEngine(); e.access = 'confirm'; e.claude = { installed: true, version: '2.1.0', auth: 'unauthenticated', models: [] }; return e; }, stored: () => ({}),
     prepare: async (page) => {
-      await page.getByText('Coming Soon', { exact: true }).first().waitFor();
+      const signIn = page.getByRole('link', { name: 'Sign in: Claude', exact: true });
+      await signIn.waitFor();
+      assert.equal(new URL(await signIn.getAttribute('href'), ORIGIN).pathname, '/settings/providers');
       if (await page.getByRole('button', { name: /^Sign in:/ }).count()) throw new Error('Unsupported agent sign-in button is visible');
       if (await page.getByText('This connection cannot control terminals.').count()) throw new Error('Unsupported terminal error is visible');
     }, blocks: ['onboarding'],
@@ -343,7 +356,8 @@ const scenarios = [
     }, blocks: ['home', 'projects', 'disclosure'],
   },
   {
-    name: 'conversation', engine: completedEngine, path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
+    name: 'conversation', engine: completedEngine, path: () => `/hoh-local/${CHAT.id}`,
+    stored: () => ({ ...conversationStorage(), 't3code:client-settings:v1': JSON.stringify({ boringSidebarEnabled: true }) }),
     prepare: async (page, _engine, sidebar) => {
       await page.getByText('The measured conversation lane is ready.').waitFor(); await setSidebar(page, sidebar);
       const breadcrumb = page.getByRole('navigation', { name: 'Chat breadcrumb' });
@@ -427,14 +441,31 @@ const scenarios = [
     }, blocks: ['conversation'],
   },
   {
-    name: 'file-link', engine: () => { const e = completedEngine(); const event = e.sessions.get(CHAT.id).events.find(item => item.type === 'assistant/message'); event.data.message.content = [{ type: 'text', text: 'See [README.md](/work/alexandrie/README.md).' }]; return e; }, path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
+    name: 'file-link',
+    engine: () => {
+      const engine = completedEngine();
+      const event = engine.sessions.get(CHAT.id).events.find(item => item.type === 'assistant/message');
+      event.data.message.content = [{ type: 'text', text: 'See [README.md](/work/alexandrie/README.md).' }];
+      engine.readProjectFile = async ({ cwd, path }) => {
+        assert.equal(cwd, '/work/alexandrie');
+        assert.equal(path, 'README.md');
+        const contents = 'Fixture README content';
+        return { relativePath: path, contents, byteLength: Buffer.byteLength(contents), truncated: false };
+      };
+      engine.listProjectEntries = async ({ cwd, directoryPath }) => {
+        assert.equal(cwd, '/work/alexandrie');
+        assert.equal(directoryPath, '');
+        return { entries: [{ path: 'README.md', kind: 'file' }], truncated: false };
+      };
+      return engine;
+    },
+    path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
     prepare: async (page, _engine, sidebar) => {
       await page.getByText('README.md', { exact: true }).first().click();
       await setSidebar(page, sidebar);
-      await page.getByText('Coming Soon', { exact: true }).first().waitFor();
-      if (await page.getByText(/Not available in HoH|Loading files/i).count()) throw new Error('Unsupported file request is visible');
-      const requests = await page.evaluate(() => (window.__HOH_T3_TEST_REQUESTS__ ?? []).map(({ method }) => method));
-      if (requests.some(method => ['projects.readFile', 'projects.listEntries', 'filesystem.getMetadata'].includes(method))) throw new Error(`Unsupported file request was sent: ${requests.join(', ')}`);
+      await page.getByText('Fixture README content', { exact: true }).waitFor();
+      const requests = await page.evaluate(() => (window.__HOH_T3_TEST_REQUESTS__ ?? []).filter(({ method }) => method === 'projects.readFile'));
+      assert.ok(requests.some(({ payload }) => payload.cwd === '/work/alexandrie' && payload.relativePath === 'README.md'));
     }, blocks: ['conversation'],
   },
   {
@@ -1004,7 +1035,10 @@ try {
       }
       for (const problem of problems) fail(label, problem);
       const requests = await page.evaluate(() => (window.__HOH_T3_TEST_REQUESTS__ ?? []).map(({ method, payload }) => ({ method, ...(method === 'orchestration.dispatchCommand' && typeof payload?.type === 'string' ? { command: payload.type } : {}) })));
-      const unsupportedRequests = requests.filter(({ method }) => ['projects.readFile', 'projects.listEntries', 'filesystem.getMetadata', 'subscribeDeviceState', 'subscribeProjectClones'].includes(method));
+      const unsupportedRequests = requests.filter(({ method }) => {
+        if (scenario.name === 'file-link' && ['projects.readFile', 'projects.listEntries'].includes(method)) return false;
+        return ['projects.readFile', 'projects.listEntries', 'filesystem.getMetadata', 'subscribeDeviceState', 'subscribeProjectClones'].includes(method);
+      });
       if (unsupportedRequests.length) fail(label, `unsupported requests: ${unsupportedRequests.map(({ method }) => method).join(', ')}`);
       hostRequests.push({ screen: scenario.name, size, sidebar, requests });
       if (QA) {
