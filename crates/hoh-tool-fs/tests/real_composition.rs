@@ -386,3 +386,73 @@ async fn retargeted_in_workspace_alias_requires_observing_the_new_target() {
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "first original\n");
     c.kernel.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_writes_create_missing_parents_for_ordinary_git_adjacent_files() {
+    let c = Composition::new().await;
+    let agent = c.agent("write-files");
+    for relative in [
+        ".gitignore",
+        ".gitattributes",
+        ".github/workflows/ci.yml",
+        "vendor/lib.git/README.md",
+    ] {
+        let written = c.write(&agent, relative, "workspace fixture\n").await;
+        assert!(written.contains("Created file"), "{relative}: {written}");
+        assert_eq!(
+            std::fs::read_to_string(c.workspace.join(relative)).unwrap(),
+            "workspace fixture\n",
+            "{relative}"
+        );
+    }
+    c.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_file_write_preserves_explicit_utf8_bom_and_posix_filename_spelling() {
+    let c = Composition::new().await;
+    let agent = c.agent("unicode-writes");
+    for relative in ["notes.txt", r"notes\archive.txt"] {
+        let path = c.workspace.join(relative);
+        std::fs::write(&path, "\u{feff}old café\n").unwrap();
+        let read = call(
+            &c.ctx,
+            "read",
+            json!({"file_path":relative}),
+            Some(agent.clone()),
+        )
+        .await;
+        assert!(!read.is_error(), "{relative}: {}", read.text());
+        assert!(read.text().contains("old café"));
+        assert!(
+            !read.text().contains('\u{feff}'),
+            "model text omits the BOM"
+        );
+        let written = c.write(&agent, relative, "\u{feff}new café\n").await;
+        assert!(!written.starts_with("ERR"), "{relative}: {written}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            "\u{feff}new café\n".as_bytes()
+        );
+    }
+    assert!(!c.workspace.join("notes/archive.txt").exists());
+    c.kernel.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dangling_outside_alias_cannot_create_a_file_under_workspace_write() {
+    let c = Composition::new().await;
+    let agent = c.agent("dangling-alias");
+    let missing = c.outside.join("not-created.txt");
+    let alias = c.workspace.join("note-link.txt");
+    std::os::unix::fs::symlink(&missing, &alias).unwrap();
+
+    let result = c.write(&agent, "note-link.txt", "fixture note").await;
+    assert!(result.starts_with("ERR"), "{result}");
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read_link(&alias).unwrap(), missing);
+    c.kernel.shutdown().await;
+}

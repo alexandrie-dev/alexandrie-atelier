@@ -519,3 +519,274 @@ async fn unloading_joins_and_cleans_an_abandoned_pty_allocation() {
         );
     }
 }
+
+#[tokio::test]
+async fn t3_late_terminal_reader_drains_output_after_the_exit_is_already_known() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal("printf 'first\nsecond'; exit 17"))
+            .await?;
+        let early = terminal.done.clone().await?;
+        assert_eq!(early.exit_code, Some(17));
+
+        let mut text = String::new();
+        terminal.output.read_to_string(&mut text).await?;
+        assert_eq!(text, "first\r\nsecond");
+        assert_eq!(terminal.done.clone().await?, early);
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_cancelling_one_terminal_exit_waiter_does_not_consume_the_exit() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "stty -echo; printf ready; read -r line; exit 23",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        let clone = terminal.done.clone();
+        let abandoned = tokio::spawn(clone);
+        let survivor = tokio::spawn(terminal.done.clone());
+        abandoned.abort();
+        assert!(abandoned.await.unwrap_err().is_cancelled());
+
+        terminal.write("finish\n").await?;
+        let exit = survivor.await??;
+        assert_eq!(exit.exit_code, Some(23));
+        assert_eq!(terminal.done.clone().await?, exit);
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+async fn terminal_utf8_round_trip(opening: &str, closing: &str, expected: &str) {
+    let (kernel, _, runtime) = setup();
+    let command =
+        format!("stty -echo; printf 'ready'; printf '{opening}'; read -r line; printf '{closing}'");
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime.spawn_terminal(shell_terminal(&command)).await?;
+        read_prefix(&mut terminal, "ready").await?;
+        // The child cannot emit the rest of the code point (or EOF) before input arrives.
+        let mut byte = [0];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), terminal.output.read(&mut byte))
+                .await
+                .is_err(),
+            "a partial sequence was visible before the child finished it"
+        );
+        terminal.write("next\n").await?;
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, expected);
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_preserves_a_split_bom_at_an_output_boundary() {
+    terminal_utf8_round_trip(r"\357", r"\273\277tail", "\u{feff}tail").await;
+}
+
+#[tokio::test]
+async fn t3_pty_preserves_a_split_four_byte_character_before_ansi_output() {
+    terminal_utf8_round_trip(
+        r"\360\237",
+        r"\246\212\033[31mred\033[0m",
+        "🦊\u{1b}[31mred\u{1b}[0m",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn t3_pty_finishes_an_incomplete_utf8_sequence_with_one_replacement() {
+    terminal_utf8_round_trip(r"\360\237", "", "�").await;
+}
+
+#[tokio::test]
+async fn t3_pty_failed_oversized_resize_keeps_the_current_grid_and_allows_retry() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "stty -echo; printf ready; read -r line; stty size; read -r line; stty size",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        for (cols, rows, expected) in [(65_536, 30, "columns"), (100, 65_536, "rows")] {
+            let error = terminal.resize(cols, rows).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        terminal.write("initial\n").await?;
+        read_prefix(&mut terminal, "24 80\r\n").await?;
+        terminal.resize(96, 42).await?;
+        terminal.write("updated\n").await?;
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, "42 96\r\n");
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_preserves_split_input_in_order_in_raw_mode() {
+    let (kernel, _, runtime) = setup();
+    let pieces = ["printf ", "猫🦊", "\u{1b}[A", "\r\n"];
+    let expected = pieces.concat();
+    let command = format!("stty raw -echo; printf ready; head -c {}", expected.len());
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime.spawn_terminal(shell_terminal(&command)).await?;
+        read_prefix(&mut terminal, "ready").await?;
+        for piece in pieces {
+            terminal.write(piece).await?;
+        }
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, expected);
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_drains_output_larger_than_its_queue_after_reader_resumes() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "printf 'ready'; head -c 262144 /dev/zero | tr '\\000' x; printf 'tail'",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), terminal.done.clone())
+                .await
+                .is_err(),
+            "child finished despite the bounded output queue being unread"
+        );
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, format!("{}tail", "x".repeat(262_144)));
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_close_releases_a_stalled_output_reader() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "printf 'ready'; head -c 1048576 /dev/zero | tr '\\000' x",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), terminal.done.clone())
+                .await
+                .is_err()
+        );
+        terminal.terminate().await?;
+        let mut bytes = Vec::new();
+        terminal.output.read_to_end(&mut bytes).await?;
+        assert!(bytes.iter().all(|byte| *byte == b'x'));
+        assert!(terminal.inspect_foreground().await?.is_none());
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_close_escalates_when_the_owned_process_ignores_term() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "trap '' TERM; printf 'ready'; exec /bin/sleep 15",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        tokio::try_join!(terminal.terminate(), terminal.terminate())?;
+
+        let (exit, _) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.signal.as_deref(), Some("SIGKILL"));
+        assert!(terminal.inspect_foreground().await?.is_none());
+        Ok::<(), BoxError>(())
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn t3_pty_running_program_that_replaced_the_shell_is_not_idle() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal("stty -echo; exec /bin/cat"))
+            .await?;
+        terminal.write("hello\n").await?;
+        read_prefix(&mut terminal, "hello\r\n").await?;
+        assert_ne!(
+            terminal.inspect_activity().await?.state,
+            SubprocessTerminalActivityState::Idle
+        );
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t3_pty_reports_non_executable_path_and_retries_a_shell_with_spaces() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (kernel, _, runtime) = setup();
+    let repo = tempfile::tempdir().unwrap();
+    let location = repo.path().join("some - shells");
+    std::fs::create_dir(&location).unwrap();
+    let executable = location.join("fixture shell");
+    std::fs::write(&executable, "#!/bin/sh\nprintf '%s' \"$1\"\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut launch = shell_terminal("");
+    launch.cwd = repo.path().to_str().unwrap().into();
+    launch.argv = vec![
+        executable.to_str().unwrap().into(),
+        "spaced argument".into(),
+    ];
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(runtime.spawn_terminal(launch.clone()).await.is_err());
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+        let mut terminal = runtime.spawn_terminal(launch).await?;
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, "spaced argument");
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}

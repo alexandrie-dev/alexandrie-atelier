@@ -279,3 +279,183 @@ async fn input_disconnect_releases_all_pending_requests_and_rejects_later_work()
     transport.close();
     kernel.shutdown().await;
 }
+
+fn open_stdio(
+    ctx: &hoh_kernel::Context,
+) -> (
+    JsonRpcLineTransport,
+    tokio::io::DuplexStream,
+    BufReader<tokio::io::DuplexStream>,
+) {
+    let (client_input, server_input) = tokio::io::duplex(8192);
+    let (server_output, client_output) = tokio::io::duplex(8192);
+    let transport =
+        JsonRpcLineTransport::start(ctx, BufReader::new(server_input), server_output).unwrap();
+    (transport, client_input, BufReader::new(client_output))
+}
+
+#[tokio::test]
+async fn prepared_transport_delivers_prefilled_notifications_only_after_handlers_are_installed() {
+    use std::sync::Arc;
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (mut client_input, server_input) = tokio::io::duplex(8192);
+    let (server_output, client_output) = tokio::io::duplex(8192);
+    let transport = JsonRpcLineTransport::prepare(&ctx, server_output).unwrap();
+
+    send(
+        &mut client_input,
+        json!({"jsonrpc":"2.0","method":"ready","params":{"profile":"synthetic"}}),
+    )
+    .await;
+    send(
+        &mut client_input,
+        json!({"jsonrpc":"2.0","id":1,"method":"first","params":{"expected":true}}),
+    )
+    .await;
+    let (notice, mut received) = tokio::sync::mpsc::unbounded_channel();
+    transport.on_notification(Arc::new(move |method, params| {
+        notice.send((method, params)).unwrap();
+    }));
+    transport.on_request(Arc::new(|method, params| {
+        Box::pin(async move { Ok(json!({"method":method,"params":params})) })
+    }));
+    transport
+        .start_reader(&ctx, BufReader::new(server_input))
+        .unwrap();
+
+    let mut output = BufReader::new(client_output);
+    let reply = line(&mut output).await;
+    assert_eq!(reply["id"], 1);
+    assert_eq!(
+        reply["result"],
+        json!({"method":"first","params":{"expected":true}})
+    );
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ("ready".into(), json!({"profile":"synthetic"}))
+    );
+    assert!(received.try_recv().is_err());
+    transport.close();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn persistent_stdio_dispatch_preserves_utf8_split_across_reads_and_stops_cleanly_at_eof() {
+    use std::sync::Arc;
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (transport, mut input, mut output) = open_stdio(&ctx);
+    transport.on_request(Arc::new(|_, params| Box::pin(async move { Ok(params) })));
+    let content = "  cue: Résumé_日本語_☃  ";
+    let frame = json!({"jsonrpc":"2.0","id":"one","method":"echo","params":{"text":content}});
+    for byte in frame.to_string().bytes() {
+        input.write_all(&[byte]).await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    input.write_all(b"\r\n").await.unwrap();
+    let first = line(&mut output).await;
+    assert_eq!(first["result"], json!({"text":content}));
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":2,"method":"echo","params":{"text":""}}),
+    )
+    .await;
+    let second = line(&mut output).await;
+    assert_eq!(second["id"], 2);
+    assert_eq!(second["result"], json!({"text":""}));
+    let pending = transport.request("during-eof", json!({}), None);
+    assert_eq!(line(&mut output).await["method"], "during-eof");
+    drop(input);
+    let error = tokio::time::timeout(Duration::from_secs(3), pending)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("JSON-RPC input closed"));
+    transport.close();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_preaborted_host_call_never_reaches_stdio_or_poisons_later_dispatch() {
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (transport, mut input, mut output) = open_stdio(&ctx);
+    let abort = AbortController::new();
+    abort.abort_with("synthetic caller cancelled");
+    let abandoned = transport
+        .request("abandoned", json!({}), Some(abort.signal()))
+        .await
+        .unwrap_err();
+    assert!(abandoned.to_string().contains("synthetic caller cancelled"));
+    let live = transport.request("present", json!({"active":true}), None);
+    let frame = line(&mut output).await;
+    assert_eq!(frame["method"], "present");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":frame["id"],"result":{"accepted":true}}),
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), live)
+            .await
+            .unwrap()
+            .unwrap(),
+        json!({"accepted":true})
+    );
+    transport.close();
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_remote_failure_does_not_consume_a_live_sibling_or_close_stdio() {
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let (transport, mut input, mut output) = open_stdio(&ctx);
+    let first = transport.request("fails", json!({}), None);
+    let later = transport.request("later", json!({}), None);
+    let failed = line(&mut output).await;
+    let sibling = line(&mut output).await;
+    assert_eq!(failed["method"], "fails");
+    assert_eq!(sibling["method"], "later");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":failed["id"],"error":{"code":-32000,"message":"synthetic backend failure"}}),
+    )
+    .await;
+    let failure = tokio::time::timeout(Duration::from_secs(3), first)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(failure.to_string().contains("synthetic backend failure"));
+
+    let retry = transport.request("retry", json!({}), None);
+    let fresh = line(&mut output).await;
+    assert_eq!(fresh["method"], "retry");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":fresh["id"],"result":{"accepted":"new"}}),
+    )
+    .await;
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":sibling["id"],"result":{"accepted":"already sent"}}),
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), retry)
+            .await
+            .unwrap()
+            .unwrap(),
+        json!({"accepted":"new"})
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), later)
+            .await
+            .unwrap()
+            .unwrap(),
+        json!({"accepted":"already sent"})
+    );
+    transport.close();
+    kernel.shutdown().await;
+}

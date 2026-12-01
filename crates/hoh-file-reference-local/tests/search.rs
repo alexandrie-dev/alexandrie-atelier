@@ -568,3 +568,35 @@ async fn measures_subsequence_gaps_in_utf16_code_units() {
         ]
     );
 }
+
+#[tokio::test]
+async fn fuzzy_filename_results_keep_a_literal_posix_backslash_in_the_path() {
+    let workspace = workspace();
+    let folder = workspace.root.join(r"notes\archive");
+    std::fs::create_dir(&folder).unwrap();
+    write(folder.join("release-review.txt"), "fixture");
+    let files = search(&workspace.text(), default_config());
+    assert_eq!(
+        files.list("release-review", &signal()).await.unwrap(),
+        vec![file(r"notes\archive/release-review.txt")]
+    );
+    files.dispose();
+}
+
+#[tokio::test]
+async fn excluded_symlinks_do_not_take_the_only_direct_or_fuzzy_result() {
+    let workspace = workspace();
+    let docs = workspace.root.join("docs");
+    write(docs.join("reference-notes.txt"), "ordinary document");
+    std::os::unix::fs::symlink("reference-notes.txt", docs.join("reference")).unwrap();
+    let files = search(&workspace.text(), config(1, 100, &[".git", "node_modules"]));
+    let signal = signal();
+    for query in ["reference", "docs/reference"] {
+        assert_eq!(
+            files.list(query, &signal).await.unwrap(),
+            vec![file("docs/reference-notes.txt")],
+            "{query}"
+        );
+    }
+    files.dispose();
+}

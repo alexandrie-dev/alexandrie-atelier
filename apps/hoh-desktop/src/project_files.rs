@@ -838,6 +838,162 @@ mod unix {
         }
 
         #[test]
+        fn project_entries_classify_by_native_kind_instead_of_filename_suffix() {
+            let fixture = Fixture::new();
+            let root = fixture.0.as_path();
+            fs::write(root.join("Makefile"), "all:").unwrap();
+            fs::write(root.join(".gitignore"), "*.o").unwrap();
+            fs::create_dir(root.join("notes.txt")).unwrap();
+            let listing = list(
+                root,
+                Fixture::identity(root),
+                "",
+                &PrivateDirectory::default(),
+            )
+            .unwrap();
+            let entries: Vec<_> = listing
+                .entries
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.kind))
+                .collect();
+            assert_eq!(
+                entries,
+                [
+                    (".gitignore", "file"),
+                    ("Makefile", "file"),
+                    ("notes.txt", "directory")
+                ]
+            );
+        }
+
+        #[test]
+        fn reads_relative_utf8_bom_and_whitespace_paths_exactly() {
+            let fixture = Fixture::new();
+            let root = fixture.0.as_path();
+            fs::create_dir(root.join("src")).unwrap();
+            for (relative, contents) in [
+                ("src/answer.ts", "A café 🐈\n"),
+                ("src/notes.txt", "\u{feff}café\n"),
+                ("src/ report.txt", "leading space\n"),
+                ("src/report.txt ", "trailing space\n"),
+                ("src/\treport.txt\t", "tabs\n"),
+                ("src/ ", "whitespace-only basename\n"),
+            ] {
+                fs::write(root.join(relative), contents).unwrap();
+                let text = read_text(
+                    root,
+                    Fixture::identity(root),
+                    relative,
+                    false,
+                    &PrivateDirectory::default(),
+                )
+                .unwrap();
+                assert_eq!(text.relative_path, relative);
+                assert_eq!(text.contents, contents);
+                assert_eq!(text.byte_length, contents.len() as u64);
+                assert!(!text.truncated);
+                assert!(text.exists);
+            }
+        }
+
+        #[test]
+        fn preview_trims_only_an_incomplete_scalar_at_its_byte_limit() {
+            let fixture = Fixture::new();
+            let root = fixture.0.as_path();
+            for scalar in ["€", "🐈"] {
+                for bytes_before_cap in 1..=scalar.len() {
+                    let prefix = "a".repeat(MAX_TEXT_BYTES as usize - bytes_before_cap);
+                    let contents = format!("{prefix}{scalar}\n");
+                    fs::write(root.join("notes"), &contents).unwrap();
+                    let text = read_text(
+                        root,
+                        Fixture::identity(root),
+                        "notes",
+                        false,
+                        &PrivateDirectory::default(),
+                    )
+                    .unwrap();
+                    let expected_len = if bytes_before_cap == scalar.len() {
+                        MAX_TEXT_BYTES as usize
+                    } else {
+                        prefix.len()
+                    };
+                    assert_eq!(text.contents, &contents[..expected_len]);
+                    assert_eq!(text.byte_length, contents.len() as u64);
+                    assert!(text.truncated);
+                }
+            }
+        }
+
+        #[test]
+        fn preview_rejects_late_nul_and_invalid_utf8_without_returning_the_text_prefix() {
+            let fixture = Fixture::new();
+            let root = fixture.0.as_path();
+            for malformed in [0, 0xff] {
+                let mut bytes = b"fixture file contents".repeat(1024);
+                bytes.push(malformed);
+                fs::write(root.join("invalid"), bytes).unwrap();
+                let error = read_text(
+                    root,
+                    Fixture::identity(root),
+                    "invalid",
+                    false,
+                    &PrivateDirectory::default(),
+                )
+                .unwrap_err();
+                assert_eq!(error.failure, "binary_file");
+                assert!(!error.message.contains("fixture file contents"));
+            }
+        }
+
+        #[test]
+        fn optional_project_read_distinguishes_an_absent_leaf_from_an_outside_link() {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("project");
+            let outside = fixture.0.join("outside");
+            fs::create_dir(&root).unwrap();
+            fs::create_dir(&outside).unwrap();
+            symlink(&outside, root.join("linked")).unwrap();
+            let identity = Fixture::identity(&root);
+            let private = PrivateDirectory::default();
+            let missing = read_text(&root, identity, "missing.txt", true, &private).unwrap();
+            assert!(!missing.exists);
+            assert!(read_text(&root, identity, "linked/missing.txt", true, &private).is_err());
+        }
+
+        #[test]
+        fn preview_rejects_a_named_pipe_without_waiting_for_a_writer() {
+            let fixture = Fixture::new();
+            let root = fixture.0.clone();
+            let pipe =
+                std::ffi::CString::new(root.join("pipe").as_os_str().as_encoded_bytes()).unwrap();
+            // The fixture owns the path and the C string outlives mkfifo.
+            assert_eq!(
+                unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) },
+                0,
+                "{}",
+                io::Error::last_os_error()
+            );
+            let (send, receive) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let result = read_text(
+                    &root,
+                    Fixture::identity(&root),
+                    "pipe",
+                    false,
+                    &PrivateDirectory::default(),
+                );
+                send.send(result).unwrap();
+            });
+            let error = receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("project preview blocked on a named pipe")
+                .unwrap_err();
+            assert_eq!(error.failure, "path_not_file");
+            reader.join().unwrap();
+        }
+
+        #[test]
         fn reports_missing_and_directory_results_and_caps_utf8_preview() {
             let fixture = Fixture::new();
             let root = fixture.0.as_path();

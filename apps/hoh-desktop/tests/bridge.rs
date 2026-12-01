@@ -1225,3 +1225,269 @@ fn t3_host_answers_cannot_cross_the_engine_generation_boundary() {
     drop(sent);
     engine.stop();
 }
+
+struct ManualConnection {
+    generation: u64,
+    inbox: mpsc::Sender<Message>,
+    outgoing: mpsc::Receiver<Value>,
+}
+
+struct ManualConnector(mpsc::Sender<ManualConnection>);
+
+struct ManualTransport {
+    output: mpsc::Sender<Value>,
+    exited: bool,
+}
+
+impl Connector for ManualConnector {
+    fn connect(
+        &self,
+        generation: u64,
+        inbox: mpsc::Sender<Message>,
+    ) -> Result<Box<dyn Transport>, String> {
+        let (output, outgoing) = mpsc::channel();
+        self.0
+            .send(ManualConnection {
+                generation,
+                inbox,
+                outgoing,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Box::new(ManualTransport {
+            output,
+            exited: false,
+        }))
+    }
+}
+
+impl Transport for ManualTransport {
+    fn send(&mut self, frame: Value) -> Result<(), String> {
+        let shutdown = frame["method"] == "shutdown";
+        self.output.send(frame).map_err(|error| error.to_string())?;
+        self.exited = shutdown;
+        Ok(())
+    }
+
+    fn exited(&mut self) -> bool {
+        self.exited
+    }
+
+    fn close(&mut self) {
+        self.exited = true;
+    }
+}
+
+impl ManualConnection {
+    fn next(&self) -> Value {
+        self.outgoing.recv_timeout(Duration::from_secs(3)).unwrap()
+    }
+
+    fn incoming(&self, frame: Value) {
+        self.inbox
+            .send(Message::Incoming(self.generation, classify(frame).unwrap()))
+            .unwrap();
+    }
+
+    fn ready(&self, initialize: &Value) {
+        assert_eq!(initialize["method"], "initialize");
+        self.incoming(framing::success(
+            initialize["id"].clone(),
+            json!({"serverInfo":{"name":"synthetic-sdk","version":"1"},"hoh":{"protocolVersion":1,"approvals":"host"}}),
+        ));
+    }
+
+    fn notice(&self, id: &str) {
+        self.incoming(framing::notification(
+            "approval.resolved",
+            json!({"approvalId":id,"outcome":"rejected"}),
+        ));
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> (Value, mpsc::Receiver<Result<Value, String>>) {
+        let (reply, result) = mpsc::channel();
+        self.inbox
+            .send(Message::Request {
+                method: method.into(),
+                params,
+                reply,
+                on_send: None,
+            })
+            .unwrap();
+        let request = self.next();
+        assert_eq!(request["method"], method);
+        (request, result)
+    }
+}
+
+fn manual_engine(
+    initialize: Value,
+) -> (
+    Arc<Engine>,
+    mpsc::Receiver<ManualConnection>,
+    mpsc::Receiver<HostEvent>,
+) {
+    let (connections, connected) = mpsc::channel();
+    let (events, received) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(ManualConnector(connections)),
+        initialize,
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    (engine, connected, received)
+}
+
+#[test]
+fn t3_ready_handshake_refuses_early_actions_and_forwards_only_current_notices() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = connection.next();
+    connection.notice("before-ready");
+    let (reply, result) = mpsc::channel();
+    connection
+        .inbox
+        .send(Message::Request {
+            method: "session/cancel".into(),
+            params: json!({"sessionId":"early"}),
+            reply,
+            on_send: None,
+        })
+        .unwrap();
+    assert_eq!(
+        result.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(hoh_desktop::errors::CONNECTING.into())
+    );
+    assert!(connection.outgoing.try_recv().is_err());
+
+    connection.ready(&initialize);
+    wait_memory_ready(&events);
+    connection.notice("after-ready");
+    assert!(
+        matches!(events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            HostEvent::Notification(frame) if frame["params"]["approvalId"] == "after-ready")
+    );
+    let (request, result) = connection.request("session/cancel", json!({"sessionId":"available"}));
+    assert_eq!(request["params"]["sessionId"], "available");
+    connection.incoming(framing::success(request["id"].clone(), json!({})));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({})
+    );
+    engine.stop();
+}
+
+#[test]
+fn t3_invalid_initialize_result_does_not_make_an_engine_generation_ready() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let first = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = first.next();
+    first.incoming(framing::success(
+        initialize["id"].clone(),
+        json!({"serverInfo":{"name":false,"version":"1"}}),
+    ));
+    let next = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(next.generation > first.generation);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, HostEvent::Status(value) if value["state"] == "ready"));
+    }
+    next.ready(&next.next());
+    wait_memory_ready(&events);
+    engine.stop();
+}
+
+#[test]
+fn t3_reversed_native_replies_keep_validation_scoped_to_the_matching_call() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    connection.ready(&connection.next());
+    wait_memory_ready(&events);
+    let (first, failed) =
+        connection.request("session/events", json!({"sessionId":"left","limit":1}));
+    let (second, healthy) = connection.request("session/list", json!({}));
+    assert_ne!(first["id"], second["id"]);
+    connection.incoming(framing::success(
+        second["id"].clone(),
+        json!({"sessions":[]}),
+    ));
+    connection.incoming(framing::success(
+        first["id"].clone(),
+        json!({"events":false,"nextSeq":0}),
+    ));
+    assert_eq!(
+        healthy
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    assert!(
+        failed
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .is_err()
+    );
+
+    let (retry, result) =
+        connection.request("session/events", json!({"sessionId":"left","limit":1}));
+    connection.incoming(framing::success(
+        retry["id"].clone(),
+        json!({"events":[],"nextSeq":-1}),
+    ));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap()["nextSeq"],
+        -1
+    );
+    engine.stop();
+}
+
+#[test]
+fn t3_restart_in_new_directory_fails_each_old_waiter_and_initializes_only_the_new_config() {
+    let (engine, connections, events) = manual_engine(json!({"cwd":"/synthetic/old"}));
+    let old = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let old_init = old.next();
+    assert_eq!(old_init["params"]["cwd"], "/synthetic/old");
+    old.ready(&old_init);
+    wait_memory_ready(&events);
+    let (_, a) = old.request("session/list", json!({}));
+    let (_, b) = old.request("session/events", json!({"sessionId":"old","limit":1}));
+    engine
+        .restart_in(std::path::Path::new("/synthetic/new"))
+        .unwrap();
+    for waiting in [a, b] {
+        assert_eq!(
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(hoh_desktop::errors::CONNECTION_INTERRUPTED.into())
+        );
+    }
+
+    let current = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    let initialize = current.next();
+    assert_eq!(initialize["params"]["cwd"], "/synthetic/new");
+    assert!(current.generation > old.generation);
+    current.ready(&initialize);
+    wait_memory_ready(&events);
+    let (request, result) = current.request("session/list", json!({}));
+    current.incoming(framing::success(
+        request["id"].clone(),
+        json!({"sessions":[]}),
+    ));
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    engine.stop();
+}
