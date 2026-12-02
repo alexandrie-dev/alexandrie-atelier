@@ -527,6 +527,17 @@ test('T3 first run: an engine with a chat opens the app; Claude not found, or no
     assert.deepEqual([agents.readyCount, agents.checking, welcomeAgentState(config.providers[0], config.settings)], [1, false, 'attention']);
     await shell.stop();
   });
+  const cloudOnly = new FakeEngine({ discovery: {
+    executor: 'claude', installed: true, version: '2.1.332', versionStatus: 'supported', auth: 'unknown',
+    models: [{ id: 'default' }], warning: 'The cloud provider will check credentials on the first request.',
+  }, codexDiscovery: { executor: 'codex', installed: false, version: null, versionStatus: 'unknown', auth: 'unknown', models: [] } });
+  await withClient(cloudOnly, async client => {
+    const { config, shell } = await firstRunInput(client);
+    assert.deepEqual([(await welcomeAgents(config)).readyCount, welcomeAgentState(config.providers[0], config.settings)], [1, 'attention']);
+    const pending = { ...config.providers[0], installed: false, availability: 'unavailable', auth: { status: 'unknown' } };
+    assert.equal(welcomeAgentState(pending, config.settings), 'checking');
+    await shell.stop();
+  });
   const unchecked = new FakeEngine({ discovery: {
     executor: 'claude', installed: true, version: null, auth: 'unknown', models: [],
     failure: { kind: 'timeout', operation: 'version', timeoutSeconds: 20 },

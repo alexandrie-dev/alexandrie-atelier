@@ -386,10 +386,24 @@ async fn discover_reports_install_version_sign_in_and_models() {
     let ids: Vec<_> = found.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["default", "sonnet", "opus"]);
     assert!(found.models[0].is_default);
-    // The probe stores nothing and connects to no MCP server.
-    let args = env.args();
-    assert!(args.contains(&"--no-session-persistence".to_owned()));
-    assert!(args.contains(&"--strict-mcp-config".to_owned()));
+    for (sources, expected) in [
+        (SettingSources::Personal, "user"),
+        (SettingSources::Isolated, ""),
+    ] {
+        let mut env = Env::new();
+        env.setting_sources = sources;
+        env.harness().discover().await.unwrap();
+        let args = env.args();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--setting-sources", expected])
+        );
+        let index = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&args[index + 1]).unwrap();
+        assert_eq!(settings["disableAllHooks"], true);
+        assert!(args.contains(&"--no-session-persistence".to_owned()));
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+    }
 }
 
 #[tokio::test]
@@ -689,6 +703,22 @@ async fn no_chat_with_an_unsupported_version_or_a_missing_program() {
         .err()
         .unwrap();
     assert_eq!(error.code, code::NOT_INSTALLED);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&env.executable, "").unwrap();
+        std::fs::set_permissions(&env.executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let harness = env.harness();
+        let found = harness.discover().await.unwrap();
+        assert!(found.installed);
+        assert!(found.detail.unwrap().contains("Permission denied"));
+        let error = harness
+            .start_or_resume(params(env.dir.path(), None, HarnessPolicy::default()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, code::PERMISSION_DENIED);
+    }
 }
 
 #[tokio::test]
@@ -3784,29 +3814,17 @@ async fn t3_claude_discovery_accepts_an_api_key_account_without_a_token_source()
 }
 
 #[tokio::test]
-async fn t3_claude_discovery_accepts_a_native_account_with_unreported_fields() {
+async fn t3_claude_discovery_keeps_unknown_accounts_distinct_from_external_cloud_auth() {
     use serde_json::json;
 
-    let env = discovery_fixture(&json!({"account":{}}));
-    assert_eq!(
-        env.harness().discover().await.unwrap().auth,
-        AuthState::Authenticated
-    );
-}
-
-#[tokio::test]
-async fn t3_claude_discovery_keeps_auth_unknown_when_the_account_is_missing() {
-    use serde_json::json;
-
-    let env = discovery_fixture(&json!({"account":null}));
-    let found = env.harness().discover().await.unwrap();
-    assert_eq!(found.auth, AuthState::Unknown);
-    assert!(
-        found
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("не сообщил состояние входа при initialize"))
-    );
+    for account in [json!({}), json!(null), json!({"apiProvider":"bedrock"})] {
+        let cloud = account["apiProvider"] == "bedrock";
+        let env = discovery_fixture(&json!({"account":account}));
+        let found = env.harness().discover().await.unwrap();
+        assert_eq!(found.auth, AuthState::Unknown);
+        assert_eq!(found.warning.is_some(), cloud);
+        assert_eq!(found.detail.is_some(), !cloud);
+    }
 }
 
 #[tokio::test]

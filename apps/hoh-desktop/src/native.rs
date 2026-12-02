@@ -238,6 +238,33 @@ struct EngineLaunch {
     model: &'static str,
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn macos_engine_path(
+    inherited: &OsStr,
+    home: &std::path::Path,
+    nvm_dir: Option<&std::path::Path>,
+) -> Result<OsString, std::env::JoinPathsError> {
+    let default_nvm = home.join(".nvm");
+    let nvm_dir = nvm_dir
+        .filter(|path| path.is_absolute())
+        .unwrap_or(&default_nvm);
+    let node = hoh_util_workspace_path::nvm::bin(nvm_dir, [0; 3], |_| true);
+    std::env::join_paths(
+        std::env::split_paths(inherited)
+            .filter(|dir| dir.is_absolute())
+            .chain(node)
+            .chain([
+                home.join(".local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/usr/sbin"),
+                PathBuf::from("/sbin"),
+            ]),
+    )
+}
+
 fn default_engine_profile() -> &'static str {
     if cfg!(any(target_os = "macos", windows)) {
         "window-external"
@@ -556,19 +583,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if launch.provider != "mock" {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let home = app.path().home_dir()?;
-        let path = std::env::join_paths(
-            std::env::split_paths(&inherited)
-                .filter(|path| path.is_absolute())
-                .chain([
-                    home.join(".local/bin"),
-                    PathBuf::from("/opt/homebrew/bin"),
-                    PathBuf::from("/usr/local/bin"),
-                    PathBuf::from("/usr/bin"),
-                    PathBuf::from("/bin"),
-                    PathBuf::from("/usr/sbin"),
-                    PathBuf::from("/sbin"),
-                ]),
-        )?;
+        let nvm_dir = std::env::var_os("NVM_DIR").map(PathBuf::from);
+        let path = macos_engine_path(&inherited, &home, nvm_dir.as_deref())?;
         if let Ok(path) = path.into_string() {
             config.env.push(("PATH".into(), path));
         }
@@ -2561,6 +2577,64 @@ pub async fn save_chat_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finder_and_terminal_launch_installed_clis_with_their_selected_node() {
+        use std::{os::unix::fs::PermissionsExt, path::Path};
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let nvm = home.join(".nvm");
+        let alias = nvm.join("alias");
+        std::fs::create_dir_all(alias.join("lts")).unwrap();
+        std::fs::write(alias.join("default"), "lts/*\n").unwrap();
+        std::fs::write(alias.join("lts/*"), "lts/active\n").unwrap();
+        std::fs::write(alias.join("lts/active"), "v22.19\n").unwrap();
+        let node22 = nvm.join("versions/node/v22.19.1/bin");
+        let node24 = nvm.join("versions/node/v24.0.0/bin");
+        for (dir, version) in [(&node22, "22"), (&node24, "24")] {
+            std::fs::create_dir_all(dir).unwrap();
+            for name in ["node", "codex", "claude", "pi"] {
+                let script = dir.join(name);
+                std::fs::write(&script, format!("#!/bin/sh\necho {version}\n")).unwrap();
+                std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let inherited =
+            std::env::join_paths([PathBuf::from("relative"), home.join("system/bin")]).unwrap();
+        let finder = macos_engine_path(&inherited, home, None).unwrap();
+        let terminal = macos_engine_path(node24.as_os_str(), home, None).unwrap();
+        let first = |path: &OsStr, name: &str| {
+            std::env::split_paths(path)
+                .map(|p| p.join(name))
+                .find(|p| p.is_file())
+                .unwrap()
+        };
+        for name in ["codex", "claude", "pi", "node"] {
+            assert_eq!(first(&finder, name), node22.join(name));
+            assert_eq!(first(&terminal, name), node24.join(name));
+        }
+        assert!(!std::env::split_paths(&finder).any(|p| !p.is_absolute()));
+
+        // A launcher installed outside nvm can still need nvm's Node through its shebang.
+        std::fs::remove_file(node22.join("pi")).unwrap();
+        let local = home.join(".local/bin/pi");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, "#!/usr/bin/env node\n").unwrap();
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(first(&finder, "pi"), local);
+        let output = std::process::Command::new(&local)
+            .env("PATH", &finder)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"22\n");
+        assert_eq!(
+            macos_engine_path(&inherited, home, Some(Path::new("relative"))).unwrap(),
+            finder
+        );
+    }
 
     #[test]
     fn official_deepseek_route_is_pinned_to_its_messages_endpoint() {

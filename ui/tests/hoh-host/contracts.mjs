@@ -14,8 +14,9 @@ const T3_ROOT = join(T3_CONTRACTS, '..', '..', '..');
 /** T3's own first-run and welcome-page decisions (apps/web/src/onboarding), pure functions over contracts. */
 const WEB_LOGIC = [
   ['shared/path', 'packages/shared/src/path.ts'],
-  ['web/providerReadiness.logic', 'apps/web/src/onboarding/providerReadiness.logic.ts'],
-  ['web/welcomePage.logic', 'apps/web/src/onboarding/welcomePage.logic.ts'],
+  // These two modules include Atelier's handling of pending and cloud-backed providers.
+  ['web/providerReadiness.logic', new URL('../../src/t3/base/web/onboarding/providerReadiness.logic.ts', import.meta.url)],
+  ['web/welcomePage.logic', new URL('../../src/t3/base/web/onboarding/welcomePage.logic.ts', import.meta.url)],
   ['web/firstRun.logic', 'apps/web/src/onboarding/firstRun.logic.ts'],
   // Where the composer shows the permissions chip (no imports).
   ['web/composerControlsOwnership', 'apps/web/src/components/chat/composerControlsOwnership.ts'],
@@ -40,8 +41,8 @@ export async function buildContracts() {
   }
   await mkdir(join(out, 'shared')); await mkdir(join(out, 'web'));
   for (const [name, file] of WEB_LOGIC) {
-    let { outputText } = ts.transpileModule(await readFile(join(T3_ROOT, file), 'utf8'), {
-      fileName: file, compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    let { outputText } = ts.transpileModule(await readFile(file instanceof URL ? file : join(T3_ROOT, file), 'utf8'), {
+      fileName: file instanceof URL ? fileURLToPath(file) : file, compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
     });
     for (const [from, to] of Object.entries(WEB_IMPORTS)) outputText = outputText.replaceAll(`from "${from}"`, `from "${to}"`);
     await writeFile(join(out, name + '.js'), outputText);

@@ -119,7 +119,7 @@ export type ExecutorCommandsParams = { "executor": string; "cwd"?: (string | nul
 
 export type ExecutorCommandsResult = { "executor": string; "cwd": string; "commands": Array<ExecutorCommand>; "skills": Array<ExecutorCommand>; "skillsError"?: string; };
 
-export type ExecutorDiscoverResult = { "executor": string; "installed": boolean; "version"?: (string | null); "versionStatus": ExecutorVersionStatus; "auth": ExecutorAuth; "models": Array<ExecutorModel>; "detail"?: (string | null); "failure"?: ({ "kind": "timeout"; "operation": ExecutorDiscoveryOperation; "timeoutSeconds": number; } | { "kind": "exit"; "operation": ExecutorDiscoveryOperation; "exitCode"?: (number | null); }); "supportedRuntimeModes"?: Array<ExecutorRuntimeMode>; };
+export type ExecutorDiscoverResult = { "executor": string; "installed": boolean; "version"?: (string | null); "versionStatus": ExecutorVersionStatus; "auth": ExecutorAuth; "models": Array<ExecutorModel>; "detail"?: (string | null); "warning"?: string; "modelsComplete"?: boolean; "failure"?: ({ "kind": "timeout"; "operation": ExecutorDiscoveryOperation; "timeoutSeconds": number; } | { "kind": "exit"; "operation": ExecutorDiscoveryOperation; "exitCode"?: (number | null); }); "supportedRuntimeModes"?: Array<ExecutorRuntimeMode>; };
 
 export type ExecutorDiscoveryOperation = "version" | "initialize";
 

@@ -162,9 +162,11 @@ impl PiHarness {
             }
         }
         let output = command.output().await.map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                HarnessFailure::new(code::NOT_INSTALLED, INSTALL)
-            }
+            std::io::ErrorKind::NotFound => HarnessFailure::new(code::NOT_INSTALLED, INSTALL),
+            std::io::ErrorKind::PermissionDenied => HarnessFailure::new(
+                code::PERMISSION_DENIED,
+                "Permission denied while starting Pi CLI. Check the executable's permissions.",
+            ),
             _ => HarnessFailure::new(code::IO, format!("Could not start Pi CLI: {error}")),
         })?;
         if !output.status.success() {
@@ -342,6 +344,8 @@ impl PiHarness {
 
     async fn discovery(&self) -> (Discovery, VersionStatus) {
         let mut found = Discovery {
+            models_complete: None,
+            warning: None,
             installed: true,
             version: None,
             auth: AuthState::Unknown,

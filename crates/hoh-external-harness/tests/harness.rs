@@ -2073,6 +2073,8 @@ async fn goal_driver_rechecks_controls_and_reconciles_stop() {
         fn discover(&self) -> BoxFuture<'static, HarnessResult<Discovery>> {
             Box::pin(async {
                 Ok(Discovery {
+                    models_complete: None,
+                    warning: None,
                     installed: true,
                     version: None,
                     auth: AuthState::Unknown,
@@ -4362,13 +4364,13 @@ async fn discover_reports_four_states_and_reads_no_sign_in_files() {
             Some("unknown-version"),
             json!({"executor": "stub", "installed": true, "version": "9.9.9-dev",
                 "versionStatus": "unknown", "auth": "authenticated", "models": models,
-                "detail": "Версию 9.9.9-dev не удалось сверить с проверенным диапазоном"}),
+                "detail": null}),
         ),
         (
             None,
             json!({"executor": "stub", "installed": false, "version": null,
                 "versionStatus": "unknown", "auth": "unknown", "models": [],
-                "detail": "harness program \"/nonexistent/stub-cli\" is not installed or not executable"}),
+                "detail": "harness program \"/nonexistent/stub-cli\" was not found"}),
         ),
     ];
     for (state, expected) in cases {

@@ -23,13 +23,39 @@ pub fn usable_default(documents: &Path, fallback_base: &Path) -> std::io::Result
     Ok(fallback)
 }
 
+/// Check the physical location before creating a default or restoring an older saved one.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn macos_workspace_allowed(path: &Path, home: &Path) -> bool {
+    let Ok(home) = home.canonicalize() else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    let temp = hoh_util_workspace_path::darwin::user_temp();
+    #[cfg(not(target_os = "macos"))]
+    let temp = None;
+    path.ancestors()
+        .find_map(|ancestor| {
+            let resolved = ancestor
+                .canonicalize()
+                .ok()?
+                .join(path.strip_prefix(ancestor).ok()?);
+            Some(!hoh_util_workspace_path::darwin::protected_folder(
+                &resolved,
+                Some(&home),
+                temp,
+            ))
+        })
+        .unwrap_or(false)
+}
+
 /// macOS may deny Documents access. Keep the fallback in the user's home, outside Library.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub fn usable_default_on_macos(documents: &Path, home: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
 
     let preferred = default_folder(documents);
-    if std::fs::create_dir_all(&preferred).is_ok()
+    if macos_workspace_allowed(&preferred, home)
+        && std::fs::create_dir_all(&preferred).is_ok()
         && std::fs::symlink_metadata(&preferred).is_ok_and(|metadata| metadata.is_dir())
     {
         return Ok(preferred);
@@ -56,7 +82,7 @@ pub fn startup_folders_on_macos(
     documents: &Path,
     home: &Path,
 ) -> std::io::Result<(PathBuf, PathBuf)> {
-    let chosen = load(config_dir);
+    let chosen = load(config_dir).filter(|path| macos_workspace_allowed(path, home));
     let default =
         usable_default_on_macos(documents, home).or_else(|error| chosen.clone().ok_or(error))?;
     let session = chosen.unwrap_or_else(|| default.clone());
@@ -177,6 +203,34 @@ mod tests {
             fallback
         );
         assert!(std::fs::symlink_metadata(&fallback).unwrap().is_dir());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_icloud_documents_uses_a_workable_default_after_restart() {
+        let home = scratch("macos-cloud-documents");
+        let cloud = home.join("Library/Mobile Documents/com~apple~CloudDocs/Documents");
+        std::fs::create_dir_all(&cloud).unwrap();
+        let documents = home.join("Documents");
+        std::os::unix::fs::symlink(&cloud, &documents).unwrap();
+        let config = home.join("config");
+        let fallback = home.join("HoH");
+        assert_eq!(
+            startup_folders_on_macos(&config, &documents, &home).unwrap(),
+            (fallback.clone(), fallback.clone())
+        );
+        assert!(!cloud.join("HoH").exists());
+
+        // Older versions could create and remember this unusable default.
+        let old = documents.join("HoH");
+        std::fs::create_dir(&old).unwrap();
+        save(&config, &old).unwrap();
+        assert_eq!(
+            startup_folders_on_macos(&config, &documents, &home).unwrap(),
+            (fallback.clone(), fallback)
+        );
+        assert!(old.is_dir());
         std::fs::remove_dir_all(home).unwrap();
     }
 

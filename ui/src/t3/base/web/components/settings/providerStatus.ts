@@ -60,7 +60,7 @@ export function getProviderSummary(
   provider: ServerProvider | undefined,
   resolve: MessageResolver = m,
 ) {
-  if (!provider) {
+  if (!provider || (!provider.installed && provider.status === "warning" && provider.auth.status === "unknown")) {
     return {
       headline: resolve(msg("Checking provider status")),
       detail: resolve(
@@ -75,6 +75,9 @@ export function getProviderSummary(
         provider.message ??
         resolve(msg("This provider is installed but disabled for new sessions in T3 Code.")),
     };
+  }
+  if (provider.status === "error" && provider.unavailableReason) {
+    return { headline: resolve(msg("Unavailable", { $context: "provider status" })), detail: provider.unavailableReason };
   }
   if (!provider.installed) {
     return {

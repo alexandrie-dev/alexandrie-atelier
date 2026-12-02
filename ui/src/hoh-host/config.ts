@@ -4,6 +4,7 @@
 // `scratchWorkspaceRoot`): T3 offers no git, branch or worktree there. What has no capability flag is
 // limited by the server's managed policy, which T3 reads the same way (`managedPolicy`).
 
+import { NEVER_CHECKED } from './provider-check-time.ts';
 import { englishError } from './errors.ts';
 import type { EditorId, ProviderInstanceId, ResolvedKeybindingsConfig } from '@t3tools/contracts';
 import type { HohWindowPreferences } from '../t3-entry/local-settings.ts';
@@ -95,6 +96,8 @@ export interface HarnessDiscovery {
   }>;
   readonly supportedRuntimeModes?: ReadonlyArray<HohAccessMode>;
   readonly detail?: string | null;
+  readonly warning?: string | null;
+  readonly modelsComplete?: boolean;
   readonly failure?:
     | { readonly kind: 'timeout'; readonly operation: 'version' | 'initialize'; readonly timeoutSeconds: number }
     | { readonly kind: 'exit'; readonly operation: 'version' | 'initialize'; readonly exitCode: number | null }
@@ -223,11 +226,13 @@ function probeFailureMessage(failure: ClaudeDiscovery['failure']): string | unde
 }
 
 function claudeMessage(discovery: ClaudeDiscovery | null, requestFailure?: unknown): string | undefined {
-  if (discovery === null) return requestFailure === undefined ? undefined : englishError(requestFailure, 'Failed to execute Claude Agent CLI health check.');
+  if (requestFailure !== undefined) return englishError(requestFailure, 'Failed to execute Claude Agent CLI health check.');
+  if (discovery === null) return 'Checking Claude Code sign-in…';
   if (!discovery.installed) return 'Claude Agent CLI (`claude`) was not found on PATH.';
   if (discovery.auth === 'unauthenticated') return 'Claude Code is not authenticated. Run `claude auth login` and try again.';
   const failure = probeFailureMessage(discovery.failure);
   if (failure) return failure;
+  if (discovery.warning && !discovery.detail) return discovery.warning;
   if (discovery.auth !== 'authenticated') {
     const detail = discovery.detail?.trim();
     return detail
@@ -299,7 +304,8 @@ export function codexServiceTierOf(selection: unknown): 'fast' | null {
 }
 
 function codexMessage(discovery: CodexDiscovery | null, requestFailure?: unknown): string | undefined {
-  if (discovery === null) return requestFailure === undefined ? undefined : englishError(requestFailure, 'Failed to execute Codex CLI health check.');
+  if (requestFailure !== undefined) return englishError(requestFailure, 'Failed to execute Codex CLI health check.');
+  if (discovery === null) return 'Checking Codex CLI…';
   const detail = discovery.detail?.trim();
   if (!discovery.installed) return englishError(detail, 'Codex CLI (`codex`) was not found on PATH.');
   if (discovery.auth === 'unauthenticated') return 'Codex CLI is not authenticated. Run `codex login` and try again.';
@@ -308,11 +314,11 @@ function codexMessage(discovery: CodexDiscovery | null, requestFailure?: unknown
 
 export function codexProvider(discovery: CodexDiscovery | null, now: string, requestFailure?: unknown) {
   const supportedRuntimeModes = providerRuntimeModes(discovery);
-  const message = codexMessage(discovery, requestFailure) ?? (supportedRuntimeModes.length === 0 ? CODEX_PERMISSION_UNAVAILABLE : undefined);
-  const ready = discovery === null
-    ? requestFailure === undefined
-    : discovery.installed && discovery.auth !== 'unauthenticated'
-      && (message === undefined || message === 'Codex model list is incomplete. Retry discovery.') && discovery.models.length > 0;
+  const message = codexMessage(discovery, requestFailure) ?? (supportedRuntimeModes.length === 0 ? CODEX_PERMISSION_UNAVAILABLE : discovery?.warning ?? undefined);
+  const pending = discovery === null && requestFailure === undefined;
+  const ready = requestFailure === undefined && discovery?.installed === true
+    && discovery.versionStatus !== 'unsupported' && discovery.auth !== 'unauthenticated'
+    && !discovery.detail && !discovery.failure && supportedRuntimeModes.length > 0 && discovery.models.length > 0;
   return {
     instanceId: CODEX_INSTANCE_ID,
     driver: CODEX_INSTANCE_ID,
@@ -322,11 +328,12 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
     supportsConversationRollback: false,
     supportsTextGeneration: false,
     enabled: true,
-    installed: discovery?.installed ?? requestFailure === undefined,
+    installed: discovery?.installed ?? false,
     version: discovery?.version?.trim() || null,
-    status: ready ? 'ready' : 'error',
+    status: ready ? 'ready' : pending ? 'warning' : 'error',
     availability: ready ? 'available' : 'unavailable',
-    auth: { status: discovery?.auth ?? 'unknown' },
+    ...(requestFailure === undefined ? {} : { unavailableReason: message }),
+    auth: { status: (requestFailure === undefined ? discovery?.auth : undefined) ?? 'unknown' },
     checkedAt: now,
     ...(message === undefined ? {} : { message }),
     models: codexModels(discovery),
@@ -339,12 +346,14 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
   };
 }
 
-export function fullAccessProvider(executor: FullAccessExecutor, discovery: HarnessDiscovery | null, now: string, accessKnown = true) {
+export function fullAccessProvider(executor: FullAccessExecutor, discovery: HarnessDiscovery | null, now: string, accessKnown = true, requestFailure?: unknown) {
+  const pending = discovery === null && requestFailure === undefined;
   const label = FULL_ACCESS_LABELS[executor];
-  const ready = discovery?.installed === true && discovery.versionStatus === 'supported'
+  const ready = requestFailure === undefined && discovery?.installed === true && discovery.versionStatus === 'supported'
     && (executor === 'kimi' ? discovery.auth === 'authenticated' : discovery.models.length > 0)
     && !discovery.detail;
-  const message = discovery?.detail ?? (discovery === null ? `${label} discovery is unavailable.` : undefined);
+  const message = requestFailure !== undefined ? englishError(requestFailure, `Could not check ${label}. Retry the provider check.`)
+    : discovery?.detail ?? discovery?.warning ?? (pending ? `Checking ${label}…` : undefined);
   return {
     instanceId: executor,
     driver: executor,
@@ -356,9 +365,10 @@ export function fullAccessProvider(executor: FullAccessExecutor, discovery: Harn
     enabled: true,
     installed: discovery?.installed ?? false,
     version: discovery?.version ?? null,
-    status: ready ? 'ready' : 'error',
+    status: ready ? 'ready' : pending ? 'warning' : 'error',
     availability: ready ? 'available' : 'unavailable',
-    auth: { status: discovery?.auth ?? 'unknown' },
+    ...(requestFailure === undefined ? {} : { unavailableReason: message }),
+    auth: { status: (requestFailure === undefined ? discovery?.auth : undefined) ?? 'unknown' },
     checkedAt: now,
     ...(message ? { message } : {}),
     models: fullAccessModels(executor, discovery),
@@ -370,14 +380,11 @@ export function fullAccessProvider(executor: FullAccessExecutor, discovery: Harn
 /** What T3's welcome page and provider settings show: found or not, signed in or not, as the engine says. */
 export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, accessKnown = true, requestFailure?: unknown) {
   const pendingHealth = discovery === null && requestFailure === undefined;
-  const healthReady = discovery !== null
-    && discovery.installed
-    && discovery.auth === 'authenticated'
-    && discovery.failure == null;
-  // Provider health and access-policy readiness are independent lanes. While the engine is
-  // starting, keep Claude's pending health state stable but expose no runtime modes until
-  // access/get succeeds; the host still blocks session/prompt traffic fail-closed.
-  const ready = healthReady;
+  const checked = requestFailure === undefined && discovery?.installed === true
+    && discovery.versionStatus !== 'unsupported' && !discovery.detail && !discovery.failure;
+  const ready = checked && discovery.auth === 'authenticated';
+  const cloud = checked && discovery.auth === 'unknown' && !!discovery.warning;
+  const message = claudeMessage(discovery, requestFailure);
   return {
     instanceId: CLAUDE_INSTANCE_ID,
     driver: CLAUDE_INSTANCE_ID,
@@ -388,18 +395,14 @@ export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, a
     supportsTextGeneration: false,
     reportsContextWindow: true,
     enabled: true,
-    installed: discovery?.installed ?? requestFailure === undefined,
+    installed: discovery?.installed ?? false,
     version: discovery?.version?.trim() || null,
-    // Keep the shell usable while discovery runs, but never let unknown auth enter Ready selection.
-    status: ready ? 'ready' : pendingHealth ? 'warning' : 'error',
-    availability: ready || pendingHealth ? 'available' : 'unavailable',
-    auth: { status: discovery?.auth ?? 'unknown' },
+    status: ready ? 'ready' : pendingHealth || cloud ? 'warning' : 'error',
+    availability: ready || cloud ? 'available' : 'unavailable',
+    ...(requestFailure === undefined ? {} : { unavailableReason: message }),
+    auth: { status: (requestFailure === undefined ? discovery?.auth : undefined) ?? 'unknown', ...(cloud ? { type: 'cloud' } : {}) },
     checkedAt: now,
-    ...(pendingHealth
-      ? { message: 'Checking Claude Code sign-in…' }
-      : claudeMessage(discovery, requestFailure) === undefined
-        ? {}
-        : { message: claudeMessage(discovery, requestFailure) }),
+    ...(message ? { message } : {}),
     models: claudeModels(discovery),
     slashCommands: [],
     skills: [],
@@ -449,8 +452,8 @@ export interface ConfigInput {
   readonly claudeDiscovery: ClaudeDiscovery | null;
   readonly codexDiscovery: CodexDiscovery | null;
   readonly fullAccessDiscovery?: Readonly<Record<FullAccessExecutor, HarnessDiscovery | null>>;
-  readonly discoveryFailure?: unknown;
-  readonly codexDiscoveryFailure?: unknown;
+  readonly discoveryFailures?: Partial<Record<HohExecutor, unknown>>;
+  readonly checkedAt?: Partial<Record<HohExecutor, string>>;
   readonly defaultMode: HohAccessMode;
   readonly defaultInstanceId?: string;
   readonly defaultModel?: string;
@@ -492,6 +495,7 @@ export function presentProvider<T extends { readonly instanceId: string }>(provi
 }
 
 export function serverConfig(input: ConfigInput) {
+  const checkedAt = (executor: HohExecutor) => input.checkedAt?.[executor] ?? NEVER_CHECKED;
   const instanceId = Object.values(EXECUTOR_INSTANCES).find(id => id === input.defaultInstanceId) ?? CLAUDE_INSTANCE_ID;
   const model = input.defaultModel ?? ({
     [CLAUDE_INSTANCE_ID]: () => defaultClaudeModel(input.claudeDiscovery),
@@ -520,10 +524,10 @@ export function serverConfig(input: ConfigInput) {
     keybindings: input.keybindings ?? [],
     issues: [],
     providers: [
-      claudeProvider(input.claudeDiscovery, input.now, input.accessKnown !== false, input.discoveryFailure),
-      codexProvider(input.codexDiscovery, input.now, input.codexDiscoveryFailure),
+      claudeProvider(input.claudeDiscovery, checkedAt('claude'), input.accessKnown !== false, input.discoveryFailures?.claude),
+      codexProvider(input.codexDiscovery, checkedAt('codex'), input.discoveryFailures?.codex),
       ...FULL_ACCESS_EXECUTORS.map(executor =>
-        fullAccessProvider(executor, input.fullAccessDiscovery?.[executor] ?? null, input.now, input.accessKnown !== false)),
+        fullAccessProvider(executor, input.fullAccessDiscovery?.[executor] ?? null, checkedAt(executor), input.accessKnown !== false, input.discoveryFailures?.[executor])),
     ].map(provider => presentProvider(provider, input.windowPreferences)),
     availableEditors: input.availableEditors ?? [],
     observability: {

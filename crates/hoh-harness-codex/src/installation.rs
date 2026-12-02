@@ -47,17 +47,23 @@ impl CodexConfig {
         });
         let standalone = codex_home.map(|home| home.join(STANDALONE_BIN));
         let mut incomplete = false;
+        let mut denied = false;
         for directory in std::env::split_paths(&path).chain(standalone) {
             // A workspace must not supply the CLI via a relative PATH entry.
             if !directory.is_absolute() {
                 continue;
             }
             let launcher = directory.join("codex");
-            if !tokio::fs::metadata(&launcher)
-                .await
-                .is_ok_and(|metadata| is_executable_file(&metadata))
-            {
-                continue;
+            match tokio::fs::metadata(&launcher).await {
+                Ok(metadata) if is_executable_file(&metadata) => {}
+                Ok(metadata) => {
+                    denied |= metadata.is_file();
+                    continue;
+                }
+                Err(error) => {
+                    denied |= error.kind() == std::io::ErrorKind::PermissionDenied;
+                    continue;
+                }
             }
             if let Some(program) = launch_path(&self, &launcher).await? {
                 self.executable = program;
@@ -67,6 +73,11 @@ impl CodexConfig {
         }
         if incomplete {
             Err(missing_host())
+        } else if denied {
+            Err(HarnessFailure::new(
+                code::PERMISSION_DENIED,
+                "Permission denied when launching Codex. Check the CLI executable permissions.",
+            ))
         } else {
             Err(HarnessFailure::new(
                 code::NOT_INSTALLED,
@@ -159,10 +170,7 @@ impl CodexConfig {
 }
 
 fn missing_host() -> HarnessFailure {
-    HarnessFailure::new(
-        code::NOT_INSTALLED,
-        version::missing_code_mode_host_message(),
-    )
+    HarnessFailure::new(code::PROTOCOL, version::missing_code_mode_host_message())
 }
 
 #[cfg(unix)]

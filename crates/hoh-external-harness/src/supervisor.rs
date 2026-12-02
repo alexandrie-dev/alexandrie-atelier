@@ -188,10 +188,14 @@ impl Supervisor {
         let mut child = command.spawn().map_err(|error| {
             let program = spec.program.display();
             match error.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                std::io::ErrorKind::PermissionDenied => HarnessFailure::new(
+                    code::PERMISSION_DENIED,
+                    format!("Permission denied when launching harness program \"{program}\". Check its executable permissions."),
+                ),
+                std::io::ErrorKind::NotFound => {
                     HarnessFailure::new(
                         code::NOT_INSTALLED,
-                        format!("harness program \"{program}\" is not installed or not executable"),
+                        format!("harness program \"{program}\" was not found"),
                     )
                 }
                 _ => HarnessFailure::new(

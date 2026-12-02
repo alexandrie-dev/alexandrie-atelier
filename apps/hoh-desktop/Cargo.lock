@@ -1230,6 +1230,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gtk",
  "hoh-protocol",
+ "hoh-util-workspace-path",
  "javascriptcore-rs",
  "libc",
  "objc2",
@@ -1258,6 +1259,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "hoh-util-workspace-path"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -90,6 +90,7 @@ function settingsRouteTree(code: string): string {
 }
 
 const PROVIDER_ANCHORS = [
+  ['useRelativeTimeState(lastCheckedAt)', 'useRelativeTimeState(completedCheckTime(lastCheckedAt))'],
   ['    <SettingsPageContainer className="@container/providers gap-8">\n      <ProviderSettingsPanelContent', '    <SettingsPageContainer className="@container/providers gap-8">\n      <p className="text-muted-foreground px-1 text-sm">Channel plugins are disabled in the window</p>\n      <ProviderSettingsPanelContent'],
   ['const visibleProviderSettings = PROVIDER_SETTINGS.filter(', 'const visibleProviderSettings = PROVIDER_SETTINGS.filter((entry) => HOH_PROVIDER_DRIVERS.includes(entry.provider)).filter('],
   ['const canAddProvider =\n', 'const canAddProvider = false &&\n'],
@@ -215,7 +216,7 @@ const CARD_ANCHORS = [
   ['!driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0 ? (', 'false ? ('],
   ['      <SettingsSection\n        title={gt("Environment")}', '      {false ? <SettingsSection\n        title={gt("Environment")}'],
   ['      </SettingsSection>\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (', '      </SettingsSection> : null}\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? ('],
-  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      <HohProviderSetup provider={liveProvider} environmentId={environmentId} readOnly={readOnly} />\n      {liveProvider?.status === "ready" ? (\n        <SettingsSection title={gt("Models")}>'],
+  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      <HohProviderSetup provider={liveProvider} environmentId={environmentId} readOnly={readOnly} />\n      {liveProvider?.availability === "available" ? (\n        <SettingsSection title={gt("Models")}>'],
   ['                Model preferences and custom models are saved on the selected environment and shared\n                across connected devices.', '                Choose which models appear in the model picker and which to mark as favorites.'],
   ['              canManageCustomModels={!readOnly}', '              canManageCustomModels={false}'],
 ] as const;
@@ -349,7 +350,7 @@ function commandPalettePicker(code: string): string {
 export function providerSettingsPanel(code: string): string {
   code = disableManagedCodexInstaller(code);
   return anchorPatch('ProviderSettingsPanel.tsx', code, PROVIDER_ANCHORS,
-    `const HOH_PROVIDER_DRIVERS: readonly string[] = ${JSON.stringify(VISIBLE_PROVIDER_DRIVERS)}; // HoH (vite.ts, features.ts)\nconst HohNone = (_props: Record<string, unknown>) => null;\n`);
+    `import { completedCheckTime } from ${JSON.stringify(resolve(UI, 'src/hoh-host/provider-check-time.ts'))};\nconst HOH_PROVIDER_DRIVERS: readonly string[] = ${JSON.stringify(VISIBLE_PROVIDER_DRIVERS)}; // HoH (vite.ts, features.ts)\nconst HohNone = (_props: Record<string, unknown>) => null;\n`);
 }
 export function providerInstanceCard(code: string): string {
   const setup = resolve(UI, 'src/t3-entry/hoh-screens/ProviderSetup.tsx');

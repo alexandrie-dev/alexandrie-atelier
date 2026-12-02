@@ -3,7 +3,7 @@ export const DEFAULT_ACCESS_MODE: 'confirm' | 'full';
 export interface DiscoverResult {
   executor: 'claude'; installed: boolean; version: string | null;
   versionStatus: 'supported' | 'unsupported' | 'unknown'; auth: 'authenticated' | 'unauthenticated' | 'unknown';
-  models: { id: string; displayName?: string; isDefault?: boolean }[]; detail: string | null;
+  models: { id: string; displayName?: string; isDefault?: boolean }[]; detail: string | null; warning?: string; modelsComplete?: boolean;
 }
 export interface DiscoverView {
   ready: boolean; tone: 'ok' | 'warn' | 'bad'; headline: string; hint: string; warning: string; version: string;

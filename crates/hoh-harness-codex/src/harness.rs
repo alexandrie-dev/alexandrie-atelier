@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use crate::permissions::mode_settings;
 use crate::session::{CodexSession, StartSettings};
-use crate::version;
 
 #[derive(Clone)]
 pub struct CodexConfig {
@@ -150,16 +149,31 @@ fn spawn(config: &CodexConfig, cwd: &Path) -> HarnessResult<Supervisor> {
     Supervisor::spawn(&app_server_spec(config, cwd, false), config.limits, None)
 }
 
-fn auth_from(account: &Value) -> AuthState {
-    if account
-        .get("account")
-        .is_some_and(|account| !account.is_null())
-    {
-        AuthState::Authenticated
-    } else if account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
-        AuthState::Unauthenticated
-    } else {
-        AuthState::Unknown
+fn auth_from(response: &Value) -> Result<AuthState, &'static str> {
+    const INVALID: &str =
+        "Codex returned an invalid account/read response. Check your CLI version and retry.";
+    match response.get("account") {
+        None | Some(Value::Null) => {
+            match response.get("requiresOpenaiAuth").and_then(Value::as_bool) {
+                Some(true) => Ok(AuthState::Unauthenticated),
+                Some(false) => Ok(AuthState::Unknown),
+                None => Err(INVALID),
+            }
+        }
+        Some(account) => match account.get("type").and_then(Value::as_str) {
+            Some("apiKey" | "amazonBedrock" | "gcp") => Ok(AuthState::Authenticated),
+            Some("chatgpt")
+                if ["email", "planType"].iter().all(|field| {
+                    account
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                }) =>
+            {
+                Ok(AuthState::Authenticated)
+            }
+            _ => Err(INVALID),
+        },
     }
 }
 
@@ -218,92 +232,88 @@ fn models_from(values: Vec<Value>) -> Vec<HarnessModel> {
         .collect()
 }
 
-fn unavailable_discovery(message: String) -> (Discovery, VersionStatus) {
-    (
-        Discovery {
-            installed: false,
-            version: None,
-            auth: AuthState::Unknown,
-            models: Vec::new(),
-            detail: Some(message),
-            supported_access_modes: None,
-            failure: None,
-        },
-        VersionStatus::Unknown,
-    )
-}
-
 async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
-    let config = match config.with_installation().await {
-        Ok(config) => config,
-        Err(error) => return unavailable_discovery(error.message),
+    let timeout = config.request_timeout;
+    let mut found = Discovery {
+        models_complete: None,
+        installed: true,
+        version: None,
+        auth: AuthState::Unknown,
+        models: Vec::new(),
+        detail: None,
+        warning: None,
+        supported_access_modes: None,
+        failure: None,
     };
-    let cwd = std::env::temp_dir();
-    let probe = match spawn(&config, &cwd) {
-        Ok(supervisor) => CodexSession::probe(supervisor, config.request_timeout).await,
-        Err(error) if error.code == code::NOT_INSTALLED => {
-            return unavailable_discovery(version::not_installed_message());
-        }
-        Err(error) => Err(error),
-    };
-    match probe {
-        Ok(probe) => {
-            let auth = auth_from(&probe.account);
-            let detail = if auth == AuthState::Unauthenticated {
-                Some("Codex is not signed in. Sign in with `codex login` and retry.".to_owned())
-            } else if !probe.models_complete {
-                Some("Codex model list is incomplete. Retry discovery.".to_owned())
-            } else if probe.models.is_empty() {
-                Some("Codex reported no available models. Retry discovery.".to_owned())
-            } else {
-                None
-            };
-            (
-                Discovery {
-                    installed: true,
-                    version: probe.version,
-                    auth,
-                    models: models_from(probe.models),
-                    detail,
-                    supported_access_modes: probe.supported_access_modes,
-                    failure: None,
-                },
-                // This adapter deliberately does not claim a version range that it has not
-                // checked. Discovery probes read-only methods; thread and turn methods are
-                // exercised only when the user starts a chat.
-                VersionStatus::Unknown,
-            )
-        }
+    let supervisor = config
+        .with_installation()
+        .await
+        .and_then(|config| spawn(&config, &std::env::temp_dir()));
+    let supervisor = match supervisor {
+        Ok(supervisor) => supervisor,
         Err(error) => {
-            let unsupported = error.code == "method-not-found";
-            (
-                Discovery {
-                    installed: true,
-                    version: None,
-                    auth: AuthState::Unknown,
-                    models: Vec::new(),
-                    detail: Some(if unsupported {
-                        "Codex does not support a required discovery method. Update Codex and retry."
-                            .to_owned()
-                    } else if error.message.contains("initialize") {
-                        "Codex did not complete initialize. Retry the discovery check.".to_owned()
-                    } else if error.message.contains("model/list") {
-                        "Codex did not return its model list (model/list). Retry discovery."
-                            .to_owned()
-                    } else {
-                        "Codex discovery failed. Retry the check.".to_owned()
-                    }),
-                    supported_access_modes: None,
-                    failure: None,
-                },
-                if unsupported {
-                    VersionStatus::Unsupported
-                } else {
-                    VersionStatus::Unknown
-                },
+            found.installed = error.code != code::NOT_INSTALLED;
+            found.detail = Some(error.message);
+            return (found, VersionStatus::Unknown);
+        }
+    };
+    let failure = match CodexSession::probe(supervisor, timeout).await {
+        Ok(probe) => {
+            found.version = probe.version;
+            found.models = models_from(probe.models);
+            found.models_complete = (!probe.models_complete).then_some(false);
+            found.supported_access_modes = probe.supported_access_modes;
+            match auth_from(&probe.account) {
+                Ok(auth) => found.auth = auth,
+                Err(detail) => found.detail = Some(detail.to_owned()),
+            }
+            if probe.failure.is_none() && found.detail.is_none() {
+                if found.auth == AuthState::Unauthenticated {
+                    found.detail = Some(
+                        "Codex is not signed in. Sign in with `codex login` and retry.".into(),
+                    );
+                } else if found.models.is_empty() {
+                    found.detail =
+                        Some("Codex reported no available models. Retry discovery.".into());
+                } else if !probe.models_complete {
+                    found.warning = Some("Codex model list is incomplete. Retry discovery.".into());
+                } else if found.supported_access_modes.is_none() {
+                    found.warning =
+                        Some("This Codex CLI cannot report its managed permission policy.".into());
+                }
+            }
+            probe.failure
+        }
+        Err(error) => Some(("initialize", error)),
+    };
+    if let Some((method, error)) = failure {
+        let unsupported = error.code == "method-not-found";
+        found.detail = Some(if unsupported {
+            format!(
+                "Codex does not support a required discovery method ({method}). Update Codex and retry."
             )
+        } else if method == "account/read"
+            && error
+                .message
+                .to_ascii_lowercase()
+                .contains("workspace routing discovery timed out")
+        {
+            "Codex timed out resolving workspace routing during account/read. Retry discovery."
+                .to_owned()
+        } else if error.code == code::TIMEOUT {
+            format!(
+                "Codex timed out after {} seconds during {method}. Retry discovery.",
+                timeout.as_secs_f64()
+            )
+        } else {
+            format!("Codex did not complete {method}. Retry discovery.")
+        });
+        if unsupported {
+            return (found, VersionStatus::Unsupported);
         }
     }
+    // Read-only discovery does not establish a compatibility range for chat operations.
+    (found, VersionStatus::Unknown)
 }
 
 fn rate_limit_windows(response: &Value) -> Vec<ExecutorLimitWindow> {

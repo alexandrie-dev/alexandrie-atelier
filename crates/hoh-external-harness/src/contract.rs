@@ -41,6 +41,7 @@ pub mod method {
 /// Error codes of [`HarnessFailure`].
 pub mod code {
     /// The harness program is not installed (or not executable).
+    pub const PERMISSION_DENIED: &str = "permission-denied";
     pub const NOT_INSTALLED: &str = "not-installed";
     /// `resume` named a native session the harness no longer has.
     pub const SESSION_NOT_FOUND: &str = "session-not-found";
@@ -239,6 +240,12 @@ pub struct Discovery {
     /// Why it is not usable, in words (missing program, unsupported version).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// False when the CLI returned only part of its current catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_complete: Option<bool>,
+    /// An advisory that does not prevent starting a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// A stable safe reason for failures whose useful facts cannot be recovered from `detail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<DiscoveryFailure>,

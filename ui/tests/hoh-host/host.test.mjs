@@ -621,6 +621,7 @@ test('handshake: config snapshot, probe, settings, ping; Claude and Codex are of
   const config = await client.stream('subscribeServerConfig', { environmentThemes: true, workspaceSnapshotsOnDemand: true });
   const first = await config.until(value => value.type === 'snapshot'
     && value.config.providers[0].status === 'ready'
+    && value.config.settings.defaultRuntimeMode === 'full-access'
     && value.config.providers[0].models.some(model => model.slug === 'claude-sonnet')
     && value.config.providers[1].models.some(model => model.slug === 'gpt-6-sol'));
   assert.equal(first.version, 1);
@@ -1985,6 +1986,17 @@ test('delayed discovery resolves closed Codex models before shell materializatio
   assert.deepEqual(row('chat-codex-default').modelSelection, { instanceId: 'codex', model: 'gpt-6-sol' });
   assert.deepEqual(row('chat-codex-explicit').modelSelection, { instanceId: 'codex', model: 'gpt-persisted' });
   assert.equal(engine.requests.some(entry => entry.method === 'session/resume'), false);
+});
+
+test('a partial Codex catalog preserves a saved model outside the returned pages', async t => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'still-selected' } } });
+  engine.codexDiscovery.modelsComplete = false;
+  engine.codexDiscovery.warning = 'Codex model list is incomplete. Retry discovery.';
+  const { host, client } = connect(engine);
+  t.after(() => host.stop());
+  const config = await client.call('server.getConfig', {});
+  assert.equal(config.settings.defaultModelSelection.model, 'still-selected');
+  assert.equal(engine.requests.some(r => r.method === 'hoh/executor/select'), false);
 });
 
 test('a stale saved Codex model is replaced with and persists an available model', async () => {
@@ -3936,7 +3948,7 @@ test('a conflicting cached Codex policy is refreshed before refusal or fallback'
     assert.deepEqual(await codexModes(), ['approval-required', 'auto']);
     assert.deepEqual(probes().slice(start), ['codex']);
 
-    engine.codexDiscovery = { ...engine.codexDiscovery, supportedRuntimeModes: ['confirm', 'auto', 'full'] };
+    engine.codexDiscovery = { ...engine.codexDiscovery, versionStatus: 'unknown', supportedRuntimeModes: undefined };
     await client.call('orchestration.dispatchCommand', {
       type: 'thread.runtime-mode.set', commandId: 'stale-managed-full', threadId, runtimeMode: 'full-access',
     });
@@ -6213,7 +6225,7 @@ test('restart persistence: an engine still starting answers nothing at first —
   const first = await config.until(value => value.type === 'snapshot');
   assert.deepEqual(
     [first.config.providers[0].status, first.config.providers[0].installed, first.config.providers[0].message],
-    ['warning', true, 'Checking Claude Code sign-in…'],
+    ['warning', false, 'Checking Claude Code sign-in…'],
     'an engine-starting refusal stays pending without claiming Claude is Ready',
   );
   const shell = await client.stream('orchestration.subscribeShell', {});
@@ -6260,6 +6272,133 @@ test('Claude discovery exhaustion names the engine wait, and Refresh clears it a
   const ready = await config.until(value => value.type === 'snapshot' && value.config.providers[0].version === '2.1.0');
   assert.equal(ready.config.providers[0].message, undefined);
   host.stop();
+});
+
+test('initial engine ready notification and overlapping Refresh requests share current checks', async t => {
+  const engine = new FakeEngine();
+  const request = engine.request.bind(engine);
+  const gates = new Map(), calls = [];
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/discover') return request(method, params);
+    calls.push(params.executor);
+    return new Promise(resolve => gates.set(params.executor, () => resolve(request(method, params))));
+  };
+  const { host, client } = connect(engine);
+  t.after(() => host.stop());
+  await client.call('server.getConfig', {});
+  engine.setStatus('ready');
+  await tick(1);
+  assert.equal(calls.length, 4);
+  for (const resolve of gates.values()) resolve();
+  await tick(1);
+  gates.clear();
+  calls.length = 0;
+  let completed = false;
+  const one = client.call('server.refreshProviders', { instanceId: 'codex' }).then(result => { completed = true; return result; });
+  while (!gates.has('codex')) await tick(1);
+  const all = client.call('server.refreshProviders', {});
+  while (gates.size < 4) await tick(1);
+  assert.equal(calls.length, 4);
+  assert.equal(completed, false);
+  for (const resolve of gates.values()) resolve();
+  assert.equal((await one).providers[0].status, 'ready');
+  assert.equal((await all).providers.length, 4);
+});
+
+test('each CLI stays pending until checked and reports the time its own check finished', async t => {
+  const engine = new FakeEngine();
+  const request = engine.request.bind(engine);
+  const gates = new Map();
+  let time = Date.UTC(2026, 11, 3, 10);
+  engine.request = (method, params) => method === 'hoh/executor/discover'
+    ? new Promise(resolve => gates.set(params.executor, () => resolve(request(method, params))))
+    : request(method, params);
+  const { host, client } = connect(engine, { now: () => time });
+  t.after(() => host.stop());
+  const { completedCheckTime } = await built.load('provider-check-time');
+  const read = async () => (await client.call('server.getConfig', {})).providers;
+  const pending = await read();
+  assert.equal(gates.size, 4);
+  for (const provider of pending) {
+    assert.equal(provider.status, 'warning');
+    assert.equal(provider.availability, 'unavailable');
+    assert.match(provider.message, /Checking/);
+    assert.equal(completedCheckTime(provider.checkedAt), null);
+  }
+  gates.get('codex')();
+  await tick(1);
+  const first = await read();
+  assert.equal(first.find(p => p.instanceId === 'codex').checkedAt, new Date(time).toISOString());
+  time += 600_000;
+  assert.deepEqual((await read()).map(p => p.checkedAt), first.map(p => p.checkedAt));
+  for (const executor of ['claude', 'pi', 'kimi']) gates.get(executor)();
+  await tick(1);
+  const last = await read();
+  assert.equal(last.find(p => p.instanceId === 'codex').checkedAt, first.find(p => p.instanceId === 'codex').checkedAt);
+  assert(last.filter(p => p.instanceId !== 'codex').every(p => completedCheckTime(p.checkedAt) === new Date(time).toISOString()));
+});
+
+test('targeted refresh checks one CLI, global refresh waits for Kimi, and transport failure preserves the last version', async t => {
+  const engine = new FakeEngine();
+  const { host, client } = connect(engine);
+  t.after(() => host.stop());
+  await client.call('server.getConfig', {});
+  const request = engine.request.bind(engine);
+  const calls = [];
+  let kimiGate, waitForKimi = false, rejectPi = false;
+  engine.request = (method, params) => {
+    if (method === 'hoh/executor/discover') {
+      calls.push(params.executor);
+      if (params.executor === 'kimi' && waitForKimi) return new Promise(resolve => { kimiGate = () => resolve(request(method, params)); });
+      if (params.executor === 'pi' && rejectPi) return Promise.reject(new Error('Engine disconnected'));
+    }
+    return request(method, params);
+  };
+  for (const [instanceId, executor] of [['codex', 'codex'], ['claudeAgent', 'claude']]) {
+    const { providers } = await client.call('server.refreshProviders', { instanceId });
+    assert.deepEqual(providers.map(p => p.instanceId), [instanceId]);
+    assert.deepEqual(calls.splice(0), [executor]);
+  }
+  waitForKimi = true;
+  let completed = false;
+  const global = client.call('server.refreshProviders', {}).then(result => { completed = true; return result; });
+  while (!kimiGate) await tick(1);
+  assert.equal(completed, false);
+  assert.deepEqual(calls.sort(), ['claude', 'codex', 'kimi', 'pi']);
+  kimiGate();
+  assert.equal((await global).providers.length, 4);
+
+  engine.piDiscovery = { executor: 'pi', installed: true, version: '1.7.0', versionStatus: 'supported',
+    auth: 'authenticated', models: [{ id: 'pi-model' }], detail: null };
+  await client.call('server.refreshProviders', { instanceId: 'pi' });
+  rejectPi = true;
+  await assert.rejects(client.call('server.refreshProviders', { instanceId: 'pi' }), /Could not check Pi Agent.*disconnected/);
+  const pi = (await client.call('server.getConfig', {})).providers.find(p => p.instanceId === 'pi');
+  assert.deepEqual([pi.status, pi.installed, pi.version], ['error', true, '1.7.0']);
+  assert.match(pi.message, /disconnected/);
+  rejectPi = false;
+  assert.equal((await client.call('server.refreshProviders', { instanceId: 'pi' })).providers[0].status, 'ready');
+});
+
+test('cloud credentials remain unverified and Kimi can use its native default with a stale catalog', async t => {
+  const unavailable = { installed: false, version: null, versionStatus: 'unknown', auth: 'unknown', models: [] };
+  const engine = new FakeEngine({ discovery: { installed: true, version: '2.1.332', versionStatus: 'supported', auth: 'unknown',
+    models: [{ id: 'default' }], warning: 'Cloud credentials will be checked on the first request.' },
+    codexDiscovery: unavailable, piDiscovery: unavailable, kimiDiscovery: { installed: true, version: '2.5.0',
+      versionStatus: 'supported', auth: 'authenticated', models: [], warning: 'The model catalog is stale.' } });
+  const { host, client } = connect(engine);
+  t.after(() => host.stop());
+  const { providers } = await client.call('server.getConfig', {});
+  const cloud = providers.find(p => p.instanceId === 'claudeAgent');
+  assert.deepEqual([cloud.auth.status, cloud.status, cloud.availability], ['unknown', 'warning', 'available']);
+  const pluginOptions = await host.pluginCreator('test').options();
+  assert.equal(pluginOptions.harnesses.find(p => p.executor === 'claude').available, true);
+  const kimi = providers.find(p => p.instanceId === 'kimi');
+  assert.deepEqual([kimi.status, kimi.models[0].slug], ['ready', 'default']);
+  assert.match(kimi.message, /catalog is stale/);
+  const { projection } = await client.call('orchestration.launchThread', { commandId: 'stale-kimi-launch', threadId: 'kimi-default',
+    projectId: 'hoh-project', runtimeMode: 'full-access', modelSelection: { instanceId: 'kimi', model: 'default' } });
+  assert.equal(projection.thread.modelSelection.instanceId, 'kimi');
 });
 
 test('a late startup probe failure cannot overwrite a successful targeted Refresh', async () => {
@@ -6446,7 +6585,7 @@ test('cold start: lifecycle and empty shell do not wait for session list, Claude
   const firstShell = await shell.until(value => value.kind === 'snapshot');
   assert.deepEqual(
     [firstConfig.config.providers[0].status, firstConfig.config.providers[0].installed, firstConfig.config.providers[0].message],
-    ['warning', true, 'Checking Claude Code sign-in…'],
+    ['warning', false, 'Checking Claude Code sign-in…'],
     'the usable shell has a pending provider status without claiming unknown Claude auth is Ready',
   );
   assert.equal(welcome.payload.bootstrapStatus, 'pending');

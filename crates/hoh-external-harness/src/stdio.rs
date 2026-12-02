@@ -97,6 +97,8 @@ impl ExternalHarness for StdioHarness {
                     Ok(connection) => connection,
                     Err(failure) if failure.code == code::NOT_INSTALLED => {
                         let discovery = Discovery {
+                            models_complete: None,
+                            warning: None,
                             installed: false,
                             version: None,
                             auth: AuthState::Unknown,

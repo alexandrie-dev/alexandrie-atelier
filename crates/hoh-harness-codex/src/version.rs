@@ -25,11 +25,11 @@ pub(crate) fn from_initialize(response: &Value) -> Option<String> {
 }
 
 pub fn not_installed_message() -> String {
-    "Codex CLI не найден. Установите Codex и перезапустите окно.".to_owned()
+    "Codex CLI was not found. Install Codex and restart Atelier.".to_owned()
 }
 
 pub(crate) fn missing_code_mode_host_message() -> String {
-    "Установка Codex неполная: не найден исполняемый файл codex-code-mode-host. Установите полный пакет Codex CLI и перезапустите Atelier."
+    "The Codex installation is incomplete. Install the full Codex CLI package with codex-code-mode-host and restart Atelier."
         .to_owned()
 }
 
@@ -55,10 +55,10 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_installation_diagnostic_uses_atelier_branding_in_russian() {
+    fn incomplete_installation_diagnostic_uses_atelier_branding() {
         let message = missing_code_mode_host_message();
-        assert!(message.contains("Установка Codex неполная"));
-        assert!(message.contains("перезапустите Atelier"));
+        assert!(message.contains("Codex installation is incomplete"));
+        assert!(message.contains("restart Atelier"));
         assert!(!message.contains("HoH"));
     }
 }

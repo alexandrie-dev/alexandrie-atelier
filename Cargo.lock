@@ -1851,6 +1851,7 @@ dependencies = [
  "hoh-external-harness",
  "hoh-kernel",
  "hoh-loader",
+ "hoh-util-workspace-path",
  "schemars",
  "semver",
  "serde",

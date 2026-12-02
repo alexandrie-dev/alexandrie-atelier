@@ -99,21 +99,32 @@ impl KimiHarness {
     }
 
     fn executable(&self) -> HarnessResult<PathBuf> {
-        fn executable_file(path: &Path) -> bool {
+        let mut denied = false;
+        let mut executable_file = |path: &Path| {
+            let metadata = match path.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    denied |= error.kind() == std::io::ErrorKind::PermissionDenied;
+                    return false;
+                }
+            };
+            if !metadata.is_file() {
+                return false;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                path.metadata()
-                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                let can_execute = metadata.permissions().mode() & 0o111 != 0;
+                denied |= !can_execute;
+                can_execute
             }
             #[cfg(windows)]
             {
                 path.extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                    && path.is_file()
             }
-        }
+        };
 
         let selected = if self.executable.is_absolute() {
             executable_file(&self.executable).then(|| self.executable.clone())
@@ -144,7 +155,16 @@ impl KimiHarness {
         } else {
             None
         };
-        selected.ok_or_else(|| HarnessFailure::new(code::NOT_INSTALLED, INSTALL))
+        selected.ok_or_else(|| {
+            if denied {
+                HarnessFailure::new(
+                    code::PERMISSION_DENIED,
+                    "Permission denied while starting Kimi Code CLI. Check the executable's permissions.",
+                )
+            } else {
+                HarnessFailure::new(code::NOT_INSTALLED, INSTALL)
+            }
+        })
     }
 
     fn peer(executable: &Path, cwd: &Path, cwd_identity: Option<[u64; 2]>) -> HarnessResult<Peer> {
@@ -159,6 +179,8 @@ impl KimiHarness {
 
     async fn discovery(&self) -> (Discovery, VersionStatus) {
         let mut found = Discovery {
+            models_complete: None,
+            warning: None,
             installed: true,
             version: None,
             auth: AuthState::Unknown,
@@ -191,31 +213,28 @@ impl KimiHarness {
             peer.close().await;
             result?;
             let supports_api = Api::supported(found.version.as_deref());
-            if supports_api {
-                match Api::open(&executable, cwd.path()).await {
-                    Ok(api) => {
-                        let models = api.models().await;
-                        api.close().await;
-                        match models {
-                            Ok(models) => {
-                                *self.catalog.write().await = ModelCatalog {
-                                    models: models.clone(),
-                                    legacy_acp: false,
-                                };
-                                found.models = models;
-                                return Ok(());
-                            }
-                            Err(_) => found.detail = Some(CATALOG_REFRESH_FAILED.into()),
-                        }
-                    }
-                    Err(_) => found.detail = Some(CATALOG_REFRESH_FAILED.into()),
+            if supports_api && let Ok(api) = Api::open(&executable, cwd.path()).await {
+                let models = api.models().await;
+                api.close().await;
+                if let Ok(models) = models {
+                    *self.catalog.write().await = ModelCatalog {
+                        models: models.clone(),
+                        legacy_acp: false,
+                    };
+                    found.models = models;
+                    return Ok(());
                 }
-            } else if !self.catalog.read().await.models.is_empty() {
-                found.detail = Some(CATALOG_REFRESH_FAILED.into());
             }
             let cached = self.catalog.read().await;
-            if !cached.models.is_empty() {
-                found.models = cached_models(&cached, supports_api);
+            found.models = cached_models(&cached, supports_api);
+            // Older ACP releases report models when a session opens. No separate refresh was
+            // attempted on those releases. A failed web catalog still allows a native default.
+            if supports_api {
+                found.warning = Some(if found.models.is_empty() {
+                    "Could not refresh Kimi Code's model catalog. Choose Kimi Code default or retry the provider check.".into()
+                } else {
+                    CATALOG_REFRESH_FAILED.into()
+                });
             }
             Ok(())
         }

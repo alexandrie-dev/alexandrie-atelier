@@ -1,8 +1,11 @@
 //! Port of `@deepseek-ai/dsh-util-workspace-path` (`packages/util/workspace-path`).
 
+pub mod darwin;
 pub mod file_address;
 pub mod identity;
 pub mod node_path;
+#[cfg(unix)]
+pub mod nvm;
 pub use file_address::*;
 
 use serde::{Deserialize, Serialize};
@@ -169,4 +172,49 @@ pub fn file_media_url(base: &str, path: &str) -> Result<Option<String>, FileMedi
         file_address::encode_component(path, false)
     );
     Ok(Some(base.join(&relative)?.into()))
+}
+
+/// Paths that the engine refuses as project roots on every platform.
+pub fn protected_folder(folder: &std::path::Path, user_home: Option<&std::path::Path>) -> bool {
+    use std::path::{Component, Path};
+    if folder == Path::new("/") {
+        return true;
+    }
+    if let Some(home) = user_home {
+        // The home itself and its ancestors (for example `/home`) disclose every protected
+        // child at once and are never projects.
+        if home.starts_with(folder) {
+            return true;
+        }
+        if folder
+            .strip_prefix(home)
+            .ok()
+            .and_then(|relative| relative.components().next())
+            .is_some_and(|component| match component {
+                Component::Normal(name) => name.as_encoded_bytes().first() == Some(&b'.'),
+                _ => false,
+            })
+        {
+            return true;
+        }
+    } else if folder.starts_with("/home") {
+        // Tauri can still have a passwd-derived home when HOME is absent. Fail closed for all
+        // conventional homes instead of losing the home-specific rules entirely.
+        return true;
+    }
+    const SYSTEM: &[&str] = &[
+        "/etc", "/proc", "/sys", "/dev", "/run", "/boot", "/root", "/var", "/usr", "/bin", "/sbin",
+    ];
+    if SYSTEM.iter().any(|protected| folder.starts_with(protected)) {
+        return true;
+    }
+    // `/lib*`: `/lib`, `/lib64`, and any other top-level name beginning with `lib`.
+    folder
+        .strip_prefix("/")
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .is_some_and(|component| match component {
+            Component::Normal(name) => name.as_encoded_bytes().starts_with(b"lib"),
+            _ => false,
+        })
 }

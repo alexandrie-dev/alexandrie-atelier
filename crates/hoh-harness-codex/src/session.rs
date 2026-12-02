@@ -320,7 +320,9 @@ pub(crate) struct StartSettings {
     pub resume: Option<String>,
 }
 
+#[derive(Default)]
 pub(crate) struct Probe {
+    pub failure: Option<(&'static str, HarnessFailure)>,
     pub version: Option<String>,
     pub models: Vec<Value>,
     pub models_complete: bool,
@@ -665,10 +667,40 @@ impl CodexSession {
             None,
         )
         .await?;
-        let mut models = Vec::new();
+        let mut probe = Probe {
+            version: crate::version::from_initialize(&initialization),
+            ..Probe::default()
+        };
+        let result = async {
+            probe.models_complete = session
+                .read_model_pages(&mut probe.models)
+                .await
+                .map_err(|error| ("model/list", error))?;
+            probe.account = session
+                .request("account/read", json!({"refreshToken":false}))
+                .await
+                .map_err(|error| ("account/read", error))?;
+            let requirements = session
+                .read_requirements()
+                .await
+                .map_err(|error| ("configRequirements/read", error))?;
+            if let Some(response) = requirements {
+                let policy = Requirements::from_response(Some(&response))
+                    .map_err(|error| ("configRequirements/read", error))?;
+                probe.supported_access_modes = Some(policy.supported_modes());
+            }
+            Ok(())
+        }
+        .await;
+        probe.failure = result.err();
+        session.terminate_now(Duration::from_millis(300)).await;
+        Ok(probe)
+    }
+
+    async fn read_model_pages(&self, models: &mut Vec<Value>) -> Result<bool, HarnessFailure> {
         let mut cursor: Option<String> = None;
         for _ in 0..32 {
-            let answer = session
+            let answer = self
                 .request("model/list", json!({"cursor":cursor,"limit":100}))
                 .await?;
             let page = answer
@@ -690,21 +722,7 @@ impl CodexSession {
                 break;
             }
         }
-        let models_complete = cursor.is_none();
-        let account = session
-            .request("account/read", json!({"refreshToken":false}))
-            .await?;
-        let requirements = session.read_requirements().await?;
-        let supported_access_modes =
-            Requirements::from_response(requirements.as_ref())?.supported_modes();
-        session.terminate_now(Duration::from_millis(300)).await;
-        Ok(Probe {
-            version: crate::version::from_initialize(&initialization),
-            models,
-            models_complete,
-            account,
-            supported_access_modes,
-        })
+        Ok(cursor.is_none())
     }
 
     async fn read_requirements(&self) -> Result<Option<Value>, HarnessFailure> {
@@ -870,7 +888,7 @@ async fn request_with_timeout(
             format!("Codex app-server closed while waiting for {method}"),
         )),
         Err(_) => Err(HarnessFailure::new(
-            code::PROTOCOL,
+            code::TIMEOUT,
             format!("Codex app-server did not answer {method}"),
         )),
     }

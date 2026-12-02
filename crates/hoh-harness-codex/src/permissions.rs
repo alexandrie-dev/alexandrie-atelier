@@ -137,24 +137,16 @@ impl Requirements {
         Some(settings)
     }
 
-    pub(crate) fn supported_modes(&self) -> Option<Vec<AccessMode>> {
-        if self.allowed_approval_policies.is_none()
-            && self.allowed_approvals_reviewers.is_none()
-            && self.allowed_sandbox_modes.is_none()
-        {
-            return None;
-        }
-        Some(
-            [
-                AccessMode::Confirm,
-                AccessMode::AutoAcceptEdits,
-                AccessMode::Auto,
-                AccessMode::Full,
-            ]
-            .into_iter()
-            .filter(|access| self.settings_for(*access).is_some())
-            .collect(),
-        )
+    pub(crate) fn supported_modes(&self) -> Vec<AccessMode> {
+        [
+            AccessMode::Confirm,
+            AccessMode::AutoAcceptEdits,
+            AccessMode::Auto,
+            AccessMode::Full,
+        ]
+        .into_iter()
+        .filter(|access| self.settings_for(*access).is_some())
+        .collect()
     }
 
     pub(crate) fn resolve(&self, access: AccessMode) -> Result<ModeSettings, HarnessFailure> {
@@ -212,7 +204,7 @@ mod tests {
     #[test]
     fn reviewer_requirements_control_discovery_and_supervised_fallback() {
         let unrestricted = Requirements::from_response(Some(&json!({"requirements": {}}))).unwrap();
-        assert_eq!(unrestricted.supported_modes(), None);
+        assert_eq!(unrestricted.supported_modes().len(), 4);
         assert_eq!(
             unrestricted.resolve(AccessMode::Auto).unwrap().reviewer,
             "auto_review"
@@ -226,7 +218,7 @@ mod tests {
         };
         let user = requirements("user");
         assert_eq!(
-            user.supported_modes().unwrap(),
+            user.supported_modes(),
             [
                 AccessMode::Confirm,
                 AccessMode::AutoAcceptEdits,
@@ -240,7 +232,7 @@ mod tests {
 
         for reviewer in ["auto_review", "guardian_subagent"] {
             let auto = requirements(reviewer);
-            assert_eq!(auto.supported_modes().unwrap(), [AccessMode::Auto]);
+            assert_eq!(auto.supported_modes(), [AccessMode::Auto]);
             assert_eq!(
                 auto.resolve(AccessMode::Auto).unwrap().reviewer,
                 "auto_review"

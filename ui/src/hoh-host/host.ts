@@ -16,6 +16,7 @@
 // `hoh/workspace/add`, so both answer before the project's first chat); `@` lists a folder project's files
 // (`projects.searchEntries` → `hoh/workspace/entries`, nothing for "No project"); pictures are checked and kept
 // (`assets.persistChatAttachments`) until their message goes to the engine with them (`session/prompt`).
+import { NEVER_CHECKED } from './provider-check-time.ts';
 import { addressedTurnEnd } from './history-window-range.ts';
 import { WorkspaceGit } from './workspace-git.ts';
 import {
@@ -23,7 +24,7 @@ import {
   claudeProvider, codexAccessMode, codexEffortOf, codexProvider, codexServiceTierOf, defaultClaudeModel, defaultCodexModel, effortOf,
   fullAccessModel, fullAccessProvider, isAccessMode, isFullAccessExecutor, isHohExecutor, KEYBINDINGS_LOCATION,
   listedClaudeModel, listedCodexModel, presentProvider, runtimeModeOf, serverConfig, serverSettings,
-  type ClaudeDiscovery, type CodexDiscovery, type EnvironmentPlatform, type FullAccessExecutor, type HarnessDiscovery,
+  type EnvironmentPlatform, type FullAccessExecutor, type HarnessDiscovery,
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
@@ -388,19 +389,11 @@ export class HohHost {
   private sessionsKnown = false;
   private readonly homeListeners = new Set<() => void>();
   private readonly git: WorkspaceGit;
-  private claudeDiscovery: ClaudeDiscovery | null = null;
-  private codexDiscovery: CodexDiscovery | null = null;
-  private fullAccessDiscovery: Record<FullAccessExecutor, HarnessDiscovery | null> = { pi: null, kimi: null };
-  private fullAccessDiscoveryInFlight: Partial<Record<FullAccessExecutor, { generation: number; promise: Promise<void> }>> = {};
-  /** Undefined while the startup probe is pending; set only when its bounded retry lane ends. */
-  private discoveryFailure: unknown | undefined;
-  private codexDiscoveryFailure: unknown | undefined;
-  private discoveryPending = true;
-  private discoveryStartedAt: number;
-  /** A person's Refresh supersedes the startup lane; incidental workspace reads share its in-flight probe. */
-  private discoveryGeneration = 0;
-  private discoveryInFlight: { generation: number; promise: Promise<boolean> } | undefined;
-  private codexDiscoveryInFlight: { generation: number; promise: Promise<CodexDiscovery | null> } | undefined;
+  private readonly discoveries: Record<HohExecutor, HarnessDiscovery | null> = { claude: null, codex: null, pi: null, kimi: null };
+  private readonly discoveryFailures: Partial<Record<HohExecutor, string>> = {};
+  private readonly checkedAt: Partial<Record<HohExecutor, string>> = {};
+  private readonly discoveryGeneration = { claude: 0, codex: 0, pi: 0, kimi: 0 };
+  private readonly discoveryInFlight: Partial<Record<HohExecutor, { explicit: boolean; promise: Promise<HarnessDiscovery | null> }>> = {};
   /** T3's "default permissions" setting: every fresh thread records Full in the engine before its first prompt. */
   private defaultMode: HohAccessMode = 'full';
   private selectedExecutor: HohExecutor = 'claude';
@@ -528,7 +521,6 @@ export class HohHost {
     this.throttleMs = options.throttleMs ?? 40;
     this.loadRetryMs = options.loadRetryMs ?? 500;
     this.loadRetries = options.loadRetries ?? 60;
-    this.discoveryStartedAt = this.now();
     this.localImageContextGraceMs = options.localImageContextGraceMs ?? LOCAL_IMAGE_CONTEXT_GRACE_MS;
     this.workspaceRoot = options.workspaceRoot ?? PLACEHOLDER_ROOT;
     this.startedAt = this.now();
@@ -1123,15 +1115,13 @@ export class HohHost {
   };
 
   private pluginCreatorHarnesses(): PluginCreatorOptions['harnesses'] {
-    const claude = claudeProvider(this.claudeDiscovery, this.iso(), this.mode !== null, this.discoveryFailure);
-    const codex = codexProvider(this.codexDiscovery, this.iso(), this.codexDiscoveryFailure);
     return (['claude', 'codex'] as const).map(executor => {
-      const provider = executor === 'claude' ? claude : codex;
+      const provider = this.provider(executor);
       const model = this.model(executor);
       return {
         executor, name: provider.displayName, model,
-        available: provider.status === 'ready' && !!model,
-        reason: provider.message,
+        available: provider.availability === 'available' && !!model,
+        reason: provider.message ?? undefined,
       };
     });
   }
@@ -1178,22 +1168,25 @@ export class HohHost {
 
   private iso() { return new Date(this.now()).toISOString(); }
   private normalizeCodexSelection() {
-    const discovery = this.codexDiscovery;
+    const discovery = this.discoveries.codex;
     const selected = this.selectedModel;
     if (this.selectedExecutor !== 'codex' || !selected || !discovery || discovery.versionStatus === 'unsupported'
-      || discovery.detail || !discovery.models.length || listedCodexModel(discovery, selected)) return;
+      || discovery.detail || discovery.modelsComplete === false || !discovery.models.length || listedCodexModel(discovery, selected)) return;
     const available = defaultCodexModel(discovery);
     void this.withSelectionMutation(async () => {
-      if (this.stopped || this.codexDiscovery !== discovery || this.selectedExecutor !== 'codex'
+      if (this.stopped || this.discoveries.codex !== discovery || this.selectedExecutor !== 'codex'
         || this.selectedModel !== selected) return;
       await this.applyModelLocked('codex', available);
     }).catch(() => undefined);
   }
   private model(executor: HohExecutor = this.selectedExecutor) {
-    if (isFullAccessExecutor(executor)) return fullAccessModel(executor, this.fullAccessDiscovery[executor], this.selectedModel);
+    if (isFullAccessExecutor(executor)) return fullAccessModel(executor, this.discoveries[executor], this.selectedModel);
+    if (executor === 'codex' && this.selectedExecutor === 'codex' && this.discoveries.codex?.modelsComplete === false && this.selectedModel) {
+      return this.selectedModel;
+    }
     return executor === 'codex'
-      ? listedCodexModel(this.codexDiscovery, this.selectedModel) ?? defaultCodexModel(this.codexDiscovery)
-      : listedClaudeModel(this.claudeDiscovery, this.selectedModel) ?? defaultClaudeModel(this.claudeDiscovery);
+      ? listedCodexModel(this.discoveries.codex, this.selectedModel) ?? defaultCodexModel(this.discoveries.codex)
+      : listedClaudeModel(this.discoveries.claude, this.selectedModel) ?? defaultClaudeModel(this.discoveries.claude);
   }
 
   /** Listen to the engine and read what it already has. Safe to call more than once. */
@@ -1697,12 +1690,7 @@ export class HohHost {
     // Provider probes and settings are independent of the shell. In particular, a slow CLI health check must not
     // keep T3 from showing the window. Access remains fail-closed and alone gates the authoritative
     // session inventory and prompt traffic.
-    this.discoveryStartedAt = this.now();
-    const discoveryGeneration = this.discoveryGeneration;
-    for (const executor of FULL_ACCESS_EXECUTORS) void this.readFullAccessDiscovery(executor, discoveryGeneration);
-    void this.loadConfiguration(discoveryGeneration).then(discovered => {
-      if (!discovered && discoveryGeneration === this.discoveryGeneration) void this.retryConfiguration(discoveryGeneration);
-    });
+    for (const executor of HOH_EXECUTORS) void this.bootstrapDiscovery(executor);
     const sessions = this.readAccess().then(async accessRead => {
       this.configChanged();
       if (!accessRead) void this.retryAccessConfiguration();
@@ -1715,23 +1703,21 @@ export class HohHost {
     // them in the background, so even a stuck session/list cannot hold the T3 window behind a bridge timeout.
   }
 
-  /** Provider probes and access settings, announced whenever that independent startup lane completes. */
-  private async loadConfiguration(generation: number): Promise<boolean> {
-    const discovered = await this.readDiscovery(generation);
+  private async bootstrapDiscovery(executor: HohExecutor) {
+    const generation = this.discoveryGeneration[executor];
+    const started = this.now();
+    for (let attempt = 0; attempt <= this.loadRetries; attempt++) {
+      if (attempt > 0) await new Promise<void>(resolve => { const timer: any = setTimeout(resolve, this.loadRetryMs); timer?.unref?.(); });
+      if (this.stopped || generation !== this.discoveryGeneration[executor]) return;
+      if (await this.readProvider(executor, 'startup')) return;
+    }
+    if (this.stopped || generation !== this.discoveryGeneration[executor]) return;
+    const seconds = Math.max(1, Math.ceil((this.now() - started) / 1000));
+    const waited = `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
+    const name = this.provider(executor).displayName;
+    this.discoveryFailures[executor] = `HoH could not run the ${name} health check after waiting ${waited} for the engine. Press Refresh to try again.`;
+    this.checkedAt[executor] = this.iso();
     this.configChanged();
-    return discovered;
-  }
-
-  private async retryConfiguration(generation: number) {
-    for (let attempt = 0; attempt < this.loadRetries && !this.stopped && generation === this.discoveryGeneration && this.discoveryPending && (this.claudeDiscovery === null || this.codexDiscovery === null); attempt++) {
-      await new Promise<void>(resolve => { const timer: any = setTimeout(resolve, this.loadRetryMs); timer?.unref?.(); });
-      if (this.stopped || generation !== this.discoveryGeneration) return;
-      await this.loadConfiguration(generation);
-    }
-    if (!this.stopped && generation === this.discoveryGeneration && this.discoveryPending && (this.claudeDiscovery === null || this.codexDiscovery === null)) {
-      this.finishDiscoveryFailure(this.discoveryStartedAt);
-      this.configChanged();
-    }
   }
 
   private async retryAccessConfiguration() {
@@ -1792,70 +1778,53 @@ export class HohHost {
     this.configChanged();
   }
 
-  private readDiscovery(generation = this.discoveryGeneration): Promise<boolean> {
-    if (this.discoveryInFlight?.generation === generation) return this.discoveryInFlight.promise;
-    const request = this.performDiscovery(generation);
-    const promise = request.finally(() => {
-      if (this.discoveryInFlight?.promise === promise) this.discoveryInFlight = undefined;
-    });
-    this.discoveryInFlight = { generation, promise };
-    return promise;
-  }
-
-  private async performDiscovery(generation: number): Promise<boolean> {
-    const [claude, codex] = await Promise.all([
-      this.engine.request('hoh/executor/discover', { executor: 'claude' }).catch(() => null),
-      this.readCodexDiscovery(generation),
-    ]);
-    if (generation !== this.discoveryGeneration) return this.claudeDiscovery !== null && this.codexDiscovery !== null;
-    this.claudeDiscovery = claude;
-    if (claude !== null) this.discoveryFailure = undefined;
-    if (claude !== null) this.updateCatalog('claude');
-    if (claude !== null && codex !== null) {
-      this.discoveryPending = false;
-      return true;
-    }
-    return false;
-  }
-
-  private readCodexDiscovery(generation: number, retainPolicyOnFailure = false): Promise<CodexDiscovery | null> {
-    if (this.codexDiscoveryInFlight?.generation === generation) return this.codexDiscoveryInFlight.promise;
-    const promise = this.engine.request('hoh/executor/discover', { executor: 'codex' })
-      .catch(() => null)
-      .then((found: CodexDiscovery | null) => {
-        if (this.stopped || generation !== this.discoveryGeneration) return null;
-        if (retainPolicyOnFailure && found?.supportedRuntimeModes === undefined && found?.versionStatus !== 'supported') return null;
-        this.codexDiscovery = found;
-        if (found !== null) {
-          this.codexDiscoveryFailure = undefined;
-          this.updateCatalog('codex');
-          this.normalizeCodexSelection();
-        }
-        return found;
-      })
-      .finally(() => {
-        if (this.codexDiscoveryInFlight?.promise === promise) this.codexDiscoveryInFlight = undefined;
-      });
-    this.codexDiscoveryInFlight = { generation, promise };
-    return promise;
-  }
-
-  private readFullAccessDiscovery(executor: FullAccessExecutor, generation = this.discoveryGeneration): Promise<void> {
-    const inFlight = this.fullAccessDiscoveryInFlight[executor];
-    if (inFlight?.generation === generation) return inFlight.promise;
+  private readProvider(executor: HohExecutor, kind: 'startup' | 'refresh' | 'observe' = 'observe'): Promise<HarnessDiscovery | null> {
+    const pending = this.discoveryInFlight[executor];
+    if (pending && (kind !== 'refresh' || pending.explicit)) return pending.promise;
+    if (kind === 'refresh') this.discoveryGeneration[executor]++;
+    const generation = this.discoveryGeneration[executor];
+    const current = () => !this.stopped && generation === this.discoveryGeneration[executor];
     const promise = this.engine.request('hoh/executor/discover', { executor })
-      .catch(() => null)
-      .then(found => {
-        if (this.stopped || generation !== this.discoveryGeneration) return;
-        this.fullAccessDiscovery[executor] = found;
-        if (found !== null) this.updateCatalog(executor);
+      .then((found: HarnessDiscovery) => {
+        if (!current()) return null;
+        if (!found || typeof found.installed !== 'boolean') throw new Error('The engine returned an invalid provider check.');
+        const cachedModes = this.discoveries.codex?.supportedRuntimeModes;
+        // An unsuccessful or partial read cannot lift restrictions established by a previous check.
+        const policyUnknown = !found.installed || found.versionStatus === 'unsupported'
+          || !!found.detail || !!found.warning || !!found.failure || found.models.length === 0;
+        this.discoveries[executor] = executor === 'codex' && cachedModes !== undefined
+          && found.supportedRuntimeModes === undefined && policyUnknown
+          ? { ...found, supportedRuntimeModes: cachedModes } : found;
+        delete this.discoveryFailures[executor];
+        this.checkedAt[executor] = this.iso();
+        this.updateCatalog(executor);
+        if (executor === 'codex') this.normalizeCodexSelection();
         this.configChanged();
+        return this.discoveries[executor];
+      })
+      .catch(error => {
+        if (current() && kind !== 'startup') {
+          const label = this.provider(executor).displayName;
+          this.discoveryFailures[executor] = `Could not check ${label}. ${englishError(error, 'The engine did not answer. Retry the provider check.')}`;
+          this.checkedAt[executor] = this.iso();
+          this.configChanged();
+        }
+        return null;
       })
       .finally(() => {
-        if (this.fullAccessDiscoveryInFlight[executor]?.promise === promise) delete this.fullAccessDiscoveryInFlight[executor];
+        if (this.discoveryInFlight[executor]?.promise === promise) delete this.discoveryInFlight[executor];
       });
-    this.fullAccessDiscoveryInFlight[executor] = { generation, promise };
+    this.discoveryInFlight[executor] = { explicit: kind === 'refresh', promise };
     return promise;
+  }
+
+  private provider(executor: HohExecutor) {
+    const found = this.discoveries[executor];
+    const checkedAt = this.checkedAt[executor] ?? NEVER_CHECKED;
+    const failure = this.discoveryFailures[executor];
+    if (executor === 'claude') return claudeProvider(found, checkedAt, this.mode !== null, failure);
+    if (executor === 'codex') return codexProvider(found, checkedAt, failure);
+    return fullAccessProvider(executor, found, checkedAt, this.mode !== null, failure);
   }
 
   private updateCatalog(executor: HohExecutor) {
@@ -1866,14 +1835,6 @@ export class HohHost {
       this.catalogPending.delete(threadId);
       this.changed(threadId);
     }
-  }
-
-  private finishDiscoveryFailure(startedAt: number) {
-    const seconds = Math.max(1, Math.ceil((this.now() - startedAt) / 1000));
-    this.discoveryPending = false;
-    const waited = `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
-    if (this.claudeDiscovery === null) this.discoveryFailure = `HoH could not run the Claude health check after waiting ${waited} for the engine. Press Refresh to try again.`;
-    if (this.codexDiscovery === null) this.codexDiscoveryFailure = `HoH could not run the Codex health check after waiting ${waited} for the engine. Press Refresh to try again.`;
   }
 
   private async readAccess(): Promise<boolean> {
@@ -1911,12 +1872,13 @@ export class HohHost {
   }
 
   private async onEngineReady() {
+    const previousEngineLost = this.engineReconnecting;
     this.engineReconnecting = false;
     const inventoryGeneration = ++this.sessionInventoryGeneration;
-    for (const executor of FULL_ACCESS_EXECUTORS) void this.readFullAccessDiscovery(executor);
     // Inventory is independent of provider discovery and the global access read. In particular,
     // a slow CLI probe after the engine connects must not delay the authoritative welcome and rows.
-    const discovery = this.readDiscovery().then(() => this.configChanged());
+    const retry = HOH_EXECUTORS.filter(executor => previousEngineLost || this.discoveryFailures[executor] !== undefined);
+    const discovery = Promise.all(retry.map(executor => this.readProvider(executor, 'refresh')));
     const access = this.readAccess().then(accessRead => {
       this.configChanged();
       if (accessRead) this.flush();
@@ -2104,8 +2066,7 @@ export class HohHost {
       }
       // Wait for an in-flight native catalog before publishing a default for an older binding.
       if (model === undefined) {
-        if (executor === 'codex' && this.codexDiscovery === null) await this.discoveryInFlight?.promise;
-        if (isFullAccessExecutor(executor) && this.fullAccessDiscovery[executor] === null) await this.fullAccessDiscoveryInFlight[executor]?.promise;
+        if (executor !== 'claude' && this.discoveries[executor] === null) await this.discoveryInFlight[executor]?.promise;
       }
       model = this.preferredKimiModel(session.id, executor) ?? model ?? this.model(executor);
 
@@ -2148,8 +2109,8 @@ export class HohHost {
       this.applyListedTitle(discovered, session);
       this.applyThreadMetadata(discovered);
       this.threads.set(session.id, discovered);
-      const discovery = isFullAccessExecutor(executor) ? this.fullAccessDiscovery[executor]
-        : executor === 'codex' ? this.codexDiscovery : this.claudeDiscovery;
+      const discovery = isFullAccessExecutor(executor) ? this.discoveries[executor]
+        : executor === 'codex' ? this.discoveries.codex : this.discoveries.claude;
       if (executor !== 'kimi' && discovery === null) this.catalogPending.add(session.id);
       inventoryChanged = true;
       // During the first load the metadata is already in the forthcoming snapshot. A retry happens after that
@@ -2908,6 +2869,11 @@ export class HohHost {
   /** The engine process ended: no turn of it is still running. */
   private onEngineLost() {
     this.engineReconnecting = true;
+    for (const executor of HOH_EXECUTORS) {
+      this.discoveryGeneration[executor]++;
+      delete this.discoveryInFlight[executor];
+      this.discoveryFailures[executor] = 'The engine disconnected. Reconnect to check this provider.';
+    }
     this.accessGeneration++;
     this.accessProcessGeneration++;
     this.latestSessionListGeneration = 0;
@@ -3261,11 +3227,11 @@ export class HohHost {
       cwd: this.workspaceRoot,
       platform: this.platform,
       availableEditors: this.availableEditors,
-      claudeDiscovery: this.claudeDiscovery,
-      codexDiscovery: this.codexDiscovery,
-      fullAccessDiscovery: this.fullAccessDiscovery,
-      discoveryFailure: this.discoveryFailure,
-      codexDiscoveryFailure: this.codexDiscoveryFailure,
+      claudeDiscovery: this.discoveries.claude,
+      codexDiscovery: this.discoveries.codex,
+      fullAccessDiscovery: this.discoveries,
+      discoveryFailures: this.discoveryFailures,
+      checkedAt: this.checkedAt,
       defaultMode: this.defaultMode,
       defaultInstanceId: instanceOf(defaultExecutor),
       defaultModel: this.model(defaultExecutor),
@@ -3292,19 +3258,15 @@ export class HohHost {
   }
 
   private readyProvider(executor: HohExecutor): boolean {
-    const checkedAt = this.iso();
-    if (executor === 'claude') return this.claudeDiscovery !== null
-      && claudeProvider(this.claudeDiscovery, checkedAt, this.mode !== null, this.discoveryFailure).status === 'ready';
-    if (executor === 'codex') return this.codexDiscovery !== null
-      && codexProvider(this.codexDiscovery, checkedAt, this.codexDiscoveryFailure).status === 'ready';
-    return fullAccessProvider(executor, this.fullAccessDiscovery[executor], checkedAt, this.mode !== null).status === 'ready';
+    return this.provider(executor).availability === 'available';
   }
 
   /** Use an available agent on a genuinely empty profile until the person has chosen a default. */
   private defaultExecutor(): HohExecutor {
     if (!this.sessionsKnown || this.threads.size !== 0 || this.providerSelectionExplicit
-      || this.readyProvider(this.selectedExecutor)) return this.selectedExecutor;
-    return HOH_EXECUTORS.find(executor => this.readyProvider(executor)) ?? this.selectedExecutor;
+      || this.provider(this.selectedExecutor).status === 'ready') return this.selectedExecutor;
+    return HOH_EXECUTORS.find(executor => this.provider(executor).status === 'ready')
+      ?? HOH_EXECUTORS.find(executor => this.readyProvider(executor)) ?? this.selectedExecutor;
   }
 
   private requireReadyProviderForNewChat(): void {
@@ -3671,16 +3633,11 @@ export class HohHost {
   }
 
   private async resolveCodexAccessMode(requested: HohAccessMode): Promise<HohAccessMode> {
-    const cached = this.codexDiscovery;
+    const cached = this.discoveries.codex;
     const cachedModes = cached?.supportedRuntimeModes;
     if (cachedModes === undefined || cachedModes.includes(requested)) return requested;
-    const generation = this.discoveryGeneration;
-    const found = await this.readCodexDiscovery(generation, true);
-    if (generation !== this.discoveryGeneration || found === null
-      || (found.supportedRuntimeModes === undefined && found.versionStatus !== 'supported')) {
-      return codexAccessMode(cached, requested);
-    }
-    this.configChanged();
+    const found = await this.readProvider('codex');
+    if (!found) return codexAccessMode(this.discoveries.codex ?? cached, requested);
     return codexAccessMode(found, requested);
   }
 
@@ -5277,75 +5234,28 @@ export class HohHost {
         },
         'server.refreshProviders': async (payload: any) => {
           await this.start();
-          const preferences = () => this.localSettings?.windowPreferences();
-          const claude = () => presentProvider(
-            claudeProvider(this.claudeDiscovery, this.iso(), this.mode !== null, this.discoveryFailure),
-            preferences(),
-          );
-          const codex = () => presentProvider(
-            codexProvider(this.codexDiscovery, this.iso(), this.codexDiscoveryFailure),
-            preferences(),
-          );
-          const fullAccess = (executor: FullAccessExecutor) => presentProvider(
-            fullAccessProvider(executor, this.fullAccessDiscovery[executor], this.iso(), this.mode !== null),
-            preferences(),
-          );
           const requested = payload?.instanceId;
-          // The composer's folder (T3's workspace snapshot): `/` and `$` from its selected executor.
+          const targets = requested === undefined ? HOH_EXECUTORS : HOH_EXECUTORS.filter(executor => instanceOf(executor) === requested);
           const cwd = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
-          if (cwd && payload?.instanceId === CODEX_INSTANCE_ID) {
-            if (this.codexDiscovery === null) await this.readDiscovery();
-            const workspaceSnapshot = await this.workspaceSnapshot(cwd, 'codex');
-            return { providers: [{ ...codex(), workspaceSnapshots: [workspaceSnapshot] }] };
+          const snapshot = (executor: HohExecutor) => presentProvider(this.provider(executor), this.localSettings?.windowPreferences());
+          if (cwd) {
+            const providers = await Promise.all(targets.map(async executor => {
+              if (this.discoveries[executor] === null) await this.discoveryInFlight[executor]?.promise;
+              return { ...snapshot(executor), workspaceSnapshots: [await this.workspaceSnapshot(cwd, executor)] };
+            }));
+            return { providers };
           }
-          if (cwd && payload?.instanceId === CLAUDE_INSTANCE_ID) {
-            if (this.claudeDiscovery === null) await this.readDiscovery();
-            return { providers: [{ ...claude(), workspaceSnapshots: [await this.workspaceSnapshot(cwd, 'claude')] }] };
+          // Welcome requests a snapshot during startup. Join the current probes without cancelling their retries.
+          const observeStartup = requested === undefined && !payload?.refreshModels && !payload?.reloadSecrets
+            && targets.some(executor => this.checkedAt[executor] === undefined);
+          if (observeStartup) {
+            await Promise.all(targets.map(executor => this.discoveryInFlight[executor]?.promise));
+          } else {
+            const results = await Promise.all(targets.map(executor => this.readProvider(executor, 'refresh')));
+            const failed = targets.find((_, index) => results[index] === null);
+            if (failed) throw new Error(this.discoveryFailures[failed] ?? 'The provider check was interrupted. Retry the check.');
           }
-          if (cwd && isFullAccessExecutor(requested)) {
-            if (this.fullAccessDiscovery[requested] === null) await this.readFullAccessDiscovery(requested);
-            return { providers: [{ ...fullAccess(requested), workspaceSnapshots: [await this.workspaceSnapshot(cwd, requested)] }] };
-          }
-          if (cwd && payload?.instanceId === undefined) {
-            if (this.claudeDiscovery === null || this.codexDiscovery === null) await this.readDiscovery();
-            return { providers: [
-              { ...claude(), workspaceSnapshots: [await this.workspaceSnapshot(cwd, 'claude')] },
-              { ...codex(), workspaceSnapshots: [await this.workspaceSnapshot(cwd, 'codex')] },
-              ...await Promise.all(FULL_ACCESS_EXECUTORS.map(async executor => ({
-                ...fullAccess(executor), workspaceSnapshots: [await this.workspaceSnapshot(cwd, executor)],
-              }))),
-            ] };
-          }
-          if (isFullAccessExecutor(requested)) {
-            await this.readFullAccessDiscovery(requested);
-            return { providers: [fullAccess(requested)] };
-          }
-          // Welcome mounts with an automatic empty refresh. While startup is pending it is an
-          // observer of that same bounded lane, not a user's request to replace it or fail early.
-          const targeted = payload?.instanceId !== undefined || payload?.refreshModels === true || payload?.reloadSecrets === true;
-          if (!targeted && this.discoveryPending) {
-            const generation = this.discoveryGeneration;
-            await this.readDiscovery(generation);
-            this.configChanged();
-            return { providers: [
-              claude(),
-              codex(),
-              ...FULL_ACCESS_EXECUTORS.map(fullAccess),
-            ] };
-          }
-          const generation = ++this.discoveryGeneration;
-          const startedAt = this.now();
-          this.discoveryPending = true;
-          this.discoveryFailure = undefined;
-          this.codexDiscoveryFailure = undefined;
-          for (const executor of FULL_ACCESS_EXECUTORS) void this.readFullAccessDiscovery(executor, generation);
-          if (!await this.readDiscovery(generation) && generation === this.discoveryGeneration) this.finishDiscoveryFailure(startedAt);
-          this.configChanged();
-          return { providers: [
-            claude(),
-            codex(),
-            ...FULL_ACCESS_EXECUTORS.map(fullAccess),
-          ] };
+          return { providers: targets.map(snapshot) };
         },
         'orchestration.dispatchCommand': (command: any) => this.dispatch(command ?? {}),
         'orchestration.launchThread': (input: any) => this.launch(input ?? {}),

@@ -91,7 +91,7 @@ async fn discovery_distinguishes_launch_probe_version_and_incomplete_catalog_sta
         "duplicate ids across pages are collapsed"
     );
     assert_eq!(
-        incomplete.0.detail.as_deref(),
+        incomplete.0.warning.as_deref(),
         Some("Codex model list is incomplete. Retry discovery.")
     );
 
@@ -190,10 +190,14 @@ async fn an_unpaired_native_cli_reports_the_missing_helper_in_discovery_and_star
     let harness = harness(temp.path(), &temp.path().join("codex-home"));
 
     let found = harness.discover().await.unwrap();
+    assert!(found.installed);
     let detail = found.detail.unwrap();
     assert!(detail.contains(HOST), "{detail}");
-    assert!(detail.contains("Установка Codex неполная"), "{detail}");
-    assert!(detail.contains("перезапустите Atelier"), "{detail}");
+    assert!(
+        detail.contains("Codex installation is incomplete"),
+        "{detail}"
+    );
+    assert!(detail.contains("restart Atelier"), "{detail}");
     assert!(found.models.is_empty());
 
     let result = harness.start_or_resume(start_params(&temp)).await;
@@ -201,7 +205,7 @@ async fn an_unpaired_native_cli_reports_the_missing_helper_in_discovery_and_star
         Ok(_) => panic!("started Codex without its Code Mode host"),
         Err(error) => error,
     };
-    assert_eq!(error.code, code::NOT_INSTALLED);
+    assert_eq!(error.code, code::PROTOCOL);
     assert_eq!(error.message, detail);
 
     let explicit = temp.path().join("codex-aarch64-apple-darwin");

@@ -29,8 +29,8 @@ Agent SDK не используется и не поставляется. Всё
 | Шаг, который CLI не выполнил (`tool_result_meta.non_execution_kind` cancelled/interrupted) → `Interrupted` | `session.rs` `non_execution_kind` | `ClaudeAdapterV2.ts:4327-4340`, тест `ClaudeAdapterV2.test.ts:8208-8285` |
 | Текст запроса: команда, иначе путь, иначе описание | `session.rs` `action_for` | `ClaudeAdapterV2.ts:4120-4132` (`summarizeClaudeToolRequest`), `:3656` (`providerRequestKindFromClaudeTool`) |
 | `thinking_delta` → рассуждение, `text_delta` → текст, `tool_use`/`tool_result` → шаги, `result` → конец хода | `session.rs` `handle_*` | `ClaudeAdapterV2.ts:10817-11003` |
-| Вход выполнен: только `tokenSource: "none"` без ключа/почты/подписки опровергает | `harness.rs` `auth_from` | `ClaudeProvider.ts:213-228` (`claudeAuthStatus`) |
-| Проба `initialize`: без сохранения сессии, без MCP, IDE выключен | `harness.rs` `probe_args`, `spec` | `ClaudeProvider.ts:271-306` (`buildClaudeCapabilitiesProbeQueryOptions`), `:520-604` |
+| Вход подтверждают сведения об аккаунте или источнике ключа. Для внешнего облачного провайдера проверка возвращает `unknown` | `harness.rs` `auth_from` | `ClaudeProvider.ts:213-228` (`claudeAuthStatus`) |
+| Проба `initialize` учитывает профиль Personal/Isolated, отключает hooks, MCP, IDE и сохранение сессии | `harness.rs` `probe_args`, `spec` | `ClaudeProvider.ts:271-306` (`buildClaudeCapabilitiesProbeQueryOptions`), `:520-604` |
 | Модели из ответа `initialize`, `default` — не модель | `harness.rs` `models_from` | `ClaudeModelCatalog.ts:178-230` (`claudeReportedModels`) |
 | Установлен ли CLI — `claude --version` | `harness.rs` `check_version` | `ClaudeProvider.ts:706-776` (по исследованию `hoh18-t3.md`) |
 | Остановка: `interrupt` и жизненный цикл процесса | `session.rs` `interrupt`, `terminate` | `ClaudeAdapterV2.ts:14023-14060` (процессы добивает надзор слота) |
@@ -491,8 +491,7 @@ SettingSources::Personal` (`harness.rs`). Значение берётся из �
 - `--safe-mode` не используется. Help 2.1.329 говорит: «Auth, model selection, built-in tools and
   plugins, and permissions work normally». О `-p` и stream-json там ничего нет, так что условие
   ведущего не доказано. `--bare` не годится: OAuth не читается.
-- Проба (discover) не изменилась: `--setting-sources "" --strict-mcp-config --mcp-config {}`.
-  Разведка не запускает хуки человека; T3 для пробы ставит `disableAllHooks`.
+- Проба discovery использует выбранный источник настроек, `disableAllHooks` и пустую строгую конфигурацию MCP.
 
 Что из личного действует в confirm:
 - `permissions.allow` (в `personal` только user; project и local не грузятся). В `personal` разрешённое правилом выполняется **без

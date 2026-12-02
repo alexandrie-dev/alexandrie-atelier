@@ -31,11 +31,11 @@ export function welcomeAgentState(
   provider: ServerProvider,
   settings: ComputerSettings | null | undefined,
 ) {
-  if (!isProviderAvailable(provider)) return "attention";
+  const state = getOnboardingProviderState(provider);
+  if (!isProviderAvailable(provider) && state !== "checking") return "attention";
   if (settings && !resolveProjectProviderInstanceEnabled(settings, null, provider.instanceId)) {
     return "disabled";
   }
-  const state = getOnboardingProviderState(provider);
   if (state === "ready" && provider.compatibilityAdvisory?.status === "broken") return "attention";
   // An ACP agent that is not prepared reports the same fields as one still being checked.
   return state === "checking" && provider.driver === ACP_REGISTRY_DRIVER ? "attention" : state;
@@ -59,7 +59,9 @@ export function groupWelcomeAgents(
   for (const provider of providers ?? []) {
     if (!isAllowed(provider)) continue;
     const state = welcomeAgentState(provider, settings);
-    if (state === "ready") readyCount += 1;
+    const cloud = state === "attention" && provider.driver === "claudeAgent" && provider.status === "warning"
+      && provider.auth.type === "cloud" && isProviderAvailable(provider) && provider.compatibilityAdvisory?.status !== "broken";
+    if (state === "ready" || cloud) readyCount += 1;
     if (state === "checking") checking = true;
     if (isFoundState(state)) found.push({ provider, state });
     else available.push(provider);

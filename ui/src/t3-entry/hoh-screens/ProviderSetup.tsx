@@ -28,14 +28,15 @@ export function ProviderSetup({
   const environment = useEnvironment(environmentId);
   const settings: ServerSettings | undefined = environment?.serverConfig?.settings;
   if (!provider || !environment || !settings || provider.status === 'ready') return null;
+  if (!provider.installed && provider.status === 'warning') return null;
   const { driver } = provider;
   if (driver !== 'claudeAgent' && driver !== 'codex' && driver !== 'pi' && driver !== 'kimi') return null;
-  if (driver === 'kimi' && !provider.installed) return null;
+  if (driver === 'kimi' && !provider.installed && !provider.unavailableReason) return null;
   if (provider.installed && provider.setup?.canAuthenticate && provider.auth.status === 'unauthenticated') return null;
 
-  const title = !provider.installed
+  const title = provider.unavailableReason ? null : !provider.installed
     ? gt('Install the CLI')
-    : driver === 'pi'
+    : driver === 'pi' && provider.version
       ? gt('Open Pi and configure a model')
       : provider.auth.status === 'unauthenticated'
         ? driver === 'kimi' ? gt('Sign in to Kimi Code') : gt('Sign in to the CLI')
@@ -77,15 +78,16 @@ export function ProviderWelcomeSetup({
   const environment = useEnvironment(environmentId);
   const platform = environment?.serverConfig?.environment.platform.os;
   if (!environment || !platform || (provider.driver !== 'claudeAgent' && provider.driver !== 'codex' && provider.driver !== 'pi' && provider.driver !== 'kimi')) return null;
-  if (provider.driver === 'kimi' && !provider.installed) return null;
-  const command = provider.installed
+  if (!provider.installed && provider.status === 'warning') return null;
+  if (provider.driver === 'kimi' && !provider.installed && !provider.unavailableReason) return null;
+  const command = provider.unavailableReason ? null : provider.installed
     ? (provider.driver === 'kimi' && provider.auth.status !== 'authenticated' ? 'kimi login' : null)
     : provider.driver === 'pi'
       ? 'npm install -g @earendil-works/pi-coding-agent@1.6'
       : resolveOnboardingProviderInstallCommand(provider.driver, platform);
   return (
     <ProviderCliInstructions
-      title={!provider.installed ? gt('Install the CLI') : provider.driver === 'kimi' ? gt('Sign in to Kimi Code') : gt('Check provider status')}
+      title={!command ? gt('Check provider status') : !provider.installed ? gt('Install the CLI') : gt('Sign in to Kimi Code')}
       command={command}
       environmentId={environmentId}
       instanceId={provider.instanceId}

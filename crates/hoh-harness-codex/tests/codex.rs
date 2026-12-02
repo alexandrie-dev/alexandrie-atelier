@@ -4586,7 +4586,7 @@ async fn t3_codex_discovery_follows_model_pages_without_rewriting_reported_ids()
     let (harness, log) = discovery_fixture(
         &temp,
         &json!({
-            "account":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true},
+            "account":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true},
             "pages":{
                 "":{"data":[
                     {"id":"legacy-id","model":"provider/gpt-a","displayName":"Catalog A","isDefault":true,
@@ -4635,7 +4635,7 @@ async fn t3_codex_discovery_uses_the_configured_budget_for_slow_model_results() 
         &temp,
         &json!({
             "firstPageDelayMs":80,
-            "account":{"account":{"type":"chatgpt"}},
+            "account":{"account":{"type":"apiKey"}},
             "pages":{"":{"data":[{"model":"slow but valid"}]}}
         }),
         Duration::from_secs(2),
@@ -4676,7 +4676,7 @@ async fn t3_codex_discovery_times_out_then_retries_on_a_fresh_process() {
     write_discovery_fixture(
         &log,
         &json!({
-            "account":{"account":{"type":"chatgpt"}},
+            "account":{"account":{"type":"apiKey"}},
             "pages":{"":{"data":[{"model":"recovered"}]}}
         }),
     );
@@ -4866,7 +4866,7 @@ async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_cata
     let (b, b_log) = discovery_fixture(
         &second,
         &json!({
-            "account":{"account":{"type":"chatgpt"}},
+            "account":{"account":{"type":"apiKey"}},
             "pages":{"":{"data":[{"model":"owned-b"}]}}
         }),
         Duration::from_secs(3),
@@ -4888,7 +4888,7 @@ async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_cata
     write_discovery_fixture(
         &a_log,
         &json!({
-            "account":{"account":{"type":"chatgpt"}},
+            "account":{"account":{"type":"apiKey"}},
             "pages":{"":{"data":[{"model":"recovered-a"}]}}
         }),
     );
@@ -4897,14 +4897,14 @@ async fn a_failed_codex_catalog_probe_cannot_replace_an_independent_healthy_cata
 }
 
 #[tokio::test]
-async fn a_failed_account_refresh_does_not_publish_previously_discovered_models() {
+async fn a_failed_account_refresh_preserves_only_the_current_catalog_and_names_the_failed_method() {
     use serde_json::json;
 
     let temp = TempDir::new().unwrap();
     let (harness, log) = discovery_fixture(
         &temp,
         &json!({
-            "account":{"account":{"type":"chatgpt"}},
+            "account":{"account":{"type":"apiKey"}},
             "pages":{"":{"data":[{"model":"previous"}]}}
         }),
         Duration::from_secs(3),
@@ -4923,8 +4923,10 @@ async fn a_failed_account_refresh_does_not_publish_previously_discovered_models(
     let (found, status) = harness.discover_with_status().await.unwrap();
     assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(found.auth, AuthState::Unknown);
-    assert!(found.models.is_empty());
-    assert!(found.detail.is_some());
+    assert_eq!(found.models.len(), 1);
+    assert_eq!(found.models[0].id, "unverified");
+    assert!(found.version.is_some());
+    assert!(found.detail.as_deref().unwrap().contains("account/read"));
 
     write_discovery_fixture(
         &log,
@@ -4992,7 +4994,9 @@ async fn a_non_executable_configured_codex_path_does_not_probe_a_healthy_sibling
     let (bad, bad_log) = harness_with_executable(&absent, "path-without-execute", denied);
     let (good, good_log) = harness(&healthy, "discovery");
     let (left, right) = tokio::join!(bad.discover(), good.discover());
-    assert!(!left.unwrap().installed);
+    let denied = left.unwrap();
+    assert!(denied.installed);
+    assert!(denied.detail.unwrap().contains("Permission denied"));
     assert!(right.unwrap().installed);
     assert!(!bad_log.exists());
     assert!(
@@ -5078,4 +5082,53 @@ async fn unknown_terminal_status_fails_instead_of_completing_the_turn() {
         }
     }
     started.session.terminate(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn discovery_explains_a_filtered_empty_catalog_and_refuses_malformed_accounts() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = discovery_fixture(
+        &temp,
+        &json!({
+            "account":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true},
+            "pages":{"":{"data":[{"model":"hidden","hidden":true}]}}
+        }),
+        Duration::from_secs(3),
+    );
+    let found = harness.discover().await.unwrap();
+    assert!(found.models.is_empty());
+    assert!(found.detail.unwrap().contains("no available models"));
+
+    for malformed in [
+        json!(false),
+        json!({}),
+        json!({"type":""}),
+        json!({"type":"chatgpt"}),
+        json!({"type":"unexpected"}),
+    ] {
+        write_discovery_fixture(
+            &log,
+            &json!({
+                "account":{"account":malformed,"requiresOpenaiAuth":true},
+                "pages":{"":{"data":[{"model":"available"}]}}
+            }),
+        );
+        let found = harness.discover().await.unwrap();
+        assert_eq!(found.auth, AuthState::Unknown);
+        assert!(found.detail.unwrap().contains("invalid account/read"));
+    }
+}
+
+#[tokio::test]
+async fn discovery_distinguishes_unrestricted_policy_from_an_unavailable_policy_method() {
+    let directory = TempDir::new().unwrap();
+    let (legacy, _) = harness(&directory, "unreported-policy");
+    let found = legacy.discover().await.unwrap();
+    assert!(found.supported_access_modes.is_none());
+    assert!(found.warning.unwrap().contains("permission policy"));
+    let (current, _) = harness(&directory, "discovery");
+    let found = current.discover().await.unwrap();
+    assert_eq!(found.supported_access_modes.unwrap().len(), 4);
 }

@@ -452,6 +452,18 @@ async fn discovers_installation_and_login_without_opening_a_native_session() {
     let missing = KimiHarness::new(dir.path().join("missing"));
     let found = missing.discover().await.unwrap();
     assert!(!found.installed);
+    let blocked = dir.path().join("missing");
+    std::fs::write(&blocked, "").unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let found = missing.discover().await.unwrap();
+    assert!(found.installed);
+    assert!(found.detail.unwrap().contains("Permission denied"));
+    let error = missing
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::PERMISSION_DENIED);
 
     let signed_out = stub(dir.path(), "signed-out");
     let (found, version) = signed_out.discover_with_status().await.unwrap();
@@ -509,6 +521,8 @@ async fn streams_cancels_and_resumes_a_native_conversation() {
     assert_eq!(started.result.native_session_id.as_str(), ID);
     assert!(!started.result.resumed);
     let found = kimi.discover().await.unwrap();
+    assert!(found.warning.is_none());
+    assert!(found.detail.is_none());
     assert_eq!(found.models[0].id, "default");
     assert!(found.models[0].is_default);
     assert_eq!(found.models[0].default_effort.as_deref(), Some("off"));
@@ -771,9 +785,10 @@ async fn offers_configured_models_and_account_windows_before_the_first_chat() {
     assert!(cached[0].default_effort.is_none());
     assert_eq!(cached[2].default_effort.as_deref(), Some("max"));
     let stale = harness.discover().await.unwrap();
+    assert!(stale.detail.is_none());
     assert!(
         stale
-            .detail
+            .warning
             .as_deref()
             .is_some_and(|detail| detail.contains("stale"))
     );
@@ -803,6 +818,15 @@ async fn refuses_unavailable_kimi_models_before_creating_a_native_session() {
 async fn reports_a_catalog_refresh_failure_before_creating_a_native_session() {
     let dir = TempDir::new().unwrap();
     let harness = stub(dir.path(), "api-crash");
+    let found = harness.discover().await.unwrap();
+    assert_eq!(found.auth, AuthState::Authenticated);
+    assert!(found.detail.is_none());
+    assert!(
+        found
+            .warning
+            .as_deref()
+            .is_some_and(|message| message.contains("Kimi Code default"))
+    );
     let mut params = params(dir.path());
     params.model = Some("kimi-code/pro".into());
     let failure = match harness.start_with_access(params, AccessMode::Full).await {
@@ -1918,9 +1942,10 @@ async fn discovery_distinguishes_authentication_failures_and_recovers_without_a_
             .iter()
             .any(|model| model.id == "kimi-code/compact")
     );
+    assert!(found.detail.is_none());
     assert!(
         found
-            .detail
+            .warning
             .as_deref()
             .is_some_and(|detail| detail.contains("stale"))
     );

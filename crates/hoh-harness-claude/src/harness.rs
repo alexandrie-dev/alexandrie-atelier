@@ -412,40 +412,14 @@ fn permission_args(launch: &Launch, sources: SettingSources) -> Vec<String> {
     args
 }
 
-/// A capabilities probe starts nothing: no stored session, no MCP servers (T3
-/// `buildClaudeCapabilitiesProbeQueryOptions`, `ClaudeProvider.ts:271-306`).
-fn probe_args() -> Vec<String> {
-    let mut args = base_args();
-    args.extend(
-        [
-            "--permission-mode",
-            "default",
-            "--permission-prompt-tool",
-            "stdio",
-            "--setting-sources",
-            "",
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
-        ]
-        .map(str::to_owned),
-    );
-    args
-}
-
-/// The probe of the slash commands and skills of a folder (HOH-41), T3
-/// `buildClaudeCapabilitiesProbeQueryOptions` with the folder as its cwd: before the person's
-/// first message it uses user settings but never the untrusted folder's project/local settings,
-/// no hooks, no MCP server, no stored session, and nothing allowed without a question. Once a
-/// real session starts for that message, its `initialize` and `reload_skills` snapshot replaces
-/// this probe. The probe itself runs no turn.
-fn commands_probe_args(sources: SettingSources) -> Vec<String> {
+/// Health and workspace probes apply the profile's account settings without opening a native
+/// session, running hooks or starting MCP servers. Project and local settings require folder trust.
+fn probe_args(sources: SettingSources) -> Vec<String> {
     let mut args = base_args();
     // Before a turn Personal may see the person's own commands, while Isolated must stay as
     // empty as the real session. Neither profile reads project/local sources in this probe.
     let sources = match sources {
-        SettingSources::Personal => "user",
+        SettingSources::Personal => PERSONAL_SETTING_SOURCES,
         SettingSources::Isolated => "",
     };
     args.extend(
@@ -518,23 +492,18 @@ pub(crate) fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
     found
 }
 
-/// What Claude Code declares for `cwd`, from [`commands_probe_args`]: the commands of its answer
+/// What Claude Code declares for `cwd`, from [`probe_args`]: the commands of its answer
 /// to `initialize`, the skills of its answer to `reload_skills` (a CLI without that request gives
 /// none). HoH reads none of Claude Code's files.
 async fn commands_of(config: &ClaudeConfig, cwd: PathBuf) -> HarnessResult<HarnessCommands> {
     let version = match check_version(config).await {
         VersionCheck::Supported(version) => version::format_version(version),
-        VersionCheck::NotInstalled => {
-            return Err(HarnessFailure::new(
-                code::NOT_INSTALLED,
-                version::not_installed_message(),
-            ));
-        }
+        VersionCheck::Unavailable(error) => return Err(error),
         VersionCheck::Refused { message, .. } => {
             return Err(HarnessFailure::new(code::UNSUPPORTED_VERSION, message));
         }
     };
-    let args = commands_probe_args(config.setting_sources);
+    let args = probe_args(config.setting_sources);
     let sup = spawn(&spec(config, args, cwd.clone(), true)).await?;
     let (session, _events, init) = ClaudeSession::start(
         sup,
@@ -944,7 +913,7 @@ pub(crate) fn random_uuid() -> Result<String, HarnessFailure> {
 /// `claude --version`, checked against the supported range.
 enum VersionCheck {
     Supported((u64, u64, u64)),
-    NotInstalled,
+    Unavailable(HarnessFailure),
     Refused {
         version: Option<String>,
         message: String,
@@ -961,7 +930,7 @@ impl VersionCheck {
             Self::Refused {
                 version: Some(_), ..
             } => VersionStatus::Unsupported,
-            Self::NotInstalled | Self::Refused { version: None, .. } => VersionStatus::Unknown,
+            Self::Unavailable(_) | Self::Refused { version: None, .. } => VersionStatus::Unknown,
         }
     }
 }
@@ -988,13 +957,17 @@ async fn check_version(config: &ClaudeConfig) -> VersionCheck {
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return VersionCheck::NotInstalled;
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return VersionCheck::Unavailable(HarnessFailure::new(
+                code::NOT_INSTALLED,
+                version::not_installed_message(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return VersionCheck::Unavailable(HarnessFailure::new(
+                code::PERMISSION_DENIED,
+                "Permission denied while starting Claude Code. Check the executable's permissions.",
+            ));
         }
         Err(error) => {
             return VersionCheck::Refused {
@@ -1005,7 +978,10 @@ async fn check_version(config: &ClaudeConfig) -> VersionCheck {
         }
     };
     let Some(mut stdout) = child.stdout.take() else {
-        return VersionCheck::NotInstalled;
+        return VersionCheck::Unavailable(HarnessFailure::new(
+            code::IO,
+            "Could not read the output of claude --version.",
+        ));
     };
     let mut output = String::new();
     let mut status = None;
@@ -1103,26 +1079,38 @@ async fn spawn(spec: &ProcessSpec) -> Result<Supervisor, HarnessFailure> {
     })
 }
 
-/// `claudeAuthStatus`, T3 `ClaudeProvider.ts:213-228`: only `tokenSource: "none"` disproves a
-/// sign-in, and an API key or an account field proves it anyway. Nothing but the answer of the
-/// CLI's own `initialize` is read.
-pub(crate) fn auth_from(account: Option<&Value>) -> AuthState {
+/// A cloud provider name selects a backend. The CLI reports cloud credential failures on the
+/// first request, and can report no account fields before that point.
+fn auth_from(account: Option<&Value>) -> (AuthState, Option<&'static str>) {
     let Some(account) = account.filter(|account| account.is_object()) else {
-        return AuthState::Unknown;
+        return (AuthState::Unknown, None);
     };
-    let field = |key: &str| account.get(key).and_then(Value::as_str);
+    let field = |key: &str| {
+        account
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
     if field("apiProvider").is_some_and(|provider| provider != "firstParty") {
-        return AuthState::Authenticated;
+        return (
+            AuthState::Unknown,
+            Some(
+                "Claude Code uses an external provider. Its credentials will be checked on the first request.",
+            ),
+        );
     }
-    if field("tokenSource") != Some("none") {
-        return AuthState::Authenticated;
-    }
-    let has_key = field("apiKeySource").is_some_and(|source| source != "none");
-    if has_key || field("email").is_some() || field("subscriptionType").is_some() {
+    let has_account = ["tokenSource", "apiKeySource", "email", "subscriptionType"]
+        .iter()
+        .any(|key| field(key).is_some_and(|value| !value.eq_ignore_ascii_case("none")));
+    let auth = if has_account {
         AuthState::Authenticated
-    } else {
+    } else if field("tokenSource") == Some("none") {
         AuthState::Unauthenticated
-    }
+    } else {
+        AuthState::Unknown
+    };
+    (auth, None)
 }
 
 /// The models `initialize` reported, `default` first. Claude Code's own aliases stand in when it
@@ -1177,13 +1165,15 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
     let status = checked.status();
     let parsed = match checked {
         VersionCheck::Supported(version) => version,
-        VersionCheck::NotInstalled => {
+        VersionCheck::Unavailable(error) => {
             let discovery = Discovery {
-                installed: false,
+                models_complete: None,
+                warning: None,
+                installed: error.code != code::NOT_INSTALLED,
                 version: None,
                 auth: AuthState::Unknown,
                 models: Vec::new(),
-                detail: Some(version::not_installed_message()),
+                detail: Some(error.message),
                 supported_access_modes: None,
                 failure: None,
             };
@@ -1195,6 +1185,8 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
             failure,
         } => {
             let discovery = Discovery {
+                models_complete: None,
+                warning: None,
                 installed: true,
                 version,
                 auth: AuthState::Unknown,
@@ -1212,7 +1204,12 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
         modes.push(AccessMode::Auto);
     }
     modes.push(AccessMode::Full);
-    let probe = spec(config, probe_args(), std::env::temp_dir(), true);
+    let probe = spec(
+        config,
+        probe_args(config.setting_sources),
+        std::env::temp_dir(),
+        true,
+    );
     let started = match spawn(&probe).await {
         Ok(sup) => {
             ClaudeSession::start(
@@ -1230,6 +1227,8 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
         Ok(started) => started,
         Err(failure) => {
             let discovery = Discovery {
+                models_complete: None,
+                warning: None,
                 installed: true,
                 version: Some(version),
                 auth: AuthState::Unknown,
@@ -1245,8 +1244,10 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
         }
     };
     session.terminate_now().await;
-    let auth = auth_from(init.response.get("account"));
+    let (auth, warning) = auth_from(init.response.get("account"));
     let discovery = Discovery {
+        models_complete: None,
+        warning: warning.map(str::to_owned),
         installed: true,
         version: Some(version),
         auth,
@@ -1256,11 +1257,11 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 "Вход в Claude Code не выполнен: запустите `claude` в терминале и войдите."
                     .to_owned(),
             ),
-            AuthState::Unknown => Some(
+            AuthState::Unknown if warning.is_none() => Some(
                 "Claude Code не сообщил состояние входа при initialize. Откройте Claude Code в терминале, проверьте аккаунт и повторите обнаружение."
                     .to_owned(),
             ),
-            AuthState::Authenticated => None,
+            AuthState::Authenticated | AuthState::Unknown => None,
         },
         supported_access_modes: Some(modes),
         failure: None,
@@ -1354,12 +1355,7 @@ impl ExternalHarness for ClaudeHarness {
             // No chat with a version outside the range (the CEO's condition).
             let parsed = match check_version(&config).await {
                 VersionCheck::Supported(version) => version,
-                VersionCheck::NotInstalled => {
-                    return Err(HarnessFailure::new(
-                        code::NOT_INSTALLED,
-                        version::not_installed_message(),
-                    ));
-                }
+                VersionCheck::Unavailable(error) => return Err(error),
                 VersionCheck::Refused { message, .. } => {
                     return Err(HarnessFailure::new(code::UNSUPPORTED_VERSION, message));
                 }
@@ -1555,7 +1551,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_missing_token_without_other_proof_is_signed_out() {
+    fn sign_in_requires_a_reported_credential_or_account() {
         let cases = [
             (
                 json!({ "tokenSource": "claude.ai" }),
@@ -1572,14 +1568,22 @@ mod tests {
             ),
             (
                 json!({ "tokenSource": "none", "apiProvider": "bedrock" }),
-                AuthState::Authenticated,
+                AuthState::Unknown,
             ),
-            (json!({}), AuthState::Authenticated),
+            (json!({}), AuthState::Unknown),
+            (
+                json!({ "tokenSource": "", "email": " " }),
+                AuthState::Unknown,
+            ),
+            (
+                json!({ "tokenSource": "none", "apiKeySource": "" }),
+                AuthState::Unauthenticated,
+            ),
         ];
         for (account, expected) in cases {
-            assert_eq!(auth_from(Some(&account)), expected, "{account}");
+            assert_eq!(auth_from(Some(&account)).0, expected, "{account}");
         }
-        assert_eq!(auth_from(None), AuthState::Unknown);
+        assert_eq!(auth_from(None), (AuthState::Unknown, None));
     }
 
     #[test]
@@ -1774,7 +1778,7 @@ mod tests {
             );
             check(&trusted);
         }
-        check(&commands_probe_args(SettingSources::Personal));
+        check(&probe_args(SettingSources::Personal));
         for persistence in [true, false] {
             check(&title_spec(&config, dir.path(), persistence, None).args);
             check(&title_spec(&config, dir.path(), persistence, Some(dir.path())).args);
@@ -1885,13 +1889,6 @@ mod tests {
                 "{access:?}: {flags:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_probe_does_not_read_the_settings_of_the_user_either() {
-        let args = probe_args();
-        let at = args.iter().position(|a| a == "--setting-sources").unwrap();
-        assert_eq!(args[at + 1], "");
     }
 
     /// CEO 23.11 00:07, T3 `ClaudeAdapterV2.ts:3395-3404`: the CLI's own mode for each of the

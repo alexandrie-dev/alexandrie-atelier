@@ -13,8 +13,10 @@
 //! to the engine's profile ([`CHOICES_FILE`]), never in a working folder, and every engine run on
 //! that profile starts with it ([`restore_choices`], from the `ExternalHarness` plugin).
 
+#[cfg(any(not(target_os = "macos"), test))]
+use hoh_util_workspace_path::protected_folder;
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -977,10 +979,16 @@ impl Window {
             Some(home) => tokio::fs::canonicalize(home).await.ok(),
             None => None,
         };
+        #[cfg(not(target_os = "macos"))]
         let protected = protected_folder(folder, user_home.as_deref());
         #[cfg(target_os = "macos")]
-        let protected = protected
-            || darwin_protected_folder(folder, user_home.as_deref(), darwin_user_temp().await);
+        let protected = {
+            let temp = tokio::task::spawn_blocking(hoh_util_workspace_path::darwin::user_temp)
+                .await
+                .ok()
+                .flatten();
+            darwin_protected_folder(folder, user_home.as_deref(), temp)
+        };
         #[cfg(windows)]
         let protected = protected || windows_protected_folder(folder).await;
         protected.then_some("is a protected system or home folder")
@@ -1016,23 +1024,16 @@ impl Window {
     }
 
     fn discovery_value(executor: &str, found: Discovery, status: VersionStatus) -> Value {
-        let status = match &found.version {
-            Some(_) if found.installed => status,
-            _ => VersionStatus::Unknown,
+        let status = if found.installed {
+            status
+        } else {
+            VersionStatus::Unknown
         };
-        let warning = match (&found.version, status) {
-            (Some(version), VersionStatus::Unsupported) if found.installed => Some(format!(
-                "Версия {version} не поддерживается: чат с ней не начнётся"
-            )),
-            (Some(version), VersionStatus::Unknown) if found.installed => Some(format!(
-                "Версию {version} не удалось сверить с проверенным диапазоном"
-            )),
-            _ => None,
-        };
-        let detail = match (found.detail, warning) {
-            (Some(detail), Some(warning)) => Some(format!("{detail}\n{warning}")),
-            (detail, warning) => detail.or(warning),
-        };
+        let detail = found.detail.or_else(|| {
+            (status == VersionStatus::Unsupported).then(|| {
+                "This CLI does not support a required feature. Update it and retry.".to_owned()
+            })
+        });
         let mut value = json!({
             "executor": executor,
             "installed": found.installed,
@@ -1042,6 +1043,12 @@ impl Window {
             "models": redact_value(&json!(found.models)),
             "detail": detail.as_deref().map(redact),
         });
+        if let Some(complete) = found.models_complete {
+            value["modelsComplete"] = json!(complete);
+        }
+        if let Some(warning) = found.warning {
+            value["warning"] = json!(redact(&warning));
+        }
         if let Some(failure) = found.failure {
             value["failure"] = json!(failure);
         }
@@ -1652,115 +1659,8 @@ async fn windows_protected_folder(folder: &Path) -> bool {
 
 /// Folders whose names alone may disclose credentials or host configuration. Both arguments are
 /// canonical: callers resolve links before this policy is evaluated.
-fn protected_folder(folder: &Path, user_home: Option<&Path>) -> bool {
-    if folder == Path::new("/") {
-        return true;
-    }
-    if let Some(home) = user_home {
-        // The home itself and its ancestors (for example `/home`) disclose every protected
-        // child at once and are never projects.
-        if home.starts_with(folder) {
-            return true;
-        }
-        if folder
-            .strip_prefix(home)
-            .ok()
-            .and_then(|relative| relative.components().next())
-            .is_some_and(|component| match component {
-                Component::Normal(name) => name.as_encoded_bytes().first() == Some(&b'.'),
-                _ => false,
-            })
-        {
-            return true;
-        }
-    } else if folder.starts_with("/home") {
-        // Tauri can still have a passwd-derived home when HOME is absent. Fail closed for all
-        // conventional homes instead of losing the home-specific rules entirely.
-        return true;
-    }
-    const SYSTEM: &[&str] = &[
-        "/etc", "/proc", "/sys", "/dev", "/run", "/boot", "/root", "/var", "/usr", "/bin", "/sbin",
-    ];
-    if SYSTEM.iter().any(|protected| folder.starts_with(protected)) {
-        return true;
-    }
-    // `/lib*`: `/lib`, `/lib64`, and any other top-level name beginning with `lib`.
-    folder
-        .strip_prefix("/")
-        .ok()
-        .and_then(|relative| relative.components().next())
-        .is_some_and(|component| match component {
-            Component::Normal(name) => name.as_encoded_bytes().starts_with(b"lib"),
-            _ => false,
-        })
-}
-
-/// Use the operating system's per-user temporary directory. TMPDIR can point elsewhere.
-#[cfg(target_os = "macos")]
-async fn darwin_user_temp() -> Option<&'static Path> {
-    static TEMP: tokio::sync::OnceCell<Option<PathBuf>> = tokio::sync::OnceCell::const_new();
-    TEMP.get_or_init(|| async {
-        let output = tokio::process::Command::new("/usr/bin/getconf")
-            .arg("DARWIN_USER_TEMP_DIR")
-            .env_clear()
-            .output()
-            .await
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let path = std::str::from_utf8(&output.stdout).ok()?.trim_end();
-        let path = tokio::fs::canonicalize(path).await.ok()?;
-        path.starts_with("/private/var/folders").then_some(path)
-    })
-    .await
-    .as_deref()
-}
-
 #[cfg(any(target_os = "macos", test))]
-fn darwin_protected_folder(
-    folder: &Path,
-    user_home: Option<&Path>,
-    user_temp: Option<&Path>,
-) -> bool {
-    if darwin_after_prefix(folder, Path::new("/private/var")).is_some() {
-        return !user_temp
-            .and_then(|temp| darwin_after_prefix(folder, temp))
-            .is_some_and(|mut tail| tail.next().is_some());
-    }
-    if ["/System", "/Library", "/private/etc"]
-        .iter()
-        .any(|path| darwin_after_prefix(folder, Path::new(path)).is_some())
-        || darwin_after_prefix(folder, Path::new("/private"))
-            .is_some_and(|mut tail| tail.next().is_none())
-    {
-        return true;
-    }
-    let Some(user_home) = user_home else {
-        return darwin_after_prefix(folder, Path::new("/Users")).is_some();
-    };
-    darwin_after_prefix(folder, user_home).is_some_and(|mut tail| {
-        tail.next().is_none_or(|name| {
-            let name = name.as_os_str().as_encoded_bytes();
-            name.starts_with(b".") || name.eq_ignore_ascii_case(b"Library")
-        })
-    })
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn darwin_after_prefix<'a>(path: &'a Path, prefix: &Path) -> Option<std::path::Components<'a>> {
-    let mut tail = path.components();
-    prefix
-        .components()
-        .all(|part| {
-            tail.next().is_some_and(|candidate| {
-                part.as_os_str()
-                    .as_encoded_bytes()
-                    .eq_ignore_ascii_case(candidate.as_os_str().as_encoded_bytes())
-            })
-        })
-        .then_some(tail)
-}
+use hoh_util_workspace_path::darwin::protected_folder as darwin_protected_folder;
 
 fn wire(mode: AccessMode) -> ExecutorAccessMode {
     match mode {
@@ -1886,6 +1786,8 @@ mod tests {
         let value = Window::discovery_value(
             "claude",
             Discovery {
+                models_complete: None,
+                warning: None,
                 installed: true,
                 version: None,
                 auth: AuthState::Unknown,
@@ -1910,6 +1812,8 @@ mod tests {
         let value = Window::discovery_value(
             "claude",
             Discovery {
+                models_complete: None,
+                warning: None,
                 installed: true,
                 version: Some("2.1.329".into()),
                 auth: AuthState::Unknown,

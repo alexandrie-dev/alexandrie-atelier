@@ -671,6 +671,26 @@ async fn a_pi_process_exit_during_a_prompt_reports_uncertain_failure_not_success
 }
 
 #[tokio::test]
+async fn discovery_distinguishes_a_missing_pi_from_an_unrunnable_executable() {
+    let dir = TempDir::new().unwrap();
+    let executable = dir.path().join("pi");
+    let pi = PiHarness::new(executable.clone(), dir.path().join("sessions"));
+    assert!(!pi.discover().await.unwrap().installed);
+
+    std::fs::write(&executable, "").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let found = pi.discover().await.unwrap();
+    assert!(found.installed);
+    assert!(found.detail.unwrap().contains("Permission denied"));
+    let error = pi
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::PERMISSION_DENIED);
+}
+
+#[tokio::test]
 async fn requires_full_access_before_starting_pi() {
     let dir = TempDir::new().unwrap();
     let pi = PiHarness::new(dir.path().join("missing"), dir.path().join("sessions"));

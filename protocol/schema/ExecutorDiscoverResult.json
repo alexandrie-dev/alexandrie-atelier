@@ -33,6 +33,12 @@
         "null"
       ]
     },
+    "warning": {
+      "type": "string"
+    },
+    "modelsComplete": {
+      "type": "boolean"
+    },
     "failure": {
       "oneOf": [
         {

@@ -72,6 +72,7 @@ export function isProviderInstancePickerReady(entry: ProviderInstanceEntry): boo
   const { subProviders, auth, modelsRetained } = entry.snapshot;
   if (!entry.enabled || !entry.isAvailable || subProviders !== undefined) return false;
   if (modelsRetained === true) return true;
+  if (entry.driverKind === "claudeAgent" && entry.status === "warning" && auth.type === "cloud") return true;
   // The sign-in was confirmed, so the warning is about something else, such as a late catalog.
   return (
     entry.status === "warning" &&

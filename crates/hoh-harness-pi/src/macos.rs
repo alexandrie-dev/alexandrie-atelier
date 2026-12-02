@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -8,28 +7,8 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-fn node_version(name: &OsStr) -> Option<(u32, u32, u32)> {
-    let mut parts = name.to_str()?.strip_prefix('v')?.split('.');
-    let version = (
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    );
-    (parts.next().is_none() && version >= (22, 19, 0)).then_some(version)
-}
-
 fn nvm_bin(nvm_dir: Option<&Path>, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let nvm_dir = nvm_dir.filter(|dir| dir.is_absolute())?;
-    fs::read_dir(nvm_dir.join("versions/node"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let version = node_version(&entry.file_name())?;
-            let bin = entry.path().join("bin");
-            (is_executable(&bin.join("node")) && accept(&bin)).then_some((version, bin))
-        })
-        .max()
-        .map(|(_, bin)| bin)
+    hoh_util_workspace_path::nvm::bin(nvm_dir?, [22, 19, 0], accept)
 }
 
 fn is_managed_launcher(program: &Path) -> bool {
@@ -43,17 +22,42 @@ fn is_managed_launcher(program: &Path) -> bool {
         })
 }
 
-fn managed_nvm_path(
+fn uses_env_node(program: &Path) -> bool {
+    use std::io::Read;
+    if !program.is_absolute() || !is_executable(program) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(program) else {
+        return false;
+    };
+    let mut bytes = [0; 128];
+    let Ok(count) = file.read(&mut bytes) else {
+        return false;
+    };
+    let line = bytes[..count]
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    matches!(
+        line.strip_suffix(b"\r").unwrap_or(line),
+        b"#!/usr/bin/env node" | b"#!/usr/bin/env -S node"
+    )
+}
+
+fn fallback_nvm_path(
     program: &Path,
     path: &OsStr,
     nvm_dir: Option<&Path>,
     data_home: Option<&Path>,
 ) -> Option<String> {
     // The launcher prepends its private runtime itself when the installer provides one.
-    if data_home.is_some_and(|dir| {
-        dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
-    }) || !is_managed_launcher(program)
-    {
+    if is_managed_launcher(program) {
+        if data_home.is_some_and(|dir| {
+            dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
+        }) {
+            return None;
+        }
+    } else if !uses_env_node(program) {
         return None;
     }
     let node_bin = nvm_bin(nvm_dir, |_| true)?;
@@ -91,7 +95,7 @@ pub(super) fn prepare_nvm_retry(spec: &mut hoh_external_harness::ProcessSpec) ->
     let Some((_, path)) = spec.env.iter_mut().find(|(key, _)| key == "PATH") else {
         return false;
     };
-    let Some(retry_path) = managed_nvm_path(
+    let Some(retry_path) = fallback_nvm_path(
         &spec.program,
         OsStr::new(path),
         nvm_dir.as_deref(),
@@ -139,7 +143,17 @@ pub(super) fn launch(
         .filter(|dir| dir.is_absolute() && is_executable(&dir.join("node")))
         .filter(|dir| !path_dirs().any(|entry| entry == *dir))
         .map(Path::to_owned);
-    let path = std::env::join_paths(node_bin.into_iter().chain(path_dirs()))
+    // npm may place the Pi shim outside its Node installation (for example ~/.local/bin).
+    // Only supply a fallback runtime when the inherited search path has none.
+    let fallback_node = if node_bin.is_none()
+        && uses_env_node(&program)
+        && !path_dirs().any(|dir| is_executable(&dir.join("node")))
+    {
+        nvm_bin(nvm_dir, |_| true)
+    } else {
+        None
+    };
+    let path = std::env::join_paths(node_bin.into_iter().chain(path_dirs()).chain(fallback_node))
         .ok()
         .and_then(|path| path.into_string().ok())
         .filter(|path| !path.is_empty())
@@ -150,6 +164,7 @@ pub(super) fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn command(path: &Path) {
         fs::write(path, "").unwrap();
@@ -234,6 +249,31 @@ mod tests {
     }
 
     #[test]
+    fn npm_shim_keeps_its_location_and_finds_node_in_nvm() {
+        let home = tempfile::tempdir().unwrap();
+        let global = home.path().join(".local/bin");
+        let nvm = home.path().join(".nvm");
+        let node = nvm.join("versions/node/v22.19.0/bin");
+        fs::create_dir_all(&global).unwrap();
+        fs::create_dir_all(&node).unwrap();
+        command(&global.join("pi"));
+        fs::write(global.join("pi"), "#!/usr/bin/env node\n").unwrap();
+        command(&node.join("node"));
+        let (program, path) = launch(Path::new("pi"), global.as_os_str(), None, Some(&nvm));
+        assert_eq!(program, global.join("pi"));
+        assert_eq!(
+            std::env::split_paths(&path).collect::<Vec<_>>(),
+            [global.clone(), node.clone()]
+        );
+        let old = nvm.join("versions/node/v20.0.0/bin");
+        fs::create_dir_all(&old).unwrap();
+        command(&old.join("node"));
+        let inherited = std::env::join_paths([old, global]).unwrap();
+        let retry = fallback_nvm_path(&program, &inherited, Some(&nvm), None).unwrap();
+        assert_eq!(std::env::split_paths(&retry).next(), Some(node));
+    }
+
+    #[test]
     fn finder_can_retry_a_managed_pi_launcher_with_nvm_node() {
         let home = tempfile::tempdir().unwrap();
         let agent = home.path().join(".pi/agent");
@@ -259,26 +299,26 @@ mod tests {
                 launch(Path::new("pi"), dir.as_os_str(), Some(&agent), Some(&nvm));
             assert_eq!(&program, expected_pi);
             assert_eq!(path.as_str(), dir.to_str().unwrap());
-            let retry = managed_nvm_path(&program, OsStr::new(&path), Some(&nvm), None).unwrap();
+            let retry = fallback_nvm_path(&program, OsStr::new(&path), Some(&nvm), None).unwrap();
             assert_eq!(
                 std::env::split_paths(&retry).next().as_ref(),
                 Some(&node_bin)
             );
-            assert!(managed_nvm_path(&program, OsStr::new(&retry), Some(&nvm), None).is_none());
+            assert!(fallback_nvm_path(&program, OsStr::new(&retry), Some(&nvm), None).is_none());
         }
 
         let data = home.path().join("data");
         let private_node = data.join("pi-node/current/bin/node");
         fs::create_dir_all(private_node.parent().unwrap()).unwrap();
         command(&private_node);
-        assert!(managed_nvm_path(&pi, system.as_os_str(), Some(&nvm), Some(&data)).is_none());
+        assert!(fallback_nvm_path(&pi, system.as_os_str(), Some(&nvm), Some(&data)).is_none());
 
         command(&system.join("node"));
         let path = std::env::join_paths([links.clone(), system.clone()]).unwrap();
         let (program, resolved_path) = launch(Path::new("pi"), &path, Some(&agent), Some(&nvm));
         assert_eq!(program, pi_link);
         assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
-        let retry = managed_nvm_path(&program, &path, Some(&nvm), None).unwrap();
+        let retry = fallback_nvm_path(&program, &path, Some(&nvm), None).unwrap();
         let paths: Vec<_> = std::env::split_paths(&retry).collect();
         assert_eq!(paths, [node_bin, links, system]);
     }
