@@ -7,6 +7,7 @@ mod harness;
 mod installation;
 mod permissions;
 mod session;
+#[cfg(unix)]
 mod title;
 pub mod version;
 

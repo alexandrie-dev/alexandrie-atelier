@@ -6,11 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+#[cfg(unix)]
+use hoh_external_harness::TitleRequest;
 use hoh_external_harness::{
     AccessMode, AuthState, Discovery, ExecutorLimitWindow, ExternalHarness, HarnessCommand,
     HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy, HarnessResult,
-    ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits, TitleRequest,
-    VersionStatus, code,
+    ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits, VersionStatus,
+    code,
 };
 use serde_json::Value;
 
@@ -362,6 +364,7 @@ fn skills_from(answer: &Value, cwd: &str) -> HarnessResult<Vec<HarnessCommand>> 
 }
 
 impl ExternalHarness for CodexHarness {
+    #[cfg(unix)]
     fn generate_title(&self, request: TitleRequest) -> BoxFuture<'static, HarnessResult<String>> {
         let config = self.config.clone();
         Box::pin(async move {
@@ -457,6 +460,7 @@ impl ExternalHarness for CodexHarness {
             let cwd = PathBuf::from(&params.cwd);
             let mut process = app_server_spec(&config, &cwd, trusted);
             process.cwd_identity = params.cwd_identity;
+            #[cfg(unix)]
             let title_launcher = crate::title::TitleLauncher::resolve(&config);
             let supervisor = Supervisor::spawn(&process, config.limits, None)?;
             let resume = params.resume.as_ref().map(|id| String::from(id.clone()));
@@ -472,7 +476,9 @@ impl ExternalHarness for CodexHarness {
                     effort: params.effort,
                     resume,
                 },
+                #[cfg(unix)]
                 config,
+                #[cfg(unix)]
                 title_launcher,
             )
             .await?;

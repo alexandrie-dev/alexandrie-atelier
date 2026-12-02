@@ -4,13 +4,20 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(unix)]
 use rustix::fs::OFlags;
 use serde_json::Value;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::time::timeout;
 
 const TAIL_BYTES: u64 = 64 * 1024;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 pub(crate) const JOURNAL_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub(crate) struct Journal {
@@ -76,12 +83,17 @@ impl Journal {
     }
 
     async fn read_outcome(&self, offset: u64, started_at: i64, ended_at: i64) -> Option<Value> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-            .open(&self.path)
-            .await
-            .ok()?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+        #[cfg(windows)]
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let mut file = options.open(&self.path).await.ok()?;
+        #[cfg(windows)]
+        if file.metadata().await.ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
         let meta = file.metadata().await.ok()?;
         if !meta.is_file() {
             return None;

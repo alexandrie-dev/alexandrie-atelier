@@ -3,21 +3,32 @@
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(windows)]
+use std::{
+    io::{Seek, SeekFrom},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+};
 
 use hoh_external_harness::{HarnessFailure, HarnessResult, code};
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, open};
 use serde_json::Value;
 
 use crate::{CodexConfig, version};
 
+#[cfg(unix)]
 const HOST: &str = "codex-code-mode-host";
+#[cfg(windows)]
+const HOST: &str = "codex-code-mode-host.exe";
 const STANDALONE_BIN: &str = "packages/standalone/current/bin";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 impl CodexConfig {
+    #[cfg(unix)]
     pub(crate) async fn with_installation(mut self) -> HarnessResult<Self> {
         if self.executable != Path::new("codex") {
             // Keep an explicit choice, but diagnose incomplete native installations before launch.
@@ -64,11 +75,83 @@ impl CodexConfig {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn with_installation(mut self) -> HarnessResult<Self> {
+        let path = self.env("PATH").unwrap_or_default();
+        let executable = &self.executable;
+        let default = executable == Path::new("codex") || executable == Path::new("codex.exe");
+        let mut candidates = Vec::new();
+        if executable.is_absolute() {
+            candidates.push(executable.clone());
+        } else if executable.parent() == Some(Path::new("")) && !executable.as_os_str().is_empty() {
+            let name = if executable.extension().is_none() {
+                executable.with_extension("exe")
+            } else {
+                executable.clone()
+            };
+            candidates.extend(
+                std::env::split_paths(&path)
+                    .filter(|directory| directory.is_absolute())
+                    .map(|directory| directory.join(&name)),
+            );
+            if default {
+                if let Some(home) = self
+                    .env("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
+                    && home.is_absolute()
+                {
+                    candidates.push(home.join(STANDALONE_BIN).join(&name));
+                }
+                if let Some(npm) = self.env("APPDATA").map(PathBuf::from)
+                    && npm.is_absolute()
+                {
+                    candidates.push(npm.join("npm").join(&name));
+                }
+            }
+        }
+
+        let mut incomplete = false;
+        for candidate in candidates {
+            let program = tokio::task::spawn_blocking(move || {
+                windows_native_codex(&candidate)
+                    .or_else(|| default.then(|| npm_native_codex(&candidate)).flatten())
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(program) = program else {
+                continue;
+            };
+            if is_native_executable(&host_program(&program))
+                || !requires_code_mode_host(&self, &program).await
+            {
+                self.executable = program;
+                return Ok(self);
+            }
+            incomplete = true;
+        }
+        if incomplete {
+            Err(missing_host())
+        } else {
+            Err(HarnessFailure::new(
+                code::NOT_INSTALLED,
+                version::not_installed_message(),
+            ))
+        }
+    }
+
     pub(crate) fn env(&self, name: &str) -> Option<OsString> {
         self.extra_env
             .iter()
             .rev()
-            .find(|(key, _)| key == name)
+            .find(|(key, _)| {
+                if cfg!(windows) {
+                    key.eq_ignore_ascii_case(name)
+                } else {
+                    key == name
+                }
+            })
             .map(|(_, value)| OsString::from(value))
             .or_else(|| std::env::var_os(name))
     }
@@ -81,6 +164,7 @@ fn missing_host() -> HarnessFailure {
     )
 }
 
+#[cfg(unix)]
 async fn launch_path(config: &CodexConfig, launcher: &Path) -> Option<PathBuf> {
     let launcher = launcher.to_owned();
     let (program, needs_host_probe) =
@@ -90,6 +174,7 @@ async fn launch_path(config: &CodexConfig, launcher: &Path) -> Option<PathBuf> {
     (!needs_host_probe || !requires_code_mode_host(config, &program).await).then_some(program)
 }
 
+#[cfg(unix)]
 fn resolve_launcher(launcher: PathBuf) -> (PathBuf, bool) {
     let Some(native) = native_codex(&launcher).or_else(|| npm_native_codex(&launcher)) else {
         // Keep custom wrappers for chat. Title generation requires a native executable.
@@ -112,9 +197,19 @@ fn npm_native_codex(launcher: &Path) -> Option<PathBuf> {
         ("linux", "aarch64") => ("linux-arm64", "aarch64-unknown-linux-musl"),
         ("macos", "x86_64") => ("darwin-x64", "x86_64-apple-darwin"),
         ("macos", "aarch64") => ("darwin-arm64", "aarch64-apple-darwin"),
+        ("windows", "x86_64") => ("win32-x64", "x86_64-pc-windows-msvc"),
+        ("windows", "aarch64") => ("win32-arm64", "aarch64-pc-windows-msvc"),
         _ => return None,
     };
+    #[cfg(unix)]
     let entry = launcher.canonicalize().ok()?;
+    // npm's Windows launcher is a .cmd shim. Resolve the package without executing it.
+    #[cfg(windows)]
+    let entry = launcher
+        .parent()?
+        .join("node_modules/@openai/codex/bin/codex.js")
+        .canonicalize()
+        .ok()?;
     if !entry.ends_with("@openai/codex/bin/codex.js") {
         return None;
     }
@@ -148,22 +243,33 @@ fn npm_native_codex(launcher: &Path) -> Option<PathBuf> {
     }
     let vendor = platform_root.join("vendor").join(target);
     let layout = read_manifest(&vendor.join("codex-package.json"))?;
+    let entrypoint = if cfg!(windows) {
+        "bin/codex.exe"
+    } else {
+        "bin/codex"
+    };
     if layout["layoutVersion"] != 1
         || layout["version"] != version
         || layout["variant"] != "codex"
         || layout["target"] != target
-        || layout["entrypoint"] != "bin/codex"
+        || layout["entrypoint"] != entrypoint
     {
         return None;
     }
     // Launch the same binary for chat, route verification, and the isolated title command.
-    let program = native_codex(&vendor.join("bin/codex"))?;
-    let (mut file, _) = open_regular_file(&program)?;
-    let mut header = [0; 20];
-    file.read_exact(&mut header).ok()?;
-    npm_binary_matches_target(&header, target).then_some(program)
+    #[cfg(windows)]
+    return windows_native_codex(&vendor.join(entrypoint));
+    #[cfg(unix)]
+    {
+        let program = native_codex(&vendor.join(entrypoint))?;
+        let (mut file, _) = open_regular_file(&program)?;
+        let mut header = [0; 20];
+        file.read_exact(&mut header).ok()?;
+        npm_binary_matches_target(&header, target).then_some(program)
+    }
 }
 
+#[cfg(unix)]
 fn npm_binary_matches_target(header: &[u8; 20], target: &str) -> bool {
     // The npm variants ship one architecture per target. ELF e_machine starts at byte 18.
     match target {
@@ -209,6 +315,7 @@ fn read_manifest(path: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(unix)]
 fn open_regular_file(path: &Path) -> Option<(File, Metadata)> {
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
@@ -224,8 +331,64 @@ fn open_regular_file(path: &Path) -> Option<(File, Metadata)> {
     metadata.is_file().then_some((file, metadata))
 }
 
+#[cfg(windows)]
+fn open_regular_file(path: &Path) -> Option<(File, Metadata)> {
+    // Open the file itself and refuse reparse points, even when it changed after discovery.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .then_some((file, metadata))
+}
+
+#[cfg(windows)]
+fn windows_native_codex(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    is_native_executable(&path).then_some(path)
+}
+
+#[cfg(windows)]
+fn is_native_executable(path: &Path) -> bool {
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return false;
+    }
+    let Some((mut file, _)) = open_regular_file(path) else {
+        return false;
+    };
+    let mut dos = [0; 64];
+    if file.read_exact(&mut dos).is_err() || !dos.starts_with(b"MZ") {
+        return false;
+    }
+    let pe_offset = u32::from_le_bytes(dos[60..64].try_into().expect("PE offset field"));
+    let mut header = [0; 6];
+    if !(64..=MAX_MANIFEST_BYTES).contains(&u64::from(pe_offset))
+        || file.seek(SeekFrom::Start(u64::from(pe_offset))).is_err()
+        || file.read_exact(&mut header).is_err()
+    {
+        return false;
+    }
+    let machine = u16::from_le_bytes([header[4], header[5]]);
+    header.starts_with(b"PE\0\0")
+        && match std::env::consts::ARCH {
+            "x86_64" => machine == 0x8664,
+            "aarch64" => machine == 0xaa64,
+            _ => false,
+        }
+}
+
 async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
     let mut command = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
         .args(["features", "list"])
         .current_dir(std::env::temp_dir())
@@ -255,14 +418,17 @@ async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
         })
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| is_executable_file(&metadata))
 }
 
+#[cfg(unix)]
 fn is_executable_file(metadata: &Metadata) -> bool {
     metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
 }
 
+#[cfg(unix)]
 fn native_codex(launcher: &Path) -> Option<PathBuf> {
     let program = launcher.canonicalize().ok()?;
     let name = program.file_name()?.to_str()?;
@@ -282,6 +448,7 @@ fn native_codex(launcher: &Path) -> Option<PathBuf> {
     Some(program)
 }
 
+#[cfg(unix)]
 pub(crate) fn is_native_executable(program: &Path) -> bool {
     let Some((mut file, metadata)) = open_regular_file(program) else {
         return false;
@@ -329,7 +496,7 @@ fn host_program(program: &Path) -> PathBuf {
     executable_dir.join(HOST)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::npm_binary_matches_target;
 
@@ -346,5 +513,35 @@ mod tests {
         assert!(!npm_binary_matches_target(&macho, "aarch64-apple-darwin"));
         macho[4] = 12;
         assert!(npm_binary_matches_target(&macho, "aarch64-apple-darwin"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn native_launcher_checks_extension_signature_and_machine() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("codex.exe");
+        let wrapper = root.path().join("codex.cmd");
+        let machine: u16 = match std::env::consts::ARCH {
+            "x86_64" => 0x8664,
+            "aarch64" => 0xaa64,
+            _ => return,
+        };
+        let mut bytes = [0; 70];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+        fs::write(&executable, bytes).unwrap();
+        fs::write(&wrapper, bytes).unwrap();
+        assert!(is_native_executable(&executable));
+        assert!(!is_native_executable(&wrapper));
+
+        bytes[68..70].fill(0);
+        fs::write(&executable, bytes).unwrap();
+        assert!(!is_native_executable(&executable));
     }
 }

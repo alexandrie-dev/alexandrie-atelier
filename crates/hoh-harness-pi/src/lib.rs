@@ -69,6 +69,50 @@ impl Plugin for HarnessPiPlugin {
     }
 }
 
+#[cfg(windows)]
+fn windows_launcher(executable: &Path, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let candidate = |file: &Path| {
+        file.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("cmd"))
+            && file.is_file()
+    };
+    if executable.is_absolute() {
+        return candidate(executable).then(|| executable.to_owned());
+    }
+    if executable.parent() != Some(Path::new("")) || executable.as_os_str().is_empty() {
+        return None;
+    }
+    let names = match executable.extension() {
+        Some(_) => vec![executable.to_owned()],
+        None => ["exe", "cmd"]
+            .map(|ext| executable.with_extension(ext))
+            .to_vec(),
+    };
+    // npm installs a .cmd shim. Use Rust's Windows command handling with the full
+    // path rather than looking for shims in the active project directory.
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
+        .find(|file| candidate(file))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_launcher_finds_npm_and_native_entrypoints_only_on_absolute_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let shim = dir.path().join("pi.cmd");
+    let native = dir.path().join("pi.exe");
+    std::fs::write(&shim, b"fixture").unwrap();
+    let path = std::env::join_paths([Path::new("relative"), dir.path()]).unwrap();
+
+    assert_eq!(windows_launcher(Path::new("pi"), &path), Some(shim));
+    assert_eq!(windows_launcher(Path::new(r"relative\pi"), &path), None);
+
+    std::fs::write(&native, b"fixture").unwrap();
+    assert_eq!(windows_launcher(Path::new("pi"), &path), Some(native));
+}
+
 #[derive(Clone)]
 pub struct PiHarness {
     executable: PathBuf,
@@ -102,6 +146,8 @@ impl PiHarness {
 
     async fn read_version(spec: &ProcessSpec) -> HarnessResult<Version> {
         let mut command = tokio::process::Command::new(&spec.program);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command
             .arg("--version")
             .envs(spec.env.iter().map(|(key, value)| (key, value)))
@@ -131,9 +177,9 @@ impl PiHarness {
         })
     }
 
-    fn spec(&self, cwd: &Path) -> ProcessSpec {
-        let (program, env) = self.launch();
-        ProcessSpec {
+    fn spec(&self, cwd: &Path) -> HarnessResult<ProcessSpec> {
+        let (program, env) = self.launch()?;
+        Ok(ProcessSpec {
             program,
             env,
             args: [
@@ -150,10 +196,10 @@ impl PiHarness {
             cwd: Some(cwd.to_owned()),
             // Pi otherwise reads sessionDir from the project before checking folder trust.
             ..Default::default()
-        }
+        })
     }
 
-    fn launch(&self) -> (PathBuf, Vec<(String, String)>) {
+    fn launch(&self) -> HarnessResult<(PathBuf, Vec<(String, String)>)> {
         #[cfg(target_os = "macos")]
         {
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -165,14 +211,21 @@ impl PiHarness {
                 agent_dir.as_deref(),
                 nvm_dir.as_deref(),
             );
-            (program, vec![("PATH".into(), path)])
+            Ok((program, vec![("PATH".into(), path)]))
         }
-        #[cfg(not(target_os = "macos"))]
-        (self.executable.clone(), Vec::new())
+        #[cfg(windows)]
+        {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            windows_launcher(&self.executable, &path)
+                .map(|program| (program, Vec::new()))
+                .ok_or_else(|| HarnessFailure::new(code::NOT_INSTALLED, INSTALL))
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Ok((self.executable.clone(), Vec::new()))
     }
 
     async fn workspace_commands(&self, cwd: &Path) -> HarnessResult<HarnessCommands> {
-        let mut spec = self.spec(cwd);
+        let mut spec = self.spec(cwd)?;
         check_version(&Self::version(&mut spec).await?)?;
         // Keep the probe in the requested checkout so Pi discovers workspace templates.
         // The base spec disables extensions and MCP. The probe uses no session or tools.
@@ -294,7 +347,14 @@ impl PiHarness {
             supported_access_modes: None,
             failure: None,
         };
-        let mut spec = self.spec(&std::env::temp_dir());
+        let mut spec = match self.spec(&std::env::temp_dir()) {
+            Ok(spec) => spec,
+            Err(error) => {
+                found.installed = false;
+                found.detail = Some(error.message);
+                return (found, VersionStatus::Unknown);
+            }
+        };
         let version = match Self::version(&mut spec).await {
             Ok(version) => version,
             Err(error) => {
@@ -323,10 +383,12 @@ impl PiHarness {
 
     async fn start(&self, params: StartParams, access: AccessMode) -> HarnessResult<Started> {
         ensure_policy(&params, access)?;
-        let mut spec = self.spec(Path::new(&params.cwd));
+        let mut spec = self.spec(Path::new(&params.cwd))?;
         check_version(&Self::version(&mut spec).await?)?;
         let mut directories = tokio::fs::DirBuilder::new();
-        directories.recursive(true).mode(0o700);
+        directories.recursive(true);
+        #[cfg(unix)]
+        directories.mode(0o700);
         directories
             .create(&self.session_dir)
             .await

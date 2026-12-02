@@ -6,16 +6,20 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+#[cfg(unix)]
+use hoh_external_harness::TitleRequest;
 use hoh_external_harness::{
     AccessMode, ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction,
     HarnessEvent, HarnessFailure, HarnessGoal, HarnessQuestion, HarnessResponse, HarnessSession,
-    ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, TitleRequest, code,
+    ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, code,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(unix)]
 use crate::harness::CodexConfig;
 use crate::permissions::{ModeSettings, Requirements, permission_override_failure};
+#[cfg(unix)]
 use crate::title::{self, TitleLauncher, TitleRoute};
 
 mod goal;
@@ -281,6 +285,7 @@ struct Inner {
     trusted: bool,
     model: Option<String>,
     effort: Option<String>,
+    #[cfg(unix)]
     title_route: OnceLock<TitleRoute>,
     goal_operations: tokio::sync::Mutex<()>,
     goal_activity: tokio::sync::Notify,
@@ -346,6 +351,7 @@ impl CodexSession {
             trusted,
             model,
             effort,
+            #[cfg(unix)]
             title_route: OnceLock::new(),
             goal_operations: tokio::sync::Mutex::new(()),
             goal_activity: tokio::sync::Notify::new(),
@@ -374,8 +380,8 @@ impl CodexSession {
     pub(crate) async fn start(
         supervisor: Supervisor,
         settings: StartSettings,
-        config: CodexConfig,
-        title_launcher: Option<TitleLauncher>,
+        #[cfg(unix)] config: CodexConfig,
+        #[cfg(unix)] title_launcher: Option<TitleLauncher>,
     ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, String, bool), HarnessFailure> {
         let StartSettings {
             event_queue,
@@ -397,6 +403,9 @@ impl CodexSession {
             effort,
         )
         .await?;
+        #[cfg(not(unix))]
+        let _ = initialization;
+        #[cfg(unix)]
         let title_config = if title_launcher.is_some() && title::supports_environment(&config) {
             tokio::time::timeout(title::PROBE_TIMEOUT, session.read_config())
                 .await
@@ -409,6 +418,7 @@ impl CodexSession {
         let mode = Requirements::from_response(requirements.as_ref())?.resolve(access)?;
         session.inner.mode.set(mode).expect("new Codex session");
         let mut params = session.thread_policy();
+        #[cfg(unix)]
         let title_route = if let (Some(launcher), Some(title_config), Some(requirements)) =
             (title_launcher, title_config, &requirements)
         {
@@ -431,6 +441,7 @@ impl CodexSession {
             params["excludeTurns"] = json!(true);
             "thread/resume"
         } else {
+            #[cfg(unix)]
             params["dynamicTools"] = json!([{
                 "type": "function",
                 "name": "request_secret",
@@ -483,6 +494,7 @@ impl CodexSession {
             state.thread_id.clone_from(&thread_id);
             state.goal.read_on_first_prompt = resumed;
         }
+        #[cfg(unix)]
         if result["modelProvider"].as_str() == Some("openai")
             && let Some(title_route) = title_route
         {
@@ -513,6 +525,7 @@ impl CodexSession {
         result
     }
 
+    #[cfg(unix)]
     async fn read_config(&self) -> Result<Value, HarnessFailure> {
         self.request(
             "config/read",
@@ -521,12 +534,14 @@ impl CodexSession {
         .await
     }
 
+    #[cfg(unix)]
     async fn read_title_auth_store(&self) -> Result<&'static str, HarnessFailure> {
         let config = self.read_config().await?;
         let requirements = self.request("configRequirements/read", json!({})).await?;
         title::verified_auth_store(&config, &requirements)
     }
 
+    #[cfg(unix)]
     pub(crate) fn title_workspace(&self) -> (&str, bool) {
         (&self.inner.cwd, self.inner.trusted)
     }
@@ -535,10 +550,12 @@ impl CodexSession {
         !self.inner.terminated.load(Ordering::SeqCst) && !lock(&self.inner.state).closed
     }
 
+    #[cfg(unix)]
     pub(crate) async fn title_account(&self) -> Result<Value, HarnessFailure> {
         self.read_title_account(self.inner.request_timeout).await
     }
 
+    #[cfg(unix)]
     async fn read_title_account(&self, timeout: Duration) -> Result<Value, HarnessFailure> {
         let account = request_with_timeout(
             &self.inner,
@@ -550,6 +567,7 @@ impl CodexSession {
         title::verified_account(account)
     }
 
+    #[cfg(unix)]
     async fn open_title_probe(
         supervisor: Supervisor,
         request_timeout: Duration,
@@ -565,6 +583,7 @@ impl CodexSession {
         Ok((session, events, initialization))
     }
 
+    #[cfg(unix)]
     pub(crate) async fn probe_title_config(
         supervisor: Supervisor,
         request_timeout: Duration,
@@ -580,6 +599,7 @@ impl CodexSession {
         Ok((result?, crate::version::from_initialize(&initialization)))
     }
 
+    #[cfg(unix)]
     pub(crate) async fn probe_title_account(
         supervisor: Supervisor,
         request_timeout: Duration,
@@ -969,6 +989,7 @@ impl CodexSession {
 }
 
 impl HarnessSession for CodexSession {
+    #[cfg(unix)]
     fn title_route_fingerprint(&self, model: String) -> BoxFuture<'static, Option<[u8; 32]>> {
         let session = self.clone();
         Box::pin(async move {
@@ -981,6 +1002,7 @@ impl HarnessSession for CodexSession {
         })
     }
 
+    #[cfg(unix)]
     fn generate_title(
         &self,
         request: TitleRequest,
@@ -1545,6 +1567,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         },
                     )
                 }
+                #[cfg(unix)]
                 "item/tool/call"
                     if params["tool"] == "request_secret" && params["namespace"].is_null() =>
                 {
@@ -1592,7 +1615,11 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                 {
                     state.server_seen.insert(request_id.clone(), context);
                     return Ok(Registration::InvalidToolInput(
-                        "Use request_secret for secrets. Keep them out of chat.",
+                        if cfg!(unix) {
+                            "Use request_secret for secrets. Keep them out of chat."
+                        } else {
+                            "Secret-file requests are unavailable on this platform. Keep secrets out of chat."
+                        },
                     ));
                 }
                 "item/tool/requestUserInput" => {

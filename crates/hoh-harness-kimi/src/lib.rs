@@ -81,22 +81,45 @@ impl KimiHarness {
 
     fn executable(&self) -> HarnessResult<PathBuf> {
         fn executable_file(path: &Path) -> bool {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(windows)]
+            {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                    && path.is_file()
+            }
         }
 
         let selected = if self.executable.is_absolute() {
             executable_file(&self.executable).then(|| self.executable.clone())
         } else if self.executable.parent() == Some(Path::new("")) {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            let home = std::env::var_os("HOH_WINDOW_HOME").or_else(|| std::env::var_os("HOME"));
+            let home = std::env::var_os("HOH_WINDOW_HOME")
+                .map(PathBuf::from)
+                .or_else(user_home);
             let standalone = home
                 .filter(|_| self.executable == Path::new("kimi"))
-                .map(|home| PathBuf::from(home).join(".kimi-code/bin/kimi"));
+                .map(|home| {
+                    home.join(".kimi-code/bin")
+                        .join(format!("kimi{}", std::env::consts::EXE_SUFFIX))
+                });
+            #[cfg(windows)]
+            let executable = if self.executable.extension().is_none() {
+                self.executable.with_extension("exe")
+            } else {
+                self.executable.clone()
+            };
+            #[cfg(unix)]
+            let executable = &self.executable;
             std::env::split_paths(&path)
                 .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(&self.executable))
+                .map(|dir| dir.join(executable.as_path()))
                 .chain(standalone.filter(|path| path.is_absolute()))
                 .find(|path| executable_file(path))
         } else {
@@ -330,11 +353,18 @@ impl ExternalHarness for KimiHarness {
     }
 }
 
+fn user_home() -> Option<PathBuf> {
+    #[cfg(unix)]
+    return std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(windows)]
+    std::env::home_dir()
+}
+
 fn kimi_home(cwd: &Path) -> Option<PathBuf> {
     std::env::var_os("KIMI_CODE_HOME")
         .filter(|path| !path.is_empty())
         .map(|path| cwd.join(path))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".kimi-code")))
+        .or_else(|| user_home().map(|home| home.join(".kimi-code")))
 }
 
 fn probe_dir() -> HarnessResult<tempfile::TempDir> {
