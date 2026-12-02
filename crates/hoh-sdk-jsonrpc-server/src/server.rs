@@ -579,10 +579,17 @@ impl HarnessSdkJsonRpcServer {
                 "initialize reasoningEffort must be a non-empty string",
             ));
         }
+        #[cfg(not(windows))]
         let cwd = hoh_util_workspace_path::node_path::resolve(
             &std::env::current_dir()?.to_string_lossy(),
             &[&params.cwd],
         );
+        #[cfg(windows)]
+        let cwd = tokio::fs::canonicalize(std::path::absolute(&params.cwd)?)
+            .await?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| type_error("initialize cwd must be UTF-8"))?;
         let has_adapter = self
             .inner
             .ctx

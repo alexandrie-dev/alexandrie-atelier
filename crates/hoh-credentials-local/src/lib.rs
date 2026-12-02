@@ -49,6 +49,7 @@ use hoh_home_paths::{canonicalize_watch_path, resolve_dsh_home};
 use hoh_kernel::{Cfg, Context, Plugin, Undo};
 use hoh_launch_environment::{LaunchEnvironmentSource, launch_environment_of};
 use hoh_util_values::js_json_stringify;
+#[cfg(not(windows))]
 use hoh_util_workspace_path::node_path;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -92,16 +93,25 @@ pub struct ResolvedSpec {
 /// Resolve the runtime spec from plugin config: an explicit `path` wins, otherwise the document
 /// lives at `<harness home>/.credentials.yaml`.
 pub fn resolve_spec(config: &Config) -> Result<ResolvedSpec, BoxError> {
-    let raw = match &config.path {
-        Some(path) => path.clone(),
-        None => {
-            let home = resolve_dsh_home(config.dsh_home.as_deref(), None)?;
-            node_path::join(&[&home.to_string_lossy(), CREDENTIALS_FILENAME])
-        }
+    #[cfg(not(windows))]
+    let filename = {
+        let raw = match &config.path {
+            Some(path) => path.clone(),
+            None => {
+                let home = resolve_dsh_home(config.dsh_home.as_deref(), None)?;
+                node_path::join(&[&home.to_string_lossy(), CREDENTIALS_FILENAME])
+            }
+        };
+        let cwd = std::env::current_dir()?;
+        PathBuf::from(node_path::resolve(&cwd.to_string_lossy(), &[&raw]))
     };
-    let cwd = std::env::current_dir()?;
+    #[cfg(windows)]
+    let filename = match &config.path {
+        Some(path) => std::path::absolute(path)?,
+        None => resolve_dsh_home(config.dsh_home.as_deref(), None)?.join(CREDENTIALS_FILENAME),
+    };
     Ok(ResolvedSpec {
-        filename: PathBuf::from(node_path::resolve(&cwd.to_string_lossy(), &[&raw])),
+        filename,
         watch: config.watch.unwrap_or(true),
         debounce_ms: config.debounce_ms.unwrap_or(100.0),
     })
