@@ -134,6 +134,12 @@ impl Connector for ProcessConfig {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(all(windows, feature = "desktop"))]
+        {
+            use std::os::windows::process::CommandExt;
+
+            command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+        }
         self.connect_process(command, None, generation, inbox)
     }
 }
@@ -746,7 +752,7 @@ mod process_shutdown_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod telegram_environment_tests {
     use super::*;
 

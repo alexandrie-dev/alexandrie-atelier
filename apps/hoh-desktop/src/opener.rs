@@ -4,6 +4,7 @@
 //! session's folder and calls these. The system opener receives a single validated target.
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 /// What the person asked to open.
@@ -148,6 +149,17 @@ pub fn resolve(kind: Kind, target: &str, folder: &Path) -> Result<std::ffi::OsSt
 }
 
 /// The argument is an absolute path or a checked http(s) address.
+#[cfg(all(windows, feature = "desktop"))]
+pub fn open(argument: &OsStr) -> Result<(), String> {
+    crate::platform::windows::open(argument)
+}
+
+#[cfg(all(windows, not(feature = "desktop")))]
+pub fn open(_: &OsStr) -> Result<(), String> {
+    Err("The Windows desktop integration is unavailable.".into())
+}
+
+#[cfg(not(windows))]
 pub fn open(argument: &OsStr) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let program = "/usr/bin/open";

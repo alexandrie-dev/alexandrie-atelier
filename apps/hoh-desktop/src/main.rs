@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use tauri::Manager;
 
 fn setup_application(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -69,6 +71,10 @@ fn main() {
             hoh_desktop::auto_update::open_update_releases,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hoh_desktop::auto_update::desktop_ui_ready,
+            #[cfg(windows)]
+            hoh_desktop::native::check_for_update,
+            #[cfg(windows)]
+            hoh_desktop::native::open_update_releases,
             hoh_desktop::native::engine_request,
             hoh_desktop::native::environment_platform,
             hoh_desktop::native::subscribe_engine_notifications,

@@ -64,7 +64,7 @@ struct EngineLaunch {
 }
 
 fn default_engine_profile() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         "window-external"
     } else {
         "window"
@@ -118,6 +118,7 @@ fn select_engine_launch(
 
 /// The engine's data folder (DSH_HOME) must be owner-only: the engine refuses to store the model
 /// key in a folder others can read, so the launcher creates it.
+#[cfg(not(windows))]
 fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
@@ -128,7 +129,7 @@ fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 fn bundled_engine_path(executable: &std::path::Path) -> PathBuf {
-    executable.with_file_name("hoh")
+    executable.with_file_name(format!("hoh{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn engine_launch(engine_home: &std::path::Path) -> Result<EngineLaunch, String> {
@@ -169,9 +170,8 @@ pub(crate) fn staged_engine_config(
 }
 
 pub(crate) fn engine_approval_key() -> std::io::Result<[u8; 32]> {
-    use std::io::Read;
     let mut key = [0_u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
+    getrandom::fill(&mut key).map_err(std::io::Error::other)?;
     Ok(key)
 }
 
@@ -249,12 +249,24 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The T3 client answers the engine's permission requests in its conversation; the previous
     // shell keeps the separate approval window.
     let in_chat = !legacy;
+    #[cfg(windows)]
+    let data_dir = app.path().app_local_data_dir()?;
+    #[cfg(not(windows))]
     let data_dir = app.path().app_data_dir()?;
     let key = engine_approval_key()?;
-    let approvals = Arc::new(Broker::new(key)?.with_audit_file(data_dir.join("approvals.log")));
+    let approvals = Broker::new(key)?;
+    #[cfg(not(windows))]
+    let approvals = approvals.with_audit_file(data_dir.join("approvals.log"));
+    let approvals = Arc::new(approvals);
     let questions = Arc::new(QuestionBroker::default());
     let ready = Arc::new(AtomicBool::new(false));
     let engine_home = data_dir.join("engine");
+    #[cfg(windows)]
+    {
+        crate::platform::windows::create_app_data_directory(&data_dir)?;
+        crate::platform::windows::create_app_data_directory(&engine_home)?;
+    }
+    #[cfg(not(windows))]
     create_private_dir(&engine_home)?;
     let secret_directory = app.path().runtime_dir().map_or_else(
         |_| data_dir.join("chat-secrets"),
@@ -1340,6 +1352,31 @@ fn session_executor(engine: &Engine, params: &Value) -> Option<String> {
     answer["session"]["executor"].as_str().map(str::to_owned)
 }
 
+/// The Windows package is replaced manually from GitHub Releases.
+#[cfg(windows)]
+#[tauri::command]
+pub fn check_for_update(window: tauri::WebviewWindow) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("Update information is available to the main window only.".into());
+    }
+    Ok(json!({"kind": "unsupportedInstall"}))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn open_update_releases(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Release links are available to the main window only.".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::opener::open(OsStr::new(
+            "https://github.com/alexandrie-dev/alexandrie-atelier/releases",
+        ))
+    })
+    .await
+    .map_err(|_| "The release page could not be opened.".to_owned())?
+}
+
 /// Open a link of an answer. Only the main window; the session's folder is asked from the engine,
 /// never taken from the window.
 #[tauri::command]
@@ -1391,10 +1428,11 @@ pub async fn browse_folders_for(
     if label != "main" {
         return Err("Folder browsing is available to the main window only.".into());
     }
-    let home = folder_browser_home(
-        std::env::var_os("HOH_WINDOW_HOME"),
-        std::env::var_os("HOME"),
-    )?;
+    #[cfg(windows)]
+    let ambient = std::env::home_dir().map(PathBuf::into_os_string);
+    #[cfg(not(windows))]
+    let ambient = std::env::var_os("HOME");
+    let home = folder_browser_home(std::env::var_os("HOH_WINDOW_HOME"), ambient)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::folders::list_folders(&partial_path, cwd.as_deref(), &home)
     })
@@ -1568,41 +1606,47 @@ pub async fn read_image_asset(
     if window.label() != "main" {
         return Err("Image unavailable: images are available to the main window only.".into());
     }
-    let engine = state.engine.clone();
-    #[cfg(target_os = "macos")]
-    let private = state.chat_secret_directory().to_owned();
-    #[cfg(target_os = "linux")]
-    let snapshots = state.image_snapshots.clone();
-    let snapshot_only = snapshot_only.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(not(target_os = "linux"))]
-        if snapshot_only {
-            return Ok(None);
-        }
-        let (root, identity, home) = preview_root(&engine, session_id.clone())?;
-        #[cfg(target_os = "linux")]
-        return crate::image_asset::read_chat_raster_with_snapshots(
-            &root,
-            identity,
-            &path,
-            &home,
-            (&snapshots, &session_id),
-            snapshot_only,
-        );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, session_id, path, snapshot_only);
+        Err("Image preview is unavailable on this platform.".into())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
         #[cfg(target_os = "macos")]
-        return crate::image_asset::read_project_image_with_private(
-            &root,
-            identity,
-            &path,
-            &home,
-            &crate::project_files::PrivateDirectory::new(&private),
-        )
-        .map(Some);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        crate::image_asset::read_chat_image(&root, identity, &path, &home).map(Some)
-    })
-    .await
-    .map_err(|_| "Image unavailable: the read was interrupted.".to_owned())?
+        let private = state.chat_secret_directory().to_owned();
+        #[cfg(target_os = "linux")]
+        let snapshots = state.image_snapshots.clone();
+        let snapshot_only = snapshot_only.unwrap_or_default();
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(not(target_os = "linux"))]
+            if snapshot_only {
+                return Ok(None);
+            }
+            let (root, identity, home) = preview_root(&engine, session_id.clone())?;
+            #[cfg(target_os = "linux")]
+            return crate::image_asset::read_chat_raster_with_snapshots(
+                &root,
+                identity,
+                &path,
+                &home,
+                (&snapshots, &session_id),
+                snapshot_only,
+            );
+            #[cfg(target_os = "macos")]
+            return crate::image_asset::read_project_image_with_private(
+                &root,
+                identity,
+                &path,
+                &home,
+                &crate::project_files::PrivateDirectory::new(&private),
+            )
+            .map(Some);
+        })
+        .await
+        .map_err(|_| "Image unavailable: the read was interrupted.".to_owned())?
+    }
 }
 
 /// The OS dialog names the one file whose bytes will be copied into this chat's window cache.
@@ -1703,6 +1747,7 @@ fn confirm_image_dialog(_window: &tauri::WebviewWindow, shown_path: &str) -> Res
     Ok(alert.runModal() == NSAlertSecondButtonReturn)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn preview_root(
     engine: &Engine,
     session_id: String,
@@ -1911,6 +1956,7 @@ mod tests {
         let _next = begin(&broker, 310_000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn engine_data_folder_is_owner_only_even_when_it_already_exists() {
         use std::os::unix::fs::PermissionsExt;
@@ -1932,6 +1978,7 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn making_one_engine_profile_private_does_not_change_its_sibling() {
         use std::os::unix::fs::PermissionsExt;
@@ -1959,6 +2006,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn engine_private_directory_rejects_file_collisions_without_replacing_them() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1971,6 +2019,17 @@ mod tests {
                 "keep existing bytes"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_uses_the_bundled_executable_and_external_profile() {
+        let desktop = std::path::Path::new(r"C:\Program Files\Atelier\hoh-desktop.exe");
+        assert_eq!(
+            bundled_engine_path(desktop),
+            std::path::Path::new(r"C:\Program Files\Atelier\hoh.exe"),
+        );
+        assert_eq!(default_engine_profile(), "window-external");
     }
 
     #[test]

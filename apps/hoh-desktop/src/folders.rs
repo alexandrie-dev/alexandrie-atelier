@@ -43,6 +43,7 @@ fn explicit_relative(value: &str) -> bool {
             .any(|prefix| value.starts_with(prefix))
 }
 
+#[cfg(not(windows))]
 fn windows_absolute(value: &str) -> bool {
     let bytes = value.as_bytes();
     value.starts_with("\\\\")
@@ -54,14 +55,21 @@ fn windows_absolute(value: &str) -> bool {
 
 /// `path.resolve` without the file system: `.` and `..` are taken by their text.
 fn resolve(base: &Path, path: &Path) -> PathBuf {
+    #[cfg(not(windows))]
     let mut out = PathBuf::from("/");
+    #[cfg(windows)]
+    let mut out = PathBuf::new();
     for component in base.join(path).components() {
         match component {
             Component::ParentDir => {
-                out.pop();
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
             }
             Component::Normal(name) => out.push(name),
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            #[cfg(windows)]
+            Component::RootDir | Component::Prefix(_) => out.push(component.as_os_str()),
+            _ => {}
         }
     }
     out
@@ -76,9 +84,22 @@ pub fn list_folders(
     cwd: Option<&str>,
     home: &Path,
 ) -> Result<FolderListing, String> {
+    #[cfg(not(windows))]
     if windows_absolute(partial) {
         return Err(format!(
             "Windows paths are not supported on this computer: '{partial}'."
+        ));
+    }
+    #[cfg(windows)]
+    if let Some(Component::Prefix(prefix)) = Path::new(partial).components().next()
+        && (!Path::new(partial).is_absolute()
+            || matches!(
+                prefix.kind(),
+                std::path::Prefix::DeviceNS(_) | std::path::Prefix::Verbatim(_)
+            ))
+    {
+        return Err(format!(
+            "Only absolute drive and share paths can be browsed: '{partial}'."
         ));
     }
     let target = if explicit_relative(partial) {
@@ -145,6 +166,21 @@ fn compare_names(left: &str, right: &str) -> Ordering {
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_resolution_keeps_drives_and_network_shares() {
+        let home = Path::new(r"C:\Users\Ada");
+        assert_eq!(
+            resolve(home, Path::new(r"D:\Work\..\Team")),
+            Path::new(r"D:\Team")
+        );
+        assert_eq!(
+            resolve(home, Path::new(r"\\server\share\..\Team")),
+            Path::new(r"\\server\share\Team"),
+        );
+        assert!(list_folders(r"C:relative", None, home).is_err());
+    }
 
     #[test]
     fn folder_browse_resolves_basenames_at_home_and_explicit_relatives_at_the_project() {

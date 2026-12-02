@@ -117,6 +117,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn default_label_and_absolute_choices_resolve_everything_else_is_refused() {
         let default = Path::new("/home/u/Documents/HoH");
@@ -130,6 +131,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_broken_documents_link_falls_back_to_the_app_folder_instead_of_failing() {
         let base = scratch("broken");

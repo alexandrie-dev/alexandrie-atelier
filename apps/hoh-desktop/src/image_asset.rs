@@ -6,11 +6,9 @@
 //! regular raster files are returned.
 
 use serde::Serialize;
-use std::{
-    fs::File,
-    io::Read,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::{fs::File, io::Read, path::PathBuf};
 
 #[cfg(target_os = "macos")]
 use crate::project_files::macos::{descriptor_path, open_project_entry};
@@ -1556,6 +1554,8 @@ fn encode_base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::fmt::Debug;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);

@@ -1,6 +1,8 @@
 //! Desktop-owned catalog for isolated pages, workspace screens and chat panels.
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, WebviewWindow, ipc::JavaScriptChannelId};
+#[cfg(target_os = "linux")]
+use tauri::Manager;
+use tauri::{WebviewWindow, ipc::JavaScriptChannelId};
 
 #[cfg(target_os = "linux")]
 #[path = "external_ui_secretary.rs"]

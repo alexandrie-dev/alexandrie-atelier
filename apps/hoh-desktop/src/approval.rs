@@ -526,14 +526,16 @@ impl Broker {
         };
         if let Some(path) = &self.audit_file {
             use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(path)
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut file) = options.open(path) {
                 // `mode` applies only when the file is created: make an older file private too.
+                #[cfg(unix)]
                 let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
                 let _ = writeln!(
                     file,

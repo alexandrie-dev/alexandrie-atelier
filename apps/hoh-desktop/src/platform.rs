@@ -1,5 +1,11 @@
 //! Native operations used behind the trusted desktop commands.
 
+#[cfg(windows)]
+pub(crate) mod windows;
+
+#[cfg(windows)]
+pub(crate) use windows::pick_folder;
+
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub(crate) fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
     use gtk::prelude::*;
@@ -54,7 +60,7 @@ pub(crate) fn pick_folder(_: &tauri::WebviewWindow) -> Result<Option<String>, St
 
 #[cfg(all(
     feature = "desktop",
-    not(any(target_os = "linux", target_os = "macos"))
+    not(any(target_os = "linux", target_os = "macos", windows))
 ))]
 pub(crate) fn pick_folder(_: &tauri::WebviewWindow) -> Result<Option<String>, String> {
     Err("Системный выбор папки недоступен на этой платформе".into())

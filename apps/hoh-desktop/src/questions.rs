@@ -199,6 +199,7 @@ fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -347,6 +348,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_a_chats_credential_questions_keeps_ordinary_and_sibling_requests() {
         let broker = QuestionBroker::default();
@@ -377,6 +379,32 @@ mod tests {
         assert!(!directory.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_credential_submission_leaves_no_file_and_can_be_dismissed() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let store = ChatSecrets::new(directory.clone());
+        let broker = QuestionBroker::default();
+        broker
+            .begin(3, json!(7), secret_request("credential", "s"))
+            .unwrap();
+        let secret = SecretString::from("synthetic-secret");
+
+        assert!(
+            broker
+                .answer_secret(&store, "s", "credential", Some(&secret))
+                .is_err()
+        );
+        assert!(!directory.exists());
+        let (_, answer, path) = broker
+            .answer_secret(&store, "s", "credential", None)
+            .unwrap();
+        assert_eq!(answer["result"]["cancelled"], true);
+        assert!(path.is_none());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_failed_credential_write_does_not_consume_the_request() {
         let broker = QuestionBroker::default();
@@ -445,6 +473,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn simultaneous_credential_submissions_write_exactly_one_private_file() {
         let broker = QuestionBroker::default();
@@ -478,6 +507,7 @@ mod tests {
         assert!(!broker.cancel("one"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_idle_transition_racing_a_credential_answer_leaves_no_file_for_that_chat() {
         let broker = QuestionBroker::default();
@@ -555,6 +585,7 @@ mod tests {
         assert_eq!(frame["result"], json!({"cancelled":true}));
     }
 
+    #[cfg(unix)]
     #[test]
     fn protected_answers_validate_the_chat_and_only_deliver_a_private_file_path() {
         let broker = QuestionBroker::default();
