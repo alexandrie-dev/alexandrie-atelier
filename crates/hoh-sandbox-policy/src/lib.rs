@@ -141,7 +141,11 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Node's host-platform `path.isAbsolute` contract, without touching the filesystem.
 fn is_execution_world_path(path: &str) -> bool {
-    node_path::is_absolute(path) && !path.contains('\0')
+    #[cfg(not(windows))]
+    let absolute = node_path::is_absolute(path);
+    #[cfg(windows)]
+    let absolute = Path::new(path).is_absolute();
+    absolute && !path.contains('\0')
 }
 
 fn resolve_workspace_candidate(current: &str, path: &str) -> String {
