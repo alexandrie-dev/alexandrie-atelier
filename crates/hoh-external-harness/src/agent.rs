@@ -1539,6 +1539,7 @@ impl ExternalAgent {
     /// classifier's `command_reach` does not understand, a request for a wider permission or a
     /// tool call never is. Links in the part of a path that exists are followed (on a blocking
     /// thread).
+    #[cfg(not(windows))]
     async fn within_workspace(&self, action: HarnessAction) -> bool {
         let base = PathBuf::from(self.cwd());
         let inside_all = move || match &action {
@@ -1570,6 +1571,13 @@ impl ExternalAgent {
         tokio::task::spawn_blocking(inside_all)
             .await
             .unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    async fn within_workspace(&self, _action: HarnessAction) -> bool {
+        // The reach classifier covers POSIX shell syntax. Windows commands and filesystem
+        // redirects need explicit approval until their reach can be established here.
+        false
     }
 
     /// The classifier's question for an action; `None` when it is not dangerous.
@@ -1749,11 +1757,13 @@ fn one_line(text: &str) -> String {
 }
 
 /// `path` (relative to `base`, or absolute) lies within `base`, as the system would open it.
+#[cfg(not(windows))]
 fn inside(base: &Path, path: &str) -> bool {
     within(base, &base.join(path))
 }
 
 /// `path` lies within `base`, as the system would open it.
+#[cfg(not(windows))]
 fn within(base: &Path, path: &Path) -> bool {
     match (resolved(base), resolved(path)) {
         (Some(base), Some(path)) => path.starts_with(base),
@@ -1764,6 +1774,7 @@ fn within(base: &Path, path: &Path) -> bool {
 /// `path` the way the system walks it: each existing part with its links followed before the
 /// next, so `..` leaves the real folder a link points to. The part that does not exist yet is
 /// kept as written; `..` there, a broken link or an unreadable part give `None` (not judged).
+#[cfg(not(windows))]
 fn resolved(path: &Path) -> Option<PathBuf> {
     let mut real = PathBuf::new();
     let mut exists = true;

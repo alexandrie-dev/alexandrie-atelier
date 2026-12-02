@@ -31,6 +31,21 @@ class WindowsPackageTest(unittest.TestCase):
                 self.assertEqual(archive.read(f"{BUNDLE}/hoh-desktop.exe"), desktop.read_bytes())
                 self.assertEqual(archive.read(f"{BUNDLE}/hoh.exe"), engine.read_bytes())
 
+    def test_includes_the_gnu_webview_loader_alongside_the_executables(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            desktop = directory / "hoh-desktop.exe"
+            engine = directory / "hoh.exe"
+            loader = directory / "WebView2Loader.dll"
+            output = directory / f"{BUNDLE}.zip"
+            for file in (desktop, engine, loader):
+                file.write_bytes(file.name.encode())
+
+            package_windows(output, BUNDLE, desktop, engine, loader)
+
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read(f"{BUNDLE}/WebView2Loader.dll"), loader.read_bytes())
+
     def test_missing_engine_does_not_leave_an_archive(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

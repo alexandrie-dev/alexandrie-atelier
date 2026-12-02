@@ -60,12 +60,24 @@ def package_linux(output, bundle_name, desktop, engine):
         output.hardlink_to(archive)
 
 
-def package_windows(output, bundle_name, desktop, engine):
+def windows_webview_loader(desktop):
+    # webview2-com-sys links the bundled loader dynamically on MinGW.
+    loaders = sorted(desktop.parent.glob("build/webview2-com-sys-*/out/x64/WebView2Loader.dll"))
+    if not loaders:
+        raise FileNotFoundError("WebView2Loader.dll is missing from the Windows GNU build")
+    if len({loader.read_bytes() for loader in loaders}) != 1:
+        raise ValueError("multiple WebView2 loaders in the build cache; use a clean desktop build directory")
+    return loaders[0]
+
+
+def package_windows(output, bundle_name, desktop, engine, webview_loader=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         archive = Path(temporary) / output.name
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             bundle.write(desktop, f"{bundle_name}/hoh-desktop.exe")
             bundle.write(engine, f"{bundle_name}/hoh.exe")
+            if webview_loader is not None:
+                bundle.write(webview_loader, f"{bundle_name}/WebView2Loader.dll")
             for name in ("NOTICE", "LICENSE"):
                 source = ROOT / name
                 if source.is_file():
@@ -125,7 +137,8 @@ def main():
             check=True,
         )
     elif windows:
-        package_windows(artifact, bundle_name, desktop, engine)
+        loader = windows_webview_loader(desktop) if target == "x86_64-pc-windows-gnu" else None
+        package_windows(artifact, bundle_name, desktop, engine, loader)
     elif args.release:
         package_linux(artifact, bundle_name, desktop, engine)
     else:
