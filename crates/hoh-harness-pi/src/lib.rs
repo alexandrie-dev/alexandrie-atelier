@@ -148,6 +148,10 @@ impl PiHarness {
                 .map(PathBuf::from)
                 .filter(|directory| directory.is_absolute())
                 .or_else(|| home.as_ref().map(|home| home.join(".pi/agent")));
+            let data_home = std::env::var_os("XDG_DATA_HOME")
+                .filter(|directory| !directory.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
             let nvm_dir = std::env::var_os("NVM_DIR")
                 .map(PathBuf::from)
                 .filter(|directory| directory.is_absolute())
@@ -157,6 +161,7 @@ impl PiHarness {
                 &path,
                 agent_dir.as_deref(),
                 nvm_dir.as_deref(),
+                data_home.as_deref(),
             );
             (program, vec![("PATH".into(), path)])
         }
@@ -201,7 +206,12 @@ impl PiHarness {
         let selected = model_id(active_model);
         let catalog = match session.call(json!({"type":"get_available_models"})).await {
             Ok(mut data) => match data.get_mut("models").map(Value::take) {
-                Some(Value::Array(models)) => Ok(models),
+                Some(Value::Array(models))
+                    if models.is_empty()
+                        || models.iter().any(|model| model_id(model).is_some()) =>
+                {
+                    Ok(models)
+                }
                 _ => Err(HarnessFailure::new(
                     code::PROTOCOL,
                     "Pi did not return a model catalog.",

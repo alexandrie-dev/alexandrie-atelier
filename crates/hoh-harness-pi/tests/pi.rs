@@ -1294,7 +1294,7 @@ async fn catalog_failure_preserves_a_working_pi_default_model() {
     let dir = TempDir::new().unwrap();
     let pi = stub(dir.path());
     std::fs::write(dir.path().join("reject-model-selection"), "").unwrap();
-    for rejection in ["reject", "malformed"] {
+    for rejection in ["reject", "malformed", "invalid-entry"] {
         std::fs::write(dir.path().join("machine-models"), rejection).unwrap();
         let found = pi.discover().await.unwrap();
         assert!(found.detail.is_none(), "{found:?}");
@@ -1329,7 +1329,7 @@ async fn machine_discovery_keeps_auth_unknown_with_partial_model_entries() {
     let fixture = dir.path().join("machine-models");
     for (variant, valid_count) in [("missing", 0), ("invalid-entry", 0), ("mixed", 1)] {
         let unknown_model = dir.path().join("unknown-active-model");
-        if variant == "missing" {
+        if variant != "mixed" {
             std::fs::write(&unknown_model, "").unwrap();
         } else if unknown_model.exists() {
             std::fs::remove_file(unknown_model).unwrap();

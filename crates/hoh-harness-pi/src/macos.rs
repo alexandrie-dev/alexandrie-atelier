@@ -18,18 +18,29 @@ fn node_version(name: &OsStr) -> Option<(u32, u32, u32)> {
     (parts.next().is_none() && version >= (22, 19, 0)).then_some(version)
 }
 
-fn nvm_pi(nvm_dir: &Path) -> Option<PathBuf> {
+fn nvm_bin(nvm_dir: Option<&Path>, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let nvm_dir = nvm_dir.filter(|dir| dir.is_absolute())?;
     fs::read_dir(nvm_dir.join("versions/node"))
         .ok()?
         .flatten()
         .filter_map(|entry| {
             let version = node_version(&entry.file_name())?;
             let bin = entry.path().join("bin");
-            let pi = bin.join("pi");
-            (is_executable(&pi) && is_executable(&bin.join("node"))).then_some((version, pi))
+            (is_executable(&bin.join("node")) && accept(&bin)).then_some((version, bin))
         })
         .max()
-        .map(|(_, pi)| pi)
+        .map(|(_, bin)| bin)
+}
+
+fn is_managed_launcher(program: &Path) -> bool {
+    program.is_absolute()
+        && program.canonicalize().is_ok_and(|program| {
+            program.ends_with("bin/pi")
+                && program
+                    .parent()
+                    .and_then(Path::parent)
+                    .is_some_and(|agent| agent.join("install/managed-install.json").is_file())
+        })
 }
 
 /// Finder does not source a login shell. Resolve the CLI and its runtime before setting the
@@ -39,6 +50,7 @@ pub(super) fn launch(
     path: &OsStr,
     agent_dir: Option<&Path>,
     nvm_dir: Option<&Path>,
+    data_home: Option<&Path>,
 ) -> (PathBuf, String) {
     let path_dirs = || std::env::split_paths(path).filter(|entry| entry.is_absolute());
     let program = if executable.parent() == Some(Path::new("")) {
@@ -58,14 +70,29 @@ pub(super) fn launch(
                 .filter(|dir| dir.is_absolute())
                 .map(|dir| dir.join("bin/pi"))
                 .filter(|pi| is_executable(pi))
-                .or_else(|| nvm_dir.filter(|dir| dir.is_absolute()).and_then(nvm_pi))
+                .or_else(|| {
+                    nvm_bin(nvm_dir, |bin| is_executable(&bin.join("pi"))).map(|bin| bin.join("pi"))
+                })
         })
         .unwrap_or_else(|| executable.to_owned());
     let node_bin = program
         .parent()
         .filter(|dir| dir.is_absolute() && is_executable(&dir.join("node")))
-        .filter(|dir| !path_dirs().any(|entry| entry == *dir));
-    let path = std::env::join_paths(node_bin.map(Path::to_owned).into_iter().chain(path_dirs()))
+        .filter(|dir| !path_dirs().any(|entry| entry == *dir))
+        .map(Path::to_owned)
+        .or_else(|| {
+            // The official installer can reuse Node from the terminal's nvm setup.
+            if path_dirs().any(|dir| is_executable(&dir.join("node")))
+                || data_home.is_some_and(|dir| {
+                    dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
+                })
+                || !is_managed_launcher(&program)
+            {
+                return None;
+            }
+            nvm_bin(nvm_dir, |_| true)
+        });
+    let path = std::env::join_paths(node_bin.into_iter().chain(path_dirs()))
         .ok()
         .and_then(|path| path.into_string().ok())
         .filter(|path| !path.is_empty())
@@ -105,6 +132,7 @@ mod tests {
             OsStr::new("/usr/bin:/bin"),
             None,
             Some(&nvm),
+            None,
         );
         assert_eq!(program, bin.join("pi"));
         assert_eq!(std::env::split_paths(&path).next(), Some(bin));
@@ -112,7 +140,7 @@ mod tests {
         let global = home.path().join("bin");
         fs::create_dir(&global).unwrap();
         command(&global.join("pi"));
-        let (program, _) = launch(Path::new("pi"), global.as_os_str(), None, Some(&nvm));
+        let (program, _) = launch(Path::new("pi"), global.as_os_str(), None, Some(&nvm), None);
         assert_eq!(program, global.join("pi"));
     }
 
@@ -128,12 +156,12 @@ mod tests {
         }
         command(&npm.join("node"));
         let finder_path = OsStr::new(".:relative:/usr/bin:/bin");
-        let (program, path) = launch(Path::new("pi"), finder_path, Some(&agent_dir), None);
+        let (program, path) = launch(Path::new("pi"), finder_path, Some(&agent_dir), None, None);
         assert_eq!(program, managed.join("pi"));
         assert_eq!(path, "/usr/bin:/bin");
 
         let explicit = npm.join("pi");
-        let (program, path) = launch(&explicit, finder_path, Some(&agent_dir), None);
+        let (program, path) = launch(&explicit, finder_path, Some(&agent_dir), None, None);
         assert_eq!(program, explicit);
         let directories: Vec<_> = std::env::split_paths(&path).collect();
         assert_eq!(
@@ -154,8 +182,65 @@ mod tests {
         let pi = global.join("pi");
         command(&pi);
         let path = std::env::join_paths([selected_node, global]).unwrap();
-        let (program, resolved_path) = launch(Path::new("pi"), &path, None, None);
+        let (program, resolved_path) = launch(Path::new("pi"), &path, None, None, None);
         assert_eq!(program, pi);
+        assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
+    }
+
+    #[test]
+    fn finder_pairs_a_managed_pi_launcher_with_nvm_node() {
+        let home = tempfile::tempdir().unwrap();
+        let agent = home.path().join(".pi/agent");
+        let pi = agent.join("bin/pi");
+        fs::create_dir_all(pi.parent().unwrap()).unwrap();
+        command(&pi);
+        fs::create_dir(agent.join("install")).unwrap();
+        fs::write(agent.join("install/managed-install.json"), "{}").unwrap();
+
+        let nvm = home.path().join(".nvm");
+        let node_bin = nvm.join("versions/node/v24.22.3/bin");
+        fs::create_dir_all(&node_bin).unwrap();
+        command(&node_bin.join("node"));
+
+        let links = home.path().join(".local/bin");
+        let pi_link = links.join("pi");
+        fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(&pi, &pi_link).unwrap();
+        let system = home.path().join("system/bin");
+        fs::create_dir_all(&system).unwrap();
+        for (dir, expected_pi) in [(&system, &pi), (&links, &pi_link)] {
+            let (program, path) = launch(
+                Path::new("pi"),
+                dir.as_os_str(),
+                Some(&agent),
+                Some(&nvm),
+                None,
+            );
+            assert_eq!(&program, expected_pi);
+            assert_eq!(
+                std::env::split_paths(&path).next().as_ref(),
+                Some(&node_bin)
+            );
+        }
+
+        let data = home.path().join("data");
+        let private_node = data.join("pi-node/current/bin/node");
+        fs::create_dir_all(private_node.parent().unwrap()).unwrap();
+        command(&private_node);
+        let (_, path) = launch(
+            Path::new("pi"),
+            system.as_os_str(),
+            Some(&agent),
+            Some(&nvm),
+            Some(&data),
+        );
+        assert_eq!(path.as_str(), system.to_str().unwrap());
+
+        command(&system.join("node"));
+        let path = std::env::join_paths([links, system]).unwrap();
+        let (program, resolved_path) =
+            launch(Path::new("pi"), &path, Some(&agent), Some(&nvm), None);
+        assert_eq!(program, pi_link);
         assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
     }
 }
