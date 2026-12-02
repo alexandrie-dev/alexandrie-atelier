@@ -17,6 +17,7 @@ pub use store::{
     save_image_file, validate_image_file,
 };
 
+use crate::util::join;
 use compression_limiter::CompressionLimiter;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
@@ -24,7 +25,6 @@ use hoh_attachment::*;
 use hoh_error::{BoxError, SharedError};
 use hoh_kernel::{Cfg, Context, Plugin};
 use hoh_timeout::{AbortController, AbortSignal};
-use hoh_util_workspace_path::node_path::join;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{

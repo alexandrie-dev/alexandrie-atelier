@@ -1,4 +1,5 @@
 //! Staged immutable publication, hard-link deduplication, and verified image reads.
+use crate::util::{dirname, join};
 use crate::{
     image::{DecodedImageLimits, attachment_failure, detect_image, probe_image},
     normalization::{NormalizationPolicy, normalize_image},
@@ -12,7 +13,6 @@ use hoh_attachment::{
 use hoh_error::{BoxError, HarnessError};
 use hoh_timeout::AbortSignal;
 use hoh_util_values::js_trim;
-use hoh_util_workspace_path::node_path::{dirname, join};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -232,7 +232,8 @@ async fn stage(
             .map_err(|e| fs_error(e, "open", &temporary, None))?;
         let mut hash = Sha256::new();
         let mut bytes = 0;
-        while let Some(chunk) = cancellable(signal, async { data.next().await.transpose() }).await? {
+        while let Some(chunk) = cancellable(signal, async { data.next().await.transpose() }).await?
+        {
             check(signal)?;
             handle
                 .write_all(&chunk)

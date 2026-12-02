@@ -90,6 +90,33 @@ pub(crate) fn uuid() -> Result<String, BoxError> {
         &hex[20..]
     ))
 }
+#[cfg(not(windows))]
+pub(crate) use hoh_util_workspace_path::node_path::{dirname, join};
+
+#[cfg(windows)]
+pub(crate) fn dirname(path: &str) -> String {
+    let path = std::path::Path::new(path);
+    path.parent().unwrap_or(path).to_string_lossy().into_owned()
+}
+
+#[cfg(windows)]
+pub(crate) fn join(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .collect::<std::path::PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(windows)]
+pub(crate) fn absolute(path: &str) -> Result<String, BoxError> {
+    Ok(std::path::absolute(path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("attachment path is not UTF-8"))?)
+}
+
+#[cfg(not(windows))]
 pub(crate) fn absolute(path: &str) -> Result<String, BoxError> {
     let cwd = std::env::current_dir()?;
     Ok(hoh_util_workspace_path::node_path::resolve(
