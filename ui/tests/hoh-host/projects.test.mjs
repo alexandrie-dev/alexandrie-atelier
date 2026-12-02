@@ -20,8 +20,8 @@ class MemoryStorage {
   getItem(key) { return this.map.has(key) ? this.map.get(key) : null; }
   setItem(key, value) { this.map.set(key, String(value)); }
 }
-function connect(engine, storage) {
-  const host = new mod.host.HohHost({ engine, throttleMs: 0, storage });
+function connect(engine, storage, platform) {
+  const host = new mod.host.HohHost({ engine, throttleMs: 0, storage, platform });
   const client = new WireClient(mod.socket.HohWebSocket, new mod.wire.WireServer(host.handlers()));
   return { host, client };
 }
@@ -83,6 +83,46 @@ test('Add project: T3 browses folders through the Tauri host (folders only, hidd
   const unavailable = await other.request('filesystem.browse', { partialPath: '~/' });
   assert.match(failureOf(unavailable).message, /cannot list folders/);
   assert.equal((await other.call('projects.mutate', create('p-typed', '/home/person/Projects/tools'))).workspaceRoot, '/home/person/Projects/tools');
+});
+
+test('a Windows picker path becomes a project and opens a chat in its resolved folder', async () => {
+  const drive = 'C:\\';
+  const selected = String.raw`C:\Users\Ada\My Project`;
+  const canonical = String.raw`\\?\C:\Users\Ada\My Project`;
+  const engine = new FakeEngine({ folders: [canonical] });
+  engine.browseFolders = async ({ partialPath }) => {
+    if (partialPath === drive) return { parentPath: drive, entries: [{ name: 'Users', fullPath: `${drive}Users` }] };
+    assert.equal(partialPath, `${selected}\\`);
+    return { parentPath: selected, entries: [] };
+  };
+  const request = engine.request.bind(engine);
+  engine.request = (method, params) => {
+    if (method === 'hoh/workspace/add') {
+      assert.deepEqual(params, { cwd: selected });
+      return request(method, { cwd: canonical });
+    }
+    return request(method, params);
+  };
+
+  const { client } = connect(engine, null, { os: 'windows', arch: 'x64' });
+  const driveFolders = await client.call('filesystem.browse', { partialPath: drive });
+  assert.deepEqual(driveFolders, { parentPath: drive, entries: [{ name: 'Users', fullPath: `${drive}Users` }] });
+  const project = await client.call('projects.mutate', { ...create('p-windows', `${selected}\\`), title: undefined });
+  assert.equal(project.workspaceRoot, canonical);
+  assert.equal(project.title, 'My Project');
+  for (const invalid of ['C:', 'C:relative', String.raw`\\.\C:\Users`, String.raw`\\server`]) {
+    const result = await client.request('projects.mutate', create('p-invalid', invalid));
+    assert.match(failureOf(result).message, /full path/);
+  }
+
+  const launched = await client.call('orchestration.launchThread', {
+    commandId: 'launch-windows', threadId: 'thread-windows', projectId: 'p-windows', title: 'First Windows chat',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    interactionMode: 'default', workspaceStrategy: { type: 'root' },
+    initialMessage: { messageId: 'windows-first-message', text: 'First prompt', attachments: [] },
+  });
+  assert.equal(launched.projection.thread.projectId, 'p-windows');
+  assert.deepEqual(engine.starts, [{ sessionId: 'thread-windows', executor: 'claude', cwd: canonical }]);
 });
 
 test('a folder becomes a T3 project; a chat in it runs in that folder; the list and the chat\'s place survive a restart', async () => {

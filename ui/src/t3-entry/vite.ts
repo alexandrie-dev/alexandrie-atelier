@@ -118,13 +118,13 @@ function anchorPatch(file: string, code: string, edits: ReadonlyArray<readonly [
 }
 
 function commandPalettePicker(code: string): string {
-  const picker = resolve(UI, 'src/t3-entry/macos-project-picker.ts');
+  const picker = resolve(UI, 'src/t3-entry/native-project-picker.ts');
   return anchorPatch('CommandPalette.tsx', code, [
-    ['  const canOpenProjectFromFileManager =\n', '  const pickMacFolder = macProjectPicker(browseEnvironmentId);\n  const canOpenProjectFromFileManager =\n'],
-    ['    window.desktopBridge !== undefined;', '    (window.desktopBridge !== undefined || pickMacFolder !== undefined);'],
+    ['  const canOpenProjectFromFileManager =\n', '  const pickNativeFolder = nativeProjectPicker(browseEnvironmentId);\n  const useNativePickerShortcut = pickNativeFolder !== undefined && useMetaForMod;\n  const canOpenProjectFromFileManager =\n'],
+    ['    window.desktopBridge !== undefined;', '    (window.desktopBridge !== undefined || pickNativeFolder !== undefined);'],
     [
       '    const command = resolveShortcutCommand(event, keybindings, {',
-      `    if (pickMacFolder && canOpenProjectFromFileManager && isPrimaryModifierPressed(event) &&
+      `    if (useNativePickerShortcut && canOpenProjectFromFileManager && isPrimaryModifierPressed(event) &&
         !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing &&
         event.key.toLowerCase() === "o") {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
@@ -138,11 +138,11 @@ function commandPalettePicker(code: string): string {
     ],
     [
       '      pickedPath = await api.dialogs.pickFolder(\n        Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,\n      );',
-      '      pickedPath = pickMacFolder\n        ? await pickMacFolder()\n        : await api.dialogs.pickFolder(\n            Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,\n          );',
+      '      pickedPath = pickNativeFolder\n        ? await pickNativeFolder()\n        : await api.dialogs.pickFolder(\n            Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,\n          );',
     ],
-    ['      disabled={isPickingProjectFolder}\n', '      disabled={isPickingProjectFolder}\n      aria-keyshortcuts={pickMacFolder ? "Meta+O" : undefined}\n'],
-    ['      {gt("Open in {app}", { app: fileManagerName })}\n', '      {gt("Open in {app}", { app: fileManagerName })}\n      {pickMacFolder ? <Kbd aria-hidden>⌘O</Kbd> : null}\n'],
-  ], `import { macProjectPicker } from ${JSON.stringify(picker)};\nimport { Kbd } from "./ui/kbd";\n`);
+    ['      disabled={isPickingProjectFolder}\n', '      disabled={isPickingProjectFolder}\n      aria-keyshortcuts={useNativePickerShortcut ? "Meta+O" : undefined}\n'],
+    ['      {gt("Open in {app}", { app: fileManagerName })}\n', '      {gt("Open in {app}", { app: fileManagerName })}\n      {useNativePickerShortcut ? <Kbd aria-hidden>⌘O</Kbd> : null}\n'],
+  ], `import { nativeProjectPicker } from ${JSON.stringify(picker)};\nimport { Kbd } from "./ui/kbd";\n`);
 }
 
 /** Providers (ProviderSettingsPanel.tsx): только поставщики VISIBLE_PROVIDER_DRIVERS, без «Add provider» и «+», без настроек, которых движок не исполняет. */

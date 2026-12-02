@@ -3,11 +3,11 @@ import { HOH_ENVIRONMENT_ID, type EnvironmentPlatform } from '../hoh-host/config
 
 let enabled = false;
 
-export function configureMacProjectPicker(platform: EnvironmentPlatform | undefined) {
-  enabled = platform?.os === 'darwin' && isTauri();
+export function configureNativeProjectPicker(platform: EnvironmentPlatform | undefined) {
+  enabled = (platform?.os === 'darwin' || platform?.os === 'windows') && isTauri();
 }
 
-export function macProjectPicker(environmentId: string | null): (() => Promise<string | null>) | undefined {
+export function nativeProjectPicker(environmentId: string | null): (() => Promise<string | null>) | undefined {
   if (enabled && environmentId === HOH_ENVIRONMENT_ID) return pickFolder;
 }
 

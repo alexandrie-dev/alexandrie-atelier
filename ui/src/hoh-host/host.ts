@@ -198,10 +198,17 @@ export function localImageDecodeRetentionFits(input: {
 function windowStorage(): HohStorage | null {
   try { return (globalThis as { localStorage?: HohStorage }).localStorage ?? null; } catch { return null; }
 }
-/** A folder path as T3 compares them: no trailing separator. */
+// A Windows project may be a drive path or UNC share, including the canonical forms returned by the engine.
+const WINDOWS_FOLDER = /^(?:(?:\\\\\?\\)?[A-Z]:[\\/]|(?:\\\\\?\\UNC\\|[\\/]{2}(?![?.][\\/]))[^\\/]+[\\/][^\\/]+)/i;
+const WINDOWS_DRIVE_ROOT = /^((?:\\\\\?\\)?[A-Z]:[\\/])[\\/]*$/i;
+
+/** A folder path as T3 compares them: no trailing separator except on a filesystem root. */
 function folderPath(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value.length > 1 ? value.replace(/\/+$/, '') || '/' : value;
+  if (value.startsWith('/') || !WINDOWS_FOLDER.test(value)) {
+    return value.length > 1 ? value.replace(/\/+$/, '') || '/' : value;
+  }
+  return value.match(WINDOWS_DRIVE_ROOT)?.[1] ?? value.replace(/[\\/]+$/, '');
 }
 /** Rebase T3's eagerly joined relative Markdown path once the draft's real cwd replaces its placeholder. */
 function localImagePathAtRoot(path: string, requestedRoot: string, authoritativeRoot: string): string {
@@ -212,7 +219,8 @@ function localImagePathAtRoot(path: string, requestedRoot: string, authoritative
   if (path.startsWith(`${from}/`) || path.startsWith(`${from}\\`)) return to + path.slice(from.length);
   return path;
 }
-const titleOf = (root: string) => root.split('/').filter(Boolean).at(-1) ?? root;
+const titleOf = (root: string) => WINDOWS_DRIVE_ROOT.test(root) ? root
+  : root.split(!root.startsWith('/') && WINDOWS_FOLDER.test(root) ? /[\\/]/ : '/').filter(Boolean).at(-1) ?? root;
 const timeOf = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 const executorOf = (instanceId: unknown): HohExecutor =>
   HOH_EXECUTORS.find(executor => EXECUTOR_INSTANCES[executor] === instanceId) ?? 'claude';
@@ -2840,7 +2848,10 @@ export class HohHost {
   /** The folder exists and can be read, when the Tauri host can list folders; otherwise the first chat in it tells. */
   private async checkFolder(root: string, fail: (message: string) => RpcFailure) {
     if (!this.engine.browseFolders) return;
-    try { await this.engine.browseFolders({ partialPath: root === '/' ? '/' : root + '/' }); }
+    const windows = this.platform?.os === 'windows';
+    const hasSeparator = windows ? /[\\/]$/.test(root) : root.endsWith('/');
+    const partialPath = hasSeparator ? root : root + (windows ? '\\' : '/');
+    try { await this.engine.browseFolders({ partialPath }); }
     catch (error) { throw fail(`The folder ${root} cannot be opened: ${englishError(error, 'it does not exist or cannot be read.')}`); }
   }
 
@@ -2853,7 +2864,11 @@ export class HohHost {
     switch (mutation.type) {
       case 'project.create': {
         const root = folderPath(mutation.workspaceRoot);
-        if (!root.startsWith('/') && root !== '~' && !root.startsWith('~/')) throw fail('Use the full path of the folder (starting with / or ~).');
+        const windows = this.platform?.os === 'windows';
+        const absolute = windows ? WINDOWS_FOLDER.test(root) : root.startsWith('/');
+        if (!absolute && root !== '~' && !root.startsWith('~/') && !(windows && root.startsWith('~\\'))) {
+          throw fail('Use the full path of the folder.');
+        }
         if (this.folderAt(root)) throw fail(`${root} is already a project.`);
         if (!projectId || projectId === HOH_PROJECT_ID || this.folders.has(projectId)) throw fail('This project id is taken.');
         await this.checkFolder(root, fail);

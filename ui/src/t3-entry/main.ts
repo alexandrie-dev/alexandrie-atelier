@@ -13,7 +13,7 @@ import './hoh-screens/sidebar.css';
 import './grid/tokens.css';
 import './grid/frame.css';
 import { installGridCheck } from './grid/check';
-import { configureMacProjectPicker } from './macos-project-picker';
+import { configureNativeProjectPicker } from './native-project-picker';
 import { installMacExternalLinks } from './external-links';
 import { installWhisperClient } from './whisper/client';
 
@@ -30,7 +30,7 @@ declare global {
 const testEngine = !window.__TAURI_INTERNALS__ ? window.__HOH_T3_TEST_ENGINE__ : undefined;
 const engine = testEngine ?? tauriEngine();
 const platform = await engine.environmentPlatform?.().catch(() => undefined);
-configureMacProjectPicker(platform);
+configureNativeProjectPicker(platform);
 installWhisperClient(engine);
 installHohHost({
   engine,
