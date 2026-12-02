@@ -13,6 +13,7 @@ use hoh_system_prompt::{
 };
 use hoh_timeout::AbortSignal;
 use hoh_util_values::js_json_stringify;
+#[cfg(not(windows))]
 use hoh_util_workspace_path::node_path;
 use hoh_working_directory::{
     WorkingDirectoryAccess, WorkingDirectoryError, WorkingDirectoryErrorCode, WorkingDirectoryKey,
@@ -143,6 +144,17 @@ fn is_execution_world_path(path: &str) -> bool {
     node_path::is_absolute(path) && !path.contains('\0')
 }
 
+fn resolve_workspace_candidate(current: &str, path: &str) -> String {
+    #[cfg(not(windows))]
+    {
+        node_path::resolve(current, &[path])
+    }
+    #[cfg(windows)]
+    {
+        Path::new(current).join(path).to_string_lossy().into_owned()
+    }
+}
+
 fn resolve_additional_writable_roots(
     roots: impl IntoIterator<Item = String>,
 ) -> Result<Option<Arc<[String]>>, BoxError> {
@@ -174,7 +186,7 @@ async fn resolve_protected_roots(
     let mut identities = Vec::with_capacity(roots.len());
     for root in &roots {
         identities.push(match tokio::fs::metadata(root).await {
-            Ok(metadata) => file_identity(&metadata),
+            Ok(metadata) => file_identity(root, &metadata)?,
             Err(error) if is_missing(&error) => None,
             Err(error) => return Err(error.into()),
         });
@@ -183,7 +195,10 @@ async fn resolve_protected_roots(
 }
 
 fn is_missing(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(2 | 20))
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -193,17 +208,35 @@ struct FileIdentity {
 }
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+fn file_identity(
+    _path: &str,
+    metadata: &std::fs::Metadata,
+) -> std::io::Result<Option<FileIdentity>> {
     use std::os::unix::fs::MetadataExt;
-    Some(FileIdentity {
+    Ok(Some(FileIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
-    })
+    }))
 }
 
-#[cfg(not(unix))]
-fn file_identity(_metadata: &std::fs::Metadata) -> Option<FileIdentity> {
-    None
+#[cfg(windows)]
+fn file_identity(
+    path: &str,
+    _metadata: &std::fs::Metadata,
+) -> std::io::Result<Option<FileIdentity>> {
+    let identity = hoh_util_workspace_path::identity::directory_identity(Path::new(path))?;
+    Ok(Some(FileIdentity {
+        device: identity.device,
+        inode: identity.inode,
+    }))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(
+    _path: &str,
+    _metadata: &std::fs::Metadata,
+) -> std::io::Result<Option<FileIdentity>> {
+    Ok(None)
 }
 
 const WORKSPACE_OVERLAP_MESSAGE: &str = "working-directory: рабочая папка не может совпадать с папкой данных HoH, находиться внутри неё или содержать её";
@@ -382,7 +415,7 @@ impl SandboxPolicyService {
                     error
                 }
             })?;
-            if file_identity(&metadata).as_ref() != Some(expected) {
+            if file_identity(root, &metadata)?.as_ref() != Some(expected) {
                 return Err(std::io::Error::other(format!(
                     "sandbox-policy: protected path identity changed: {root}; refusing to run with a replacement protected root"
                 ))
@@ -607,7 +640,7 @@ impl Plugin for SandboxPolicyService {
                     )?;
                     let candidate = event.path.as_deref().map_or_else(
                         || current.clone(),
-                        |path| node_path::resolve(&current, &[path]),
+                        |path| resolve_workspace_candidate(&current, path),
                     );
                     service.validate_workspace_root(&candidate).await?;
                     if event.path.is_none() {

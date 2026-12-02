@@ -886,9 +886,18 @@ impl Window {
     async fn add_folder(&self, params: WorkspaceAddParams) -> Result<WorkspaceAddResult, BoxError> {
         let typed = params.cwd.as_str();
         let path = match typed.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                let home = std::env::var_os("HOME").ok_or("the home folder is unknown")?;
-                PathBuf::from(home).join(rest.trim_start_matches('/'))
+            Some(rest)
+                if rest.is_empty()
+                    || rest.starts_with('/')
+                    || cfg!(windows) && rest.starts_with('\\') =>
+            {
+                let home = user_home().ok_or("the home folder is unknown")?;
+                let rest = if cfg!(windows) {
+                    rest.trim_start_matches(['/', '\\'])
+                } else {
+                    rest.trim_start_matches('/')
+                };
+                home.join(rest)
             }
             _ => PathBuf::from(typed),
         };
@@ -937,7 +946,7 @@ impl Window {
         if self.holds_engine_data(folder).await {
             return Some("holds the data of HoH");
         }
-        let user_home = std::env::var_os("HOME").map(PathBuf::from);
+        let user_home = user_home();
         // An unusable HOME is not a trusted path. Treat it like a missing HOME so the policy
         // fails closed for the conventional /home tree instead of protecting a fictitious path.
         let user_home = match user_home {
@@ -948,6 +957,8 @@ impl Window {
         #[cfg(target_os = "macos")]
         let protected = protected
             || darwin_protected_folder(folder, user_home.as_deref(), darwin_user_temp().await);
+        #[cfg(windows)]
+        let protected = protected || windows_protected_folder(folder).await;
         protected.then_some("is a protected system or home folder")
     }
 
@@ -1583,6 +1594,36 @@ async fn saved_folder_match(saved: &Path, wanted: &Path) -> Option<bool> {
         .ok()
         .filter(|current| current == wanted)
         .map(|current| current == saved)
+}
+
+fn user_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return std::env::home_dir();
+    #[cfg(not(windows))]
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(windows)]
+async fn windows_protected_folder(folder: &Path) -> bool {
+    if folder.parent().is_none() {
+        return true;
+    }
+    for key in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ] {
+        if let Some(path) = std::env::var_os(key)
+            && let Ok(root) = tokio::fs::canonicalize(PathBuf::from(path)).await
+            && (folder.starts_with(&root) || root.starts_with(folder))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Folders whose names alone may disclose credentials or host configuration. Both arguments are

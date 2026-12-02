@@ -21,7 +21,10 @@ impl SandboxInvalidRootError {
     }
 }
 fn is_missing(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(2 | 20))
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// Resolve every existing symlink component while preserving a not-yet-created suffix.
@@ -49,9 +52,11 @@ pub async fn canonical_path_checked(path: &str) -> std::io::Result<String> {
     let suffix = original
         .strip_prefix(ancestor)
         .expect("an ancestor selected from the same path is always a prefix");
-    Ok(node_path::normalize(
-        &physical.join(suffix).to_string_lossy(),
-    ))
+    let physical = physical.join(suffix);
+    #[cfg(not(windows))]
+    return Ok(node_path::normalize(&physical.to_string_lossy()));
+    #[cfg(windows)]
+    Ok(physical.to_string_lossy().into_owned())
 }
 
 /// The source's `canonicalPath` (`roots.ts:62-73`): the native realpath, or the spelling as-is when
