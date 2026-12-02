@@ -251,15 +251,8 @@ impl WorkingDirectoryService {
     pub fn folder_status(&self, session: &Session) -> Result<(String, [u64; 2], bool), BoxError> {
         let cwd = self.inner.get(session);
         let identity = directory_identity(&cwd)?;
-        let changed = recorded_identity(session).is_some_and(|old| old != identity);
-        Ok((
-            cwd,
-            [
-                identity["dev"].as_u64().unwrap(),
-                identity["ino"].as_u64().unwrap(),
-            ],
-            changed,
-        ))
+        let changed = recorded_identity(session).is_some_and(|old| !same_identity(&old, &identity));
+        Ok((cwd, identity_numbers(&identity).unwrap(), changed))
     }
 
     /// Accept exactly the current folder and identity that the person confirmed.
@@ -298,16 +291,14 @@ impl WorkingDirectoryService {
                             );
                         }
                         let actual = directory_identity(&cwd)?;
-                        if actual["dev"].as_u64() != Some(identity[0])
-                            || actual["ino"].as_u64() != Some(identity[1])
-                        {
+                        if identity_numbers(&actual) != Some(identity) {
                             return Err(
                                 "The conversation folder changed before confirmation.".into()
                             );
                         }
                         let previous = recorded_identity(session)
                             .ok_or("The conversation has no folder identity to rebind.")?;
-                        if previous == actual {
+                        if same_identity(&previous, &actual) {
                             return Err("The conversation folder has not changed.".into());
                         }
                         session.append(
@@ -593,7 +584,7 @@ fn inspect_session_directory(
     let identity = directory_identity(current)?;
     let previous = recorded_identity(session);
     if let Some(previous) = previous {
-        if previous != identity {
+        if !same_identity(&previous, &identity) {
             return Err(WorkingDirectoryError::new(format!("The folder for this chat has changed: {current}. Rebind this chat to this folder?"), WorkingDirectoryErrorCode::Changed).into());
         }
     } else if bind {
@@ -605,10 +596,7 @@ fn inspect_session_directory(
     }
     Ok((
         identity["path"].as_str().unwrap_or(current).to_owned(),
-        [
-            identity["dev"].as_u64().unwrap(),
-            identity["ino"].as_u64().unwrap(),
-        ],
+        identity_numbers(&identity).unwrap(),
     ))
 }
 
@@ -632,7 +620,38 @@ fn recorded_identity(session: &Session) -> Option<Value> {
 fn directory_identity_match(identity: &Value, canonical: &Path) -> Option<bool> {
     let path = identity["path"].as_str()?;
     (Path::new(path) == canonical)
-        .then(|| directory_identity(path).is_ok_and(|current| &current == identity))
+        .then(|| directory_identity(path).is_ok_and(|current| same_identity(identity, &current)))
+}
+
+fn identity_numbers(identity: &Value) -> Option<[u64; 2]> {
+    fn number(value: &Value) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            if let Some(decimal) = value.as_str() {
+                return decimal.parse().ok();
+            }
+            // Legacy numeric records above this limit may identify a different directory.
+            value
+                .as_u64()
+                .filter(|value| *value <= hoh_session::MAX_SAFE_INTEGER)
+        }
+        #[cfg(not(windows))]
+        value.as_u64()
+    }
+    Some([number(&identity["dev"])?, number(&identity["ino"])?])
+}
+
+fn same_identity(recorded: &Value, current: &Value) -> bool {
+    #[cfg(windows)]
+    {
+        recorded["path"].as_str() == current["path"].as_str()
+            && identity_numbers(recorded)
+                .is_some_and(|numbers| identity_numbers(current) == Some(numbers))
+    }
+    #[cfg(not(windows))]
+    {
+        recorded == current
+    }
 }
 
 fn directory_identity(path: &str) -> Result<Value, BoxError> {
@@ -646,7 +665,45 @@ fn directory_identity(path: &str) -> Result<Value, BoxError> {
     }
     let identity = hoh_util_workspace_path::identity::directory_identity(&canonical)
         .map_err(|error| format!("The conversation folder {path:?} is unavailable: {error}"))?;
-    Ok(json!({ "path": path, "dev": identity.device, "ino": identity.inode }))
+    Ok(identity_record(path, identity.device, identity.inode))
+}
+
+fn identity_record(path: &str, device: u64, inode: u64) -> Value {
+    #[cfg(windows)]
+    // The session log follows JavaScript JSON number semantics. NTFS IDs can use all 64 bits.
+    let (device, inode) = (device.to_string(), inode.to_string());
+    json!({ "path": path, "dev": device, "ino": inode })
+}
+
+#[cfg(all(test, windows))]
+mod identity_tests {
+    use super::*;
+    use hoh_util_values::js_json_parse;
+
+    #[test]
+    fn windows_directory_identity_round_trips_through_the_session_log() {
+        let path = r"\\?\C:\Users\Atelier\Project";
+        let device = u64::MAX - 1;
+        let inode = hoh_session::MAX_SAFE_INTEGER + 2;
+        let current = identity_record(path, device, inode);
+        let replayed = js_json_parse(&js_json_stringify(&current)).unwrap();
+        assert_eq!(identity_numbers(&replayed), Some([device, inode]));
+        assert!(same_identity(&replayed, &current));
+
+        let legacy = json!({ "path": path, "dev": device, "ino": inode });
+        let rounded = js_json_parse(&js_json_stringify(&legacy)).unwrap();
+        assert!(!same_identity(&rounded, &current));
+
+        let exact_legacy = json!({ "path": path, "dev": 17, "ino": 524 });
+        assert!(same_identity(
+            &exact_legacy,
+            &identity_record(path, 17, 524)
+        ));
+        assert!(!same_identity(
+            &exact_legacy,
+            &identity_record(path, 17, 525)
+        ));
+    }
 }
 
 impl Operations {
