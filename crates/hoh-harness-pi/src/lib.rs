@@ -19,15 +19,18 @@ use hoh_external_harness::{
 use hoh_kernel::{Cfg, Context, Inject, Plugin, Service};
 use hoh_loader::ProfileContextKey;
 use schemars::JsonSchema;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use session::PiSession;
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
-mod nvm;
+mod macos;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+// Older Pi releases rescan partial JSONL frames and can stall on large image prompts.
+const MIN_VERSION: Version = Version::new(1, 6, 1);
 const INSTALL: &str = "Pi CLI (pi) was not found on PATH. Install @earendil-works/pi-coding-agent.";
 const FULL_ACCESS: &str = "Pi Agent requires Full access. Choose Full access in the composer.";
 const EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -80,12 +83,11 @@ impl PiHarness {
         }
     }
 
-    async fn version(&self) -> HarnessResult<String> {
-        let (program, env) = self.launch();
-        let mut command = tokio::process::Command::new(program);
+    async fn version(spec: &ProcessSpec) -> HarnessResult<Version> {
+        let mut command = tokio::process::Command::new(&spec.program);
         command
             .arg("--version")
-            .envs(env)
+            .envs(spec.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .kill_on_drop(true);
         for (name, _) in std::env::vars_os() {
@@ -108,19 +110,11 @@ impl PiHarness {
                 "Pi CLI failed to run. Check that Node.js 22.19 or newer is available on PATH.",
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    }
-
-    async fn require_supported_version(&self) -> HarnessResult<String> {
-        let version = self.version().await?;
-        if version_status(&version) == VersionStatus::Supported {
-            Ok(version)
-        } else {
-            Err(HarnessFailure::new(
-                code::UNSUPPORTED_VERSION,
-                "HoH requires Pi CLI 1.6.1 or later in the 1.6 series.",
-            ))
-        }
+        let output = String::from_utf8_lossy(&output.stdout);
+        let version = output.trim();
+        Version::parse(version.strip_prefix('v').unwrap_or(version)).map_err(|_| {
+            HarnessFailure::new(code::PROTOCOL, "Pi CLI did not report a version number.")
+        })
     }
 
     fn spec(&self, cwd: &Path) -> ProcessSpec {
@@ -147,35 +141,32 @@ impl PiHarness {
 
     fn launch(&self) -> (PathBuf, Vec<(String, String)>) {
         #[cfg(target_os = "macos")]
-        if let Some((program, path)) = self.nvm_launch() {
-            return (program, vec![("PATH".into(), path)]);
+        {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
+                .map(PathBuf::from)
+                .filter(|directory| directory.is_absolute())
+                .or_else(|| home.as_ref().map(|home| home.join(".pi/agent")));
+            let nvm_dir = std::env::var_os("NVM_DIR")
+                .map(PathBuf::from)
+                .filter(|directory| directory.is_absolute())
+                .or_else(|| home.map(|home| home.join(".nvm")));
+            let (program, path) = macos::launch(
+                &self.executable,
+                &path,
+                agent_dir.as_deref(),
+                nvm_dir.as_deref(),
+            );
+            (program, vec![("PATH".into(), path)])
         }
+        #[cfg(not(target_os = "macos"))]
         (self.executable.clone(), Vec::new())
     }
 
-    #[cfg(target_os = "macos")]
-    fn nvm_launch(&self) -> Option<(PathBuf, String)> {
-        if self.executable != Path::new("pi") {
-            return None;
-        }
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let nvm_dir = std::env::var_os("NVM_DIR")
-            .map(PathBuf::from)
-            .filter(|directory| directory.is_absolute())
-            .or_else(|| home.map(|home| home.join(".nvm")))?;
-        nvm::launch(&path, &nvm_dir)
-    }
-
     async fn workspace_commands(&self, cwd: &Path) -> HarnessResult<HarnessCommands> {
-        let version = self.version().await?;
-        if version_status(&version) != VersionStatus::Supported {
-            return Err(HarnessFailure::new(
-                code::UNSUPPORTED_VERSION,
-                "HoH requires Pi CLI 1.6.1 or later in the 1.6 series.",
-            ));
-        }
         let mut spec = self.spec(cwd);
+        check_version(&Self::version(&spec).await?)?;
         // Keep the probe in the requested checkout so Pi discovers workspace templates.
         // The base spec disables extensions and MCP. The probe uses no session or tools.
         spec.args
@@ -193,8 +184,7 @@ impl PiHarness {
         pi_commands_from(result)
     }
 
-    async fn models(&self) -> HarnessResult<Vec<HarnessModel>> {
-        let mut spec = self.spec(&std::env::temp_dir());
+    async fn models(mut spec: ProcessSpec) -> HarnessResult<Vec<HarnessModel>> {
         spec.args.extend(
             [
                 "--no-session",
@@ -206,44 +196,77 @@ impl PiHarness {
         );
         let (session, _events) = PiSession::spawn(&spec)?;
         let state = session.call(json!({"type":"get_state"})).await?;
-        let data = session.call(json!({"type":"get_available_models"})).await?;
-        let selected = model_id(&state["model"]);
-        let models = data["models"].as_array().ok_or_else(|| {
-            HarnessFailure::new(code::PROTOCOL, "Pi did not return a model catalog.")
-        })?;
-        let thinking = session
-            .call(json!({"type":"get_available_thinking_levels"}))
-            .await?;
+        session_id(&state)?;
+        let active_model = &state["model"];
+        let selected = model_id(active_model);
+        let catalog = match session.call(json!({"type":"get_available_models"})).await {
+            Ok(mut data) => match data.get_mut("models").map(Value::take) {
+                Some(Value::Array(models)) => Ok(models),
+                _ => Err(HarnessFailure::new(
+                    code::PROTOCOL,
+                    "Pi did not return a model catalog.",
+                )),
+            },
+            Err(error) if error.code == code::HARNESS => Err(error),
+            Err(error) => return Err(error),
+        };
+        let (models, use_native_default) = match catalog {
+            Ok(models) => (models, false),
+            Err(_) if selected.is_some() => (vec![active_model.clone()], true),
+            Err(error) => return Err(error),
+        };
+        let active_efforts = if selected.is_none() {
+            Vec::new()
+        } else if let Some(levels) = model_efforts(active_model) {
+            levels
+        } else {
+            // Some installations only report levels through the optional active-model command.
+            let thinking = session
+                .call(json!({"type":"get_available_thinking_levels"}))
+                .await
+                .ok();
+            thinking
+                .as_ref()
+                .and_then(|data| data["levels"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|level| EFFORTS.iter().copied().find(|&effort| effort == level))
+                .collect()
+        };
         Ok(models
             .iter()
             .filter_map(|model| {
                 let id = model_id(model)?;
                 let is_default = selected.as_ref() == Some(&id);
-                // The RPC only reports supported levels for the currently selected model.
-                let effort_levels = if is_default {
-                    thinking["levels"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|level| {
-                            Some(HarnessEffort {
-                                id: level.as_str()?.to_owned(),
-                                description: None,
-                            })
-                        })
-                        .collect()
+                let levels = if is_default {
+                    active_efforts.clone()
                 } else {
-                    Vec::new()
+                    model_efforts(model).unwrap_or_default()
                 };
                 Some(HarnessModel {
-                    id,
-                    display_name: model["name"].as_str().map(str::to_owned),
+                    id: if use_native_default {
+                        "default".into()
+                    } else {
+                        id
+                    },
+                    display_name: if use_native_default {
+                        Some("Pi default".into())
+                    } else {
+                        model["name"].as_str().map(str::to_owned)
+                    },
                     is_default,
-                    effort_levels,
-                    default_effort: is_default
-                        .then(|| state["thinkingLevel"].as_str())
-                        .flatten()
+                    default_effort: state["thinkingLevel"]
+                        .as_str()
+                        .filter(|level| is_default && levels.contains(level))
                         .map(str::to_owned),
+                    effort_levels: levels
+                        .into_iter()
+                        .map(|level| HarnessEffort {
+                            id: level.to_owned(),
+                            description: None,
+                        })
+                        .collect(),
                 })
             })
             .collect())
@@ -259,7 +282,8 @@ impl PiHarness {
             supported_access_modes: None,
             failure: None,
         };
-        let version = match self.version().await {
+        let spec = self.spec(&std::env::temp_dir());
+        let version = match Self::version(&spec).await {
             Ok(version) => version,
             Err(error) => {
                 found.installed = error.code != code::NOT_INSTALLED;
@@ -267,30 +291,28 @@ impl PiHarness {
                 return (found, VersionStatus::Unknown);
             }
         };
-        let version_status = version_status(&version);
-        if version_status != VersionStatus::Unknown {
-            found.version = Some(version);
+        found.version = Some(version.to_string());
+        if let Err(error) = check_version(&version) {
+            found.detail = Some(error.message);
+            return (found, VersionStatus::Unsupported);
         }
-        if version_status != VersionStatus::Supported {
-            found.detail = Some("HoH requires Pi CLI 1.6.1 or later in the 1.6 series.".into());
-        } else {
-            match self.models().await {
-                Ok(models) if models.is_empty() => {
-                    found.detail = Some(
-                        "Pi has no available models. Run pi in a terminal to configure a provider."
-                            .into(),
-                    );
-                }
-                Ok(models) => found.models = models,
-                Err(error) => found.detail = Some(error.message),
+        match Self::models(spec).await {
+            Ok(models) if models.is_empty() => {
+                found.detail = Some(
+                    "Pi has no available models. Run pi in a terminal to configure a provider."
+                        .into(),
+                );
             }
+            Ok(models) => found.models = models,
+            Err(error) => found.detail = Some(error.message),
         }
-        (found, version_status)
+        (found, VersionStatus::Supported)
     }
 
     async fn start(&self, params: StartParams, access: AccessMode) -> HarnessResult<Started> {
         ensure_policy(&params, access)?;
-        self.require_supported_version().await?;
+        let mut spec = self.spec(Path::new(&params.cwd));
+        check_version(&Self::version(&spec).await?)?;
         let mut directories = tokio::fs::DirBuilder::new();
         directories.recursive(true).mode(0o700);
         directories
@@ -302,7 +324,6 @@ impl PiHarness {
                     format!("Could not prepare the Pi session directory: {error}"),
                 )
             })?;
-        let mut spec = self.spec(Path::new(&params.cwd));
         spec.cwd_identity = params.cwd_identity;
         let session_dir = self.session_dir.to_str().ok_or_else(|| {
             HarnessFailure::new(code::IO, "The Pi session directory is not a UTF-8 path.")
@@ -318,16 +339,14 @@ impl PiHarness {
         }
         let (session, events) = PiSession::spawn(&spec)?;
         let state = session.call(json!({"type":"get_state"})).await?;
-        let native_id = state["sessionId"]
-            .as_str()
-            .filter(|id| valid_session_id(id))
-            .ok_or_else(|| {
-                HarnessFailure::new(code::PROTOCOL, "Pi did not return a valid session ID.")
+        let native_id = session_id(&state)?;
+        if let Some(resume) = resume {
+            let message_count = state["messageCount"].as_u64().ok_or_else(|| {
+                HarnessFailure::new(code::PROTOCOL, "Pi did not return a valid message count.")
             })?;
-        if let Some(resume) = resume
-            && (native_id != resume || state["messageCount"].as_u64().unwrap_or(0) == 0)
-        {
-            return Err(missing_session());
+            if native_id != resume || message_count == 0 {
+                return Err(missing_session());
+            }
         }
         if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
             let (provider, model_id) = model.split_once('/').ok_or_else(|| {
@@ -482,16 +501,39 @@ fn model_id(model: &Value) -> Option<String> {
     Some(format!("{provider}/{id}"))
 }
 
-fn version_status(version: &str) -> VersionStatus {
-    let parts = version
-        .split('.')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>();
-    match parts.as_deref() {
-        Ok([1, 6, patch]) if *patch >= 1 => VersionStatus::Supported,
-        Ok([_, _, _]) => VersionStatus::Unsupported,
-        _ => VersionStatus::Unknown,
+fn model_efforts(model: &Value) -> Option<Vec<&'static str>> {
+    if !model["reasoning"].as_bool()? {
+        return Some(vec!["off"]);
     }
+    let map = &model["thinkingLevelMap"];
+    Some(
+        EFFORTS
+            .iter()
+            .copied()
+            .filter(|&level| match map.get(level) {
+                Some(Value::Null) => false,
+                Some(_) => true,
+                None => !matches!(level, "xhigh" | "max"),
+            })
+            .collect(),
+    )
+}
+
+fn check_version(version: &Version) -> HarnessResult<()> {
+    if *version < MIN_VERSION {
+        return Err(HarnessFailure::new(
+            code::UNSUPPORTED_VERSION,
+            format!("Atelier requires Pi CLI {MIN_VERSION} or newer."),
+        ));
+    }
+    Ok(())
+}
+
+fn session_id(state: &Value) -> HarnessResult<&str> {
+    state["sessionId"]
+        .as_str()
+        .filter(|id| valid_session_id(id))
+        .ok_or_else(|| HarnessFailure::new(code::PROTOCOL, "Pi did not return a valid session ID."))
 }
 
 fn valid_session_id(id: &str) -> bool {

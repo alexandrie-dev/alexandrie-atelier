@@ -1848,6 +1848,7 @@ dependencies = [
  "hoh-kernel",
  "hoh-loader",
  "schemars",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

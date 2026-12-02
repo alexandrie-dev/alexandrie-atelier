@@ -73,6 +73,10 @@ for line in sys.stdin:
     data = None
     if method == "get_state":
         data = {"sessionId": session_id, "messageCount": int(resume and saved.exists()), "model": model, "thinkingLevel": "high"}
+        if (root / "invalid-state").exists():
+            del data["sessionId"]
+        if resume and (root / "invalid-resume-state").exists():
+            del data["messageCount"]
         if (root / "unknown-active-model").exists():
             del data["model"]
     elif method == "get_available_models":
@@ -96,8 +100,14 @@ for line in sys.stdin:
                 del data["models"]
 
         if (root / "model-matrix").exists():
-            data["models"].extend([dict(model, provider="other"), dict(model, id="second")])
+            data["models"].extend([
+                dict(model, provider="other", reasoning=False),
+                dict(model, id="second", reasoning=True, thinkingLevelMap={"off":None, "medium":None, "xhigh":"high"}),
+            ])
     elif method == "get_available_thinking_levels":
+        if (root / "reject-thinking").exists():
+            emit({"id":request["id"], "type":"response", "command":method, "success":False, "error":"Unknown command"})
+            continue
         data = {"levels": ["off", "high"]}
     elif method == "get_commands":
         assert saved is None and "--no-tools" in args
@@ -138,6 +148,7 @@ for line in sys.stdin:
             name = marker.removeprefix("catalog:")
             data = {"commands": [{"name":name, "source":"prompt"}, {"name":"skill:" + name, "source":"skill"}]}
     elif method == "set_model":
+        assert not (root / "reject-model-selection").exists()
         (root / "selected-model.json").write_text(json.dumps({"provider":request["provider"], "modelId":request["modelId"]}))
         assert request["provider"] in {"mock", "another"}
         assert request["modelId"] in {"model", "nested/model"}
@@ -381,6 +392,15 @@ async fn discovers_streams_and_resumes_only_an_existing_native_history() {
         .unwrap();
     assert!(resumed.result.resumed);
     resumed.session.terminate(Duration::from_millis(200)).await;
+    let invalid_state = dir.path().join("invalid-resume-state");
+    std::fs::write(&invalid_state, "").unwrap();
+    let error = pi
+        .start_with_access(params.clone(), AccessMode::Full)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::PROTOCOL);
+    std::fs::remove_file(invalid_state).unwrap();
     std::fs::remove_file(dir.path().join("sessions/history")).unwrap();
     let error = pi
         .start_with_access(params, AccessMode::Full)
@@ -779,7 +799,7 @@ fn workspace(root: &Path, dirname: &str, marker: &str) -> std::path::PathBuf {
     let path = root.join(dirname);
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("workspace-marker"), marker).unwrap();
-    path
+    path.canonicalize().unwrap()
 }
 
 #[tokio::test]
@@ -843,7 +863,10 @@ async fn t3_thinking_default_belongs_only_to_the_exact_active_model() {
     let dir = TempDir::new().unwrap();
     let pi = stub(dir.path());
     std::fs::write(dir.path().join("model-matrix"), "").unwrap();
-    for known in [true, false] {
+    for (known, thinking_rpc) in [(true, true), (true, false), (false, false)] {
+        if !thinking_rpc {
+            std::fs::write(dir.path().join("reject-thinking"), "").unwrap();
+        }
         if !known {
             std::fs::write(dir.path().join("unknown-active-model"), "").unwrap();
         }
@@ -856,13 +879,22 @@ async fn t3_thinking_default_belongs_only_to_the_exact_active_model() {
             assert_eq!(model.id, expected);
             let active = known && expected == "mock/model";
             assert_eq!(model.is_default, active);
-            assert_eq!(model.default_effort.as_deref(), active.then_some("high"));
+            assert_eq!(
+                model.default_effort.as_deref(),
+                (active && thinking_rpc).then_some("high")
+            );
             let levels: Vec<_> = model
                 .effort_levels
                 .iter()
                 .map(|effort| effort.id.as_str())
                 .collect();
-            assert_eq!(levels, if active { &["off", "high"][..] } else { &[] });
+            let expected_levels: &[&str] = match expected {
+                "mock/second" => &["minimal", "low", "high", "xhigh"],
+                "other/model" => &["off"],
+                _ if active && thinking_rpc => &["off", "high"],
+                _ => &[],
+            };
+            assert_eq!(levels, expected_levels, "{expected}");
         }
     }
 }
@@ -1211,6 +1243,10 @@ async fn verify_machine_model_discovery_recovery(variant: &str, detail: &str) {
     let pi = stub(dir.path());
     let fixture = dir.path().join("machine-models");
     std::fs::write(&fixture, variant).unwrap();
+    let unknown_model = dir.path().join("unknown-active-model");
+    if variant != "empty" {
+        std::fs::write(&unknown_model, "").unwrap();
+    }
 
     let (found, status) = pi.discover_with_status().await.unwrap();
     assert_eq!(status, VersionStatus::Supported);
@@ -1227,6 +1263,9 @@ async fn verify_machine_model_discovery_recovery(variant: &str, detail: &str) {
     );
 
     std::fs::remove_file(&fixture).unwrap();
+    if variant != "empty" {
+        std::fs::remove_file(unknown_model).unwrap();
+    }
     let (found, status) = pi.discover_with_status().await.unwrap();
     assert_eq!(status, VersionStatus::Supported);
     assert!(found.detail.is_none());
@@ -1251,11 +1290,50 @@ async fn machine_discovery_recovers_from_a_rejected_model_catalog() {
 }
 
 #[tokio::test]
+async fn catalog_failure_preserves_a_working_pi_default_model() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    std::fs::write(dir.path().join("reject-model-selection"), "").unwrap();
+    for rejection in ["reject", "malformed"] {
+        std::fs::write(dir.path().join("machine-models"), rejection).unwrap();
+        let found = pi.discover().await.unwrap();
+        assert!(found.detail.is_none(), "{found:?}");
+        assert_eq!(found.models.len(), 1);
+        assert_eq!(found.models[0].id, "default");
+        assert!(found.models[0].is_default);
+        let mut start = params(dir.path());
+        start.model = Some(found.models[0].id.clone());
+        let started = pi.start_with_access(start, AccessMode::Full).await.unwrap();
+        started.session.terminate(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_requires_valid_rpc_state_even_when_the_version_is_current() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    std::fs::write(dir.path().join("version-banner"), "1.7.0").unwrap();
+    std::fs::write(dir.path().join("invalid-state"), "").unwrap();
+    let found = pi.discover().await.unwrap();
+    assert!(found.installed);
+    assert_eq!(found.version.as_deref(), Some("1.7.0"));
+    assert!(found.models.is_empty());
+    assert!(found.detail.unwrap().contains("valid session ID"));
+    assert!(!dir.path().join("model-list-called").exists());
+}
+
+#[tokio::test]
 async fn machine_discovery_keeps_auth_unknown_with_partial_model_entries() {
     let dir = TempDir::new().unwrap();
     let pi = stub(dir.path());
     let fixture = dir.path().join("machine-models");
     for (variant, valid_count) in [("missing", 0), ("invalid-entry", 0), ("mixed", 1)] {
+        let unknown_model = dir.path().join("unknown-active-model");
+        if variant == "missing" {
+            std::fs::write(&unknown_model, "").unwrap();
+        } else if unknown_model.exists() {
+            std::fs::remove_file(unknown_model).unwrap();
+        }
         std::fs::write(&fixture, variant).unwrap();
         let (found, status) = pi.discover_with_status().await.unwrap();
         assert_eq!(status, VersionStatus::Supported);
@@ -1273,25 +1351,26 @@ async fn machine_discovery_keeps_auth_unknown_with_partial_model_entries() {
 }
 
 #[tokio::test]
-async fn machine_discovery_gates_model_listing_on_the_supported_version_range() {
+async fn machine_discovery_only_gates_model_listing_below_the_minimum_version() {
     let dir = TempDir::new().unwrap();
     let pi = stub(dir.path());
     let fixture = dir.path().join("version-banner");
     let listed = dir.path().join("model-list-called");
-    for (banner, expected) in [
-        ("1.6.0", VersionStatus::Unsupported),
-        ("1.6.1", VersionStatus::Supported),
-        ("1.6.17", VersionStatus::Supported),
-        ("1.7.0", VersionStatus::Unsupported),
-        ("unknown version", VersionStatus::Unknown),
+    for (banner, version, expected) in [
+        ("1.6.0", Some("1.6.0"), VersionStatus::Unsupported),
+        ("1.6.1", Some("1.6.1"), VersionStatus::Supported),
+        ("1.7.0", Some("1.7.0"), VersionStatus::Supported),
+        (
+            "v2.0.0-rc.1+local",
+            Some("2.0.0-rc.1+local"),
+            VersionStatus::Supported,
+        ),
+        ("unknown version", None, VersionStatus::Unknown),
     ] {
         std::fs::write(&fixture, banner).unwrap();
         let (found, status) = pi.discover_with_status().await.unwrap();
         assert_eq!(status, expected, "{banner}");
-        assert_eq!(
-            found.version.as_deref(),
-            (expected != VersionStatus::Unknown).then_some(banner)
-        );
+        assert_eq!(found.version.as_deref(), version);
         assert_eq!(
             found.models.len(),
             usize::from(expected == VersionStatus::Supported)
@@ -1337,6 +1416,7 @@ async fn machine_workspace_and_chat_routes_keep_their_own_pi_arguments() {
     let dir = TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let pi = stub(&root);
+    std::fs::write(root.join("version-banner"), "1.7.0").unwrap();
     std::fs::write(root.join("trace-argv"), "").unwrap();
     std::fs::write(root.join("workspace-marker"), "probe").unwrap();
 
