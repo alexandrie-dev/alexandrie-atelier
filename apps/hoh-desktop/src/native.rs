@@ -1897,11 +1897,7 @@ pub async fn browse_folders_for(
     if label != "main" {
         return Err("Folder browsing is available to the main window only.".into());
     }
-    #[cfg(windows)]
-    let ambient = std::env::home_dir().map(PathBuf::into_os_string);
-    #[cfg(not(windows))]
-    let ambient = std::env::var_os("HOME");
-    let home = folder_browser_home(std::env::var_os("HOH_WINDOW_HOME"), ambient)?;
+    let home = window_home()?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::folders::list_folders(&partial_path, cwd.as_deref(), &home)
     })
@@ -1915,10 +1911,7 @@ pub async fn scan_agent_session_projects(window: tauri::WebviewWindow) -> Result
     if window.label() != "main" {
         return Err("Project discovery is available to the main window only.".into());
     }
-    let home = folder_browser_home(
-        std::env::var_os("HOH_WINDOW_HOME"),
-        std::env::var_os("HOME"),
-    )?;
+    let home = window_home()?;
     tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::scan(&home))
         .await
         .map_err(|_| "Project discovery was interrupted.".to_owned())?
@@ -2045,6 +2038,14 @@ pub async fn project_open_in_editor(
         let _ = (state, cwd, path, editor, position);
         Err("Editor actions are unavailable on this platform.".into())
     }
+}
+
+fn window_home() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let ambient = std::env::home_dir().map(PathBuf::into_os_string);
+    #[cfg(not(windows))]
+    let ambient = std::env::var_os("HOME");
+    folder_browser_home(std::env::var_os("HOH_WINDOW_HOME"), ambient)
 }
 
 /// Resolve `~` for the folder browser. Isolated window launches can give Claude the person's real
