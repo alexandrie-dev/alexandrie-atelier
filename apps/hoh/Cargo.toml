@@ -29,8 +29,6 @@ hoh-persona = { path = "../../crates/hoh-persona" }
 hoh-llm = { path = "../../crates/hoh-llm" }
 hoh-session = { path = "../../crates/hoh-session" }
 hoh-session-projection = { path = "../../crates/hoh-session-projection" }
-hoh-fs-sandbox = { path = "../../crates/hoh-fs-sandbox" }
-hoh-fs-local = { path = "../../crates/hoh-fs-local" }
 hoh-system-prompt = { path = "../../crates/hoh-system-prompt" }
 hoh-skill = { path = "../../crates/hoh-skill" }
 hoh-storage = { path = "../../crates/hoh-storage" }
@@ -45,9 +43,6 @@ hoh-util-time = { path = "../../crates/hoh-util-time" }
 hoh-shell-env = { path = "../../crates/hoh-shell-env" }
 hoh-agent = { path = "../../crates/hoh-agent" }
 hoh-agent-loop = { path = "../../crates/hoh-agent-loop" }
-hoh-bash-sandbox = { path = "../../crates/hoh-bash-sandbox" }
-hoh-bash-local = { path = "../../crates/hoh-bash-local" }
-hoh-sandbox-local = { path = "../../crates/hoh-sandbox-local" }
 hoh-sandbox-policy = { path = "../../crates/hoh-sandbox-policy" }
 hoh-sdk-app = { path = "../../crates/hoh-sdk-app" }
 hoh-model-host = { path = "../../crates/hoh-model-host" }
@@ -56,7 +51,6 @@ hoh-session-persistence-jsonl = { path = "../../crates/hoh-session-persistence-j
 hoh-atomic-write = { path = "../../crates/hoh-atomic-write" }
 hoh-protocol = { path = "../../crates/hoh-protocol" }
 hoh-sdk-jsonrpc-server = { path = "../../crates/hoh-sdk-jsonrpc-server" }
-hoh-subprocess-local = { path = "../../crates/hoh-subprocess-local" }
 hoh-tool-ask-user = { path = "../../crates/hoh-tool-ask-user" }
 hoh-tool-bash = { path = "../../crates/hoh-tool-bash" }
 hoh-tool-executor-native = { path = "../../crates/hoh-tool-executor-native" }
@@ -136,6 +130,14 @@ thiserror.workspace = true
 jiff.workspace = true
 getrandom.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+hoh-fs-local = { path = "../../crates/hoh-fs-local" }
+hoh-bash-local = { path = "../../crates/hoh-bash-local" }
+hoh-bash-sandbox = { path = "../../crates/hoh-bash-sandbox" }
+hoh-fs-sandbox = { path = "../../crates/hoh-fs-sandbox" }
+hoh-sandbox-local = { path = "../../crates/hoh-sandbox-local" }
+hoh-subprocess-local = { path = "../../crates/hoh-subprocess-local" }
 
 [dev-dependencies]
 hoh-llm-openai-mock = { path = "../../crates/hoh-llm-openai-mock" }

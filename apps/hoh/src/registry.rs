@@ -54,8 +54,10 @@ pub fn registry() -> PluginRegistry {
         .add::<hoh_session::SessionPlugin>("@deepseek-ai/dsh-session")
         .add::<hoh_session_projection::SessionProjectionRegistry>(
             "@deepseek-ai/dsh-session-projection",
-        )
-        .add::<hoh_fs_local::FsLocalPlugin>("@deepseek-ai/dsh-fs-local")
+        );
+    #[cfg(unix)]
+    registry.add::<hoh_fs_local::FsLocalPlugin>("@deepseek-ai/dsh-fs-local");
+    registry
         .add::<hoh_persona::Persona>("@deepseek-ai/dsh-persona")
         .add::<hoh_system_prompt::SystemPrompt>("@deepseek-ai/dsh-system-prompt")
         .add::<hoh_skill::SkillRegistry>("@deepseek-ai/dsh-skill")
@@ -70,9 +72,12 @@ pub fn registry() -> PluginRegistry {
         .add::<hoh_web_fetch_http::WebFetchHttpPlugin>("@deepseek-ai/dsh-web-fetch-http")
         .add::<hoh_deliverable_file_references::DeliverableFileReferences>(
             "@deepseek-ai/dsh-deliverable-file-references",
-        )
+        );
+    #[cfg(unix)]
+    registry
         .add::<hoh_subprocess_local::LocalSubprocessRuntime>("@deepseek-ai/dsh-subprocess-local")
-        .add::<hoh_bash_local::LocalBashExecutor>("@deepseek-ai/dsh-bash-local")
+        .add::<hoh_bash_local::LocalBashExecutor>("@deepseek-ai/dsh-bash-local");
+    registry
         .add::<hoh_shell_env::ShellEnvPlugin>("@deepseek-ai/dsh-shell-env")
         .add::<hoh_tools::ToolRuntime>("@deepseek-ai/dsh-tools")
         .add::<hoh_tool_executor_native::NativeToolExecutorPlugin>(
@@ -95,11 +100,15 @@ pub fn registry() -> PluginRegistry {
         .add::<hoh_credentials_local::LocalCredentialProvider>("@deepseek-ai/dsh-credentials-local")
         .add::<hoh_session_persistence_jsonl::JsonlSessionPersistencePlugin>(
             "@deepseek-ai/dsh-session-persistence-jsonl",
-        )
-        .add::<hoh_sandbox_local::LocalSandboxPlugin>("@deepseek-ai/dsh-sandbox-local")
-        .add::<hoh_sandbox_policy::SandboxPolicyService>("@deepseek-ai/dsh-sandbox-policy")
+        );
+    #[cfg(unix)]
+    registry.add::<hoh_sandbox_local::LocalSandboxPlugin>("@deepseek-ai/dsh-sandbox-local");
+    registry.add::<hoh_sandbox_policy::SandboxPolicyService>("@deepseek-ai/dsh-sandbox-policy");
+    #[cfg(unix)]
+    registry
         .add::<hoh_bash_sandbox::SandboxBashExecutor>("@deepseek-ai/dsh-bash-sandbox")
-        .add::<hoh_fs_sandbox::FsSandboxPlugin>("@deepseek-ai/dsh-fs-sandbox")
+        .add::<hoh_fs_sandbox::FsSandboxPlugin>("@deepseek-ai/dsh-fs-sandbox");
+    registry
         .add::<hoh_model_host::ModelHostPlugin>("hoh:model-host")
         .add::<super::window_glue::WindowModelSettings>("hoh:window-model-settings")
         .add::<super::window_glue::WindowPrivilegedApprover>("hoh:window-privileged-approver")

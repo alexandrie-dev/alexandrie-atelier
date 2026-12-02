@@ -1550,6 +1550,7 @@ dependencies = [
  "hoh-user-approval",
  "hoh-user-questions",
  "hoh-util-values",
+ "hoh-util-workspace-path",
  "hoh-working-directory",
  "regex",
  "rustix",
@@ -1561,6 +1562,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4219,8 +4221,10 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use hoh_util_workspace_path::identity::{directory_identity, is_path_redirect};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -20,12 +21,8 @@ pub(crate) struct Snapshot {
 /// A missing file has its own marker, distinct from an empty file. Project MCP configuration
 /// is covered too: it can introduce executable servers after the initial approval.
 pub(crate) fn snapshot(folder: &Path) -> std::io::Result<Snapshot> {
-    use std::os::unix::fs::MetadataExt;
     let path = folder.canonicalize()?;
-    let metadata = std::fs::metadata(&path)?;
-    if !metadata.is_dir() {
-        return Err(std::io::Error::other("folder is not a directory"));
-    }
+    let identity = directory_identity(&path)?;
     let mut hash = Sha256::new();
     // Claude discovers MCP files all the way to the filesystem root, even when
     // the selected folder is not a Git repository.
@@ -44,15 +41,15 @@ pub(crate) fn snapshot(folder: &Path) -> std::io::Result<Snapshot> {
         }
     }
     for root in settings_roots(&path)? {
-        let identity = std::fs::metadata(&root)?;
+        let root_identity = directory_identity(&root)?;
         let root_bytes = root.as_os_str().as_encoded_bytes();
         hash.update((root_bytes.len() as u64).to_be_bytes());
         hash.update(root_bytes);
-        hash.update(identity.dev().to_be_bytes());
-        hash.update(identity.ino().to_be_bytes());
+        hash.update(root_identity.device.to_be_bytes());
+        hash.update(root_identity.inode.to_be_bytes());
         for directory in [".claude", ".codex"] {
             match std::fs::symlink_metadata(root.join(directory)) {
-                Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
+                Ok(meta) if !meta.is_dir() || is_path_redirect(&meta) => {
                     return Err(std::io::Error::other(
                         "settings directory must be a directory",
                     ));
@@ -83,8 +80,8 @@ pub(crate) fn snapshot(folder: &Path) -> std::io::Result<Snapshot> {
     }
     Ok(Snapshot {
         path,
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        device: identity.device,
+        inode: identity.inode,
         digest: hash
             .finalize()
             .iter()
@@ -104,7 +101,7 @@ pub fn settings_roots(folder: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if meta.file_type().is_symlink() {
+        if is_path_redirect(&meta) {
             return Err(std::io::Error::other("symlinked Git metadata"));
         }
         // Codex can load project configuration in intermediate directories too.
@@ -156,17 +153,10 @@ pub fn settings_roots(folder: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
 }
 
 fn read_setting(path: &Path) -> std::io::Result<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags, open};
     const LIMIT: u64 = 1024 * 1024;
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))?;
-    let file = std::fs::File::from(fd);
+    let file = open_setting(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > LIMIT {
+    if !meta.is_file() || is_path_redirect(&meta) || meta.len() > LIMIT {
         return Err(std::io::Error::other(
             "settings must be a regular file under 1 MiB",
         ));
@@ -177,6 +167,35 @@ fn read_setting(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("settings file is too large"));
     }
     Ok(bytes)
+}
+
+#[cfg(unix)]
+fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))
+}
+
+#[cfg(windows)]
+fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_setting(_path: &Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 async fn load(profile: &Path) -> Vec<Snapshot> {

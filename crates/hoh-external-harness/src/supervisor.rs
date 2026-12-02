@@ -17,6 +17,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::contract::{HarnessFailure, code};
 use crate::redact::redact;
+use hoh_util_workspace_path::identity::directory_identity;
+
+#[cfg(windows)]
+mod windows;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -120,6 +124,8 @@ pub struct Supervisor {
     stderr_done: watch::Receiver<bool>,
     exit: watch::Receiver<Option<ExitInfo>>,
     terminated: AtomicBool,
+    #[cfg(windows)]
+    job: windows::Job,
 }
 
 impl Supervisor {
@@ -136,8 +142,14 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        }
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
@@ -156,38 +168,23 @@ impl Supervisor {
             }
         }
         if let (Some(cwd), Some(expected)) = (&spec.cwd, spec.cwd_identity) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let canonical = std::fs::canonicalize(cwd).map_err(|error| {
-                    HarnessFailure::new(
-                        code::IO,
-                        format!("The conversation folder is unavailable: {error}"),
-                    )
-                })?;
-                let metadata = std::fs::symlink_metadata(cwd).map_err(|error| {
-                    HarnessFailure::new(
-                        code::IO,
-                        format!("The conversation folder is unavailable: {error}"),
-                    )
-                })?;
-                if canonical != *cwd
-                    || !metadata.is_dir()
-                    || metadata.file_type().is_symlink()
-                    || [metadata.dev(), metadata.ino()] != expected
-                {
-                    return Err(HarnessFailure::new(
-                        code::IO,
-                        "The conversation folder has changed. Select it again before starting the executor.",
-                    ));
-                }
+            let folder_error = |error| {
+                HarnessFailure::new(
+                    code::IO,
+                    format!("The conversation folder is unavailable: {error}"),
+                )
+            };
+            let canonical = std::fs::canonicalize(cwd).map_err(folder_error)?;
+            let identity = directory_identity(cwd).map_err(folder_error)?;
+            if canonical != *cwd || [identity.device, identity.inode] != expected {
+                return Err(HarnessFailure::new(
+                    code::IO,
+                    "The conversation folder has changed. Select it again before starting the executor.",
+                ));
             }
-            #[cfg(not(unix))]
-            return Err(HarnessFailure::new(
-                code::IO,
-                "The conversation folder identity cannot be verified on this platform.",
-            ));
         }
+        #[cfg(windows)]
+        let job = windows::Job::new().map_err(job_failure)?;
         let mut child = command.spawn().map_err(|error| {
             let program = spec.program.display();
             match error.kind() {
@@ -203,6 +200,8 @@ impl Supervisor {
                 ),
             }
         })?;
+        #[cfg(windows)]
+        job.attach_and_resume(&child).map_err(job_failure)?;
         let pid = child.id();
         let (stdin, stdout, stderr) =
             match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
@@ -211,22 +210,32 @@ impl Supervisor {
                 _ => return Err(HarnessFailure::new(code::IO, "harness pipes are missing")),
             };
         // Dropping `child` on a failure here kills the harness (`kill_on_drop`).
+        #[cfg(unix)]
         let watched = pid.map(spawn_guard).transpose()?;
+        #[cfg(windows)]
+        let child_job = job.clone();
 
         let (exit_tx, exit) = watch::channel(None);
         tokio::spawn(async move {
             let info = match child.wait().await {
                 Ok(status) => {
+                    #[cfg(unix)]
                     use std::os::unix::process::ExitStatusExt;
                     ExitInfo {
                         code: status.code(),
+                        #[cfg(unix)]
                         signal: status.signal(),
+                        #[cfg(not(unix))]
+                        signal: None,
                     }
                 }
                 Err(_) => ExitInfo::default(),
             };
             // The harness is gone: its guard clears what it left behind and ends.
+            #[cfg(unix)]
             drop(watched);
+            #[cfg(windows)]
+            child_job.close();
             exit_tx.send_replace(Some(info));
         });
 
@@ -262,6 +271,8 @@ impl Supervisor {
 
         Ok(Supervisor {
             pid,
+            #[cfg(windows)]
+            job,
             stdin: Mutex::new(Some(stdin_tx)),
             frames: Mutex::new(Some(frames)),
             stderr: tail,
@@ -380,6 +391,7 @@ impl Supervisor {
     }
 
     /// Send `signal` to the whole process group. Errors (the group is gone) are ignored.
+    #[cfg(unix)]
     pub fn signal_group(&self, signal: rustix::process::Signal) {
         if let Some(pid) = self.pid.and_then(raw_pid) {
             let _ = rustix::process::kill_process_group(pid, signal);
@@ -389,6 +401,7 @@ impl Supervisor {
     /// The processes under the harness now, queried off the runtime's threads
     /// (PORTING.md §6): a command it started in a session of its own is out of its group, not out
     /// of this.
+    #[cfg(unix)]
     async fn tree(&self) -> Vec<u32> {
         let Some(pid) = self.pid else {
             return Vec::new();
@@ -403,6 +416,7 @@ impl Supervisor {
     /// closed. For an owner that gives up on the process (a start the caller stopped).
     /// Idempotent. The process lookup and the kill run on a blocking thread of the runtime, or
     /// on a thread of their own outside one: the caller may be a runtime's thread or a `Drop`.
+    #[cfg(unix)]
     pub fn abandon(&self) {
         lock(&self.stdin).take();
         if self.terminated.swap(true, Ordering::SeqCst) || self.exit_status().is_some() {
@@ -432,6 +446,7 @@ impl Supervisor {
     /// pid and group may name others
     /// by now (its guard cleared its group when it exited). Dropped before its kill, this still
     /// kills what it found. Idempotent.
+    #[cfg(unix)]
     pub async fn terminate(&self, grace: Duration) -> ExitInfo {
         if self.terminated.swap(true, Ordering::SeqCst) {
             return self.wait().await;
@@ -458,14 +473,53 @@ impl Supervisor {
         drop(end);
         self.wait().await
     }
+
+    #[cfg(windows)]
+    pub fn abandon(&self) {
+        lock(&self.stdin).take();
+        self.terminated.store(true, Ordering::SeqCst);
+        self.job.close();
+    }
+
+    #[cfg(windows)]
+    pub async fn terminate(&self, grace: Duration) -> ExitInfo {
+        if self.terminated.swap(true, Ordering::SeqCst) {
+            return self.wait().await;
+        }
+        let end = CloseJobOnDrop(&self.job);
+        lock(&self.stdin).take();
+        let _ = self.wait_timeout(grace).await;
+        drop(end);
+        self.wait().await
+    }
+}
+
+#[cfg(windows)]
+struct CloseJobOnDrop<'a>(&'a windows::Job);
+
+#[cfg(windows)]
+impl Drop for CloseJobOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+#[cfg(windows)]
+fn job_failure(error: std::io::Error) -> HarnessFailure {
+    HarnessFailure::new(
+        code::IO,
+        format!("cannot supervise the harness process: {error}"),
+    )
 }
 
 /// The kill at the end of [`Supervisor::terminate`], also when it is dropped before.
+#[cfg(unix)]
 struct KillOnDrop {
     pid: u32,
     tree: Vec<u32>,
 }
 
+#[cfg(unix)]
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         signal_tree(self.pid, &self.tree, rustix::process::Signal::KILL);
@@ -473,6 +527,7 @@ impl Drop for KillOnDrop {
 }
 
 /// `signal` to the process group `pid` and to every process of `tree`. Errors (gone) are ignored.
+#[cfg(unix)]
 fn signal_tree(pid: u32, tree: &[u32], signal: rustix::process::Signal) {
     if let Some(group) = raw_pid(pid) {
         let _ = rustix::process::kill_process_group(group, signal);
@@ -482,6 +537,7 @@ fn signal_tree(pid: u32, tree: &[u32], signal: rustix::process::Signal) {
     }
 }
 
+#[cfg(unix)]
 fn raw_pid(pid: u32) -> Option<rustix::process::Pid> {
     i32::try_from(pid)
         .ok()
@@ -489,6 +545,7 @@ fn raw_pid(pid: u32) -> Option<rustix::process::Pid> {
 }
 
 /// Every process under `root` in the current process snapshot, including separate groups.
+#[cfg(unix)]
 fn descendants(root: u32) -> Vec<u32> {
     let parents = process_parents();
     let mut tree = vec![root];
@@ -507,7 +564,7 @@ fn descendants(root: u32) -> Vec<u32> {
     tree
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_parents() -> Vec<(u32, u32)> {
     std::fs::read_dir("/proc")
         .into_iter()
@@ -541,7 +598,7 @@ fn process_parents() -> Vec<(u32, u32)> {
         .collect()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn parent_in_ps(line: &str) -> Option<(u32, u32)> {
     let mut fields = line.split_ascii_whitespace();
     let pid = fields.next()?.parse().ok()?;
@@ -549,7 +606,7 @@ fn parent_in_ps(line: &str) -> Option<(u32, u32)> {
     (pid != 0 && fields.next().is_none()).then_some((pid, parent))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 /// The parent pid in `/proc/<pid>/stat`, `pid (name) state ppid …`. Read as bytes and split at
 /// the last `)`: the name is up to 15 bytes of whatever the program was started as — `)`, spaces,
 /// line breaks, and a character cut in half (`проверка.sh` is 19 bytes), which is no UTF-8.
@@ -568,7 +625,7 @@ fn parent_in_stat(stat: &[u8]) -> Option<u32> {
 /// has to outlive it. The harness is not stopped first: its
 /// group, orphaned by the engine's death with a stopped member, would get SIGHUP from the kernel,
 /// and a harness ended by it leaves its commands to another parent before they are found.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const GUARD: &str = r#"read -r _
 tree=" $1 "
 grown=1
@@ -619,6 +676,7 @@ kill -9 -"$1" 2>/dev/null
 /// Start the guard of the harness `pid`, in a process group of its own (a signal to the engine's
 /// group or to the harness's must not take it away first); the returned end of its pipe is held
 /// as long as the harness is watched.
+#[cfg(unix)]
 fn spawn_guard(pid: u32) -> Result<std::io::PipeWriter, HarnessFailure> {
     let failure = |error: std::io::Error| {
         HarnessFailure::new(
@@ -782,7 +840,7 @@ fn keep_stderr_line(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::redact::REDACTED;

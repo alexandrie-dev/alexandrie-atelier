@@ -740,42 +740,28 @@ impl Window {
         &self,
         params: WorkspaceResolveParams,
     ) -> Result<WorkspaceResolveResult, BoxError> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
+        use hoh_util_workspace_path::identity::directory_identity;
 
-            if !Path::new(&params.cwd).is_absolute() {
-                return Err("a project requires an absolute folder path".into());
-            }
-            let candidate = tokio::fs::canonicalize(&params.cwd).await?;
-            let before = tokio::fs::symlink_metadata(&candidate).await?;
-            let folder = self.known_folder(&params.cwd).await?;
-            let after = tokio::fs::symlink_metadata(&folder).await?;
-            if folder != candidate
-                || !before.is_dir()
-                || !after.is_dir()
-                || before.dev() != after.dev()
-                || before.ino() != after.ino()
-            {
-                return Err("the project folder changed during authorization".into());
-            }
-            let cwd = folder
-                .into_os_string()
-                .into_string()
-                .map_err(|_| "the project folder path is not UTF-8")?;
-            Ok(WorkspaceResolveResult {
-                cwd,
-                root_identity: WorkingDirectoryRootIdentity {
-                    device: after.dev().to_string(),
-                    inode: after.ino().to_string(),
-                },
-            })
+        if !Path::new(&params.cwd).is_absolute() {
+            return Err("a project requires an absolute folder path".into());
         }
-        #[cfg(not(unix))]
-        {
-            let _ = params;
-            Err("project folder identities are unsupported on this platform".into())
+        let candidate = tokio::fs::canonicalize(&params.cwd).await?;
+        let before = directory_identity(&candidate)?;
+        let folder = self.known_folder(&params.cwd).await?;
+        if folder != candidate || directory_identity(&folder)? != before {
+            return Err("the project folder changed during authorization".into());
         }
+        let cwd = folder
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "the project folder path is not UTF-8")?;
+        Ok(WorkspaceResolveResult {
+            cwd,
+            root_identity: WorkingDirectoryRootIdentity {
+                device: before.device.to_string(),
+                inode: before.inode.to_string(),
+            },
+        })
     }
 
     /// `/` and `$` of the window: what the executor itself declares for a known folder, asked

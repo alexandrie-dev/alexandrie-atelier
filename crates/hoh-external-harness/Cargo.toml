@@ -34,6 +34,7 @@ hoh-timeout = { path = "../hoh-timeout" }
 hoh-user-approval = { path = "../hoh-user-approval" }
 hoh-user-questions = { path = "../hoh-user-questions" }
 hoh-util-values = { path = "../hoh-util-values" }
+hoh-util-workspace-path = { path = "../hoh-util-workspace-path" }
 hoh-working-directory = { path = "../hoh-working-directory" }
 base64.workspace = true
 futures-util.workspace = true
@@ -46,6 +47,16 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

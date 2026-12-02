@@ -70,6 +70,7 @@
 
     - id: filesystem
       name: '@deepseek-ai/dsh-fs-sandbox'
+      disabled: !!js process.platform === 'win32'
 
     - id: working-directory
       name: '@deepseek-ai/dsh-working-directory'

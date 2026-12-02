@@ -12,9 +12,10 @@ pub async fn is_runner_spawn_failure(error: &Value, runner: Option<&str>, workdi
     if !tokio::fs::metadata(workdir).await.is_ok_and(|m| m.is_dir()) {
         return false;
     }
-    let path = workdir.to_owned();
-    if !tokio::task::spawn_blocking(move || {
-        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    #[cfg(unix)]
+    if !tokio::task::spawn_blocking({
+        let path = workdir.to_owned();
+        move || rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
     })
     .await
     .unwrap_or(false)

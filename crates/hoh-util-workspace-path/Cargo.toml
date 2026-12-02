@@ -14,5 +14,9 @@ serde.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
+tempfile.workspace = true
 serde_json.workspace = true
