@@ -442,20 +442,22 @@ impl CodexSession {
             "thread/resume"
         } else {
             #[cfg(unix)]
-            params["dynamicTools"] = json!([{
-                "type": "function",
-                "name": "request_secret",
-                "description": "Ask the user to provide a credential in a masked private form. The result gives a temporary owner-only file path for shell use. Quote the path and read it only inside the command that needs it. Keep the value out of tool arguments and output, shell traces, and logs. If declined, do not ask for the value in chat.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "label": {"type": "string", "description": "Short name of the credential"},
-                        "reason": {"type": "string", "description": "Why the credential is needed"}
-                    },
-                    "required": ["label", "reason"],
-                    "additionalProperties": false
-                }
-            }]);
+            {
+                params["dynamicTools"] = json!([{
+                    "type": "function",
+                    "name": "request_secret",
+                    "description": "Ask the user to provide a credential in a masked private form. The result gives a temporary owner-only file path for shell use. Quote the path and read it only inside the command that needs it. Keep the value out of tool arguments and output, shell traces, and logs. If declined, do not ask for the value in chat.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string", "description": "Short name of the credential"},
+                            "reason": {"type": "string", "description": "Why the credential is needed"}
+                        },
+                        "required": ["label", "reason"],
+                        "additionalProperties": false
+                    }
+                }]);
+            }
             "thread/start"
         };
         let result = session.request(method, params).await.map_err(|failure| {
