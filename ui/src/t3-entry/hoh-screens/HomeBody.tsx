@@ -892,7 +892,7 @@ export function HomeBody() {
     projectEntries: remainingProjects.filter((entry) => !entry.pluginCreator),
     featured: carousel && host && (review.length > 0 || pinned.length > 0) ? (
       <HomeReviewCarousel title={carousel.title} waiting={review} pinned={pinned}
-        mark={(entry, featured) => entry.pluginCreator || featured ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
+        mark={(entry) => entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
         label={entry => entry.state === 'waiting'
           ? entry.request?.kind === 'approval' ? 'Waiting for approval' : waitingLabel(entry)
           : entry.failed ? 'Failed' : { working: 'Working', done: 'Done', ended: 'Inactive' }[entry.state]}

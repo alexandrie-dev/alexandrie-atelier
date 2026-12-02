@@ -15,7 +15,7 @@ interface Props<T extends HomeEntry> {
   title: string;
   waiting: T[];
   pinned: T[];
-  mark(entry: T, featured?: boolean): ReactNode;
+  mark(entry: T): ReactNode;
   label(entry: T): string;
   elapsed(from: number): string;
   pin(entry: T, pinned: boolean): Promise<void>;
@@ -68,7 +68,7 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
         {selected ? <span className="hoh-review__face" aria-hidden /> : null}
         <button className="hoh-review__open" type="button" aria-label={`${selected ? 'Open' : 'Select'} ${entry.title}`}
           onClick={(event) => selected ? openReview(event.currentTarget, entry.id) : select(entry.id)} />
-        <span className="hoh-review__mark">{mark(entry, selected)}</span>
+        <span className="hoh-review__mark">{mark(entry)}</span>
         <div className="hoh-review__intro">
           <h3>{entry.title}</h3>
           {entry.parentTitle ? <span className="hoh-review__status">Side chat of {entry.parentTitle}</span> : null}
