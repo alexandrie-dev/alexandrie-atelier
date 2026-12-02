@@ -83,7 +83,24 @@ impl PiHarness {
         }
     }
 
-    async fn version(spec: &ProcessSpec) -> HarnessResult<Version> {
+    async fn version(spec: &mut ProcessSpec) -> HarnessResult<Version> {
+        tokio::time::timeout(TIMEOUT, async {
+            let result = Self::read_version(spec).await;
+            #[cfg(target_os = "macos")]
+            if result
+                .as_ref()
+                .is_err_and(|error| error.code == code::HARNESS)
+                && macos::prepare_nvm_retry(spec)
+            {
+                return Self::read_version(spec).await;
+            }
+            result
+        })
+        .await
+        .map_err(|_| HarnessFailure::new(code::TIMEOUT, "Pi CLI did not answer --version."))?
+    }
+
+    async fn read_version(spec: &ProcessSpec) -> HarnessResult<Version> {
         let mut command = tokio::process::Command::new(&spec.program);
         command
             .arg("--version")
@@ -95,15 +112,12 @@ impl PiHarness {
                 command.env_remove(name);
             }
         }
-        let output = tokio::time::timeout(TIMEOUT, command.output())
-            .await
-            .map_err(|_| HarnessFailure::new(code::TIMEOUT, "Pi CLI did not answer --version."))?
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                    HarnessFailure::new(code::NOT_INSTALLED, INSTALL)
-                }
-                _ => HarnessFailure::new(code::IO, format!("Could not start Pi CLI: {error}")),
-            })?;
+        let output = command.output().await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                HarnessFailure::new(code::NOT_INSTALLED, INSTALL)
+            }
+            _ => HarnessFailure::new(code::IO, format!("Could not start Pi CLI: {error}")),
+        })?;
         if !output.status.success() {
             return Err(HarnessFailure::new(
                 code::HARNESS,
@@ -143,25 +157,13 @@ impl PiHarness {
         #[cfg(target_os = "macos")]
         {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
-                .map(PathBuf::from)
-                .filter(|directory| directory.is_absolute())
-                .or_else(|| home.as_ref().map(|home| home.join(".pi/agent")));
-            let data_home = std::env::var_os("XDG_DATA_HOME")
-                .filter(|directory| !directory.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
-            let nvm_dir = std::env::var_os("NVM_DIR")
-                .map(PathBuf::from)
-                .filter(|directory| directory.is_absolute())
-                .or_else(|| home.map(|home| home.join(".nvm")));
+            let agent_dir = macos::configured_dir("PI_CODING_AGENT_DIR", ".pi/agent");
+            let nvm_dir = macos::configured_dir("NVM_DIR", ".nvm");
             let (program, path) = macos::launch(
                 &self.executable,
                 &path,
                 agent_dir.as_deref(),
                 nvm_dir.as_deref(),
-                data_home.as_deref(),
             );
             (program, vec![("PATH".into(), path)])
         }
@@ -171,7 +173,7 @@ impl PiHarness {
 
     async fn workspace_commands(&self, cwd: &Path) -> HarnessResult<HarnessCommands> {
         let mut spec = self.spec(cwd);
-        check_version(&Self::version(&spec).await?)?;
+        check_version(&Self::version(&mut spec).await?)?;
         // Keep the probe in the requested checkout so Pi discovers workspace templates.
         // The base spec disables extensions and MCP. The probe uses no session or tools.
         spec.args
@@ -292,8 +294,8 @@ impl PiHarness {
             supported_access_modes: None,
             failure: None,
         };
-        let spec = self.spec(&std::env::temp_dir());
-        let version = match Self::version(&spec).await {
+        let mut spec = self.spec(&std::env::temp_dir());
+        let version = match Self::version(&mut spec).await {
             Ok(version) => version,
             Err(error) => {
                 found.installed = error.code != code::NOT_INSTALLED;
@@ -322,7 +324,7 @@ impl PiHarness {
     async fn start(&self, params: StartParams, access: AccessMode) -> HarnessResult<Started> {
         ensure_policy(&params, access)?;
         let mut spec = self.spec(Path::new(&params.cwd));
-        check_version(&Self::version(&spec).await?)?;
+        check_version(&Self::version(&mut spec).await?)?;
         let mut directories = tokio::fs::DirBuilder::new();
         directories.recursive(true).mode(0o700);
         directories

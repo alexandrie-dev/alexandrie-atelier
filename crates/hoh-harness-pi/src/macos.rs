@@ -43,6 +43,66 @@ fn is_managed_launcher(program: &Path) -> bool {
         })
 }
 
+fn managed_nvm_path(
+    program: &Path,
+    path: &OsStr,
+    nvm_dir: Option<&Path>,
+    data_home: Option<&Path>,
+) -> Option<String> {
+    // The launcher prepends its private runtime itself when the installer provides one.
+    if data_home.is_some_and(|dir| {
+        dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
+    }) || !is_managed_launcher(program)
+    {
+        return None;
+    }
+    let node_bin = nvm_bin(nvm_dir, |_| true)?;
+    let path_dirs = || std::env::split_paths(path);
+    if path_dirs()
+        .find(|dir| is_executable(&dir.join("node")))
+        .as_ref()
+        == Some(&node_bin)
+    {
+        return None;
+    }
+    std::env::join_paths(
+        std::iter::once(node_bin.clone()).chain(path_dirs().filter(|dir| *dir != node_bin)),
+    )
+    .ok()?
+    .into_string()
+    .ok()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn configured_dir(var: &str, relative: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(relative)))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_nvm_retry(spec: &mut hoh_external_harness::ProcessSpec) -> bool {
+    let nvm_dir = configured_dir("NVM_DIR", ".nvm");
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let Some((_, path)) = spec.env.iter_mut().find(|(key, _)| key == "PATH") else {
+        return false;
+    };
+    let Some(retry_path) = managed_nvm_path(
+        &spec.program,
+        OsStr::new(path),
+        nvm_dir.as_deref(),
+        data_home.as_deref(),
+    ) else {
+        return false;
+    };
+    *path = retry_path;
+    true
+}
+
 /// Finder does not source a login shell. Resolve the CLI and its runtime before setting the
 /// subprocess working directory, so the version probe and the chat cannot pick different CLIs.
 pub(super) fn launch(
@@ -50,7 +110,6 @@ pub(super) fn launch(
     path: &OsStr,
     agent_dir: Option<&Path>,
     nvm_dir: Option<&Path>,
-    data_home: Option<&Path>,
 ) -> (PathBuf, String) {
     let path_dirs = || std::env::split_paths(path).filter(|entry| entry.is_absolute());
     let program = if executable.parent() == Some(Path::new("")) {
@@ -79,19 +138,7 @@ pub(super) fn launch(
         .parent()
         .filter(|dir| dir.is_absolute() && is_executable(&dir.join("node")))
         .filter(|dir| !path_dirs().any(|entry| entry == *dir))
-        .map(Path::to_owned)
-        .or_else(|| {
-            // The official installer can reuse Node from the terminal's nvm setup.
-            if path_dirs().any(|dir| is_executable(&dir.join("node")))
-                || data_home.is_some_and(|dir| {
-                    dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
-                })
-                || !is_managed_launcher(&program)
-            {
-                return None;
-            }
-            nvm_bin(nvm_dir, |_| true)
-        });
+        .map(Path::to_owned);
     let path = std::env::join_paths(node_bin.into_iter().chain(path_dirs()))
         .ok()
         .and_then(|path| path.into_string().ok())
@@ -132,7 +179,6 @@ mod tests {
             OsStr::new("/usr/bin:/bin"),
             None,
             Some(&nvm),
-            None,
         );
         assert_eq!(program, bin.join("pi"));
         assert_eq!(std::env::split_paths(&path).next(), Some(bin));
@@ -140,7 +186,7 @@ mod tests {
         let global = home.path().join("bin");
         fs::create_dir(&global).unwrap();
         command(&global.join("pi"));
-        let (program, _) = launch(Path::new("pi"), global.as_os_str(), None, Some(&nvm), None);
+        let (program, _) = launch(Path::new("pi"), global.as_os_str(), None, Some(&nvm));
         assert_eq!(program, global.join("pi"));
     }
 
@@ -156,12 +202,12 @@ mod tests {
         }
         command(&npm.join("node"));
         let finder_path = OsStr::new(".:relative:/usr/bin:/bin");
-        let (program, path) = launch(Path::new("pi"), finder_path, Some(&agent_dir), None, None);
+        let (program, path) = launch(Path::new("pi"), finder_path, Some(&agent_dir), None);
         assert_eq!(program, managed.join("pi"));
         assert_eq!(path, "/usr/bin:/bin");
 
         let explicit = npm.join("pi");
-        let (program, path) = launch(&explicit, finder_path, Some(&agent_dir), None, None);
+        let (program, path) = launch(&explicit, finder_path, Some(&agent_dir), None);
         assert_eq!(program, explicit);
         let directories: Vec<_> = std::env::split_paths(&path).collect();
         assert_eq!(
@@ -182,13 +228,13 @@ mod tests {
         let pi = global.join("pi");
         command(&pi);
         let path = std::env::join_paths([selected_node, global]).unwrap();
-        let (program, resolved_path) = launch(Path::new("pi"), &path, None, None, None);
+        let (program, resolved_path) = launch(Path::new("pi"), &path, None, None);
         assert_eq!(program, pi);
         assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
     }
 
     #[test]
-    fn finder_pairs_a_managed_pi_launcher_with_nvm_node() {
+    fn finder_can_retry_a_managed_pi_launcher_with_nvm_node() {
         let home = tempfile::tempdir().unwrap();
         let agent = home.path().join(".pi/agent");
         let pi = agent.join("bin/pi");
@@ -209,38 +255,31 @@ mod tests {
         let system = home.path().join("system/bin");
         fs::create_dir_all(&system).unwrap();
         for (dir, expected_pi) in [(&system, &pi), (&links, &pi_link)] {
-            let (program, path) = launch(
-                Path::new("pi"),
-                dir.as_os_str(),
-                Some(&agent),
-                Some(&nvm),
-                None,
-            );
+            let (program, path) =
+                launch(Path::new("pi"), dir.as_os_str(), Some(&agent), Some(&nvm));
             assert_eq!(&program, expected_pi);
+            assert_eq!(path.as_str(), dir.to_str().unwrap());
+            let retry = managed_nvm_path(&program, OsStr::new(&path), Some(&nvm), None).unwrap();
             assert_eq!(
-                std::env::split_paths(&path).next().as_ref(),
+                std::env::split_paths(&retry).next().as_ref(),
                 Some(&node_bin)
             );
+            assert!(managed_nvm_path(&program, OsStr::new(&retry), Some(&nvm), None).is_none());
         }
 
         let data = home.path().join("data");
         let private_node = data.join("pi-node/current/bin/node");
         fs::create_dir_all(private_node.parent().unwrap()).unwrap();
         command(&private_node);
-        let (_, path) = launch(
-            Path::new("pi"),
-            system.as_os_str(),
-            Some(&agent),
-            Some(&nvm),
-            Some(&data),
-        );
-        assert_eq!(path.as_str(), system.to_str().unwrap());
+        assert!(managed_nvm_path(&pi, system.as_os_str(), Some(&nvm), Some(&data)).is_none());
 
         command(&system.join("node"));
-        let path = std::env::join_paths([links, system]).unwrap();
-        let (program, resolved_path) =
-            launch(Path::new("pi"), &path, Some(&agent), Some(&nvm), None);
+        let path = std::env::join_paths([links.clone(), system.clone()]).unwrap();
+        let (program, resolved_path) = launch(Path::new("pi"), &path, Some(&agent), Some(&nvm));
         assert_eq!(program, pi_link);
         assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
+        let retry = managed_nvm_path(&program, &path, Some(&nvm), None).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&retry).collect();
+        assert_eq!(paths, [node_bin, links, system]);
     }
 }
