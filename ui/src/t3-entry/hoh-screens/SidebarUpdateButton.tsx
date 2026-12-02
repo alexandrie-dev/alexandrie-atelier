@@ -16,7 +16,7 @@ function updateMessage(state: UpdateState): string {
     case 'checking':
       return 'Checking GitHub for updates…';
     case 'unsupportedInstall':
-      return 'Download a release package from GitHub to enable updates.';
+      return 'Install updates for this copy of Atelier from GitHub Releases.';
     case 'noRelease':
       return 'No stable release has been published yet.';
     case 'upToDate':
