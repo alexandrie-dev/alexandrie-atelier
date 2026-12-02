@@ -55,6 +55,24 @@ Codex запускает `codex-code-mode-host` из своей установк
 библиотекам уникальны. Проверьте запуск в Finder и работу команд по
 [сценарию приёмки на Apple Silicon](docs/macos-smoke.md).
 
+## Сборка для Windows x86-64
+
+Установите Python 3, rustup и Visual Studio Build Tools с компонентом
+Desktop development with C++. Подготовьте интерфейс на Linux командой
+`bash ui/scripts/build.sh` после `scripts/build-linux.sh prepare` и скопируйте
+`ui/dist` из той же ревизии в checkout на Windows. Для запуска нужен
+[Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download).
+
+Подготовьте зависимости и соберите архив из корня checkout на Windows.
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path apps/hoh-desktop/Cargo.toml
+py -3 scripts/build-desktop.py --release --target x86_64-pc-windows-msvc --build-dir target/windows
+```
+
+Архив `target/windows/HoH-windows-x86_64.zip` содержит окно и движок.
+
 ## Релизы и обновления
 
 Если вы установили HoH 0.0.1 до переезда репозитория, закройте приложение и
@@ -62,7 +80,7 @@ Codex запускает `codex-code-mode-host` из своей установк
 Старая сборка ищет обновления по прежнему адресу. Новая установка использует
 тот же каталог данных `local.hoh.desktop`, где хранятся чаты и настройки.
 
-Atelier проверяет обновления в GitHub Releases при запуске и
+На Linux и macOS Atelier проверяет обновления в GitHub Releases при запуске и
 каждые шесть часов, пока приложение открыто. Если есть более новая версия
 для ОС и архитектуры, Atelier покажет уведомление. Кнопка **Update** рядом с
 **Settings** внизу боковой панели открывает проверку версии и ссылку на
@@ -98,6 +116,11 @@ Atelier держит одно окно на пользователя. Повто
 Папка установки должна быть доступна пользователю на запись.
 Для архивов Linux нужны системные `curl` и `zstd` (`sudo apt install curl zstd`).
 
+На Windows распакуйте весь архив `HoH-windows-x86_64.zip` и откройте
+`hoh-desktop.exe` из папки с `hoh.exe`. Для обновления закройте Atelier,
+скачайте новый архив из GitHub Releases и распакуйте его в новую папку.
+Чаты и настройки хранятся в каталоге данных приложения `local.hoh.desktop`.
+
 Выпуск собирается локально. Обновите версию в
 [`tauri.conf.json`](apps/hoh-desktop/tauri.conf.json),
 [`Cargo.toml`](apps/hoh-desktop/Cargo.toml) и
@@ -125,10 +148,10 @@ python3 scripts/build-desktop.py --release --build-dir target/release-macos
 файлы сертификатом Developer ID Application и пройдите
 [нотаризацию Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
-Создайте GitHub Release с тегом этой версии, например `v0.1.0`, и прикрепите
-собранные файлы с их исходными именами: `HoH-linux-x86_64.tar.zst`,
-`HoH-linux-aarch64.tar.zst` или `HoH-macos-arm64.zip`. Опубликуйте выпуск как
-`Latest` после загрузки всех готовых архивов. По умолчанию сборка читает релизы
+Создайте GitHub Release с тегом этой версии, например `v0.1.0`. Используйте
+исходные имена архивов для вашей платформы — `HoH-linux-x86_64.tar.zst`,
+`HoH-linux-aarch64.tar.zst`, `HoH-macos-arm64.zip` или `HoH-windows-x86_64.zip`.
+Опубликуйте выпуск как `Latest` после загрузки всех готовых архивов. По умолчанию сборка читает релизы
 `alexandrie-dev/alexandrie-atelier`. Для отдельного репозитория с артефактами
 задайте `HOH_RELEASE_REPOSITORY=owner/repo` при сборке окна.
 

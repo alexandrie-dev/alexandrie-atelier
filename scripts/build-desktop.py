@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +60,19 @@ def package_linux(output, bundle_name, desktop, engine):
         output.hardlink_to(archive)
 
 
+def package_windows(output, bundle_name, desktop, engine):
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        archive = Path(temporary) / output.name
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.write(desktop, f"{bundle_name}/hoh-desktop.exe")
+            bundle.write(engine, f"{bundle_name}/hoh.exe")
+            for name in ("NOTICE", "LICENSE"):
+                source = ROOT / name
+                if source.is_file():
+                    bundle.write(source, f"{bundle_name}/{name}")
+        output.hardlink_to(archive)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -74,16 +88,21 @@ def main():
     ).strip()
     if target not in (
         "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
+        "x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc",
     ):
-        parser.error("supported targets are Linux x64/arm64 and macOS arm64")
+        parser.error("supported targets are Linux x64/arm64, macOS arm64 and Windows x64")
     macos = target == "aarch64-apple-darwin"
+    windows = "-windows-" in target
     if args.preview_tag and not macos:
         parser.error("--preview-tag is only supported for macOS")
     root = args.build_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    bundle_name = f"HoH-linux-{target.split('-', 1)[0]}"
+    arch = target.split("-", 1)[0]
+    bundle_name = f"HoH-{'windows' if windows else 'linux'}-{arch}"
     if macos:
         artifact = root / "HoH-macos-arm64.zip"
+    elif windows:
+        artifact = root / f"{bundle_name}.zip"
     else:
         artifact = root / (f"{bundle_name}.tar.zst" if args.release else f"HoH-{target}")
     if artifact.exists():
@@ -92,10 +111,11 @@ def main():
     env = dict(os.environ)
     env.pop("HOH_ENGINE_PATH", None)
     env.setdefault("CARGO_BUILD_JOBS", "2")
-    engine = build(target, root / "engine", ["-p", "hoh"], env) / "hoh"
+    executable_suffix = ".exe" if windows else ""
+    engine = build(target, root / "engine", ["-p", "hoh"], env) / f"hoh{executable_suffix}"
     desktop = build(
         target, root / "desktop", ["--manifest-path", "apps/hoh-desktop/Cargo.toml"], env
-    ) / "hoh-desktop"
+    ) / f"hoh-desktop{executable_suffix}"
     if macos:
         signer = ["--rcodesign", args.rcodesign] if args.rcodesign else []
         preview = ["--preview-tag", args.preview_tag] if args.preview_tag else []
@@ -104,6 +124,8 @@ def main():
              str(desktop), str(engine), str(artifact), *signer, *preview],
             check=True,
         )
+    elif windows:
+        package_windows(artifact, bundle_name, desktop, engine)
     elif args.release:
         package_linux(artifact, bundle_name, desktop, engine)
     else:
