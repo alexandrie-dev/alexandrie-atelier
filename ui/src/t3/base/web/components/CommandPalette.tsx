@@ -564,8 +564,10 @@ function OpenCommandPaletteDialog(props: {
   const [newProjectPublishKind, setNewProjectPublishKind] =
     useState<SourceControlProviderKind | null>(null);
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
+  const [isAddingProject, setIsAddingProject] = useState(false);
   // State lags a render behind, so a repeated Enter could start a second create.
   const newProjectSubmittingRef = useRef(false);
+  const addProjectSubmittingRef = useRef(false);
   const createNewProject = useNewProject();
   const cloneLookupGeneration = useRef(0);
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] = useState(false);
@@ -697,10 +699,6 @@ function OpenCommandPaletteDialog(props: {
       : "";
   const canBrowsePaths =
     browseEnvironmentId !== null && !isRemoteProjectRepositoryStep && newProjectFlow === null;
-  const browsePath = getFilesystemBrowsePath(query, browseEnvironmentPlatform, canBrowsePaths);
-  const isBrowsing = browsePath.isBrowsing;
-  const browseDirectoryPath = browsePath.directoryPath;
-  const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
   const getAddProjectInitialQueryForEnvironment = (environmentId: EnvironmentId | null): string => {
     const environment = environments.find((candidate) => candidate.environmentId === environmentId);
     return getAddProjectInitialQuery(environment?.serverConfig?.settings.addProjectBaseDirectory);
@@ -750,6 +748,16 @@ function OpenCommandPaletteDialog(props: {
     browseEnvironmentId && currentProjectEnvironmentId === browseEnvironmentId
       ? currentProjectCwd
       : null;
+  const typedPath = query.trim();
+  const isBareProjectPath = typedPath !== "" && !/^(?:[/\\]|~|\.\.?[/\\]|[A-Za-z]:)/.test(typedPath);
+  const projectBrowseInput =
+    addProjectEnvironmentId !== null && !isRemoteProjectCloneFlow && isBareProjectPath
+      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${typedPath}`
+      : query;
+  const browsePath = getFilesystemBrowsePath(projectBrowseInput, browseEnvironmentPlatform, canBrowsePaths);
+  const isBrowsing = browsePath.isBrowsing;
+  const browseDirectoryPath = browsePath.directoryPath;
+  const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
   const getBrowseCwdForEnvironment = (environmentId: EnvironmentId | null): string | null =>
     environmentId && currentProjectEnvironmentId === environmentId ? currentProjectCwd : null;
   const relativePathNeedsActiveProject =
@@ -2083,27 +2091,48 @@ function OpenCommandPaletteDialog(props: {
       handleNewThread(scopeProjectRef(input.environmentId, projectId)),
     );
     if (navigationResult._tag === "Failure") {
-      const error = squashAtomCommandFailure(navigationResult);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Failed to add project"),
-          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+          title: gt("Project added"),
+          description: gt("Could not open a chat for this project."),
+          actionProps: {
+            children: gt("Open project"),
+            onClick: () => {
+              void handleNewThread(scopeProjectRef(input.environmentId, projectId)).catch((error) => {
+                toastManager.add(stackedThreadToast({
+                  type: "error",
+                  title: gt("Could not open project"),
+                  description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                }));
+              });
+            },
+          },
         }),
       );
+      setOpen(false);
       return;
     }
     setOpen(false);
   };
 
   const handleAddProject = async (rawCwd: string) => {
-    if (!browseEnvironmentId) return;
-    await handleAddProjectForEnvironment({
-      environmentId: browseEnvironmentId,
-      rawCwd,
-      platform: browseEnvironmentPlatform,
-      currentProjectCwd: currentProjectCwdForBrowse,
-    });
+    if (!browseEnvironmentId || addProjectSubmittingRef.current) return;
+    addProjectSubmittingRef.current = true;
+    setIsAddingProject(true);
+    const result = await settlePromise(() =>
+      handleAddProjectForEnvironment({
+        environmentId: browseEnvironmentId,
+        rawCwd,
+        platform: browseEnvironmentPlatform,
+        currentProjectCwd: currentProjectCwdForBrowse,
+      }),
+    );
+    addProjectSubmittingRef.current = false;
+    setIsAddingProject(false);
+    if (result._tag === "Failure") {
+      reportProjectFailure(gt("Failed to add project"), result);
+    }
   };
 
   const newProjectPublishTargets =
@@ -2587,6 +2616,7 @@ function OpenCommandPaletteDialog(props: {
   const isCloneDestinationStep = addProjectCloneFlow?.step === "confirm";
   const canSubmitBrowsePath =
     isBrowsing &&
+    !isAddingProject &&
     !relativePathNeedsActiveProject &&
     canCreateProject &&
     (!isCloneDestinationStep || canCloneProject) &&
@@ -3007,11 +3037,12 @@ function OpenCommandPaletteDialog(props: {
     ) : isBrowsing ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
-        label={isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
+        label={isAddingProject ? gt("Adding…") : isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
         shortcutLabel={addShortcutLabel}
         ariaLabel={browseSubmitLabel}
         tooltip={browseSubmitLabel}
         disabled={
+          isAddingProject ||
           !canCreateProject ||
           !canCreateProjectInEnvironment(browseEnvironment?.connection.phase) ||
           relativePathNeedsActiveProject ||
@@ -3039,6 +3070,8 @@ function OpenCommandPaletteDialog(props: {
           : gt("Select")
       : addProjectCloneFlow?.step === "repository"
         ? (remoteProjectButtonLabel ?? gt("Continue"))
+      : isAddingProject
+        ? gt("Adding…")
         : !canSubmitBrowsePath || hasHighlightedBrowseItem
           ? gt("Select")
           : undefined;
@@ -3059,6 +3092,10 @@ function OpenCommandPaletteDialog(props: {
       <T>Searching messages…</T>
     </span>
   ) : null;
+  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput.trim())
+    ? resolveProjectPathForDispatch(projectBrowseInput.trim(), currentProjectCwdForBrowse)
+    : null;
+  const displayedProjectPath = relativeProjectPath ?? resolvedAddProjectPath;
 
   return (
     <CommandPaletteContent
@@ -3066,7 +3103,18 @@ function OpenCommandPaletteDialog(props: {
       aria-label={gt("Command palette")}
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
-      footerTrailing={footerTrailing}
+      footerTrailing={
+        addProjectEnvironmentId !== null && isBrowsing && !isRemoteProjectCloneFlow ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-muted-foreground text-xs" title={displayedProjectPath}>
+              {relativeProjectPath && currentProjectCwdForBrowse
+                ? gt("{path} from {folder}", { path: displayedProjectPath, folder: currentProjectCwdForBrowse })
+                : displayedProjectPath}
+            </span>
+            {footerTrailing}
+          </div>
+        ) : footerTrailing
+      }
       inputAccessory={inputAccessory}
       inputProps={{
         className: hasHighlightedNewProjectItem

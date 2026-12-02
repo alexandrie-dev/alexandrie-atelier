@@ -48,17 +48,19 @@ export function ChatProjectMenu({ project, cwd, draftId, onNewChat }: {
     .map((entry) => ({
       project: entry,
       current: entry.id === project?.id && entry.environmentId === project.environmentId,
-      name: isScratchProject(entry, null) ? gt('No project') : entry.title,
+      name: isScratchProject(entry, null) ? gt('Personal chat') : entry.title,
     }))
     .filter((entry) => entry.current || entry.project.archivedAt == null)
     .sort((a, b) => Number(b.current) - Number(a.current)
       || Number(b.project.pinnedAt != null) - Number(a.project.pinnedAt != null)
       || a.name.localeCompare(b.name));
   const isScratch = project !== null && isScratchProject(project, null);
-  const path = isScratch && !isKnownAbsoluteFolder(cwd) ? null : cwd;
-  const title = project && !isScratch
-    ? project.title
-    : path ? inferProjectTitleFromPath(path) : isScratch ? gt('No project') : gt('Choose a project');
+  const path = isScratch
+    ? [cwd, project.workspaceRoot].find(isKnownAbsoluteFolder) ?? null
+    : cwd;
+  const title = isScratch
+    ? gt('Personal chat')
+    : project?.title ?? (path ? inferProjectTitleFromPath(path) : gt('Choose a project'));
 
   return (
     <Menu>
@@ -75,9 +77,13 @@ export function ChatProjectMenu({ project, cwd, draftId, onNewChat }: {
       <MenuPopup align="start" className="w-80" data-hoh-chat-project-menu>
         {path ? (
           <div className="px-2 py-1.5 text-xs text-muted-foreground" data-hoh-chat-cwd>
-            <span>{gt('Working directory')}</span>
+            <span>{isScratch ? gt('Working folder for this chat') : gt('Working directory')}</span>
             <span className="mt-0.5 block break-all text-foreground" dir="auto">{path}</span>
           </div>
+        ) : isScratch ? (
+          <p className="px-2 py-1.5 text-xs text-muted-foreground">
+            {gt('Atelier uses a local working folder for chats without a project. Its path appears here when Atelier has confirmed it.')}
+          </p>
         ) : null}
         {entries.length > 0 ? (
           <MenuGroup>
@@ -112,7 +118,7 @@ export function ChatProjectMenu({ project, cwd, draftId, onNewChat }: {
         ) : null}
         {path || entries.length > 0 ? <MenuSeparator /> : null}
         {project && draftId === null ? (
-          <MenuItem onClick={onNewChat}><PlusIcon aria-hidden />{gt('New chat in {project}', { project: title })}</MenuItem>
+          <MenuItem onClick={onNewChat}><PlusIcon aria-hidden />{isScratch ? gt('New chat without a project') : gt('New chat in {project}', { project: title })}</MenuItem>
         ) : null}
         <MenuItem onClick={() => openCommandPalette({ open: 'add-project' })}><FolderPlusIcon aria-hidden />{gt('Add project')}</MenuItem>
       </MenuPopup>

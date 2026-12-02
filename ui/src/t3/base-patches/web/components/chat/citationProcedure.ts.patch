@@ -1,5 +1,7 @@
 --- a/web/components/chat/citationProcedure.ts
 +++ b/web/components/chat/citationProcedure.ts
-@@ -41 +41 @@
--const HISTORY_COMMAND_LABEL = "load cited thread history";
-+const HISTORY_COMMAND_LABEL = "load cited chat history";
+@@ -9,0 +10 @@ import { toastManager } from "../ui/toast";
++import { addressedCitationTarget } from "../../../../../t3-entry/history-window.logic.mjs";
+@@ -218 +219 @@ const citedHistoryAtom = Atom.family(
+-            { environmentId, input: { threadId, throughEntryId: messageId } },
++            { environmentId, input: { threadId, throughEntryId: addressedCitationTarget(messageId) } },

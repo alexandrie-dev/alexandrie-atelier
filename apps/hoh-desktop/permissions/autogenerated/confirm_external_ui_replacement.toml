@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-confirm-external-ui-replacement"
+description = "Enables the confirm_external_ui_replacement command without any pre-configured scope."
+commands.allow = ["confirm_external_ui_replacement"]
+
+[[permission]]
+identifier = "deny-confirm-external-ui-replacement"
+description = "Denies the confirm_external_ui_replacement command without any pre-configured scope."
+commands.deny = ["confirm_external_ui_replacement"]

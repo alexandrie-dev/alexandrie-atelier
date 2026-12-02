@@ -80,6 +80,7 @@ struct Handle {
     buffer: Mutex<Vec<Arc<SessionEvent>>>,
     timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     drain_paused: AtomicBool,
+    failed_drain: AtomicBool,
     drain_result: Mutex<Option<Completion>>,
 }
 fn done_queue() -> watch::Receiver<bool> {
@@ -130,6 +131,7 @@ impl JsonlSessionHandle {
             buffer: Mutex::new(vec![]),
             timer: Mutex::new(None),
             drain_paused: AtomicBool::new(false),
+            failed_drain: AtomicBool::new(false),
             drain_result: Mutex::new(None),
         }))
     }
@@ -269,6 +271,16 @@ impl JsonlSessionHandle {
             }
         }));
     }
+    pub fn unsaved_tail(&self) -> Option<SessionUnsavedTail> {
+        if !self.0.failed_drain.load(Ordering::Acquire) {
+            return None;
+        }
+        let buffer = lock(&self.0.buffer);
+        Some(SessionUnsavedTail {
+            from_seq: buffer.first()?.seq().get(),
+            through_seq: buffer.last()?.seq().get(),
+        })
+    }
     pub fn drain_live(&self) -> BoxFuture<'static, Result<()>> {
         let mut state = lock(&self.0.drain_result);
         if let Some(receiver) = state.as_ref()
@@ -311,9 +323,11 @@ impl JsonlSessionHandle {
                     let newer = std::mem::take(&mut *buffer);
                     *buffer = batch;
                     buffer.extend(newer);
+                    handle.0.failed_drain.store(true, Ordering::Release);
                     handle.0.drain_paused.store(true, Ordering::Release);
                     return Err(failure);
                 }
+                handle.0.failed_drain.store(false, Ordering::Release);
                 Ok(())
             })
             .await?;

@@ -147,7 +147,7 @@ export type ExecutorCommand = { "name": string; "description"?: (string | null);
 
 export type ExecutorCommandsParams = { "executor": string; "cwd"?: (string | null); };
 
-export type ExecutorCommandsResult = { "executor": string; "cwd": string; "commands": Array<ExecutorCommand>; "skills": Array<ExecutorCommand>; };
+export type ExecutorCommandsResult = { "executor": string; "cwd": string; "commands": Array<ExecutorCommand>; "skills": Array<ExecutorCommand>; "skillsError"?: string; };
 
 export type ExecutorDiscoverParams = { "executor": string; };
 
@@ -221,6 +221,18 @@ export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVe
 
 export type InternetMode = "ask" | "public" | "deny";
 
+export type JobKillOutcome = "requested" | "already-finished";
+
+export type JobKillParams = { "id": string; "sessionId": string; };
+
+export type JobKillResult = { "outcome": JobKillOutcome; };
+
+export type JobOutputChunk = { "at": number; "text": string; "channel"?: "stdout" | "stderr" | "log"; "gapBefore"?: boolean; };
+
+export type JobOutputParams = { "id": string; "sessionId": string; "from": number; };
+
+export type JobOutputResult = { "chunks": Array<JobOutputChunk>; "next": number; "lossy": boolean; };
+
 export type JsonRpcId = (string | number);
 
 export type KnowledgeSource = { "title": string; "uri": string; };
@@ -237,9 +249,11 @@ export type ModelKeySetParams = { "apiKey": string; "baseUrl": string; };
 
 export type ModelKeySetResult = Record<string, never>;
 
-export type ModelProbeParams = { "baseUrl": string; "model": string; };
+export type ModelProbeError = { "code": string; "message": string; };
 
-export type ModelProbeResult = { "ok": boolean; "latencyMs": number; "toolCalls": boolean; "models": Array<string>; };
+export type ModelProbeParams = { "baseUrl": string; "model": string; "apiKey"?: (string | null); };
+
+export type ModelProbeResult = { "ok": boolean; "latencyMs": number; "toolCalls": boolean; "models": Array<string>; "modelListed"?: (boolean | null); "error"?: (ModelProbeError | null); };
 
 export type ModelSettings = { "baseUrl": string; "model": string; };
 
@@ -259,13 +273,17 @@ export type PluginsListParams = { "sessionId"?: (string | null); };
 
 export type PluginsListResult = Array<PluginInventoryItem>;
 
+export type QueuedMessageCancelParams = { "sessionId": string; "messageId": string; };
+
+export type QueuedMessageCancelResult = { "cancelled": boolean; };
+
 export type RenderedPage = { "page": number; "mime": string; "encoding": ArtifactEncoding; "data": string; };
 
 export type Replace = "replace";
 
-export type Request = ({ "method": "initialize"; "params": InitializeParams; } | { "method": "session/prompt"; "params": SessionPromptParams; } | { "method": "session/query"; "params": SessionQueryParams; } | { "method": "session/resume"; "params": SessionResumeParams; } | { "method": "session/wait"; "params": SessionIdParams; } | { "method": "session/working-directory/get"; "params": SessionIdParams; } | { "method": "session/working-directory/set"; "params": SessionWorkingDirectorySetParams; } | { "method": "session/working-directory/status"; "params": SessionIdParams; } | { "method": "session/working-directory/rebind"; "params": SessionWorkingDirectoryRebindParams; } | { "method": "shutdown"; } | { "method": "session/list"; "params": SessionListParams; } | { "method": "session/events"; "params": SessionEventsParams; } | { "method": "session/fork-for-edit"; "params": SessionForkForEditParams; } | { "method": "session/fork-side-chat"; "params": SessionForkSideChatParams; } | { "method": "session/chat-title/set"; "params": SessionChatTitleSetParams; } | { "method": "session/cancel"; "params": SessionIdParams; } | { "method": "session/delete"; "params": SessionIdParams; } | { "method": "hoh/employee/list"; "params": Empty; } | { "method": "hoh/employee/get"; "params": IdParams; } | { "method": "hoh/employee/create"; "params": EmployeeCreateParams; } | { "method": "hoh/employee/update"; "params": EmployeeUpdateParams; } | { "method": "hoh/employee/delete"; "params": IdParams; } | { "method": "hoh/employee/memory/list"; "params": IdParams; } | { "method": "hoh/employee/memory/put"; "params": MemoryPutParams; } | { "method": "hoh/employee/memory/delete"; "params": MemoryDeleteParams; } | { "method": "hoh/employee/open"; "params": IdParams; } | { "method": "hoh/task/draft/start"; "params": TaskDraftStartParams; } | { "method": "hoh/task/draft/decide"; "params": TaskDraftDecideParams; } | { "method": "hoh/task/list"; "params": Empty; } | { "method": "hoh/task/get"; "params": IdParams; } | { "method": "hoh/task/versions"; "params": IdParams; } | { "method": "hoh/task/rollback"; "params": TaskRollbackParams; } | { "method": "hoh/task/delete"; "params": IdParams; } | { "method": "hoh/task/run"; "params": TaskRunParams; } | { "method": "hoh/task/knowledge/get"; "params": TaskIdParams; } | { "method": "hoh/task/knowledge/edit"; "params": TaskKnowledgeEditParams; } | { "method": "hoh/button/list"; "params": Empty; } | { "method": "hoh/button/create"; "params": ButtonCreateParams; } | { "method": "hoh/button/update"; "params": ButtonUpdateParams; } | { "method": "hoh/button/delete"; "params": IdParams; } | { "method": "hoh/schedule/list"; "params": Empty; } | { "method": "hoh/schedule/create"; "params": ScheduleCreateParams; } | { "method": "hoh/schedule/update"; "params": ScheduleUpdateParams; } | { "method": "hoh/schedule/delete"; "params": IdParams; } | { "method": "hoh/schedule/run-now"; "params": IdParams; } | { "method": "hoh/schedule/history"; "params": IdParams; } | { "method": "hoh/artifact/list"; "params": ArtifactListParams; } | { "method": "hoh/artifact/read"; "params": ArtifactReadParams; } | { "method": "hoh/artifact/render"; "params": ArtifactRenderParams; } | { "method": "hoh/model/key/set"; "params": ModelKeySetParams; } | { "method": "hoh/settings/rules/set"; "params": SettingsRulesSetParams; } | { "method": "hoh/model/probe"; "params": ModelProbeParams; } | { "method": "hoh/model/secretary/propose"; "params": SecretaryProposeParams; } | { "method": "hoh/plugins/list"; "params": PluginListParams; } | { "method": "hoh/voice/whisper"; "params": WhisperDictationParams; } | { "method": "hoh/settings/get"; "params": Empty; } | { "method": "hoh/settings/set"; "params": SettingsSetParams; } | { "method": "hoh/security/summary"; "params": Empty; } | { "method": "hoh/executor/discover"; "params": ExecutorParams; } | { "method": "hoh/executor/limits"; "params": ExecutorParams; } | { "method": "hoh/executor/select"; "params": ExecutorSelectParams; } | { "method": "hoh/executor/access/get"; "params": ExecutorAccessGetParams; } | { "method": "hoh/executor/access/set"; "params": ExecutorAccessSetParams; } | { "method": "hoh/executor/trust/get"; "params": ExecutorTrustGetParams; } | { "method": "hoh/executor/trust/set"; "params": ExecutorTrustSetParams; } | { "method": "hoh/executor/commands"; "params": ExecutorCommandsParams; } | { "method": "hoh/workspace/entries"; "params": WorkspaceEntriesParams; } | { "method": "hoh/workspace/add"; "params": WorkspaceAddParams; } | { "method": "hoh/workspace/resolve"; "params": WorkspaceResolveParams; } | { "method": "hoh/executor/title/generate"; "params": ExecutorTitleGenerateParams; } | { "method": "hoh/executor/title/cancel"; "params": ExecutorTitleCancelParams; } | { "method": "approval/request"; "params": ApprovalRequestParams; } | { "method": "user-question/ask"; "params": SdkUserQuestionRequest; });
+export type Request = ({ "method": "initialize"; "params": InitializeParams; } | { "method": "session/prompt"; "params": SessionPromptParams; } | { "method": "session/query"; "params": SessionQueryParams; } | { "method": "session/resume"; "params": SessionResumeParams; } | { "method": "session/wait"; "params": SessionIdParams; } | { "method": "session/working-directory/get"; "params": SessionIdParams; } | { "method": "session/working-directory/set"; "params": SessionWorkingDirectorySetParams; } | { "method": "session/working-directory/status"; "params": SessionIdParams; } | { "method": "session/working-directory/rebind"; "params": SessionWorkingDirectoryRebindParams; } | { "method": "shutdown"; } | { "method": "session/list"; "params": SessionListParams; } | { "method": "session/trash/list"; "params": Empty; } | { "method": "session/trash/restore"; "params": SessionTrashRestoreParams; } | { "method": "session/quarantine"; "params": SessionIdParams; } | { "method": "session/recovery/restore"; "params": SessionRecoveryRestoreParams; } | { "method": "session/events"; "params": SessionEventsParams; } | { "method": "session/fork-for-edit"; "params": SessionForkForEditParams; } | { "method": "session/fork-side-chat"; "params": SessionForkSideChatParams; } | { "method": "session/chat-title/set"; "params": SessionChatTitleSetParams; } | { "method": "session/cancel"; "params": SessionIdParams; } | { "method": "session/delete"; "params": SessionIdParams; } | { "method": "hoh/employee/list"; "params": Empty; } | { "method": "hoh/employee/get"; "params": IdParams; } | { "method": "hoh/employee/create"; "params": EmployeeCreateParams; } | { "method": "hoh/employee/update"; "params": EmployeeUpdateParams; } | { "method": "hoh/employee/delete"; "params": IdParams; } | { "method": "hoh/employee/memory/list"; "params": IdParams; } | { "method": "hoh/employee/memory/put"; "params": MemoryPutParams; } | { "method": "hoh/employee/memory/delete"; "params": MemoryDeleteParams; } | { "method": "hoh/employee/open"; "params": IdParams; } | { "method": "hoh/task/draft/start"; "params": TaskDraftStartParams; } | { "method": "hoh/task/draft/decide"; "params": TaskDraftDecideParams; } | { "method": "hoh/task/list"; "params": Empty; } | { "method": "hoh/task/get"; "params": IdParams; } | { "method": "hoh/task/versions"; "params": IdParams; } | { "method": "hoh/task/rollback"; "params": TaskRollbackParams; } | { "method": "hoh/task/delete"; "params": IdParams; } | { "method": "hoh/task/run"; "params": TaskRunParams; } | { "method": "hoh/task/knowledge/get"; "params": TaskIdParams; } | { "method": "hoh/task/knowledge/edit"; "params": TaskKnowledgeEditParams; } | { "method": "hoh/button/list"; "params": Empty; } | { "method": "hoh/button/create"; "params": ButtonCreateParams; } | { "method": "hoh/button/update"; "params": ButtonUpdateParams; } | { "method": "hoh/button/delete"; "params": IdParams; } | { "method": "hoh/schedule/list"; "params": Empty; } | { "method": "hoh/schedule/create"; "params": ScheduleCreateParams; } | { "method": "hoh/schedule/update"; "params": ScheduleUpdateParams; } | { "method": "hoh/schedule/delete"; "params": IdParams; } | { "method": "hoh/schedule/run-now"; "params": IdParams; } | { "method": "hoh/schedule/history"; "params": IdParams; } | { "method": "hoh/queued-message/cancel"; "params": QueuedMessageCancelParams; } | { "method": "hoh/jobs/output"; "params": JobOutputParams; } | { "method": "hoh/jobs/kill"; "params": JobKillParams; } | { "method": "hoh/subagent/stop"; "params": SubagentStopParams; } | { "method": "hoh/artifact/list"; "params": ArtifactListParams; } | { "method": "hoh/artifact/read"; "params": ArtifactReadParams; } | { "method": "hoh/artifact/render"; "params": ArtifactRenderParams; } | { "method": "hoh/model/key/set"; "params": ModelKeySetParams; } | { "method": "hoh/settings/rules/set"; "params": SettingsRulesSetParams; } | { "method": "hoh/model/probe"; "params": ModelProbeParams; } | { "method": "hoh/model/secretary/propose"; "params": SecretaryProposeParams; } | { "method": "hoh/plugins/list"; "params": PluginListParams; } | { "method": "hoh/voice/whisper"; "params": WhisperDictationParams; } | { "method": "hoh/settings/get"; "params": Empty; } | { "method": "hoh/settings/set"; "params": SettingsSetParams; } | { "method": "hoh/security/summary"; "params": Empty; } | { "method": "hoh/executor/discover"; "params": ExecutorParams; } | { "method": "hoh/executor/limits"; "params": ExecutorParams; } | { "method": "hoh/executor/select"; "params": ExecutorSelectParams; } | { "method": "hoh/executor/access/get"; "params": ExecutorAccessGetParams; } | { "method": "hoh/executor/access/set"; "params": ExecutorAccessSetParams; } | { "method": "hoh/executor/trust/get"; "params": ExecutorTrustGetParams; } | { "method": "hoh/executor/trust/set"; "params": ExecutorTrustSetParams; } | { "method": "hoh/executor/commands"; "params": ExecutorCommandsParams; } | { "method": "hoh/workspace/entries"; "params": WorkspaceEntriesParams; } | { "method": "hoh/workspace/add"; "params": WorkspaceAddParams; } | { "method": "hoh/workspace/resolve"; "params": WorkspaceResolveParams; } | { "method": "hoh/executor/title/generate"; "params": ExecutorTitleGenerateParams; } | { "method": "hoh/executor/title/cancel"; "params": ExecutorTitleCancelParams; } | { "method": "approval/request"; "params": ApprovalRequestParams; } | { "method": "user-question/ask"; "params": SdkUserQuestionRequest; });
 
-export type RequestFrame = ({ "jsonrpc": Version; "id": JsonRpcId; } & ({ "method": "initialize"; "params": InitializeParams; } | { "method": "session/prompt"; "params": SessionPromptParams; } | { "method": "session/query"; "params": SessionQueryParams; } | { "method": "session/resume"; "params": SessionResumeParams; } | { "method": "session/wait"; "params": SessionIdParams; } | { "method": "session/working-directory/get"; "params": SessionIdParams; } | { "method": "session/working-directory/set"; "params": SessionWorkingDirectorySetParams; } | { "method": "session/working-directory/status"; "params": SessionIdParams; } | { "method": "session/working-directory/rebind"; "params": SessionWorkingDirectoryRebindParams; } | { "method": "shutdown"; } | { "method": "session/list"; "params": SessionListParams; } | { "method": "session/events"; "params": SessionEventsParams; } | { "method": "session/fork-for-edit"; "params": SessionForkForEditParams; } | { "method": "session/fork-side-chat"; "params": SessionForkSideChatParams; } | { "method": "session/chat-title/set"; "params": SessionChatTitleSetParams; } | { "method": "session/cancel"; "params": SessionIdParams; } | { "method": "session/delete"; "params": SessionIdParams; } | { "method": "hoh/employee/list"; "params": Empty; } | { "method": "hoh/employee/get"; "params": IdParams; } | { "method": "hoh/employee/create"; "params": EmployeeCreateParams; } | { "method": "hoh/employee/update"; "params": EmployeeUpdateParams; } | { "method": "hoh/employee/delete"; "params": IdParams; } | { "method": "hoh/employee/memory/list"; "params": IdParams; } | { "method": "hoh/employee/memory/put"; "params": MemoryPutParams; } | { "method": "hoh/employee/memory/delete"; "params": MemoryDeleteParams; } | { "method": "hoh/employee/open"; "params": IdParams; } | { "method": "hoh/task/draft/start"; "params": TaskDraftStartParams; } | { "method": "hoh/task/draft/decide"; "params": TaskDraftDecideParams; } | { "method": "hoh/task/list"; "params": Empty; } | { "method": "hoh/task/get"; "params": IdParams; } | { "method": "hoh/task/versions"; "params": IdParams; } | { "method": "hoh/task/rollback"; "params": TaskRollbackParams; } | { "method": "hoh/task/delete"; "params": IdParams; } | { "method": "hoh/task/run"; "params": TaskRunParams; } | { "method": "hoh/task/knowledge/get"; "params": TaskIdParams; } | { "method": "hoh/task/knowledge/edit"; "params": TaskKnowledgeEditParams; } | { "method": "hoh/button/list"; "params": Empty; } | { "method": "hoh/button/create"; "params": ButtonCreateParams; } | { "method": "hoh/button/update"; "params": ButtonUpdateParams; } | { "method": "hoh/button/delete"; "params": IdParams; } | { "method": "hoh/schedule/list"; "params": Empty; } | { "method": "hoh/schedule/create"; "params": ScheduleCreateParams; } | { "method": "hoh/schedule/update"; "params": ScheduleUpdateParams; } | { "method": "hoh/schedule/delete"; "params": IdParams; } | { "method": "hoh/schedule/run-now"; "params": IdParams; } | { "method": "hoh/schedule/history"; "params": IdParams; } | { "method": "hoh/artifact/list"; "params": ArtifactListParams; } | { "method": "hoh/artifact/read"; "params": ArtifactReadParams; } | { "method": "hoh/artifact/render"; "params": ArtifactRenderParams; } | { "method": "hoh/model/key/set"; "params": ModelKeySetParams; } | { "method": "hoh/settings/rules/set"; "params": SettingsRulesSetParams; } | { "method": "hoh/model/probe"; "params": ModelProbeParams; } | { "method": "hoh/model/secretary/propose"; "params": SecretaryProposeParams; } | { "method": "hoh/plugins/list"; "params": PluginListParams; } | { "method": "hoh/voice/whisper"; "params": WhisperDictationParams; } | { "method": "hoh/settings/get"; "params": Empty; } | { "method": "hoh/settings/set"; "params": SettingsSetParams; } | { "method": "hoh/security/summary"; "params": Empty; } | { "method": "hoh/executor/discover"; "params": ExecutorParams; } | { "method": "hoh/executor/limits"; "params": ExecutorParams; } | { "method": "hoh/executor/select"; "params": ExecutorSelectParams; } | { "method": "hoh/executor/access/get"; "params": ExecutorAccessGetParams; } | { "method": "hoh/executor/access/set"; "params": ExecutorAccessSetParams; } | { "method": "hoh/executor/trust/get"; "params": ExecutorTrustGetParams; } | { "method": "hoh/executor/trust/set"; "params": ExecutorTrustSetParams; } | { "method": "hoh/executor/commands"; "params": ExecutorCommandsParams; } | { "method": "hoh/workspace/entries"; "params": WorkspaceEntriesParams; } | { "method": "hoh/workspace/add"; "params": WorkspaceAddParams; } | { "method": "hoh/workspace/resolve"; "params": WorkspaceResolveParams; } | { "method": "hoh/executor/title/generate"; "params": ExecutorTitleGenerateParams; } | { "method": "hoh/executor/title/cancel"; "params": ExecutorTitleCancelParams; } | { "method": "approval/request"; "params": ApprovalRequestParams; } | { "method": "user-question/ask"; "params": SdkUserQuestionRequest; }));
+export type RequestFrame = ({ "jsonrpc": Version; "id": JsonRpcId; } & ({ "method": "initialize"; "params": InitializeParams; } | { "method": "session/prompt"; "params": SessionPromptParams; } | { "method": "session/query"; "params": SessionQueryParams; } | { "method": "session/resume"; "params": SessionResumeParams; } | { "method": "session/wait"; "params": SessionIdParams; } | { "method": "session/working-directory/get"; "params": SessionIdParams; } | { "method": "session/working-directory/set"; "params": SessionWorkingDirectorySetParams; } | { "method": "session/working-directory/status"; "params": SessionIdParams; } | { "method": "session/working-directory/rebind"; "params": SessionWorkingDirectoryRebindParams; } | { "method": "shutdown"; } | { "method": "session/list"; "params": SessionListParams; } | { "method": "session/trash/list"; "params": Empty; } | { "method": "session/trash/restore"; "params": SessionTrashRestoreParams; } | { "method": "session/quarantine"; "params": SessionIdParams; } | { "method": "session/recovery/restore"; "params": SessionRecoveryRestoreParams; } | { "method": "session/events"; "params": SessionEventsParams; } | { "method": "session/fork-for-edit"; "params": SessionForkForEditParams; } | { "method": "session/fork-side-chat"; "params": SessionForkSideChatParams; } | { "method": "session/chat-title/set"; "params": SessionChatTitleSetParams; } | { "method": "session/cancel"; "params": SessionIdParams; } | { "method": "session/delete"; "params": SessionIdParams; } | { "method": "hoh/employee/list"; "params": Empty; } | { "method": "hoh/employee/get"; "params": IdParams; } | { "method": "hoh/employee/create"; "params": EmployeeCreateParams; } | { "method": "hoh/employee/update"; "params": EmployeeUpdateParams; } | { "method": "hoh/employee/delete"; "params": IdParams; } | { "method": "hoh/employee/memory/list"; "params": IdParams; } | { "method": "hoh/employee/memory/put"; "params": MemoryPutParams; } | { "method": "hoh/employee/memory/delete"; "params": MemoryDeleteParams; } | { "method": "hoh/employee/open"; "params": IdParams; } | { "method": "hoh/task/draft/start"; "params": TaskDraftStartParams; } | { "method": "hoh/task/draft/decide"; "params": TaskDraftDecideParams; } | { "method": "hoh/task/list"; "params": Empty; } | { "method": "hoh/task/get"; "params": IdParams; } | { "method": "hoh/task/versions"; "params": IdParams; } | { "method": "hoh/task/rollback"; "params": TaskRollbackParams; } | { "method": "hoh/task/delete"; "params": IdParams; } | { "method": "hoh/task/run"; "params": TaskRunParams; } | { "method": "hoh/task/knowledge/get"; "params": TaskIdParams; } | { "method": "hoh/task/knowledge/edit"; "params": TaskKnowledgeEditParams; } | { "method": "hoh/button/list"; "params": Empty; } | { "method": "hoh/button/create"; "params": ButtonCreateParams; } | { "method": "hoh/button/update"; "params": ButtonUpdateParams; } | { "method": "hoh/button/delete"; "params": IdParams; } | { "method": "hoh/schedule/list"; "params": Empty; } | { "method": "hoh/schedule/create"; "params": ScheduleCreateParams; } | { "method": "hoh/schedule/update"; "params": ScheduleUpdateParams; } | { "method": "hoh/schedule/delete"; "params": IdParams; } | { "method": "hoh/schedule/run-now"; "params": IdParams; } | { "method": "hoh/schedule/history"; "params": IdParams; } | { "method": "hoh/queued-message/cancel"; "params": QueuedMessageCancelParams; } | { "method": "hoh/jobs/output"; "params": JobOutputParams; } | { "method": "hoh/jobs/kill"; "params": JobKillParams; } | { "method": "hoh/subagent/stop"; "params": SubagentStopParams; } | { "method": "hoh/artifact/list"; "params": ArtifactListParams; } | { "method": "hoh/artifact/read"; "params": ArtifactReadParams; } | { "method": "hoh/artifact/render"; "params": ArtifactRenderParams; } | { "method": "hoh/model/key/set"; "params": ModelKeySetParams; } | { "method": "hoh/settings/rules/set"; "params": SettingsRulesSetParams; } | { "method": "hoh/model/probe"; "params": ModelProbeParams; } | { "method": "hoh/model/secretary/propose"; "params": SecretaryProposeParams; } | { "method": "hoh/plugins/list"; "params": PluginListParams; } | { "method": "hoh/voice/whisper"; "params": WhisperDictationParams; } | { "method": "hoh/settings/get"; "params": Empty; } | { "method": "hoh/settings/set"; "params": SettingsSetParams; } | { "method": "hoh/security/summary"; "params": Empty; } | { "method": "hoh/executor/discover"; "params": ExecutorParams; } | { "method": "hoh/executor/limits"; "params": ExecutorParams; } | { "method": "hoh/executor/select"; "params": ExecutorSelectParams; } | { "method": "hoh/executor/access/get"; "params": ExecutorAccessGetParams; } | { "method": "hoh/executor/access/set"; "params": ExecutorAccessSetParams; } | { "method": "hoh/executor/trust/get"; "params": ExecutorTrustGetParams; } | { "method": "hoh/executor/trust/set"; "params": ExecutorTrustSetParams; } | { "method": "hoh/executor/commands"; "params": ExecutorCommandsParams; } | { "method": "hoh/workspace/entries"; "params": WorkspaceEntriesParams; } | { "method": "hoh/workspace/add"; "params": WorkspaceAddParams; } | { "method": "hoh/workspace/resolve"; "params": WorkspaceResolveParams; } | { "method": "hoh/executor/title/generate"; "params": ExecutorTitleGenerateParams; } | { "method": "hoh/executor/title/cancel"; "params": ExecutorTitleCancelParams; } | { "method": "approval/request"; "params": ApprovalRequestParams; } | { "method": "user-question/ask"; "params": SdkUserQuestionRequest; }));
 
 export type ResponseFrame = ({ "jsonrpc": Version; "id": JsonRpcId; "result": unknown; } | { "jsonrpc": Version; "id": JsonRpcId; "error": RpcError; });
 
@@ -275,6 +293,8 @@ export type RpcError = { "code"?: number; "message": string; "data"?: unknown; }
 
 export type Schedule = { "id": string; "target": ScheduleTarget; "when": ScheduleWhen; "enabled": boolean; };
 
+export type ScheduleCatalogPage = { "items": Array<Record<string, unknown>>; "shown": number; "total": number; "limit": number; "offset": number; };
+
 export type ScheduleChanged = { "id": string; "change": ChangeKind; };
 
 export type ScheduleCreateParams = { "draft": ScheduleDraft; };
@@ -283,7 +303,13 @@ export type ScheduleCreateResult = { "id": string; "target": ScheduleTarget; "wh
 
 export type ScheduleDeleteParams = { "id": string; };
 
-export type ScheduleDeleteResult = Record<string, never>;
+export type ScheduleDeleteResult = (ScheduleServiceDelete | ScheduleServiceFailure | Empty);
+
+export type ScheduleDeliveryPage = { "id": string; "records": Array<ScheduleDeliveryRecord>; "earlierRecordsUnavailable": boolean; "earlierRecordsPruned": boolean; "retention": ScheduleDeliveryRetention; "nextBefore"?: string; };
+
+export type ScheduleDeliveryRecord = { "scheduledAt": string; "deliveredAt": string; "messageId": string; "targetSessionId": string; "prompt"?: string; };
+
+export type ScheduleDeliveryRetention = { "days": number; "records": number; };
 
 export type ScheduleDraft = { "target": ScheduleTarget; "when": ScheduleWhen; "enabled": boolean; };
 
@@ -291,13 +317,15 @@ export type ScheduleFired = { "id": string; "runId": string; "scheduledAt": numb
 
 export type ScheduleHistoryParams = { "id": string; };
 
-export type ScheduleHistoryResult = Array<ScheduleRun>;
+export type ScheduleHistoryResult = (ScheduleDeliveryPage | ScheduleServiceFailure | Array<ScheduleRun>);
 
 export type ScheduleListParams = Record<string, never>;
 
-export type ScheduleListResult = Array<Schedule>;
+export type ScheduleListResult = (ScheduleCatalogPage | Array<Schedule>);
 
 export type SchedulePatch = { "target"?: ({ "taskId": string; "employeeId": string; } | { "employeeId": string; "prompt": string; }); "when"?: ({ "kind": "once"; "at": number; } | { "kind": "interval"; "everyMs": number; } | { "kind": "cron"; "expression": string; "timezone": string; }); "enabled"?: boolean; };
+
+export type ScheduleResultCode = "schedule_not_found" | "delivery_cursor_not_found" | "schedule_conflict" | "schedule_execution_pending";
 
 export type ScheduleRun = { "runId": string; "scheduledAt": number; "firedAt"?: number; "status": ScheduleRunStatus; };
 
@@ -306,6 +334,10 @@ export type ScheduleRunNowParams = { "id": string; };
 export type ScheduleRunNowResult = { "runId": string; "sessionId": string; };
 
 export type ScheduleRunStatus = "ok" | "error" | "missed" | "running";
+
+export type ScheduleServiceDelete = { "id": string; "deleted": boolean; };
+
+export type ScheduleServiceFailure = { "id": string; "code": ScheduleResultCode; };
 
 export type ScheduleTarget = ({ "taskId": string; "employeeId": string; } | { "employeeId": string; "prompt": string; });
 
@@ -371,7 +403,7 @@ export type SessionEventNotification = { "sessionId": string; "event": SessionEv
 
 export type SessionEventsParams = { "sessionId": string; "afterSeq"?: number; "tail"?: boolean; "limit": number; };
 
-export type SessionEventsResult = { "events": Array<SessionEvent>; "nextSeq": number; };
+export type SessionEventsResult = { "events": Array<SessionEvent>; "nextSeq": number; "hasMore"?: boolean; };
 
 export type SessionForkForEditParams = { "sessionId": string; "messageId": string; "targetSessionId": string; };
 
@@ -383,19 +415,31 @@ export type SessionForkSideChatResult = { "sessionId": string; "seedEndSeq": num
 
 export type SessionIdParams = { "sessionId": string; };
 
-export type SessionListParams = { "employeeId"?: string; "sessionId"?: string; };
+export type SessionListDiagnostic = { "id"?: (string | null); "state": string; "recoveryCandidates"?: Array<SessionRecoveryCandidate>; };
 
-export type SessionListResult = { "sessions": Array<SessionSummary>; };
+export type SessionListParams = { "employeeId"?: string; "sessionId"?: string; "headersOnly"?: boolean; };
 
-export type SessionPromptParams = { "sessionId": string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; };
+export type SessionListResult = { "sessions": Array<SessionSummary>; "inventoryComplete"?: boolean; "inventoryGeneration"?: number; "diagnostics"?: Array<SessionListDiagnostic>; };
+
+export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; };
 
 export type SessionPromptResult = { "messageId": string; };
+
+export type SessionQuarantineParams = { "sessionId": string; };
+
+export type SessionQuarantineResult = Record<string, never>;
 
 export type SessionQueryCompleted = { "sessionId": string; "commandId": string; "finalResponse": string; "finishReason": string; };
 
 export type SessionQueryParams = { "sessionId": string; "contentBlocks": Array<SdkPromptContentBlock>; };
 
 export type SessionQueryResult = ({ "kind": "prompt"; "messageId": string; } | { "kind": "command"; "execution": CommandExecution; });
+
+export type SessionRecoveryCandidate = { "copyNumber": number; "version": string; "createdAt": number; "formatVersion": number; "sizeBytes": number; };
+
+export type SessionRecoveryRestoreParams = { "sessionId": string; "version": string; };
+
+export type SessionRecoveryRestoreResult = { "sessionId": string; };
 
 export type SessionResumeParams = { "sessionId": string; "preserveModel"?: boolean; };
 
@@ -405,7 +449,17 @@ export type SessionStatus = "idle" | "running";
 
 export type SessionStatusNotification = { "sessionId": string; "status": SessionStatus; };
 
-export type SessionSummary = { "id": string; "title": string; "employeeId": string; "updatedAt": number; "sideChat"?: { "parentSessionId": string; "seedEndSeq": number; }; "chatTitle"?: { "kind": SessionChatTitleKind; "title": string; }; "chatTitleSeq"?: number; "chatTitleRead"?: boolean; };
+export type SessionSummary = { "id": string; "title": string; "employeeId": string; "updatedAt": number; "createdAt"?: number; "sideChat"?: { "parentSessionId": string; "seedEndSeq": number; }; "chatTitle"?: { "kind": SessionChatTitleKind; "title": string; }; "chatTitleSeq"?: number; "chatTitleRead"?: boolean; };
+
+export type SessionTrashEntry = { "entryId": string; "id": string; "createdAt": number; };
+
+export type SessionTrashListParams = Record<string, never>;
+
+export type SessionTrashListResult = { "entries": Array<SessionTrashEntry>; };
+
+export type SessionTrashRestoreParams = { "entryId": string; };
+
+export type SessionTrashRestoreResult = { "sessionId": string; };
 
 export type SessionWaitParams = { "sessionId": string; };
 
@@ -417,7 +471,7 @@ export type SessionWorkingDirectorySetParams = { "sessionId": string; "path": st
 
 export type SettingsGetParams = Record<string, never>;
 
-export type SettingsGetResult = { "model": ModelSettings; "security": Permissions; "view": ViewSettings; };
+export type SettingsGetResult = { "model": ModelSettings; "security": Permissions; "view": ViewSettings; "modelRecoveryRequired"?: boolean; };
 
 export type SettingsRulesSetParams = { "internet": SetupInternetMode; "folder": string; };
 
@@ -425,7 +479,7 @@ export type SettingsRulesSetResult = Record<string, never>;
 
 export type SettingsSetParams = { "model"?: { "baseUrl": string; "model": string; }; "security"?: { "internet": InternetMode; "domains": Array<string>; "folders": Array<string>; "writeFiles": boolean; "programs": boolean; "programNetwork": Array<string>; "actAsUser": boolean; }; "view"?: { "theme": Theme; "fontSize": number; }; };
 
-export type SettingsSetResult = { "model": ModelSettings; "security": Permissions; "view": ViewSettings; };
+export type SettingsSetResult = { "model": ModelSettings; "security": Permissions; "view": ViewSettings; "modelRecoveryRequired"?: boolean; };
 
 export type SetupInternetMode = "ask" | "public";
 
@@ -436,6 +490,10 @@ export type ShutdownResult = Record<string, never>;
 export type SubagentFinishedNotification = { "provider": string; "agentId": string; "parentSessionId": string; "childSessionId": string; "status": SdkRunStatus; "stopReason": unknown; "lastAssistantMessage"?: Array<ContentBlock>; };
 
 export type SubagentStartedNotification = { "parentSessionId": string; "childSessionId": string; };
+
+export type SubagentStopParams = { "sessionId": string; "taskId": string; "toolUseId": string; };
+
+export type SubagentStopResult = { "stopped": boolean; };
 
 export type Task = { "id": string; "title": string; "description": string; "version": number; "permissions": Permissions; "active": boolean; };
 
@@ -503,9 +561,9 @@ export type ViewSettings = { "theme": Theme; "fontSize": number; };
 
 export type WhisperDictationFailure = ({ "code": "invalidAddress"; } | { "code": "saveFailed"; } | { "code": "addressChanged"; } | { "code": "invalidAudio"; } | { "code": "unreachable"; } | { "code": "timeout"; } | { "code": "serverRejected"; "status": number; } | { "code": "invalidResponse"; });
 
-export type WhisperDictationParams = ({ "action": "getSettings"; } | { "action": "setSettings"; "serverUrl": string; } | { "action": "transcribe"; "serverUrl": string; "wavBase64": string; });
+export type WhisperDictationParams = ({ "action": "getSettings"; } | { "action": "setSettings"; "serverUrl": string; } | { "action": "checkServer"; "serverUrl": string; } | { "action": "transcribe"; "serverUrl": string; "wavBase64": string; });
 
-export type WhisperDictationResult = ({ "kind": "settings"; "serverUrl"?: (string | null); } | { "kind": "transcript"; "text": string; } | { "kind": "error"; "failure": WhisperDictationFailure; });
+export type WhisperDictationResult = ({ "kind": "settings"; "serverUrl"?: (string | null); } | { "kind": "checked"; } | { "kind": "transcript"; "text": string; } | { "kind": "error"; "failure": WhisperDictationFailure; });
 
 export type WorkingDirectoryGetParams = { "sessionId": string; };
 
@@ -570,9 +628,12 @@ export interface MethodResultMap {
   "hoh/executor/trust/get": ExecutorTrustGetResult;
   "hoh/executor/trust/set": ExecutorTrustSetResult;
   "initialize": InitializeResult;
+  "hoh/jobs/kill": JobKillResult;
+  "hoh/jobs/output": JobOutputResult;
   "hoh/model/key/set": ModelKeySetResult;
   "hoh/model/probe": ModelProbeResult;
   "hoh/plugins/list": PluginsListResult;
+  "hoh/queued-message/cancel": QueuedMessageCancelResult;
   "hoh/schedule/create": ScheduleCreateResult;
   "hoh/schedule/delete": ScheduleDeleteResult;
   "hoh/schedule/history": ScheduleHistoryResult;
@@ -589,13 +650,18 @@ export interface MethodResultMap {
   "session/fork-side-chat": SessionForkSideChatResult;
   "session/list": SessionListResult;
   "session/prompt": SessionPromptResult;
+  "session/quarantine": SessionQuarantineResult;
   "session/query": SessionQueryResult;
+  "session/recovery/restore": SessionRecoveryRestoreResult;
   "session/resume": SessionResumeResult;
+  "session/trash/list": SessionTrashListResult;
+  "session/trash/restore": SessionTrashRestoreResult;
   "session/wait": SessionWaitResult;
   "hoh/settings/get": SettingsGetResult;
   "hoh/settings/rules/set": SettingsRulesSetResult;
   "hoh/settings/set": SettingsSetResult;
   "shutdown": ShutdownResult;
+  "hoh/subagent/stop": SubagentStopResult;
   "hoh/task/delete": TaskDeleteResult;
   "hoh/task/draft/decide": TaskDraftDecideResult;
   "hoh/task/draft/start": TaskDraftStartResult;

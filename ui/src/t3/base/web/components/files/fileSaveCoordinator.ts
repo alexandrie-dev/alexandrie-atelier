@@ -5,6 +5,7 @@ export interface FileSaveCoordinatorOptions<A, E> {
   readonly canPersist?: () => boolean;
   readonly persist: (contents: string) => Promise<AtomCommandResult<A, E>>;
   readonly onPendingChange: (pending: boolean) => void;
+  readonly onFailure?: (error: unknown) => void;
   /** Return false when another editor has newer unsaved contents. */
   readonly onConfirmed: (contents: string) => boolean | void;
   /** Called when a write pass ends with nothing further scheduled. */
@@ -12,6 +13,7 @@ export interface FileSaveCoordinatorOptions<A, E> {
 }
 
 export class FileSaveCoordinator<A = unknown, E = unknown> {
+  private readonly options: FileSaveCoordinatorOptions<A, E>;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private latestContents = "";
   private latestRevision = 0;
@@ -21,7 +23,9 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   private disposed = false;
   private flushing = false;
 
-  constructor(private readonly options: FileSaveCoordinatorOptions<A, E>) {}
+  constructor(options: FileSaveCoordinatorOptions<A, E>) {
+    this.options = options;
+  }
 
   change(contents: string): void {
     if (this.disposed) return;
@@ -74,7 +78,25 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     this.saving = true;
     const contents = this.latestContents;
     const revision = this.latestRevision;
-    const result = await this.options.persist(contents);
+    let result: AtomCommandResult<A, E>;
+    try {
+      result = await this.options.persist(contents);
+    } catch (error) {
+      this.saving = false;
+      if (revision === this.latestRevision) {
+        this.options.onPendingChange(true);
+        this.options.onFailure?.(error);
+        this.settle();
+        return;
+      }
+      const remainingDebounce = Math.max(
+        0,
+        this.options.debounceMs - (Date.now() - this.lastChangeAt),
+      );
+      if (this.disposed || this.flushing) void this.persistLatest();
+      else this.schedule(remainingDebounce);
+      return;
+    }
     const succeeded = result._tag === "Success";
     let confirmed = false;
     if (succeeded) {
@@ -85,6 +107,10 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     this.saving = false;
     if (revision === this.latestRevision) {
       if (confirmed) this.options.onPendingChange(false);
+      else if (!succeeded) {
+        this.options.onPendingChange(true);
+        this.options.onFailure?.(result);
+      }
       this.settle();
       return;
     }

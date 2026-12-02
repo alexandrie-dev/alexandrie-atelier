@@ -293,7 +293,9 @@ fn theme_text(theme: &hoh_protocol::Theme) -> &'static str {
 
 /// The action the user signs. The model credential never leaves the engine: only its hash does.
 pub(crate) fn signed_action(method: &str, params: &Value) -> Result<Value, String> {
-    let params = if method == "hoh/model/key/set" {
+    let params = if method == "hoh/model/probe" {
+        hoh_protocol::approval::model_probe_approval_params(params)?
+    } else if method == "hoh/model/key/set" {
         let typed: hoh_protocol::ModelKeySetParams =
             serde_json::from_value(params.clone()).map_err(|_| "invalid model credential")?;
         if typed.api_key.expose().is_empty() || typed.api_key.expose().len() > 8192 {

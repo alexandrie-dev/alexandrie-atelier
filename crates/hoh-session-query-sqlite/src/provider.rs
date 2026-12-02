@@ -71,6 +71,10 @@ struct ObservedSession {
 struct Observation {
     persistence_visible: bool,
     identity: Option<SessionPersistenceIdentity>,
+    /// Persistent journals that were visible by header but could not be read on
+    /// this pass. Keep their previous index rows until a later pass can inspect
+    /// the repaired journal.
+    unavailable: HashSet<SessionId>,
     persisted: HashMap<
         SessionId,
         (
@@ -213,6 +217,7 @@ impl SqliteSearchProvider {
                 !state.persistence_seen || state.persistence_identity == identity
             };
             let mut persisted = HashMap::new();
+            let mut unavailable = HashSet::new();
             if let Some(service) = &persistence {
                 let options = SessionPersistenceListOptions {
                     signal: signal.clone(),
@@ -267,10 +272,12 @@ impl SqliteSearchProvider {
                                     {
                                         continue 'attempt;
                                     }
-                                    return Err(persistence_failure(
-                                        "session-search persistence observation failed",
-                                        cause,
-                                    ));
+                                    // A cold journal can fail independently of the
+                                    // rest of the profile. Preserve its prior index
+                                    // row and continue indexing healthy sessions.
+                                    unavailable.insert(id.clone());
+                                    persisted.insert(id, (snapshot.revision, snapshot.header, None));
+                                    continue;
                                 }
                             };
                         throw_if_aborted(&signal)?;
@@ -331,6 +338,7 @@ impl SqliteSearchProvider {
             return Ok(Observation {
                 persistence_visible: persistence.is_some(),
                 identity,
+                unavailable,
                 persisted,
                 live,
             });
@@ -512,7 +520,7 @@ fn reconcile_observation(state: &Mutex<State>, observation: Observation) -> Resu
     let persistent_delete = if observation.persistence_visible {
         existing_persisted
             .keys()
-            .filter(|id| !observation.persisted.contains_key(*id))
+            .filter(|id| !observation.persisted.contains_key(*id) && !observation.unavailable.contains(*id))
             .cloned()
             .collect::<Vec<_>>()
     } else {

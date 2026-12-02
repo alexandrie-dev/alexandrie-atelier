@@ -73,7 +73,7 @@ export function MicrophoneOrderList(props: {
                 }
                 position={index + 1}
                 count={order.length}
-                inUse={key === inUse}
+                inUse={devicesKnown && key === inUse}
                 notConnected={entry.kind === "device" && devicesKnown && !device}
                 onMove={(steps) => move(key, steps)}
                 onForget={

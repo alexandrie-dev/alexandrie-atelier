@@ -309,13 +309,13 @@ const screens = [
     },
   },
   {
-    // «Add project»: источник — только папка на диске; «Git URL» (клон) скрыт (features.ts, HIDDEN_PALETTE_ITEMS).
+    // «Add project» открывает поле пути, когда локальная папка — единственный доступный источник.
     name: 'add-project', engine: () => engineWith([]),
     run: async page => {
       await page.getByRole('button', { name: 'Start', exact: true }).click();
       await page.getByRole('button', { name: 'Add project' }).first().click();
-      await page.getByText('Local folder').first().waitFor();
-      if (await page.getByText('Git URL').count()) throw new Error('«Git URL» виден в «Add project»');
+      await page.getByPlaceholder(/^Enter (project )?path/).waitFor();
+      if (await page.getByText('Local folder', { exact: true }).count()) throw new Error('В «Add project» остался промежуточный выбор папки');
     },
   },
   {

@@ -33,7 +33,6 @@ export const HIDDEN_ROUTES: Readonly<Record<string, string>> = {
   '_chat.settings.snap-shot': '/settings/general',
   '_chat.settings.browser': '/settings/general',
   '_chat.settings.devices': '/settings/general',
-  '_chat.settings.scheduled-tasks': '/settings/general',
   '_chat.settings.source-control': '/settings/general',
   '_chat.settings.worktrees': '/settings/general',
   '_chat.settings.connections': '/settings/general',
@@ -58,15 +57,19 @@ export const VISIBLE_SETTINGS: readonly string[] = [
   '/settings/threads',
   '/settings/projects',
   '/settings/archived',
+  '/settings/diagnostics',
+  '/settings/maintenance',
+  '/settings/scheduled-tasks',
   // Сведения о программе и лицензии T3 (MIT; страница лицензий открывается из неё).
   '/settings/about',
 ];
 
 /** Settings pages with a subset of T3 rows. Search only links to rows rendered in HoH. */
 export const VISIBLE_SETTINGS_ITEMS: Readonly<Record<string, readonly string[]>> = {
-  '/settings/voice': ['voice-microphone', 'dictation-shortcut-mode'],
+  '/settings/voice': ['voice-microphone', 'microphone-test', 'dictation-shortcut-mode'],
   '/settings/threads': ['default-permissions', 'snooze-options'],
   '/settings/projects': ['project-overview'],
+  '/settings/maintenance': [],
 };
 
 /** Компоненты T3, которые не рисуются: файл в apps/web/src → имена экспортов (`default` — экспорт по умолчанию). */
@@ -110,13 +113,12 @@ export const HIDDEN_AREAS: readonly HiddenArea[] = [
   { id: 'terminal', title: 'терминал', how: ['host'] },
   { id: 'preview', title: 'превью и встроенный браузер', how: ['host', 'route', 'nav'] },
   { id: 'cloud', title: 'облачный вход Clerk, устройства и пары, peer links, guest share, tailscale/ssh', how: ['host', 'route', 'nav'] },
-  { id: 'scheduled', title: 'запланированные задачи', how: ['host', 'route', 'nav'] },
   { id: 'mcp-apps', title: 'MCP Apps', how: ['host'] },
   { id: 'import', title: 'импорт сессий агентов', how: ['host'] },
   { id: 'attachments', title: 'вложения (загрузка)', how: ['host'] },
   { id: 'diff', title: 'панель изменений (diff)', how: ['host', 'route', 'nav'] },
   { id: 'office', title: 'офисные форматы', how: ['host'] },
-  { id: 'diagnostics', title: 'телеметрия, диагностика процессов и ресурсы', how: ['host', 'route', 'nav', 'css'] },
+  { id: 'diagnostics', title: 'телеметрия, диагностика процессов и ресурсы', how: ['host', 'route', 'css'] },
   { id: 'updates', title: 'обновления приложения через хост T3', how: ['host'] },
   { id: 'providers-install', title: 'ACP-реестр и управляемая установка поставщиков моделей T3', how: ['host'] },
   { id: 'secrets', title: 'настройки внешних хранилищ секретов, включая 1Password', how: ['host', 'route', 'nav'] },

@@ -1,0 +1,50 @@
+--- a/web/components/chat/ThreadNow.tsx
++++ b/web/components/chat/ThreadNow.tsx
+@@ -1 +1 @@
+-import { RefreshCwIcon } from "lucide-react";
++import { AlertCircleIcon, RefreshCwIcon } from "lucide-react";
+@@ -2,0 +3 @@
++import { msg } from "gt-react";
+@@ -70,0 +72,31 @@
++function ThreadSyncErrorLine({
++  error,
++  onRetry,
++}: {
++  readonly error: string;
++  readonly onRetry: () => void;
++}) {
++  const m = useMessages();
++  return (
++    <ThreadNowLine
++      announce
++      item={{
++        id: "thread-history-error",
++        icon: <AlertCircleIcon aria-hidden />,
++        title: m(msg("Couldn't load chat history.")),
++        description: error,
++        actions: (
++          <button
++            type="button"
++            data-slot="inline-button"
++            className="underline decoration-current/40 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
++            onClick={onRetry}
++          >
++            {m(msg("Retry"))}
++          </button>
++        ),
++      }}
++    />
++  );
++}
++
+@@ -78,0 +111,2 @@
++  syncError,
++  onRetrySync,
+@@ -84,0 +119,2 @@
++  readonly syncError: string | null;
++  readonly onRetrySync: (() => void) | null;
+@@ -91 +127,3 @@
+-      {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
++      {syncError && onRetrySync ? (
++        <ThreadSyncErrorLine error={syncError} onRetry={onRetrySync} />
++      ) : syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}

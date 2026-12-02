@@ -584,8 +584,17 @@ function useChatMarkdownState({
     reportFailure: false,
     refresh: true,
   });
+  const [linkSearchState, setLinkSearchState] = useState<{
+    key: string;
+    state: "searching" | "failed";
+  } | null>(null);
+  const linkSearchRequest = useRef(0);
   const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
     reportFailure: false,
+  });
+  const retrySearchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
+    reportFailure: false,
+    refresh: true,
   });
   const getFilesystemMetadata = useAtomQueryRunner(filesystemEnvironment.getMetadata, {
     reportFailure: false,
@@ -818,7 +827,7 @@ function useChatMarkdownState({
       openPreview,
     });
   };
-  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
+  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false) => {
     const workspaceRelativePath = fileLinkMeta.workspaceLookupPath;
     if (
       !workspaceRelativePath ||
@@ -837,12 +846,13 @@ function useChatMarkdownState({
         environmentId,
         input: { paths: [resolveWorkspaceFilePath(workspaceRelativePath, cwd)] },
       });
-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
+      if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
+      if (metadata.value.entries[0] !== null) return null;
     }
     const searchRoot = async (root: string) => {
       const rootQuery = workspaceLinkLookupQuery(workspaceRelativePath, root);
       if (rootQuery === null) return { root, entries: [] };
-      const result = await searchProjectEntries({
+      const result = await (refreshSearch ? retrySearchProjectEntries : searchProjectEntries)({
         environmentId,
         input: {
           cwd: root,
@@ -851,7 +861,8 @@ function useChatMarkdownState({
           kind: "file",
         },
       });
-      return { root, entries: result._tag === "Success" ? result.value.entries : [] };
+      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+      return { root, entries: result.value.entries };
     };
     const own = await searchRoot(cwd);
     const ownMatch = pickWorkspaceLinkMatch(workspaceRelativePath, cwd, own.entries);
@@ -872,7 +883,8 @@ function useChatMarkdownState({
         environmentId,
         input: { paths: [resolveWorkspaceFilePath(workspaceRelativePath, cwd)] },
       });
-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
+      if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
+      if (metadata.value.entries[0] !== null) return null;
     }
     const projectMatch = pickProjectLinkMatch(
       workspaceRelativePath,
@@ -884,14 +896,14 @@ function useChatMarkdownState({
       resolveWorkspaceFilePath(workspaceRelativePath, root),
     );
     const metadata = await getFilesystemMetadata({ environmentId, input: { paths: agentPaths } });
-    if (metadata._tag !== "Success") return null;
+    if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
     const literal = agentPaths.find((_, index) => metadata.value.entries[index]?.kind === "file");
     if (literal !== undefined || !needsWorkspaceBasenameLookup(workspaceRelativePath)) {
       return literal ?? null;
     }
     return findAgentDirectoryMatch(workspaceRelativePath, agentRoots, searchRoot);
   };
-  const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
+  const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string, retry = false) => {
     if (!threadRef) return;
     const openAt = (path: string) =>
       useRightPanelStore.getState().openFile(threadRef, path, fileLinkMeta.line);
@@ -907,14 +919,26 @@ function useChatMarkdownState({
     const panelRef = rightPanelHostRef(threadRef);
     const panelKey = scopedThreadKey(panelRef);
     const userActionRevision = useRightPanelStore.getState().markUserAction(panelRef);
+    const requestId = ++linkSearchRequest.current;
+    const searchKey = `${fileLinkMeta.filePath}:${fileLinkMeta.line ?? ""}`;
+    setLinkSearchState({ key: searchKey, state: "searching" });
     void (async () => {
-      const match = await findWorkspaceFileMatch(fileLinkMeta);
-      if (
-        scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
-        useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
-      )
-        return;
-      openAt(match ?? panelPath);
+      try {
+        const match = await findWorkspaceFileMatch(fileLinkMeta, retry);
+        if (requestId !== linkSearchRequest.current) return;
+        if (
+          scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
+          useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
+        ) {
+          setLinkSearchState(null);
+          return;
+        }
+        setLinkSearchState(null);
+        openAt(match ?? panelPath);
+      } catch {
+        if (requestId === linkSearchRequest.current)
+          setLinkSearchState({ key: searchKey, state: "failed" });
+      }
     })();
   };
   const fileLinkChip = (
@@ -944,6 +968,8 @@ function useChatMarkdownState({
       fileLinkMeta.workspaceRelativePath ??
       (!canPreviewMedia && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
 
+    const linkSearchKey = `${fileLinkMeta.filePath}:${fileLinkMeta.line ?? ""}`;
+    const linkStatus = linkSearchState?.key === linkSearchKey ? linkSearchState.state : null;
     return (
       <MarkdownFileLink
         environmentId={environmentId}
@@ -1003,6 +1029,12 @@ function useChatMarkdownState({
             : undefined
         }
         revealLabel={revealInFileManagerLabel}
+        workspaceSearchState={linkStatus}
+        onCancelWorkspaceSearch={() => {
+          linkSearchRequest.current++;
+          setLinkSearchState(null);
+        }}
+        onRetryWorkspaceSearch={() => openFileInPanel(fileLinkMeta, panelPath, true)}
         onOpenInBrowser={
           threadRef &&
           canOperatePreview &&

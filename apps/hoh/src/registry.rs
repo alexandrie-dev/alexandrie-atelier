@@ -49,6 +49,8 @@ pub fn registry() -> PluginRegistry {
     registry
         .add::<PluginCreator>(PluginCreator::NAME)
         .add::<crate::plugin_inventory::PluginInventory>("hoh:plugin-inventory")
+        .add::<crate::jobs_rpc::JobsRpc>("hoh:jobs-rpc")
+        .add::<crate::schedule_rpc::ScheduleRpc>("hoh:schedule-rpc")
         .add::<ConfigEditor>("@deepseek-ai/dsh-config-editor")
         .add::<hoh_llm::LlmPlugin>("@deepseek-ai/dsh-llm")
         .add::<hoh_session::SessionPlugin>("@deepseek-ai/dsh-session")
@@ -110,6 +112,7 @@ pub fn registry() -> PluginRegistry {
         .add::<hoh_fs_sandbox::FsSandboxPlugin>("@deepseek-ai/dsh-fs-sandbox");
     registry
         .add::<hoh_model_host::ModelHostPlugin>("hoh:model-host")
+        .add::<hoh_jobs_local::LocalJobRegistryPlugin>("@deepseek-ai/dsh-jobs-local")
         .add::<super::window_glue::WindowModelSettings>("hoh:window-model-settings")
         .add::<super::window_glue::WindowPrivilegedApprover>("hoh:window-privileged-approver")
         .add::<hoh_window_destructive_guard::DestructiveGuard>("hoh:window-destructive-guard")

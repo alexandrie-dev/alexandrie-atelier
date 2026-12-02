@@ -2,7 +2,7 @@
 //! files, and only to the main window.
 use hoh_desktop::folders::{FolderEntry, list_folders};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 fn scratch(name: &str) -> PathBuf {
@@ -25,6 +25,8 @@ fn scratch(name: &str) -> PathBuf {
         base.join("home/Projects/link-to-elsewhere"),
     )
     .unwrap();
+    symlink("notes.txt", base.join("home/Projects/link-to-file")).unwrap();
+    symlink("missing", base.join("home/Projects/link-missing")).unwrap();
     base
 }
 
@@ -33,7 +35,7 @@ fn names(entries: &[FolderEntry]) -> Vec<&str> {
 }
 
 #[test]
-fn only_folders_are_listed_never_files_or_links() {
+fn directories_and_directory_aliases_are_listed_never_files() {
     let base = scratch("only");
     let home = base.join("home");
     let listing = list_folders("~/Projects/", None, &home).unwrap();
@@ -41,8 +43,11 @@ fn only_folders_are_listed_never_files_or_links() {
         listing.parent_path,
         home.join("Projects").display().to_string()
     );
-    // A trailing separator shows hidden folders, as in T3; files and the link are never there.
-    assert_eq!(names(&listing.entries), [".hidden", "alpha", "Beta"]);
+    // A trailing separator shows hidden folders, as in T3; directory aliases work, files do not.
+    assert_eq!(
+        names(&listing.entries),
+        [".hidden", "alpha", "Beta", "link-to-elsewhere"]
+    );
     assert_eq!(
         listing.entries[1].full_path,
         home.join("Projects/alpha").display().to_string()
@@ -50,7 +55,30 @@ fn only_folders_are_listed_never_files_or_links() {
     let json = serde_json::to_value(&listing).unwrap();
     assert!(json["parentPath"].is_string() && json["entries"][0]["fullPath"].is_string());
     assert!(!json.to_string().contains("notes.txt") && !json.to_string().contains("alpha.txt"));
+    assert_eq!(
+        listing.entries[3].full_path,
+        home.join("Projects/link-to-elsewhere")
+            .display()
+            .to_string()
+    );
+    let alias = list_folders("~/Projects/link-to-elsewhere/", None, &home).unwrap();
+    assert!(alias.entries.is_empty());
     fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_denied_listing_explains_how_to_continue() {
+    let base = scratch("denied");
+    let home = base.join("home");
+    let denied = home.join("Projects/alpha");
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = list_folders("~/Projects/alpha/", None, &home);
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(base).unwrap();
+    // Privileged test users can read unreadable directories.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(result.unwrap_err().contains("Type the full folder path"));
+    }
 }
 
 #[test]
@@ -96,6 +124,11 @@ fn relative_paths_need_the_current_project_and_bad_paths_are_refused() {
     );
     let listing = list_folders("../al", Some(&format!("{projects}/Beta")), &home).unwrap();
     assert_eq!(names(&listing.entries), ["alpha"]);
+    let listing = list_folders("al", Some(&projects), &home).unwrap();
+    assert_eq!(listing.parent_path, projects);
+    assert_eq!(names(&listing.entries), ["alpha"]);
+    let home_listing = list_folders("~/P", Some(&projects), &home).unwrap();
+    assert_eq!(names(&home_listing.entries), ["Pictures", "Projects"]);
     assert!(
         list_folders("C:\\Users", None, &home)
             .unwrap_err()

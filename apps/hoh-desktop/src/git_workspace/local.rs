@@ -4,7 +4,7 @@ use std::{
     fs::File,
     hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd},
     os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -74,6 +74,8 @@ pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Val
 struct Repository {
     directory: File,
     root: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
     git: PathBuf,
     deadline: Instant,
     disabled_filters: Vec<String>,
@@ -119,17 +121,92 @@ struct Preview<'a> {
 
 impl Repository {
     fn discover(directory: File, root: &Path) -> Result<Option<Self>, String> {
-        // Requiring a private metadata directory also prevents nested projects, symlinked
-        // .git directories and Git's external gitdir pointer from widening the selected root.
-        let dot_git = match crate::project_files::open_project_entry(&directory, Path::new(".git"))
-        {
-            Ok(file) if file.metadata().is_ok_and(|metadata| metadata.is_dir()) => file,
-            Ok(_) => return Ok(None),
-            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) => {
+        // A linked worktree uses a .git pointer file. Accept that shared metadata only when
+        // its per-worktree record points back to this exact selected root.
+        let entry = match crate::project_files::open_project_entry(&directory, Path::new(".git")) {
+            Ok(file) => file,
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
                 return Ok(None);
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(
+                    "Git metadata cannot use a symbolic link in the selected project.".into(),
+                );
             }
             Err(_) => return Err("The Git metadata directory cannot be inspected.".into()),
         };
+        let (git_dir, common_dir, metadata_root) =
+            if entry.metadata().is_ok_and(|metadata| metadata.is_dir()) {
+                (root.join(".git"), root.join(".git"), entry)
+            } else if entry.metadata().is_ok_and(|metadata| metadata.is_file()) {
+                let pointer = read_child_limited(
+                    &directory,
+                    ".git",
+                    4096,
+                    "The Git worktree pointer could not be read.",
+                )?;
+                let target = pointer
+                    .strip_prefix("gitdir: ")
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && !value.contains(['\n', '\r', '\0']))
+                    .map(PathBuf::from)
+                    .ok_or("The Git worktree pointer is invalid.")?;
+                if !target.is_absolute() {
+                    return Ok(None);
+                }
+                if !target
+                    .components()
+                    .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+                {
+                    return Err("The Git worktree pointer is invalid.".into());
+                }
+                let worktrees_dir = target
+                    .parent()
+                    .ok_or("The Git worktree pointer is invalid.")?;
+                if worktrees_dir.file_name() != Some(std::ffi::OsStr::new("worktrees")) {
+                    return Err(
+                        "This worktree uses Git metadata outside the selected repository boundary."
+                            .into(),
+                    );
+                }
+                let common_dir = worktrees_dir
+                    .parent()
+                    .ok_or("The Git worktree pointer is invalid.")?
+                    .to_owned();
+                if common_dir.file_name() != Some(std::ffi::OsStr::new(".git")) {
+                    return Ok(None);
+                }
+                let git_dir_handle = open_absolute_directory(&target)
+                    .map_err(|_| "The Git worktree metadata cannot be opened safely.")?;
+                let common_handle = open_absolute_directory(&common_dir)
+                    .map_err(|_| "The shared Git metadata cannot be opened safely.")?;
+                let backlink = read_child_limited(
+                    &git_dir_handle,
+                    "gitdir",
+                    4096,
+                    "The Git worktree backlink is invalid.",
+                )?;
+                if backlink != format!("{}\n", root.join(".git").display()) {
+                    return Err(
+                        "The shared Git metadata is not registered to this project folder.".into(),
+                    );
+                }
+                let common_link = read_child_limited(
+                    &git_dir_handle,
+                    "commondir",
+                    128,
+                    "The Git common-directory link is invalid.",
+                )?;
+                if common_link.trim() != "../.." {
+                    return Err(
+                        "This worktree uses Git metadata outside the selected repository boundary."
+                            .into(),
+                    );
+                }
+                (target, common_dir, common_handle)
+            } else {
+                return Ok(None);
+            };
         for path in [
             "objects",
             "refs",
@@ -139,8 +216,9 @@ impl Repository {
             "objects/info/alternates",
             "objects/info/http-alternates",
         ] {
-            let metadata = crate::project_files::open_project_entry(&dot_git, Path::new(path))
-                .and_then(|entry| entry.metadata());
+            let metadata =
+                crate::project_files::open_project_entry(&metadata_root, Path::new(path))
+                    .and_then(|entry| entry.metadata());
             match metadata {
                 Ok(metadata)
                     if metadata.is_dir()
@@ -154,10 +232,18 @@ impl Repository {
         let mut repo = Self {
             directory,
             root: root.to_owned(),
+            git_dir,
+            common_dir,
             git,
             deadline: Instant::now() + Duration::from_secs(8),
             disabled_filters: Vec::new(),
         };
+        // A pinned GIT_WORK_TREE overrides Git's normal bare-repository discovery.
+        let (has_bare_setting, bare) =
+            repo.run(["config", "--type=bool", "--get", "core.bare"], None)?;
+        if has_bare_setting && without_line_ending(&bare) == "true" {
+            return Err("The selected repository has no working tree.".into());
+        }
         let actual = repo.required(["rev-parse", "--show-toplevel"])?;
         if without_line_ending(&actual) != repo.root.to_str().unwrap_or_default() {
             return Err("The Git checkout does not match the project folder.".into());
@@ -255,6 +341,9 @@ impl Repository {
                 "GIT_CEILING_DIRECTORIES",
                 self.root.parent().unwrap_or(&self.root),
             )
+            .env("GIT_DIR", &self.git_dir)
+            .env("GIT_COMMON_DIR", &self.common_dir)
+            .env("GIT_WORK_TREE", &self.root)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -891,6 +980,75 @@ fn find_git(root: &Path) -> Option<PathBuf> {
         })
 }
 
+fn read_limited(file: File, maximum: usize, failure: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    file.take((maximum + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failure.to_owned())?;
+    if bytes.len() > maximum {
+        return Err(failure.to_owned());
+    }
+    String::from_utf8(bytes).map_err(|_| failure.to_owned())
+}
+
+fn read_child_limited(
+    directory: &File,
+    name: &str,
+    maximum: usize,
+    failure: &str,
+) -> Result<String, String> {
+    let name = std::ffi::CString::new(name).map_err(|_| failure.to_owned())?;
+    // SAFETY: directory is a live directory descriptor and name is one validated component.
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        return Err(failure.to_owned());
+    }
+    // SAFETY: openat returned a new descriptor and no other owner exists.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(failure.to_owned());
+    }
+    read_limited(file, maximum, failure)
+}
+
+fn open_absolute_directory(path: &Path) -> Result<File, std::io::Error> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let mut directory = File::open("/")?;
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            if matches!(component, Component::RootDir) {
+                continue;
+            }
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        };
+        let name = std::ffi::CString::new(name.as_encoded_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: directory is a live directory descriptor; each component is opened without
+        // following symlinks, and the next step is relative to that pinned descriptor.
+        let descriptor = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new descriptor and no other owner exists.
+        directory = unsafe { File::from_raw_fd(descriptor) };
+    }
+    Ok(directory)
+}
+
 fn without_line_ending(text: &str) -> &str {
     text.strip_suffix('\n').unwrap_or(text)
 }
@@ -1145,7 +1303,11 @@ mod tests {
             format!("gitdir: {}\n", checkout.0.join(".git").display()),
         )
         .unwrap();
-        assert_eq!(status().unwrap()["isRepo"], false);
+        assert!(
+            status()
+                .unwrap_err()
+                .contains("outside the selected repository boundary")
+        );
 
         fs::write(
             checkout.0.join(".git/objects/info/alternates"),
@@ -1158,6 +1320,46 @@ mod tests {
                 .unwrap_err()
                 .contains("outside")
         );
+    }
+
+    #[test]
+    fn a_registered_worktree_reads_status_and_diff_from_its_own_root() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let checkout = Checkout::new();
+        checkout.init();
+        let root = std::env::temp_dir().join(format!(
+            "hoh-git-worktree-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        checkout.git(&[
+            "worktree",
+            "add",
+            "-b",
+            "linked",
+            root.to_str().unwrap(),
+            "HEAD",
+        ]);
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("tracked.txt"), "first\nworktree edit\n").unwrap();
+        let status = query(File::open(&root).unwrap(), &root, GitQuery::Status).unwrap();
+        assert_eq!(status["isRepo"], true);
+        assert_eq!(status["refName"], "linked");
+        assert_eq!(status["workingTree"]["files"][0]["path"], "tracked.txt");
+        let preview = query(
+            File::open(&root).unwrap(),
+            &root,
+            serde_json::from_value(json!({"action":"diffPreview","sourceKind":"working-tree"}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            preview["sources"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .contains("+worktree edit")
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

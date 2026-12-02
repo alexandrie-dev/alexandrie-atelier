@@ -40,7 +40,7 @@ export function installHohHost(options: InstallOptions) {
   const server = new WireServer(host.handlers(), options);
   const matches = socketMatcher(options.hostname ?? HOH_HOSTNAME);
   const restoreSocket = installHohWebSocket(server, matches, options.target);
-  const restoreFetch = installHohFetch(matches, options.target, (threadId, cursor) => host.readTimeline(threadId, cursor), options.platform);
+  const restoreFetch = installHohFetch(matches, options.target, (threadId, cursor, throughEntryId, view) => host.readTimeline(threadId, cursor, throughEntryId, view), options.platform);
   // T3 uploads a picture's bytes with XMLHttpRequest to the address it was given; the host keeps them.
   const restoreXhr = installHohXhr(matches, (method, pathname, contentType, body) =>
     method === 'POST' ? host.receiveUpload(pathname, contentType, body) : Promise.resolve({ status: 404 }), options.target);
@@ -61,7 +61,12 @@ export function installHohHost(options: InstallOptions) {
     canEdit: (threadId: string, messageId: string) => host.canEditUserMessage(threadId, messageId),
     send: (threadId: string, messageId: string, text: string) => host.editUserMessage(threadId, messageId, text),
   };
-  void host.start();
+  (options.target ?? globalThis).__HOH_SESSION_RECOVERY__ = {
+    restore: (sessionId: string, version: string) => host.restoreSessionCopy(sessionId, version),
+  };
+  // Stream handlers report a startup failure to their RPC client. The eager warm-up must
+  // not create a second, unhandled rejection before the first request can observe it.
+  void host.start().catch(() => undefined);
   return {
     host,
     server,
@@ -72,6 +77,7 @@ export function installHohHost(options: InstallOptions) {
       delete (options.target ?? globalThis).__HOH_PLUGIN_CREATOR__;
       delete (options.target ?? globalThis).__HOH_EXTERNAL_IMAGE__;
       delete (options.target ?? globalThis).__HOH_MESSAGE_EDIT__;
+      delete (options.target ?? globalThis).__HOH_SESSION_RECOVERY__;
       restoreSocket(); restoreFetch(); restoreXhr(); host.stop();
     },
   };

@@ -1,0 +1,13 @@
+--- a/web/components/chat/ComposerSpeechButton.tsx
++++ b/web/components/chat/ComposerSpeechButton.tsx
+@@ -2 +2 @@
+-import { msg, useGT, useMessages } from "gt-react";
++import { msg, T, useGT, useMessages } from "gt-react";
+@@ -84,0 +85,7 @@
++      {props.recordingLimitSeconds !== undefined &&
++        props.recordingLimitSeconds - elapsedSeconds <= 10 &&
++        props.recordingLimitSeconds - elapsedSeconds > 0 ? (
++          <span role="status" aria-live="polite" className="sr-only">
++            <T>Recording will stop soon.</T>
++          </span>
++        ) : null}

@@ -11,6 +11,9 @@ import tailwindcss from '@tailwindcss/vite';
 import { HOH_THEME_COLORS, MIDNIGHT_PRISM_COLORS } from './hoh-theme';
 import { HIDDEN_COMPONENTS, HIDDEN_PALETTE_ITEMS, HIDDEN_ROUTES, VISIBLE_PROVIDER_DRIVERS, VISIBLE_SETTINGS, VISIBLE_SETTINGS_ITEMS } from './features';
 import { deferRouterScrollStorage } from './router-scroll';
+import { disableManagedCodexInstaller, welcomeProjectSuggestions, welcomeProviderActions as applyWelcomeProviderActions } from './provider-onboarding-overlay';
+import { localSettingsSaveFailureOverlay } from './local-settings-save-overlay';
+import { codexSetupLogicOverlay, codexSetupSectionOverlay } from './codex-setup-auth';
 
 const UI = resolve(import.meta.dirname, '../..');
 export const T3_BASE = resolve(UI, 'src/t3/base');
@@ -60,6 +63,7 @@ export function settingsNavFilter(code: string): string {
     [code.slice(from, to + end.length), declaration + JSON.stringify(VISIBLE_SETTINGS) + ');'],
     ['      HOH_SETTINGS_PATHS.has(item.to) &&', '      HOH_SETTINGS_PATHS.has(item.to) &&\n      (HOH_SETTINGS_ITEMS[item.to]?.includes(item.id) ?? true) &&'],
     ['msg("name icon emoji image checkout remove delete")', 'msg("name pin archive folder checkout remove delete")'],
+    ['"/settings/maintenance": msg("Maintenance")', '"/settings/maintenance": msg("Storage")'],
   ], items);
 }
 
@@ -96,6 +100,113 @@ const PROVIDER_ANCHORS = [
   ['      <SettingsSection title={gt("Advanced")}>', '      {false ? <SettingsSection title={gt("Advanced")}>'],
   ['        <CompactIdleThreadsRow />\n      </SettingsSection>\n', '        <CompactIdleThreadsRow />\n      </SettingsSection> : null}\n'],
 ] as const;
+
+/** Makes the archive's existing delete action real and always confirms the selected title first. */
+function archivedThreadDeleteOverlay(source: string): string {
+  return anchorPatch('ArchivedThreadsPanel.tsx', source, [
+    ['label: msg("Delete · Coming Soon")', 'label: msg("Delete")'],
+    ['threadLabel: msg("Delete {title} · Coming Soon")', 'threadLabel: msg("Delete {title}")'],
+    ['  const searchableSetting = useSearchableSetting();', '  const searchableSetting = useSearchableSetting();\n  const router = useRouter();'],
+    ['import { useRef, useState } from "react";', 'import { useRef, useState } from "react";\nimport { useRouter } from "@tanstack/react-router";\nimport { buildThreadRouteParams } from "../../threadRoutes";'],
+    ['const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();', 'const { unarchiveThread, deleteThread } = useThreadActions();'],
+    [`    if (action === "delete") {
+      toastManager.add({ title: "Coming Soon" });
+      return;
+    }`, `    if (action === "delete") {
+      const confirmed = await settlePromise(() => readLocalApi()?.dialogs.confirm(
+        [m(msg('Delete chat "{title}"?', { title: thread.title })), m(msg("This moves the chat to the trash."))].join("\\n"),
+        { variant: "destructive" },
+      ));
+      if (confirmed._tag === "Failure" || confirmed.value !== true) return;
+    }`],
+    ['        : confirmAndDeleteThread(target, thread.title)', '        : deleteThread(target)'],
+    ['                : (archiveError ?? gt("Archived chats will appear here."))', '                : archiveError\n                  ? <span className="grid justify-items-start gap-2">{archiveError}<Button type="button" variant="outline" size="sm" onClick={refreshArchivedThreads}>{gt("Retry")}</Button></span>\n                  : gt("Archived chats will appear here.")'],
+    ['                    <div className="flex shrink-0 items-center gap-2">\n                      {ARCHIVE_ACTIONS.map', '                    <div className="flex shrink-0 items-center gap-2">\n                      <Button type="button" variant="outline" size="sm" aria-label={m(msg("Open archived chat {title}"), { title: thread.title })} onClick={() => void router.navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)) })}>{gt("Open")}</Button>\n                      {ARCHIVE_ACTIONS.map'],
+    ['                      ))}\n                    </div>\n                  }', '                      ))}\n                      <QuarantineDamagedChatButton threadId={thread.id} title={thread.title} />\n                    </div>\n                  }'],
+    ['    </SettingsPageContainer>', '      <TrashThreadsSection />\n    </SettingsPageContainer>'],
+  ], `import { TrashThreadsSection, QuarantineDamagedChatButton } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/TrashThreadsSection.tsx'))};\n`);
+}
+
+/** Offers byte-preserving quarantine after ordinary delete rejects a damaged journal. */
+function damagedThreadQuarantineOverlay(source: string): string {
+  return anchorPatch('useThreadActionMenu.ts', source, [[
+    `          if (deleted._tag === "Failure" && !isAtomCommandInterrupted(deleted) && readThreadShell(threadRef) !== null)
+            failureToast(m(msg("Failed to delete chat")), squashAtomCommandFailure(deleted));`,
+    `          if (deleted._tag === "Failure" && !isAtomCommandInterrupted(deleted) && readThreadShell(threadRef) !== null) {
+            const host = (globalThis as typeof globalThis & { __HOH_HOME__?: {
+              isDamagedChat(id: string): boolean;
+              quarantineChat(id: string, title: string): Promise<void>;
+            } }).__HOH_HOME__;
+            if (host?.isDamagedChat(thread.id)) {
+              const confirmed = await settlePromise(() => api.dialogs.confirm(
+                \`Move damaged chat “\${thread.title}” to recoverable trash? Its original journal bytes will be kept.\`,
+                { variant: "destructive" },
+              ));
+              if (confirmed._tag === "Success" && confirmed.value === true) {
+                try {
+                  await host.quarantineChat(thread.id, thread.title);
+                  toastManager.add({
+                    type: "success",
+                    title: m(msg("Damaged chat moved to recoverable trash")),
+                    description: m(msg("The original journal bytes were kept.")),
+                  });
+                }
+                catch (error) {
+                  failureToast(m(msg("Failed to move damaged chat to trash")), error instanceof Error ? error.message : String(error));
+                }
+                return;
+              }
+            }
+            failureToast(m(msg("Failed to delete chat")), squashAtomCommandFailure(deleted));
+          }`,
+  ]]);
+}
+
+const EXPORT_CHAT_IMPORT = `import { exportChatHistory, canExportChatHistory } from ${JSON.stringify(resolve(UI, 'src/t3-entry/chat-export.ts'))};\n`;
+
+function threadExportOverlay(source: string): string {
+  return anchorPatch('useThreadActionMenu.ts', source, [
+    ['      const items = buildThreadActionMenuItems({', '      const items = buildThreadActionMenuItems({\n        canExport: canExportChatHistory(threadRef.environmentId),'],
+    ['        case "archive": {', `        case "export-thread":
+          if (canExportChatHistory(threadRef.environmentId)) void exportChatHistory(threadRef.threadId);
+          return;
+        case "archive": {`],
+  ], EXPORT_CHAT_IMPORT);
+}
+
+function sidebarExportOverlay(source: string): string {
+  return anchorPatch('Sidebar.tsx', source, [
+    ['            buildThreadActionMenuItems({', '            buildThreadActionMenuItems({\n              canExport: canExportChatHistory(threadRef.environmentId),'],
+    ['          case "archive": {', `          case "export-thread":
+            if (canExportChatHistory(threadRef.environmentId)) void exportChatHistory(threadRef.threadId);
+            return;
+          case "archive": {`],
+  ], EXPORT_CHAT_IMPORT);
+}
+
+function threadActionMenuArchiveExportOverlay(source: string): string {
+  return anchorPatch('threadActionMenu.logic.ts', source, [
+    ['  | "copy-thread-id"\n', '  | "copy-thread-id"\n  | "export-thread"\n'],
+    ['    "copy-thread-id",\n', '    "copy-thread-id",\n    "export-thread",\n'],
+    ['  readonly canFind?: boolean;', '  readonly canFind?: boolean;\n  readonly canExport?: boolean;'],
+    ['label: resolve(msg("Chat", { $context: "copy the thread contents" }))', 'label: resolve(msg("Copy chat link"))'],
+    ['    {\n      id: "archive",', '    ...(state.canExport ? [{ id: "export-thread" as const, label: resolve(msg("Export chat")), icon: "download", separatorBefore: true }] : []),\n    {\n      id: "archive",'],
+  ]);
+}
+
+function threadReferenceLinkLabels(source: string): string {
+  return anchorPatch('threadReference.ts', source, [
+    ['resolve(msg("Chat copied"))', 'resolve(msg("Chat link copied"))'],
+    ['resolve(msg("Failed to copy chat"))', 'resolve(msg("Failed to copy chat link"))'],
+  ]);
+}
+
+function copyThreadLinkFailureLabels(source: string): string {
+  return anchorPatch('copyThreadReference.ts', source, [
+    ['Clipboard API is unavailable while copying chat.', 'Clipboard API is unavailable while copying chat link.'],
+    ['Failed to copy chat to the clipboard.', 'Failed to copy chat link to the clipboard.'],
+  ]);
+}
 const CARD_ANCHORS = [
   ['    instance.displayName?.trim() || driverOption?.label || String(instance.driver);', '    instance.displayName?.trim() || liveProvider?.displayName || driverOption?.label || String(instance.driver);'],
   ['          <ManagedControl reason={enabled ? undefined : managedDriverReason}>', '          {projectOverride !== undefined ? <ManagedControl reason={enabled ? undefined : managedDriverReason}>'],
@@ -104,7 +215,7 @@ const CARD_ANCHORS = [
   ['!driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0 ? (', 'false ? ('],
   ['      <SettingsSection\n        title={gt("Environment")}', '      {false ? <SettingsSection\n        title={gt("Environment")}'],
   ['      </SettingsSection>\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (', '      </SettingsSection> : null}\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? ('],
-  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      <HohProviderSetup provider={liveProvider} />\n      {liveProvider?.status === "ready" ? (\n        <SettingsSection title={gt("Models")}>'],
+  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      <HohProviderSetup provider={liveProvider} environmentId={environmentId} readOnly={readOnly} />\n      {liveProvider?.status === "ready" ? (\n        <SettingsSection title={gt("Models")}>'],
   ['                Model preferences and custom models are saved on the selected environment and shared\n                across connected devices.', '                Choose which models appear in the model picker and which to mark as favorites.'],
   ['              canManageCustomModels={!readOnly}', '              canManageCustomModels={false}'],
 ] as const;
@@ -120,6 +231,95 @@ function anchorPatch(file: string, code: string, edits: ReadonlyArray<readonly [
 function commandPalettePicker(code: string): string {
   const picker = resolve(UI, 'src/t3-entry/native-project-picker.ts');
   return anchorPatch('CommandPalette.tsx', code, [
+    [
+      '  const handleAddProject = async (rawCwd: string) => {\n',
+      `  const submittingTypedProject = useRef(false);
+  const submitTypedProject = async () => {
+    if (!browseEnvironmentId || submittingTypedProject.current) return;
+    const typedPath = projectBrowseInput.trim();
+    const submitted = getFilesystemBrowsePath(typedPath, browseEnvironmentPlatform);
+    if (!submitted.isBrowsing) return;
+    submittingTypedProject.current = true;
+    setIsAddingProject(true);
+    try {
+      // Read the query atom for the submitted path. The rendered suggestion list can still
+      // reflect the previous input when the user types and immediately clicks Add.
+      const lookup = await loadBrowsePath({
+        environmentId: browseEnvironmentId,
+        input: {
+          partialPath: submitted.directoryPath,
+          ...(currentProjectCwdForBrowse ? { cwd: currentProjectCwdForBrowse } : {}),
+        },
+      });
+      const folder = lookup._tag !== "Success" ? typedPath
+        : hasTrailingPathSeparator(typedPath) ? lookup.value.parentPath
+        : filterFilesystemBrowseEntries(lookup.value.entries, submitted.filterQuery).exactEntry?.fullPath ?? typedPath;
+      await handleAddProject(folder);
+    } finally {
+      submittingTypedProject.current = false;
+      setIsAddingProject(false);
+    }
+  };
+
+  const handleAddProject = async (rawCwd: string) => {
+`,
+    ],
+    ['void handleAddProject(resolvedAddProjectPath);', 'void submitTypedProject();'],
+    ['void handleAddProject(resolvedAddProjectPath);', 'void submitTypedProject();'],
+    [
+      `    setAddProjectEnvironmentId(environmentId);
+    setAddProjectCloneFlow(null);
+    pushPaletteView({
+      addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+      groups: buildAddProjectSourceGroups(
+        environmentId,
+        buildPaletteRemoteSourceReadiness(
+          browseEnvironmentId === environmentId ? sourceControlDiscovery.data : null,
+          messages,
+        ),
+      ),
+    });`,
+      `    const sourceGroups = buildAddProjectSourceGroups(
+      environmentId,
+      buildPaletteRemoteSourceReadiness(
+        browseEnvironmentId === environmentId ? sourceControlDiscovery.data : null,
+        messages,
+      ),
+    );
+    if (hasOnlyLocalAddProjectSource(sourceGroups)) {
+      void startAddProjectBrowse(environmentId);
+      return;
+    }
+    setAddProjectEnvironmentId(environmentId);
+    setAddProjectCloneFlow(null);
+    pushPaletteView({ addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />, groups: sourceGroups });`,
+    ],
+    [
+      '  const startAddProjectSourceSelection = (environmentId: EnvironmentId): void => {',
+      `  const hasOnlyLocalAddProjectSource = (groups: readonly CommandPaletteGroup[]) => {
+    const available = filterCommandPaletteGroups({
+      activeGroups: groups,
+      query: "",
+      isInSubmenu: true,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    }, messages).flatMap((group) => group.items).filter((item) => !item.disabled);
+    return available.length === 1 && available[0]?.value.endsWith(":local");
+  };
+  const startAddProjectSourceSelection = (environmentId: EnvironmentId): void => {`,
+    ],
+    [
+      '  const openNewProjectFlow = () => {',
+      `  const openedLocalFolder = useRef(false);
+  useEffect(() => {
+    if (openedLocalFolder.current || currentView?.groups[0]?.value !== ADD_PROJECT_ENTRY_GROUP
+      || addProjectEntry.kind !== "choose-source" || !hasOnlyLocalAddProjectSource(addProjectEntryGroups())) return;
+    openedLocalFolder.current = true;
+    void startAddProjectBrowse(addProjectEntry.environmentId);
+  }, [currentView, addProjectEntry, addProjectEntryGroups, hasOnlyLocalAddProjectSource, startAddProjectBrowse]);
+
+  const openNewProjectFlow = () => {`,
+    ],
     ['  const canOpenProjectFromFileManager =\n', '  const pickNativeFolder = nativeProjectPicker(browseEnvironmentId);\n  const useNativePickerShortcut = pickNativeFolder !== undefined && useMetaForMod;\n  const canOpenProjectFromFileManager =\n'],
     ['    window.desktopBridge !== undefined;', '    (window.desktopBridge !== undefined || pickNativeFolder !== undefined);'],
     [
@@ -147,6 +347,7 @@ function commandPalettePicker(code: string): string {
 
 /** Providers (ProviderSettingsPanel.tsx): только поставщики VISIBLE_PROVIDER_DRIVERS, без «Add provider» и «+», без настроек, которых движок не исполняет. */
 export function providerSettingsPanel(code: string): string {
+  code = disableManagedCodexInstaller(code);
   return anchorPatch('ProviderSettingsPanel.tsx', code, PROVIDER_ANCHORS,
     `const HOH_PROVIDER_DRIVERS: readonly string[] = ${JSON.stringify(VISIBLE_PROVIDER_DRIVERS)}; // HoH (vite.ts, features.ts)\nconst HohNone = (_props: Record<string, unknown>) => null;\n`);
 }
@@ -156,17 +357,103 @@ export function providerInstanceCard(code: string): string {
     `import { ProviderSetup as HohProviderSetup } from ${JSON.stringify(setup)};\n`);
 }
 
-function welcomeProviderActions(code: string): string {
-  const from = code.indexOf('    // Settings updates a broken CLI');
-  const to = code.indexOf('\n  };', from);
-  if (from < 0 || to < 0) throw new Error('WelcomePage.tsx: missing provider setup actions');
-  return anchorPatch('WelcomePage.tsx', code, [
-    [code.slice(from, to), `    return settingsAction(
-      state === "install" ? gt("Install") : state === "signIn" ? gt("Sign in") : gt("Details"),
-    );`],
-    ['      <Collapsible open={showMore} onOpenChange={setMoreOpen}>', '      {available.length > 0 || acpAllowed ? <Collapsible open={showMore} onOpenChange={setMoreOpen}>'],
-    ['      </Collapsible>\n      {codexSetupProvider', '      </Collapsible> : null}\n      {codexSetupProvider'],
+function backgroundJobControls(code: string): string {
+  const component = `
+function HohBackgroundJobControls({ jobId, sessionId, running }: { jobId: string; sessionId: string; running: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [output, setOutput] = useState("");
+  const invokeJob = async (method: string, params: unknown) => invokeHohEngine<unknown>("engine_request", { method, params });
+  const readOutput = async () => {
+    if (busy) return;
+    setBusy(true); setMessage("Loading background job output…");
+    try {
+      const result = await invokeJob("hoh/jobs/output", { id: jobId, sessionId, from: 0 }) as { chunks?: Array<{ text: string; gapBefore?: boolean }>; lossy?: boolean };
+      setOutput((result.lossy ? "Earlier output has expired. " : "") + (result.chunks ?? []).map((chunk) => (chunk.gapBefore ? "[some output expired] " : "") + chunk.text).join(""));
+      setMessage("");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not read job output."); }
+    finally { setBusy(false); }
+  };
+  const stop = async () => {
+    if (busy) return;
+    setBusy(true); setMessage("Requesting stop…");
+    try {
+      const result = await invokeJob("hoh/jobs/kill", { id: jobId, sessionId }) as { outcome?: string };
+      setMessage(result.outcome === "already-finished" ? "This job has already finished." : "Stop requested. Waiting for the job to settle…");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not stop this job."); }
+    finally { setBusy(false); }
+  };
+  return <div className="mt-2 space-y-2" data-hoh-background-job={jobId}>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void readOutput()}>Load job output</Button>
+      {running ? <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void stop()}>Stop job</Button> : null}
+    </div>
+    {message ? <p role={message.startsWith("Could not") ? "alert" : "status"} className="text-xs text-muted-foreground">{message}</p> : null}
+    {output ? <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-2 text-xs">{output}</pre> : null}
+  </div>;
+}
+`;
+  return anchorPatch('V2ItemInspector.tsx', code, [
+    ['import { useRenderedAppearance } from "../../hooks/useTheme";', 'import { useRenderedAppearance } from "../../hooks/useTheme";\nimport { invoke as invokeHohEngine } from "@tauri-apps/api/core";'],
+    ['function SyntaxTokens({', component + '\nfunction SyntaxTokens({'],
+    ['{item.type === "dynamic_tool" ? (\n        <ToolCallBody', '{item.type === "dynamic_tool" ? (\n        <>\n        <ToolCallBody'],
+    ['          outputSlot={agentMarkdown}\n        />', '          outputSlot={agentMarkdown}\n        />\n        {item.id.startsWith("background-job:") ? <HohBackgroundJobControls jobId={decodeURIComponent(item.id.slice("background-job:".length))} sessionId={props.projectedItem.sourceThreadId} running={item.status === "running" || item.status === "pending"} /> : null}\n        </>'],
   ]);
+}
+
+export function welcomeProviderActions(code: string): string {
+  return applyWelcomeProviderActions(code, resolve(UI, 'src/t3-entry/hoh-screens/ProviderSetup.tsx'));
+}
+
+function welcomeAtelierLabels(code: string): string {
+  return anchorPatch('WelcomePage.tsx', code, [
+    ['<T>Welcome to T3 Code</T>', '<T>Welcome to Atelier</T>'],
+    [`<T>
+                Setting up{" "}
+                <span className="text-foreground">
+                  <Var>{label}</Var>
+                </span>
+                .
+              </T>`, '<T>Setting up Atelier.</T>'],
+  ]);
+}
+
+function draftHeroAtelierLabel(code: string): string {
+  return anchorPatch('DraftHeroHeadline.tsx', code, [[
+    '<>What should we build in HoH?</>',
+    '<>What should we build in Atelier?</>',
+  ]]);
+}
+
+/** Show the configured personal-chat folder in its draft before the first agent run. */
+function personalChatDraftFolder(code: string): string {
+  return anchorPatch('DraftHeroHeadline.tsx', code, [[
+    '      {scratchWorkspaceRoot === null || isHohHomeDraft ? null : (\n        <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">\n          {isScratchDraft ? projectSelector : orStartWithoutProject}\n        </p>\n      )}\n    </div>',
+    '      {scratchWorkspaceRoot === null || isHohHomeDraft ? null : (\n          <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">\n            {isScratchDraft ? projectSelector : orStartWithoutProject}\n          </p>\n        )}\n      {isScratchDraft && scratchWorkspaceRoot !== null ? (\n        <p data-hoh-personal-working-folder className="mt-2 flex max-w-full flex-col items-center gap-1 text-center text-xs text-muted-foreground">\n          <span><T>The working folder for this personal chat is</T></span>\n          <code className="max-w-full break-all rounded bg-muted px-2 py-1 text-foreground" dir="auto">{scratchWorkspaceRoot}</code>\n        </p>\n      ) : null}\n    </div>',
+  ]]);
+}
+
+function welcomeRoute(code: string): string {
+  const homeNavigation = '        await navigate({ to: "/", replace: true });';
+  return anchorPatch('welcome.tsx', code, [
+    ['  const openNewThread = useNewThreadHandler();',
+      `  const openNewThread = useNewThreadHandler();
+  const projects = useProjects();
+  const { openScratchProject } = useScratchProject();`],
+    [homeNavigation, `        if (environmentId === HOH_ENVIRONMENT_ID && projects.length === 0) {
+          const project = await openScratchProject(environmentId);
+          if (project) {
+            await openNewThread(scopeProjectRef(project.environmentId, project.id), { replace: true })
+              .catch(() => navigate({ to: "/", replace: true }));
+            return;
+          }
+        }
+${homeNavigation}`],
+  ], `import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { useProjects } from "../state/entities";
+import { useScratchProject } from "../hooks/useScratchProject";
+import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(UI, 'src/hoh-host/config.ts'))};
+`);
 }
 
 function keybindingSettings(code: string): string {
@@ -259,16 +546,19 @@ function chatIndexHome(code: string): string {
 }
 export function chatViewHome(code: string): string {
   return anchorPatch('ChatView.tsx', code, [
+    ['  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);', '  const canOperateEnvironment = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);'],
+    ['  const serverProjection = serverThreadProjection?.projection ?? null;', '  const serverProjection = serverThreadProjection?.projection ?? null;\n  const archivedLocalThread = environmentId === HOH_ENVIRONMENT_ID && serverProjection?.thread.archivedAt != null;\n  const canOperateThread = canOperateEnvironment && !archivedLocalThread;'],
+    ['  const composerMounted = !showProviderSubagentBar;', '  const composerMounted = !showProviderSubagentBar && !archivedLocalThread;'],
     ['            data-chat-header\n', '            data-chat-header\n            data-tauri-drag-region="deep"\n'],
     [`    const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
     });`, `    const immediateStop =
       activeThread.environmentId === HOH_ENVIRONMENT_ID && activeThread.modelSelection.instanceId === KIMI_INSTANCE_ID;
     if (immediateStop) ++composerSendGeneration(sendInFlightRef).current;
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id, immediateStop },
+      input: { threadId: activeThread.id, immediateStop, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
     });`],
     ['            errorCode: serverRuntime?.lastErrorCode ?? null,', '            errorCode: serverRuntime?.lastErrorCode ?? null,\n            failureMessage: serverRuntime?.lastError ?? null,'],
     ['const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true;',
@@ -276,8 +566,9 @@ export function chatViewHome(code: string): string {
     ['                                  showGitControls={isGitRepo}', '                                  showGitControls={false}'],
     ['"pointer-events-none absolute inset-0 z-20 flex items-center [@media(max-height:34rem)]:items-end"', '"hoh-draft-hero pointer-events-none absolute inset-0 z-20 flex flex-col justify-end"'],
     ['              <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">', '              {isDraftHeroState ? <HohHomeBody /> : null}\n              <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">'],
+    ['            <ChatBannerLane\n', '            {archivedLocalThread ? <p role="status" className="px-4 py-2 text-center text-sm text-muted-foreground">{gt("This chat is archived. Restore it from Archive to continue.")}</p> : isServerThread ? <UnconfirmedSendAction threadId={routeThreadRef.threadId} /> : null}\n            <ChatBannerLane\n'],
     ['              <WorkspaceMutationIdContext value={workspaceMutationId}>\n                <ThreadTimeline', '              {!embedded && !backgroundThread && !threadDetailLoading ? <DesktopUpdateReady /> : null}\n              <WorkspaceMutationIdContext value={workspaceMutationId}>\n                <ThreadTimeline'],
-  ], COMPOSER_STOP_IMPORT + DESKTOP_UPDATE_READY + `import { HomeBody as HohHomeBody } from ${JSON.stringify(HOME_BODY)};\n`);
+  ], COMPOSER_STOP_IMPORT + DESKTOP_UPDATE_READY + `import { UnconfirmedSendAction } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/UnconfirmedSendAction.tsx'))};\nimport { HomeBody as HohHomeBody } from ${JSON.stringify(HOME_BODY)};\n`);
 }
 
 function kimiComposerStop(code: string) {
@@ -443,7 +734,7 @@ export function SidebarBrandWidthProbe`],
       }}
     >
       <span className="hoh-sidebar-avatar"><SidebarBrandMark /></span>
-      <span className="hoh-sidebar-brand__name" data-hoh-rail-label="">Alexandrie</span>`],
+      <span className="hoh-sidebar-brand__name" data-hoh-rail-label="">Atelier</span>`],
     ['<SidebarBrandMark onBackdrop={false} />', '<SidebarBrandMark />'],
     [`function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
@@ -528,6 +819,101 @@ function composerSecret(code: string): string {
                     {speechInput.available ? (`,
   ]], `import { ChatSecretAction as HohChatSecretAction } from ${JSON.stringify(action)};\n`);
 }
+
+function composerSearchErrors(code: string): string {
+  return anchorPatch('useComposerMenuItems.ts', code, [[
+    '  return { items, isLoading, emptyState };',
+    '  return { items, isLoading, emptyState, searchError: composerTriggerKind === "path" && !workspaceEntries.isPending ? workspaceEntries.error : null, retrySearch: workspaceEntries.refresh };',
+  ]]);
+}
+
+function composerSearchErrorsInMenu(code: string): string {
+  const searchFailure = resolve(import.meta.dirname, 'hoh-screens/ComposerSearchFailure.tsx');
+  return anchorPatch('ComposerCommandMenu.tsx', code, [
+    [
+      '  onSelect: (item: ComposerCommandItem) => void;\n}) {',
+      '  onSelect: (item: ComposerCommandItem) => void;\n  searchError?: unknown;\n  onRetrySearch?: () => void;\n}) {',
+    ],
+    [
+      '        {props.items.length > 0 ? (',
+      `        {props.triggerKind === "path" && props.searchError != null ? (
+          <HohComposerSearchFailure error={props.searchError} onRetry={props.onRetrySearch} />
+        ) : null}
+        {props.items.length > 0 ? (`,
+    ],
+    [
+      '        ) : (\n          <div className="px-5 pt-3.5 pb-7">',
+      '        ) : props.searchError != null ? null : (\n          <div className="px-5 pt-3.5 pb-7">',
+    ],
+  ], `import { ComposerSearchFailure as HohComposerSearchFailure } from ${JSON.stringify(searchFailure)};\n`);
+}
+
+function composerSearchErrorsInComposer(code: string): string {
+  return anchorPatch('ChatComposer.tsx', code, [
+    [
+      '    emptyState: composerMenuEmptyState,\n  } = useComposerMenuItems({',
+      '    emptyState: composerMenuEmptyState,\n    searchError: composerMenuSearchError,\n    retrySearch: retryComposerMenuSearch,\n  } = useComposerMenuItems({',
+    ],
+    [
+      '                    emptyStateText={composerMenuEmptyState}\n                    activeItemId=',
+      '                    emptyStateText={composerMenuEmptyState}\n                    searchError={composerMenuSearchError}\n                    onRetrySearch={retryComposerMenuSearch}\n                    activeItemId=',
+    ],
+  ]);
+}
+
+function diffPanelGitReadRecovery(code: string): string {
+  return anchorPatch('DiffPanel.tsx', code, [
+    [
+      '  const branchCommitsQuery = useEnvironmentQuery(',
+      `  const gitReadError = isGitSelection
+    ? branchDiffPreview.error ?? gitStatusQuery.error
+    : gitStatusQuery.error;
+  const retryGitRead = () => {
+    gitStatusQuery.refresh();
+    if (isGitSelection) branchDiffPreview.refresh();
+  };
+  const branchCommitsQuery = useEnvironmentQuery(`,
+    ],
+    [
+      '      ) : !isGitRepo && !toolCallSelection ? (',
+      `      ) : gitReadError && isGitSelection ? (
+        <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center text-xs">
+          <p className="text-destructive">{gt("Git data could not be refreshed: {error}", { error: gitReadError })}</p>
+          <Button type="button" size="sm" variant="secondary" onClick={retryGitRead}>
+            <T>Retry</T>
+          </Button>
+        </div>
+      ) : !isGitRepo && !toolCallSelection ? (`,
+    ],
+  ]);
+}
+
+function gitActionsClearStaleStatus(code: string): string {
+  return anchorPatch('GitActionsControl.tsx', code, [[
+    '  const { data: gitStatus, error: gitStatusError } = gitStatusQuery;',
+    `  const { data: lastGitStatus, error: gitStatusError } = gitStatusQuery;
+  const gitStatus = gitStatusError ? null : lastGitStatus;`,
+  ]]);
+}
+
+function projectFolderChange(code: string): string {
+  const component = resolve(UI, 'src/t3-entry/hoh-screens/ChangeProjectFolder.tsx');
+  return anchorPatch('ProjectSettingsPanel.tsx', code, [
+    [
+      'import { ProjectActionsSettings } from "./ProjectActionsSettings";',
+      `import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ChangeProjectFolder as HohChangeProjectFolder } from ${JSON.stringify(component)};`,
+    ],
+    [
+      '        <SettingsSection id="project-overview" title={gt("Project")} hideTitle>',
+      `        <HohChangeProjectFolder
+          project={filePickerProject}
+          visible={isHohProject && group.memberProjects.length === 1 && canEditGroup}
+        />
+        <SettingsSection id="project-overview" title={gt("Project")} hideTitle>`,
+    ],
+  ]);
+}
 function chatSettings(code: string): string {
   const titleSetting = resolve(import.meta.dirname, 'hoh-screens/ChatTitles.tsx');
   const setting = resolve(import.meta.dirname, 'hoh-screens/whisper/WhisperSetting.tsx');
@@ -559,6 +945,80 @@ function fullAccessComposer(code: string): string {
         onProviderModelSelect(instanceId, model, options);
       }}`],
   ]).replaceAll('piNeedsFullAccess', 'needsExplicitFullAccess');
+}
+
+function claudeSkillsStatus(code: string): string {
+  return anchorPatch('ChatComposer.tsx', code, [
+    ['  const selectedProviderSkills = selectedProviderStatus',
+      `  const selectedSkillsError = selectedProviderStatus?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === gitCwd)?.skillsError;
+  const selectedProviderSkills = selectedProviderStatus`],
+    ['      <ComposerBanner.Dock>',
+      `      {selectedSkillsError ? (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <span>{gt(selectedSkillsError)}</span>
+          <Button type="button" size="xs" variant="outline" onClick={refreshWorkspaceSnapshotOnTyping}>{gt("Retry")}</Button>
+        </div>
+      ) : null}
+      <ComposerBanner.Dock>`],
+  ]);
+}
+
+function claudeSkillsWorkspaceContract(code: string): string {
+  return anchorPatch('contracts/server.ts', code, [[
+    '  skills: Schema.Array(ServerProviderSkill),',
+    '  skills: Schema.Array(ServerProviderSkill),\n  skillsError: Schema.optional(TrimmedNonEmptyString),',
+  ]]);
+}
+
+function providerAttachmentPreflight(code: string): string {
+  const logic = resolve(import.meta.dirname, 'hoh-screens/provider-preflight.logic.mjs');
+  return anchorPatch('ChatComposer.tsx', code, [
+    ['  const attachmentBlockReason =\n', '  const baseAttachmentBlockReason =\n'],
+    ['  const noProviderAvailable =\n', `  const attachmentBlockReason = providerAttachmentPreflightError(
+    selectedProviderEntry?.snapshot.driver,
+    composerImages,
+  )
+    ? gt("Pi Agent accepts up to 4.5 MiB of images per message. Remove or resize an image before sending.")
+    : baseAttachmentBlockReason;
+  const noProviderAvailable =
+`],
+  ], `import { providerAttachmentPreflightError } from ${JSON.stringify(logic)};\n`);
+}
+
+function firstChatSetupAction(code: string): string {
+  return anchorPatch('ChatComposer.tsx', code, [
+    ['  const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;',
+      `  const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
+  const setupRequired = environmentId === HOH_ENVIRONMENT_ID
+    && routeKind === "draft" && showProviderUnavailable && !threadHasStarted(activeThread);
+  const openNewChatProviderSetup = () => {
+    void navigate({ to: "/settings/providers", search: { environmentId } });
+  };`],
+    ['  const collapsedComposerPrimaryActionLabel = showResumeAction',
+      '  const collapsedComposerPrimaryActionLabel = setupRequired\n    ? gt("Set up an agent")\n    : showResumeAction'],
+    ['className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"\n                    disabled={collapsedComposerPrimaryActionDisabled}',
+      `className={cn(
+                      "flex h-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64",
+                      setupRequired ? "px-3 text-xs" : "w-8",
+                    )}
+                    disabled={!setupRequired && collapsedComposerPrimaryActionDisabled}`],
+    ['                      if (showResumeAction) onResume();',
+      '                      if (setupRequired) openNewChatProviderSetup();\n                      else if (showResumeAction) onResume();'],
+    ['                    {showResumeAction ? (\n                      <PlayIcon',
+      '                    {setupRequired ? gt("Set up an agent") : showResumeAction ? (\n                      <PlayIcon'],
+    ['                    {composerControls}\n                  </div>\n                  <ComposerFooterPrimaryActions',
+      `                    {setupRequired ? null : composerControls}
+                  </div>
+                  {setupRequired ? (
+                    <Button type="button" className="shrink-0" size="sm" onClick={openNewChatProviderSetup}>
+                      {gt("Set up an agent")}
+                    </Button>
+                  ) : <ComposerFooterPrimaryActions`],
+    ['                  </ComposerFooterPrimaryActions>\n                </div>',
+      '                  </ComposerFooterPrimaryActions>}\n                </div>'],
+    ['                      !restingControlsVisible && "invisible",\n                    )}\n                  >\n                    {composerControls}',
+      '                      !restingControlsVisible && "invisible",\n                    )}\n                  >\n                    {setupRequired ? null : composerControls}'],
+  ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(UI, 'src/hoh-host/config.ts'))};\n`);
 }
 
 function kimiProviderClient(code: string): string {
@@ -694,17 +1154,20 @@ function markdownHtml(code: string): string {
     ['    useChatMarkdownState({ text, inline, ...props });', '    useChatMarkdownState({ text, inline, renderInsights, ...props });'],
     ['  isStreaming = false,\n  skills', '  isStreaming = false,\n  renderInsights = false,\n  skills'],
     ['    mediaSource?: string,\n  ) => {', '    mediaSource?: string,\n    showHtmlPreview = false,\n  ) => {'],
-    ['    return (\n      <MarkdownFileLink\n        environmentId={environmentId}', `    const renderChip = (onPreviewHtml?: () => void) => (
+    ['    return (\n      <MarkdownFileLink\n        environmentId={environmentId}', `    const renderChip = (onPreviewHtml?: () => void, onOpenSource?: () => void) => (
       <MarkdownFileLink
         onPreviewHtml={onPreviewHtml}
         environmentId={environmentId}`],
+    ['        onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}',
+     '        onOpenInPanel={onOpenSource ? () => onOpenSource() : (path) => openFileInPanel(fileLinkMeta, path)}'],
     ['      />\n    );\n  };\n\n  const componentState = {', `      />
     );
     if (!inline && fileLinkMeta.line === undefined && threadRef?.environmentId === HOH_ENVIRONMENT_ID && isTauri() &&
         /^(Linux|Mac)/.test(navigator.platform) && /[.]html?$/i.test(fileLinkMeta.filePath)) {
       return <HohHtmlDocument key={threadRef.threadId + ":" + fileLinkMeta.filePath} sessionId={threadRef.threadId}
         path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
-        autoOpen={showHtmlPreview && renderInsights && !isStreaming} file={renderChip} />;
+        autoOpen={showHtmlPreview && renderInsights && !isStreaming}
+        openSource={() => { if (panelPath) openFileInPanel(fileLinkMeta, panelPath); }} file={renderChip} />;
     }
     return renderChip();
   };
@@ -714,12 +1177,12 @@ function markdownHtml(code: string): string {
       '    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref, _title === "hoh-preview");'],
     ['  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {',
       '  const clipboardSearchRegistry = useContext(RegistryContext);\n  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {'],
-    ['  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {', `  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, signal?: AbortSignal) => {
+    ['  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false) => {', `  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false, signal?: AbortSignal) => {
     signal?.throwIfAborted();`],
     [`    const searchRoot = async (root: string) => {
       const rootQuery = workspaceLinkLookupQuery(workspaceRelativePath, root);
       if (rootQuery === null) return { root, entries: [] };
-      const result = await searchProjectEntries({
+      const result = await (refreshSearch ? retrySearchProjectEntries : searchProjectEntries)({
         environmentId,
         input: {
           cwd: root,
@@ -728,7 +1191,8 @@ function markdownHtml(code: string): string {
           kind: "file",
         },
       });
-      return { root, entries: result._tag === "Success" ? result.value.entries : [] };
+      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+      return { root, entries: result.value.entries };
     };`, `    const searchRoot = async (root: string) => {
       signal?.throwIfAborted();
       const rootQuery = workspaceLinkLookupQuery(workspaceRelativePath, root);
@@ -743,8 +1207,9 @@ function markdownHtml(code: string): string {
         },
       };
       const search = async () => {
-        const result = await searchProjectEntries(target);
-        return { root, entries: result._tag === "Success" ? result.value.entries : [] };
+        const result = await (refreshSearch ? retrySearchProjectEntries : searchProjectEntries)(target);
+        if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+        return { root, entries: result.value.entries };
       };
       if (!signal) return search();
 
@@ -777,7 +1242,7 @@ function markdownHtml(code: string): string {
     if (projectMatch !== null || agentRoots.length === 0) return projectMatch;`],
     ['    const resolveHostPath = () =>', '    const resolveHostPath = (signal?: AbortSignal) =>'],
     ['        findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),',
-      '        findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta, signal),'],
+      '        findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta, false, signal),'],
     ['        resolveCopyPaths={async () =>\n          markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(), cwd)',
       '        resolveCopyPaths={async (signal) =>\n          markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(signal), cwd)'],
   ], 'import { isTauri } from "@tauri-apps/api/core";\n'
@@ -854,6 +1319,12 @@ function markdownFileLink(code: string): string {
       } else {
         void invoke<void>("copy_file_path", {
           path: formatFilePathForClipboard(resolveValue.path, targetPath),
+        }).then(() => {
+          if (request !== latestNativePathCopy) return;
+          toastManager.add(stackedThreadToast({
+            type: "success",
+            title: title === "Relative path" ? gt("Copied relative path") : gt("Copied full path"),
+          }));
         }).catch((error: unknown) => {
           if (request === latestNativePathCopy) reportCopyFailure(error);
         });
@@ -861,7 +1332,12 @@ function markdownFileLink(code: string): string {
       return;
     }
     if (typeof window === "undefined" || !navigator.clipboard?.writeText) {`],
-    ['    void Promise.all([write, value]).catch((error) => {', `    void Promise.all([write, value]).catch(reportCopyFailure);
+    ['    void Promise.all([write, value]).catch((error) => {', `    void Promise.all([write, value]).then(() => {
+      toastManager.add(stackedThreadToast({
+        type: "success",
+        title: title === "Relative path" ? gt("Copied relative path") : gt("Copied full path"),
+      }));
+    }).catch(reportCopyFailure);
 
     function reportCopyFailure(error: unknown) {`],
     ['    });\n  };\n\n  const showFileContextMenu', '    }\n  };\n\n  const showFileContextMenu'],
@@ -951,6 +1427,21 @@ function markdownFileLink(code: string): string {
     + 'import { videoMimeType } from "@t3tools/shared/video";\n'
     + `import { supportsLocalVideoPreview } from ${JSON.stringify(video)};\n`
     + 'let latestNativePathCopy = 0;\nlet cancelPendingNativeFileMenu: (() => void) | undefined;\n');
+}
+
+/** Keep file recovery actions inside the existing Files panel and make unavailable formats explicit. */
+function filePreviewPanel(code: string): string {
+  return anchorPatch('FilePreviewPanel.tsx', code, [
+    ['  const isPdf = workspaceAssetStreams && relativePath !== null && isPdfPreviewFile(relativePath);',
+     '  const unsupportedPdf = relativePath !== null && isPdfPreviewFile(relativePath) && !workspaceAssetStreams;\n  const isPdf = workspaceAssetStreams && relativePath !== null && isPdfPreviewFile(relativePath);'],
+    ['{...(isMarkdown && file.data?.truncated ? { primaryText: gt("Open full text") } : {})}',
+     '{...(unsupportedPdf ? { primaryText: gt("Open original") } : isMarkdown && file.data?.truncated ? { primaryText: gt("Open full text") } : canEditMarkdownInExternalEditor ? { primaryText: gt("Edit source") } : {})}'],
+    ['      {isHtml && previewPath && attachment === undefined ? (',
+     '      {unsupportedPdf && previewPath ? (\n        <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground" role="note">\n          <T>PDF preview is unavailable for this connection. Use the file action above to open it.</T>\n        </div>\n      ) : null}\n      {isHtml && previewPath && attachment === undefined ? ('],
+    ['          ) : relativePath &&\n            absolutePath &&\n            workspaceAssetStreams &&\n            (isDocument || file.readError?.failure === "binary_file") ? (',
+     '          ) : relativePath && unsupportedPdf ? (\n            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground"><T>PDF preview is unavailable for this connection. Use the file action above to open it.</T></div>\n          ) : relativePath &&\n            absolutePath &&\n            workspaceAssetStreams &&\n            (isDocument || file.readError?.failure === "binary_file") ? ('],
+
+  ]);
 }
 
 function markdownHtmlMarker(code: string): string {
@@ -1066,6 +1557,7 @@ const PALETTE_LOGIC = 'components/CommandPalette.logic.ts';
 const HIDDEN_COMPONENT_NAMES = new Set(Object.keys(HIDDEN_COMPONENTS).map((file) => basename(file, '.tsx')));
 
 const ROUTE_PREFIX = '\0hoh-hidden-route:';
+const SCHEDULE_ROUTE = '\0hoh-schedule-route';
 const COMPONENT_PREFIX = '\0hoh-hidden-component:';
 const PALETTE_MODULE = '\0hoh-palette-filter';
 const VIRTUAL_HOST = 'virtual:hoh-host';
@@ -1084,6 +1576,7 @@ function hohT3(): Plugin {
       if (source === VIRTUAL_BOOTSTRAP) return resolve(T3_WEB, 'bootstrap.ts');
       if (!importer?.startsWith(T3_BASE)) return null;
       const route = /(?:^|\/)routes\/([^/]+?)(?:\.tsx)?$/.exec(source)?.[1];
+      if (route === '_chat.settings.scheduled-tasks') return SCHEDULE_ROUTE;
       if (route && route in HIDDEN_ROUTES) return ROUTE_PREFIX + route;
       // Логика палитры: импорт из кода T3 ведёт на обёртку (из самой обёртки — на настоящий файл).
       if (basename(source, '.ts') === 'CommandPalette.logic') {
@@ -1110,8 +1603,20 @@ function hohT3(): Plugin {
         return `export { installHohHost } from ${JSON.stringify(resolve(HOST, 'index.ts'))};\n`
           + `export { tauriEngine } from ${JSON.stringify(resolve(HOST, 'tauri.ts'))};\n`;
       }
+      if (id === SCHEDULE_ROUTE) {
+        const page = resolve(UI, 'src/t3-entry/ScheduleManager.tsx');
+        return `import { createFileRoute } from "@tanstack/react-router";\n`
+          + `import { ScheduleManager } from ${JSON.stringify(page)};\n`
+          + `export const Route = createFileRoute("/_chat/settings/scheduled-tasks")({ component: ScheduleManager });\n`;
+      }
       if (!id.startsWith(ROUTE_PREFIX)) return null;
       const file = id.slice(ROUTE_PREFIX.length);
+      if (file === '_chat.settings.diagnostics' || file === '_chat.settings.storage' || file === '_chat.settings.maintenance') {
+        const page = file.endsWith('diagnostics') ? 'DiagnosticsPage' : 'StorageTransferPage';
+        return `import { createFileRoute } from "@tanstack/react-router";\n`
+          + `import { ${page} } from ${JSON.stringify(resolve(UI, 'src/t3-entry/LocalDataPages.tsx'))};\n`
+          + `export const Route = createFileRoute(${JSON.stringify(routeId(file))})({ component: ${page} });\n`;
+      }
       return hiddenRouteModule(file, HIDDEN_ROUTES[file]!);
     },
     transform(code, id) {
@@ -1124,6 +1629,7 @@ function hohT3(): Plugin {
       // The home screen is maintained on another line; keep its chat wording until that change lands.
       if (id === HOME_BODY) return { code: code.replace('Answer in the thread', 'Answer in the chat'), map: null };
       if (id === resolve(T3_WEB, 'components/settings/settingsSearch.ts')) return { code: settingsNavFilter(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/V2ItemInspector.tsx')) return { code: backgroundJobControls(code), map: null };
       if (id === resolve(T3_WEB, 'routeTree.gen.ts')) {
         return {
           code: anchorPatch('routeTree.gen.ts', settingsRouteTree(code), [
@@ -1134,6 +1640,38 @@ function hohT3(): Plugin {
       }
       if (id === resolve(T3_BASE, 'contracts/usage.ts')) return {
         code: anchorPatch('usage.ts', code, [['  "pi",\n', '  "pi",\n  "kimi",\n']]),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'hooks/useSettings.ts')) return {
+        code: localSettingsSaveFailureOverlay(code),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'remoteOpen.ts')) return {
+        code: anchorPatch('remoteOpen.ts', code, [[
+          '        hostEnvironmentId: get(hostEnvironmentIdAtom),',
+          `        hostEnvironmentId: entry.target?._tag === "PrimaryConnectionTarget" &&
+          entry.target.environmentId === HOH_ENVIRONMENT_ID &&
+          entry.target.httpBaseUrl.replace(/\\/$/, "") === ${JSON.stringify(HOH_HTTP_URL)}
+          ? HOH_ENVIRONMENT_ID : get(hostEnvironmentIdAtom),`,
+        ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/settings/CodexSetupSection.tsx')) return {
+        code: codexSetupSectionOverlay(code, resolve(import.meta.dirname, 'codex-setup-auth.ts')),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/settings/CodexSetupSection.logic.ts')) return {
+        code: codexSetupLogicOverlay(code, resolve(import.meta.dirname, 'codex-setup-auth.ts')),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'routes/__root.tsx')) return {
+        code: anchorPatch('__root.tsx', code, [[
+          'import { FirstRunGate } from "../components/onboarding/FirstRunGate";',
+          `import { FirstRunGate } from ${JSON.stringify(resolve(UI, 'src/t3-entry/EngineAwareFirstRunGate.tsx'))};`,
+        ], [
+          '      <ThemeEditorHost />',
+          '      <WindowStorageWarning />\n      <ThemeEditorHost />',
+        ]], `import { WindowStorageWarning } from ${JSON.stringify(resolve(UI, 'src/t3-entry/WindowStorageWarning.tsx'))};\n`),
         map: null,
       };
       if (id === resolve(T3_WEB, 'components/usage/usageProviders.ts')) return {
@@ -1164,6 +1702,16 @@ function hohT3(): Plugin {
       }
       if (id === resolve(T3_WEB, 'components/CommandPalette.tsx')) return { code: commandPalettePicker(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ProviderSettingsPanel.tsx')) return { code: providerSettingsPanel(code), map: null };
+      if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return {
+        code: anchorPatch('SettingsPanels.tsx', chatSettings(code), [[
+          'export function GeneralSettingsPanel() {',
+          `export function GeneralSettingsPanel() {`,
+        ], [
+          '  return (\n    <SettingsPageContainer>\n      <SettingsSection id="notifications"',
+          `  return (\n    <SettingsPageContainer>\n      <HohModelConnection />\n      <SettingsSection id="notifications"`,
+        ]], `import { ModelConnectionSettings as HohModelConnection } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/ModelConnectionSettings.tsx'))};\n`),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/settings/KeybindingsSettings.tsx')) return { code: keybindingSettings(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.settings.threads.tsx')) return {
         code: localSettingsRoute(code, 'ThreadsSettingsPanel', 'SettingsPanels', 'ThreadSettings.tsx'),
@@ -1180,6 +1728,17 @@ function hohT3(): Plugin {
         ]]),
         map: null,
       };
+      if (id === resolve(T3_WEB, 'components/settings/ArchivedThreadsPanel.tsx')) return {
+        code: archivedThreadDeleteOverlay(code),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'hooks/useThreadActionMenu.ts')) return {
+        code: threadExportOverlay(damagedThreadQuarantineOverlay(code)),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/threadActionMenu.logic.ts')) return { code: threadActionMenuArchiveExportOverlay(code), map: null };
+      if (id === resolve(T3_BASE, 'client-runtime/threadReference.ts')) return { code: threadReferenceLinkLabels(code), map: null };
+      if (id === resolve(T3_WEB, 'lib/copyThreadReference.ts')) return { code: copyThreadLinkFailureLabels(code), map: null };
       if (id === resolve(T3_WEB, 'localApi.ts')) {
         const externalLinks = resolve(UI, 'src/t3-entry/external-links.ts');
         return {
@@ -1247,6 +1806,7 @@ function hohT3(): Plugin {
         ]]),
         map: null,
       };
+      if (id === resolve(T3_BASE, 'contracts/server.ts')) return { code: claudeSkillsWorkspaceContract(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/providerClients.ts')) return { code: kimiProviderClient(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/operations/commands.ts')) return { code: kimiThreadCommands(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/state/threadCommands.ts')) return {
@@ -1264,13 +1824,19 @@ function hohT3(): Plugin {
         map: null,
       };
       if (id === resolve(T3_WEB, 'components/chat/UsageLimitRecoveryBanner.tsx')) return { code: kimiUsageBanner(code), map: null };
-      if (id === resolve(T3_WEB, 'components/chat/ChatComposer.tsx')) return { code: composerSecret(composerWhisper(composerPaste(fullAccessComposer(code)))), map: null };
-      if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return { code: chatSettings(code), map: null };
+      if (id === resolve(T3_WEB, 'components/DiffPanel.tsx')) return { code: diffPanelGitReadRecovery(code), map: null };
+      if (id === resolve(T3_WEB, 'components/GitActionsControl.tsx')) return { code: gitActionsClearStaleStatus(code), map: null };
+      if (id === resolve(T3_WEB, 'components/settings/ProjectSettingsPanel.tsx')) return { code: projectFolderChange(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/DraftHeroHeadline.tsx')) return { code: personalChatDraftFolder(draftHeroAtelierLabel(code)), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/useComposerMenuItems.ts')) return { code: composerSearchErrors(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/ComposerCommandMenu.tsx')) return { code: composerSearchErrorsInMenu(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/ChatComposer.tsx')) return { code: composerSearchErrorsInComposer(claudeSkillsStatus(composerSecret(composerWhisper(composerPaste(providerAttachmentPreflight(fullAccessComposer(firstChatSetupAction(code)))))))), map: null };
       if (id === resolve(T3_WEB, 'components/ComposerPromptEditorTiptap.tsx')) return { code: editorPaste(code), map: null };
       if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
         return { code: localVideoLifetime(markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code))))), map: null };
       }
       if (id === resolve(T3_WEB, 'components/chat/ChatMarkdownMedia.tsx')) return { code: externalMarkdownImage(code), map: null };
+      if (id === resolve(T3_WEB, 'components/files/FilePreviewPanel.tsx')) return { code: filePreviewPanel(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/markdownImageGallery.ts')) return {
         code: anchorPatch('markdownImageGallery.ts', code, [[
           '    const item = linkedSource',
@@ -1288,7 +1854,25 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };
       if (id === resolve(T3_BASE, 'shared/markdownPipeline.ts')) return { code: markdownHtmlMarker(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.index.tsx')) return { code: chatIndexHome(code), map: null };
-      if (id === resolve(T3_WEB, 'components/ChatView.tsx')) return { code: chatViewHome(code), map: null };
+      if (id === resolve(T3_WEB, 'threadRoutes.ts')) return {
+        code: anchorPatch('threadRoutes.ts', code, [
+          ['  bootstrapComplete: boolean;', '  bootstrapComplete: boolean;\n  allowArchived?: boolean;'],
+          ['projection.thread.deletedAt !== null || projection.thread.archivedAt !== null', 'projection.thread.deletedAt !== null || (!input.allowArchived && projection.thread.archivedAt !== null)'],
+        ]), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/ThreadRouteView.tsx')) return {
+        code: anchorPatch('ThreadRouteView.tsx', code, [
+          ['  const offShellBlocked =\n    hidingAnywhere &&', '  const archivedLocalThread = serverThreadRef?.environmentId === HOH_ENVIRONMENT_ID && unlistedThread?.archivedAt != null;\n  const offShellBlocked =\n    !archivedLocalThread && hidingAnywhere &&'],
+          ['    bootstrapComplete,\n    serverThreadExists:', '    bootstrapComplete,\n    allowArchived: archivedLocalThread,\n    serverThreadExists:'],
+        ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/ChatView.tsx')) return {
+        code: anchorPatch('ChatView.tsx', chatViewHome(code), [[
+          '  const sideChatDisabledReason =\n    activeThread?.lineage.sideChat === true',
+          '  const sideChatDisabledReason = sideChat.pending ? gt("Opening a side chat…") :\n    activeThread?.lineage.sideChat === true',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/chat/useComposerSend.ts')) return { code: kimiComposerStop(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/QueuedRunsControl.tsx')) return {
         code: anchorPatch('QueuedRunsControl.tsx', code, [
@@ -1302,12 +1886,43 @@ function hohT3(): Plugin {
       (workflow?.canPromoteToSteer === true &&
         (!freshContext || workflow.promoteSkipsCompaction === true)));`],
           ['        !latest ||\n', '        !supportsQueueActions ||\n        !latest ||\n'],
-          ['                {isEditing ? (', '                {!supportsQueueActions ? null : isEditing ? ('],
+          ['                {isEditing ? (', `                {!supportsQueueActions && projection?.thread.providerInstanceId === "kimi" ? (
+                  <Tooltip>
+                    <TooltipTrigger render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={gt("Remove queued message")}
+                        disabled={item.runId === null || busyRunId !== null}
+                        onClick={() => {
+                          if (item.runId !== null) void remove(item.runId);
+                        }}
+                      />
+                    }>
+                      <XIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup><T>Remove from queue</T></TooltipPopup>
+                  </Tooltip>
+                ) : isEditing ? (`],
         ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`),
         map: null,
       };
+      if (id === resolve(T3_WEB, 'components/chat/ThreadRelationshipsControl.tsx')) return {
+        code: anchorPatch('ThreadRelationshipsControl.tsx', code, [
+          [
+            '  const title = formatSubagentDisplayTitle(runtime.title);',
+            '  const title = formatSubagentDisplayTitle(runtime.title);\n  const [reportOpen, setReportOpen] = useState(false);',
+          ],
+          [
+            `    </li>\n  );\n}\n\n/**\n * The thread on a linked environment`,
+            `      {agent.result?.trim() ? (\n        <button\n          type="button"\n          className={cn("absolute top-1 z-10 rounded-md border border-border bg-popover px-2 py-1 text-xs text-foreground shadow-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", onStop ? "right-10" : "right-1")}\n          aria-expanded={reportOpen}\n          aria-controls={\"native-subagent-report-\" + agent.id}\n          onClick={() => setReportOpen((open) => !open)}\n        >\n          {gt("Read full report ({count} characters)", { count: agent.result.length })}\n        </button>\n      ) : null}\n      {reportOpen && agent.result?.trim() ? (\n        <pre\n          id={\"native-subagent-report-\" + agent.id}\n          role="region"\n          aria-label={gt("Full subagent report")}\n          tabIndex={0}\n          className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"\n        >\n          {agent.result}\n        </pre>\n      ) : null}\n    </li>\n  );\n}\n\n/**\n * The thread on a linked environment`,
+          ],
+        ]),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'routes/welcome.tsx')) return { code: welcomeRoute(code), map: null };
       if (id === resolve(T3_WEB, 'components/onboarding/WelcomePage.tsx')) return {
-        code: anchorPatch('WelcomePage.tsx', welcomeProviderActions(code), [
+        code: anchorPatch('WelcomePage.tsx', welcomeAtelierLabels(welcomeProjectSuggestions(welcomeProviderActions(code))), [
           NATIVE_TITLEBAR,
           ['            <TelemetryNotice environmentId={environmentId} />', '            <TelemetryNotice environmentId={environmentId} />\n            <DesktopUpdateReady />'],
         ], TAURI_IMPORT + DESKTOP_UPDATE_READY), map: null,
@@ -1331,10 +1946,18 @@ function hohT3(): Plugin {
         code: anchorPatch('RightPanelTabs.tsx', code, [
           ['        data-right-panel-tabbar\n', '        data-right-panel-tabbar\n        data-tauri-drag-region={props.mode === "inline" ? "deep" : undefined}\n'],
           ['          data-right-panel-tab-list\n', '          data-right-panel-tab-list\n          data-tauri-drag-region={tabScrollState.hasOverflow ? "false" : undefined}\n'],
-        ]), map: null,
+          ['            icon: MessagesSquare,\n            shortcut: "S",', '            icon: props.sideChatDisabledReason === gt("Opening a side chat…") ? LoaderCircle : MessagesSquare,\n            shortcut: "S",'],
+          ['            icon: MessagesSquare,\n            shortcut: "S",', '            icon: props.sideChatDisabledReason === gt("Opening a side chat…") ? LoaderCircle : MessagesSquare,\n            shortcut: "S",'],
+        ], 'import { LoaderCircle } from "lucide-react";\n'), map: null,
       };
       if (id === resolve(T3_WEB, 'components/chat/ThreadDetailsPanel.tsx')) return {
         code: anchorPatch('ThreadDetailsPanel.tsx', code, [[
+          '  const goalItem = projection?.turnItems.find((item) => item.type === "user_message");\n  const goal = goalItem?.type === "user_message" ? goalItem.text.trim() : "";',
+          '  const goal = projection?.thread.goal ?? null;\n  const firstRequest = projection?.turnItems.find((item) => item.type === "user_message");',
+        ], [
+          '{goal || (plan && plan.kind === "proposed_plan" && plan.markdown) ? <ThreadDetailsSection headingId="chat-details-goal-heading" title="Goal and plan">\n          {goal ? row("Goal", goal) : null}\n          {plan && plan.kind === "proposed_plan" && plan.markdown ? row("Plan", plan.markdown) : null}',
+          '{goal || firstRequest?.type === "user_message" || (plan && plan.kind === "proposed_plan" && plan.markdown) ? <ThreadDetailsSection headingId="chat-details-goal-heading" title="Goal and plan">\n          {goal ? row("Goal", goal.objective) : null}\n          {goal ? row("Goal status", goal.status) : null}\n          {firstRequest?.type === "user_message" ? row("First request", firstRequest.text.trim()) : null}\n          {plan && plan.kind === "proposed_plan" && plan.markdown ? row("Plan", plan.markdown) : null}',
+        ], [
           '      {() => <div className="group/details-items">',
           `      {() => <div className="group/details-items">
         {props.isServerThread ? (
@@ -1370,10 +1993,55 @@ function hohT3(): Plugin {
         const end = '        </Tooltip>\n';
         const to = code.indexOf(end, button);
         if (button < 0 || from < 0 || to < 0) throw new Error('SideChatPane.tsx: missing merge action');
-        return { code: code.slice(0, from) + code.slice(to + end.length), map: null };
+        const action = `        <SideChatResultTransfer parentRef={parentRef} threadId={threadId} title={shell?.title ?? gt("Side chat")} result={projection?.turnItems.filter((item) => item.type === "assistant_message" && item.runId === mergeRun?.id).at(-1)?.text ?? ""} />\n`;
+        code = code.slice(0, from) + action + code.slice(to + end.length);
+        return {
+          code: anchorPatch('SideChatPane.tsx', code, [[
+            'import ChatView from "../ChatView";',
+            'import ChatView from "../ChatView";\nimport { SideChatResultTransfer } from ' + JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/SideChatResultTransfer.tsx')) + ';',
+          ]]),
+          map: null,
+        };
       }
+      if (id === resolve(T3_WEB, 'hooks/useRightPanelSurfaceClose.ts')) return {
+        code: anchorPatch('useRightPanelSurfaceClose.ts', code, [[
+          `    if (
+      surface.kind === "side-chat" &&
+      readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope) &&
+      // A live shell without the side chat means it is already deleted.
+      !(
+        appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live" &&
+        readThreadShell(scopeThreadRef(ref.environmentId, surface.threadId)) === null
+      )
+    ) {
+      // The server keeps a side chat with a run or message. Reopen skips one it deleted.
+      void deleteThread({
+        environmentId: ref.environmentId,
+        input: { threadId: surface.threadId, onlyIfUnused: true },
+      });
+    }`,
+          `    // Closing a tab only hides it. Empty side chats can contain an unsent composer draft.`,
+        ]]),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/chat/useSideChat.ts')) return {
+        code: anchorPatch('useSideChat.ts', code, [[
+          'import { useRef } from "react";',
+          'import { useRef, useState } from "react";',
+        ], [
+          '  const pendingRef = useRef(false);',
+          '  const pendingRef = useRef(false);\n  const [pending, setPending] = useState(false);',
+        ], [
+          '    pendingRef.current = true;\n    return start(threadRef, message).finally(() => {\n      pendingRef.current = false;\n    });',
+          '    pendingRef.current = true;\n    setPending(true);\n    return start(threadRef, message).finally(() => {\n      pendingRef.current = false;\n      setPending(false);\n    });',
+        ], [
+          '  return { available: input.threadRef !== null, open: useStableCallback(open) };',
+          '  return { available: input.threadRef !== null, pending, open: useStableCallback(open) };',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/chat/TimelineUserMessageRow.tsx')) return { code: timelineMessageEdit(code), map: null };
-      if (id === resolve(T3_WEB, 'components/Sidebar.tsx')) return { code: sidebarList(code), map: null };
+      if (id === resolve(T3_WEB, 'components/Sidebar.tsx')) return { code: sidebarExportOverlay(sidebarList(code)), map: null };
       if (id === resolve(T3_WEB, 'components/AppSidebarLayout.tsx')) return { code: sidebarLayout(code), map: null };
       if (id === resolve(T3_WEB, 'components/sidebar/SidebarChrome.tsx')) return { code: sidebarChrome(code), map: null };
       if (id === resolve(T3_WEB, 'components/sidebar/SidebarThreadUndoNotice.tsx')) return {

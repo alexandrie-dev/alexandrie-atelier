@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 const QUEUE: usize = 64;
+const CANCEL_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(30);
 // Pi repeats attachments in stdout events. Leave space for text and metadata in the frame.
 const MAX_ENCODED_IMAGES: usize = 6 * 1024 * 1024;
 
@@ -175,23 +176,58 @@ async fn run(
     let mut pending = HashMap::<String, Call>::new();
     let mut turn: Option<Turn> = None;
     let (reason, failure) = loop {
+        let cancel_deadline = turn.as_ref().and_then(|turn| turn.cancel_deadline);
         tokio::select! {
+            _ = async {
+                match cancel_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(turn) = turn.take() else { continue };
+                let error = HarnessFailure::new(
+                    code::TIMEOUT,
+                    "Pi did not confirm the Stop request. The original message is still in this chat; review the provider session before sending a follow-up. Atelier will not resend it automatically.",
+                );
+                let _ = events
+                    .send(HarnessEvent::TurnFailed {
+                        turn_id: turn.id,
+                        error: error.clone(),
+                    })
+                    .await;
+                break (EndReason::StreamClosed, error);
+            }
             call = calls.recv() => {
                 let Some(mut call) = call else { return };
                 if let Some(id) = &call.turn_id {
                     if turn.is_some() {
-                        let _ = call.reply.send(Err(HarnessFailure::new(code::HARNESS, "Pi already has an active turn.")));
+                        let _ = call.reply.send(Err(HarnessFailure::new(
+                            code::HARNESS,
+                            "Pi is still working on the previous message. This message was not sent; wait for the current turn or stop it, then retry the saved message.",
+                        )));
                         continue;
                     }
-                    turn = Some(Turn { id: id.clone(), message: 0, error: None, tool_output: HashMap::new() });
-                    let _ = events.send(HarnessEvent::TurnStarted { turn_id: id.clone() }).await;
+                    turn = Some(Turn {
+                        id: id.clone(),
+                        message: 0,
+                        error: None,
+                        tool_output: HashMap::new(),
+                        cancel_deadline: None,
+                    });
                 }
                 next_id += 1;
                 let id = next_id.to_string();
                 call.request["id"] = json!(id);
                 if let Err(error) = supervisor.send(&call.request).await {
+                    if let Some(turn_id) = call.turn_id.take() {
+                        turn = None;
+                        let _ = events.send(HarnessEvent::TurnFailed { turn_id, error: error.clone() }).await;
+                    }
                     let _ = call.reply.send(Err(error.clone()));
                     break (EndReason::StreamClosed, error);
+                }
+                if let Some(turn_id) = &call.turn_id {
+                    let _ = events.send(HarnessEvent::TurnStarted { turn_id: turn_id.clone() }).await;
                 }
                 pending.insert(id, call);
             }
@@ -213,6 +249,13 @@ async fn run(
                     }
                     if frame["success"] == true {
                         let data = frame["data"].clone();
+                        if call.request["type"] == "abort"
+                            && let Some(turn) = &mut turn
+                        {
+                            turn.cancel_deadline = Some(
+                                tokio::time::Instant::now() + CANCEL_CONFIRMATION_TIMEOUT,
+                            );
+                        }
                         if data["disposition"] == "handled"
                             && let Some(turn_id) = call.turn_id
                         {
@@ -221,11 +264,13 @@ async fn run(
                         }
                         let _ = call.reply.send(Ok(data));
                     } else {
-                        if call.turn_id.is_some() {
-                            turn = None;
-                        }
                         let message = frame["error"].as_str().unwrap_or("Pi rejected an RPC command.");
-                        let _ = call.reply.send(Err(HarnessFailure::new(code::HARNESS, redact(message))));
+                        let error = HarnessFailure::new(code::HARNESS, redact(message));
+                        if let Some(turn_id) = call.turn_id {
+                            turn = None;
+                            let _ = events.send(HarnessEvent::TurnFailed { turn_id, error: error.clone() }).await;
+                        }
+                        let _ = call.reply.send(Err(error));
                     }
                 } else if frame["type"] == "agent_settled" {
                     if let Some(turn) = turn.take() {
@@ -245,6 +290,17 @@ async fn run(
         }
     };
     supervisor.abandon();
+    if let Some(turn) = turn.take() {
+        let _ = events
+            .send(HarnessEvent::TurnFailed {
+                turn_id: turn.id,
+                error: HarnessFailure::new(
+                    code::CLOSED,
+                    "Pi's session ended before the outcome of this message was confirmed. The original message and output so far were preserved; review them before sending a follow-up. Atelier will not resend the message automatically.",
+                ),
+            })
+            .await;
+    }
     for (_, call) in pending {
         let _ = call.reply.send(Err(failure.clone()));
     }
@@ -265,6 +321,7 @@ struct Turn {
     message: u64,
     error: Option<HarnessFailure>,
     tool_output: HashMap<String, String>,
+    cancel_deadline: Option<tokio::time::Instant>,
 }
 
 impl Turn {
@@ -354,7 +411,13 @@ fn tool_event(frame: &Value, output: &mut HashMap<String, String>) -> Option<Har
         "tool_execution_update" => {
             let snapshot = content(&frame["partialResult"], "text")?;
             let previous = output.entry(item_id.clone()).or_default();
-            let delta = snapshot.strip_prefix(previous.as_str())?.to_owned();
+            let delta = if let Some(delta) = snapshot.strip_prefix(previous.as_str()) {
+                delta.to_owned()
+            } else {
+                // Pi updates are snapshots, and may be corrected or truncated. ItemOutput is
+                // append-only, so mark the replacement explicitly and keep streaming from it.
+                format!("\n[Output revised by Pi]\n{snapshot}")
+            };
             if delta.is_empty() {
                 return None;
             }
@@ -400,5 +463,29 @@ fn tool_action(name: &str, args: &Value) -> HarnessAction {
             name: name.to_owned(),
             input: args.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn corrected_tool_snapshots_emit_a_visible_replacement_and_continue_from_it() {
+        let mut output = HashMap::new();
+        let snapshot = |text| {
+            json!({
+                "type":"tool_execution_update",
+                "toolCallId":"tool-1",
+                "partialResult":{"content":[{"type":"text","text":text}]}
+            })
+        };
+        let first = tool_event(&snapshot("first snapshot"), &mut output).unwrap();
+        let correction = tool_event(&snapshot("corrected"), &mut output).unwrap();
+        let continuation = tool_event(&snapshot("corrected tail"), &mut output).unwrap();
+        assert!(matches!(first, HarnessEvent::ItemOutput { text, .. } if text == "first snapshot"));
+        assert!(matches!(correction, HarnessEvent::ItemOutput { text, .. }
+            if text == "\n[Output revised by Pi]\ncorrected"));
+        assert!(matches!(continuation, HarnessEvent::ItemOutput { text, .. } if text == " tail"));
     }
 }

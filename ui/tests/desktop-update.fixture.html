@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Update UI fixture</title>
+    <script>
+      globalThis.isTauri = true;
+      window.__updateCalls = [];
+      let installAttempts = 0;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: () => 'synthetic-channel',
+        unregisterCallback: () => {},
+        invoke: async (command, args) => {
+          window.__updateCalls.push({ command, args });
+          if (command === 'check_for_update') return window.__nextUpdateCheck;
+          if (command === 'open_update_releases') return undefined;
+          if (command !== 'auto_update') throw new Error(`Unexpected command: ${command}`);
+          installAttempts += 1;
+          if (installAttempts === 1) throw new Error('synthetic transfer interruption');
+          args.onProgress.onmessage({
+            kind: 'downloading', version: args.expectedVersion,
+            receivedBytes: 512 * 1024, totalBytes: 1024 * 1024,
+          });
+          await new Promise(resolve => setTimeout(resolve, 750));
+          return { kind: 'restarting', version: args.expectedVersion };
+        },
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/tests/desktop-update.fixture.tsx"></script>
+  </body>
+</html>

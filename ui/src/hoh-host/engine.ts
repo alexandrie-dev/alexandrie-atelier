@@ -2,22 +2,35 @@
 // uses (ui/src/screens/chat/transport.ts), reached through the Tauri bridge (tauri.ts) or a fake in tests.
 import type { EnvironmentPlatform } from './config.ts';
 
-import type { EditorId, ProjectListEntriesResult, ProjectReadFileResult } from '@t3tools/contracts';
+import type { AgentSessionProjectCandidate, EditorId, ProjectListEntriesResult, ProjectReadFileResult } from '@t3tools/contracts';
 import type { WorkspaceGitQuery } from './workspace-git.ts';
 
 export interface EngineNotification { readonly method: string; readonly params: any }
-export type EngineStatus = { readonly state: 'starting' | 'ready' | 'unavailable' | 'restarting' | 'stopped' };
+export type EngineStatus = {
+  readonly state: 'starting' | 'ready' | 'unavailable' | 'restarting' | 'stopped' | 'failed';
+  readonly message?: string;
+  readonly reason?: 'start' | 'initialize' | 'stop';
+};
 export type Unsubscribe = () => void;
 
 /** `user-question/ask` (crates/hoh-protocol/src/sdk.rs), as the native host forwards it. */
+export interface LocalizedText { readonly en: string; readonly [locale: string]: string | undefined }
+export interface EngineQuestionIntent {
+  readonly kind: string;
+  readonly approve?: string;
+  readonly reject?: string;
+  readonly subject?: { readonly name: string; readonly icon?: string };
+  readonly display?: { readonly question: LocalizedText; readonly detail?: LocalizedText; readonly approve?: LocalizedText };
+}
 export interface EngineQuestion {
   readonly requestId: string;
   readonly sessionId: string;
+  readonly generation?: number;
   readonly questions: ReadonlyArray<{
     readonly id: string; readonly question: string; readonly detail?: string; readonly header?: string;
     readonly options?: ReadonlyArray<{ readonly label: string; readonly description?: string }>;
     readonly multiSelect?: boolean;
-    readonly intent?: { readonly kind: string };
+    readonly intent?: EngineQuestionIntent;
   }>;
 }
 export type EngineQuestionAnswer =
@@ -37,7 +50,7 @@ export interface HohEngine {
   subscribe(listener: (notification: EngineNotification) => void): Promise<Unsubscribe>;
   subscribeStatus?(listener: (status: EngineStatus) => void): Promise<Unsubscribe>;
   subscribeQuestions?(listener: (question: EngineQuestion) => void): Promise<Unsubscribe>;
-  answerQuestion?(requestId: string, answer: EngineQuestionAnswer): Promise<void>;
+  answerQuestion?(requestId: string, answer: EngineQuestionAnswer, generation?: number): Promise<void>;
   answerSecret?(sessionId: string, requestId: string, secret: string | null): Promise<void>;
   /** The permission request of the assistant, answered in the chat. */
   decideApproval?(approvalId: string, decision: ApprovalDecision): Promise<void>;
@@ -47,6 +60,8 @@ export interface HohEngine {
    * "Pro". Only folder names; the window sees no files. Without it, a project is added by its full path.
    */
   browseFolders?(input: FolderBrowseInput): Promise<FolderListing>;
+  /** Local profile scan; returns project paths and counts only, never conversation content. */
+  scanAgentSessionProjects?(): Promise<{ readonly candidates: ReadonlyArray<AgentSessionProjectCandidate>; readonly truncated?: boolean }>;
   listProjectEntries?(input: { readonly cwd: string; readonly directoryPath: string }): Promise<ProjectListEntriesResult>;
   readProjectFile?(input: { readonly cwd: string; readonly path: string; readonly allowMissing: boolean }): Promise<ProjectReadFileResult>;
   availableProjectEditors?(): Promise<readonly EditorId[]>;

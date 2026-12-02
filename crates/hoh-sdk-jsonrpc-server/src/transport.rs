@@ -1,7 +1,7 @@
 //! Async host adapter over hoh-protocol's framing, classification and pending correlation.
 //! hoh-protocol intentionally leaves async waiters/execution to the embedding host.
 use crate::{
-    error::{HohMethodNotFound, error},
+    error::{HohMethodNotFound, SessionNotDurable, error},
     lock,
 };
 use futures_util::future::BoxFuture;
@@ -10,6 +10,10 @@ use hoh_kernel::{Context, Undo};
 use hoh_protocol::{
     framing::{self, JsonRpcId, RpcError},
     transport::{Incoming, PendingRequests},
+};
+use hoh_session_persistence::{
+    SessionCompressionUnsupportedError, SessionFormatUnsupportedError,
+    SessionPersistenceCorruptionError,
 };
 use hoh_timeout::{AbortController, AbortSignal};
 use hoh_util_values::{js_json_parse, js_json_stringify, js_trim};
@@ -27,6 +31,70 @@ use tokio::{
 /// Longest wait, on unload, for requests that are still being answered. The source never
 /// waits (the process just exits); a handler that cannot settle must not hang disposal.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn storage_failure_code(error: &(dyn std::error::Error + 'static)) -> Option<i32> {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(shared) = error.downcast_ref::<SharedError>() {
+            current = Some(shared.get_ref());
+            continue;
+        }
+        if error.is::<SessionFormatUnsupportedError>() {
+            return Some(hoh_protocol::SESSION_FORMAT_UNSUPPORTED_ERROR);
+        }
+        if error.is::<SessionPersistenceCorruptionError>() {
+            return Some(hoh_protocol::SESSION_DATA_CORRUPT_ERROR);
+        }
+        if error.is::<SessionCompressionUnsupportedError>() {
+            return Some(hoh_protocol::SESSION_COMPRESSION_UNSUPPORTED_ERROR);
+        }
+        if error.is::<std::io::Error>() {
+            return Some(hoh_protocol::SESSION_TEMPORARY_ERROR);
+        }
+        current = error.source();
+    }
+    None
+}
+
+#[cfg(test)]
+mod storage_error_tests {
+    use super::*;
+    use hoh_session_persistence::{
+        SessionCompressionUnsupportedError, SessionFormatUnsupportedError,
+        SessionPersistenceCorruptionError,
+    };
+
+    #[test]
+    fn session_storage_failures_keep_a_stable_retry_class() {
+        let unsupported = SessionFormatUnsupportedError::new("unsupported", None);
+        let compression = SessionCompressionUnsupportedError::new("compression mismatch");
+        let corrupt = SessionPersistenceCorruptionError::new(
+            "corrupt",
+            Box::new(std::io::Error::other("bad frame")),
+        );
+        let temporary = std::io::Error::other("disk temporarily unavailable");
+        assert_eq!(
+            storage_failure_code(&unsupported),
+            Some(hoh_protocol::SESSION_FORMAT_UNSUPPORTED_ERROR)
+        );
+        assert_eq!(
+            storage_failure_code(&compression),
+            Some(hoh_protocol::SESSION_COMPRESSION_UNSUPPORTED_ERROR)
+        );
+        assert_eq!(
+            storage_failure_code(&corrupt),
+            Some(hoh_protocol::SESSION_DATA_CORRUPT_ERROR)
+        );
+        assert_eq!(
+            storage_failure_code(&temporary),
+            Some(hoh_protocol::SESSION_TEMPORARY_ERROR)
+        );
+        assert_eq!(
+            storage_failure_code(&SharedError::new(BoxError::from(unsupported))),
+            Some(hoh_protocol::SESSION_FORMAT_UNSUPPORTED_ERROR)
+        );
+    }
+}
 /// Total serialized output retained while the peer is not reading. The one frame currently being
 /// written is included in both caps.
 pub const OUTPUT_QUEUE_MAX_FRAMES: usize = 1024;
@@ -807,14 +875,30 @@ impl JsonRpcLineTransport {
                             Err(e) => {
                                 let code = if e.downcast_ref::<HohMethodNotFound>().is_some() {
                                     -32601
+                                } else if e.downcast_ref::<SessionNotDurable>().is_some() {
+                                    hoh_protocol::SESSION_NOT_DURABLE_ERROR
                                 } else if hoh_error::HarnessError::of(e.as_ref())
                                     .is_some_and(|e| e.code() == "WORKING_DIRECTORY_CHANGED")
                                 {
                                     -32021
+                                } else if matches!(
+                                    method.as_str(),
+                                    "session/events" | "session/list" | "session/resume"
+                                ) && let Some(code) = storage_failure_code(e.as_ref())
+                                {
+                                    code
                                 } else {
                                     -32603
                                 };
-                                (framing::error(id, code, e.to_string()), false)
+                                let mut response = framing::error(id, code, e.to_string());
+                                if let Some(failure) = e.downcast_ref::<SessionNotDurable>() {
+                                    response["error"]["data"] = serde_json::json!({
+                                        "code": "SESSION_NOT_DURABLE",
+                                        "fromSeq": failure.from_seq,
+                                        "throughSeq": failure.through_seq,
+                                    });
+                                }
+                                (response, false)
                             }
                         },
                     };

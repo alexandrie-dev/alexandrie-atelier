@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/subagent/stop","method":"hoh/subagent/stop","params":{"sessionId":"fixture-session-only","taskId":"fixture-task","toolUseId":"fixture-toolu"}}

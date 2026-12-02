@@ -1,11 +1,104 @@
 --- a/web/components/chat/MessagesTimeline.tsx
 +++ b/web/components/chat/MessagesTimeline.tsx
-@@ -1237 +1237 @@
+@@ -65,0 +66 @@
++  ChevronUpIcon,
+@@ -104,0 +106 @@
++import { Button } from "../ui/button";
+@@ -135 +137 @@
+-import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
++import { resolveTimelineRestoreAnchor, startTimelinePositionRestore } from "./useTimelinePositionRestore";
+@@ -217,0 +220 @@
++  readonly historyCursor?: string | null;
+@@ -220 +223,5 @@
+-  readonly onLoadEarlier: (throughEntryId?: string) => void;
++  readonly windowTarget?: string | null;
++  readonly windowHasMore?: boolean;
++  readonly windowLoading?: boolean;
++  readonly windowError?: string | null;
++  readonly onLoadEarlier: (throughEntryId?: string) => Promise<unknown> | unknown;
+@@ -238,0 +246,2 @@
++  /** A saved message is being fetched in its addressed history window before position restore. */
++  deferPositionRestore?: boolean;
+@@ -358,0 +368 @@
++  deferPositionRestore = false,
+@@ -426,0 +437 @@
++  const find = useContext(ThreadFindTimelineContext);
+@@ -783 +794 @@
+-      ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
++      ? (resolveTimelineRestoreAnchor(rows, rememberedPosition)?.index ?? -1)
+@@ -802 +813 @@
+-  const restoreReady = restoringThreadPosition && rows.length > 0;
++  const restoreReady = restoringThreadPosition && rows.length > 0 && !deferPositionRestore;
+@@ -1011 +1022,2 @@
+-      if (row && element) {
++      if (index !== undefined && row && element) {
++        const fallbackRowId = minimapItems.findLast((item) => item.rowIndex <= index)?.id;
+@@ -1013,0 +1026 @@
++          ...(fallbackRowId === undefined ? {} : { fallbackRowId }),
+@@ -1015 +1027,0 @@
+-          scrollOffset: element.scrollTop,
+@@ -1237 +1249 @@
 -              : { actionLabel: gt("Open parent thread"), onAction: parentThreadLink.open })}
 +              : { actionLabel: gt("Open parent chat"), onAction: parentThreadLink.open })}
-@@ -1868 +1868 @@
+@@ -1333 +1345,10 @@
+-    historyControls,
++    ...(historyControls ? { historyControls } : {}),
++    ...(find
++      ? {
++          onNavigationError: find.setNavigationError,
++          registerNavigationRetry: find.registerNavigationRetry,
++          setNavigationReady: find.setNavigationReady,
++          registerReturnToLatest: find.registerReturnToLatest,
++          setHistoryWindowEntryId: find.setHistoryWindowEntryId,
++        }
++      : {}),
+@@ -1502,0 +1524,41 @@
++            {minimapItems.length > 1 ? (() => {
++              const current = minimapCurrentIndex ?? (minimapAtEnd ? minimapItems.length - 1 : 0);
++              const navigateTo = (turnIndex: number) => {
++                const item = minimapItems[turnIndex];
++                if (!item) return;
++                navigateTimeline();
++                void listRef.current?.scrollToIndex({
++                  index: item.rowIndex,
++                  animated: !prefersReducedMotion,
++                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
++                });
++              };
++              return (
++                <div
++                  className="absolute top-3 left-3 z-30 flex items-center rounded-lg border border-border/60 bg-background/90 p-0.5 shadow-sm"
++                  aria-label={gt("Turn navigation")}
++                  role="group"
++                >
++                  <Button
++                    aria-label={gt("Previous turn")}
++                    title={gt("Previous turn")}
++                    disabled={current === 0}
++                    size="icon-xs"
++                    variant="ghost-muted"
++                    onClick={() => navigateTo(current - 1)}
++                  >
++                    <ChevronUpIcon aria-hidden />
++                  </Button>
++                  <Button
++                    aria-label={gt("Next turn")}
++                    title={gt("Next turn")}
++                    disabled={current >= minimapItems.length - 1}
++                    size="icon-xs"
++                    variant="ghost-muted"
++                    onClick={() => navigateTo(current + 1)}
++                  >
++                    <ChevronDownIcon aria-hidden />
++                  </Button>
++                </div>
++              );
++            })() : null}
+@@ -1718,0 +1781 @@
++  const find = useContext(ThreadFindTimelineContext);
+@@ -1868 +1931 @@
 -        <button
 +        {row.hasDetails === false ? <span className="px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">{row.label}</span> : <button
-@@ -1885 +1885 @@
+@@ -1885 +1948 @@
 -        </button>
 +        </button>}

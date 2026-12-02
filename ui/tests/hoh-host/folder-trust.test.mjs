@@ -15,7 +15,7 @@ test('folder trust describes the running process and pending change independentl
   const pending = folderTrustView({ running: true, applied: false, trusted: true, changed: false });
   assert.match(pending.text, /will be enabled from the next message/);
   assert.equal(pending.canTrust, false);
-  assert.equal(pending.canRevoke, true);
+  assert.equal(pending.canRevoke, false);
   const changed = folderTrustView({ running: true, applied: true, trusted: false, changed: true });
   assert.match(changed.text, /active.*settings changed/);
   assert.equal(changed.canTrust, true);

@@ -124,6 +124,8 @@ test('quick view keeps T3 DialogPopup and ChatView while exposing state and fram
   assert.match(dialogSource, /FRAME_VARIANT_KEY = 'hoh\.quick-view-frame'/);
   assert.match(dialogSource, /=== '2' \? '2' : '1'/, 'variant 1 remains the default');
   assert.match(dialogSource, /homeState === 'waiting'/);
+  assert.match(dialogSource, /role="status">\{frameStatus\}/);
+  assert.match(dialogSource, /'Работает'.*'Ждёт вас'.*'Готово'/);
   assert.match(dialogSource, /\['preparing', 'queued', 'starting', 'running'\]/);
   assert.doesNotMatch(dialogSource, /\[data-slot="sidebar-gap"\]/);
   assert.doesNotMatch(dialogSource, /--quick-view-content-inset/);
@@ -142,4 +144,6 @@ test('quick view restores upstream T3 lane width and gutters inside a bounded mo
   assert.match(styles, /data-frame-variant="2"/);
   assert.match(styles, /data-frame-state="working"/);
   assert.match(styles, /data-frame-state="waiting"/);
+  assert.match(styles, /\.hoh-quick-view\[data-frame-state="waiting"\] \{ --quick-view-glow: var\(--warning\); \}/);
+  assert.match(styles, /hoh-quick-view__actions \{[^}]*flex-wrap: wrap/);
 });

@@ -69,10 +69,12 @@ export function FirstRunGate({
   enabled,
   hostedStatic,
   children,
+  pendingContent = null,
 }: {
   readonly enabled: boolean;
   readonly hostedStatic: boolean;
   readonly children: React.ReactNode;
+  readonly pendingContent?: React.ReactNode;
 }) {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -176,7 +178,7 @@ export function FirstRunGate({
     return children;
   }
   if (decision !== "app") {
-    return stalled ? <FirstRunRecovery reason="connection" /> : null;
+    return stalled ? <FirstRunRecovery reason="connection" /> : pendingContent;
   }
   return children;
 }
@@ -199,7 +201,7 @@ function FirstRunRecovery({
         <p className="mt-2 text-sm text-muted-foreground">
           {settingsReadFailed
             ? gt("Your saved settings could not be loaded.")
-            : gt("T3 Code could not confirm this workspace.")}
+            : gt("Atelier is waiting for the workspace to finish loading.")}
         </p>
         <Button
           className="mt-5"

@@ -24,3 +24,16 @@
 @@ -612 +612 @@
 -              aria-label={gt("Open subagent thread")}
 +              aria-label={gt("Open subagent chat")}
+
+diff --git a/web/components/chat/TimelineWorkEntryRow.tsx b/web/components/chat/TimelineWorkEntryRow.tsx
+index 29f2b1f93..eed8d1ec0 100644
+--- a/web/components/chat/TimelineWorkEntryRow.tsx
++++ b/web/components/chat/TimelineWorkEntryRow.tsx
+@@ -523,6 +523,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+     <WorkLogRow
+       data-work-entry-id={workEntry.id}
+       data-v2-item-type={workEntry.projectedItem?.item.type}
++      data-v2-item-id={workEntry.projectedItem?.sourceItemId}
+       data-v2-item-visibility={workEntry.projectedItem?.visibility}
+       {...rowToggleProps}
+       icon={

@@ -31,11 +31,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::Manager;
 
 const WORKER: &str = "--hoh-update-worker";
 const CANDIDATE: &str = "--hoh-update-candidate-fd";
 const RECOVERED: &str = "--hoh-update-recovered";
+const RECOVER_UPDATE: &str = "--hoh-recover-update";
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const START_STABILITY: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -152,6 +152,8 @@ impl Installation {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next();
         let mode = mode.as_deref().and_then(OsStr::to_str);
+        let recovery_requested = mode == Some(RECOVER_UPDATE);
+        let mode = if recovery_requested { None } else { mode };
         #[cfg(target_os = "macos")]
         if mode == Some(ENGINE_BOOTSTRAP) {
             run_bootstrap(args)
@@ -159,7 +161,8 @@ impl Installation {
             return Ok(None);
         }
         if mode == Some(ENGINE_GUARD) {
-            run_guard(args).map_err(|error| format!("Could not guard the HoH engine ({error})."))?;
+            run_guard(args)
+                .map_err(|error| format!("Could not guard the HoH engine ({error})."))?;
             return Ok(None);
         }
         let instance = if matches!(mode, Some(WORKER | CANDIDATE | RECOVERED)) {
@@ -169,8 +172,9 @@ impl Installation {
             let lock = InstanceLock::acquire()
                 .map_err(|error| format!("Could not check whether HoH is running ({error})."))?;
             let Some(lock) = lock else {
-                eprintln!("HoH is already running.");
-                return Ok(None);
+                return Err(
+                    "Atelier is already running or an update is in progress. Switch to its open window and wait for the update to finish.".into(),
+                );
             };
             lock
         };
@@ -204,12 +208,33 @@ impl Installation {
             recovered: Mutex::new(recovered),
         };
         let Some((package, installed)) = package.zip(installed) else {
+            if recovery_requested {
+                return Err("Cannot locate a managed Atelier installation to recover.".into());
+            }
             return Ok(Some(installation));
         };
+        if recovery_requested && is_backup(installed) {
+            let installed =
+                Recovery::find_installation_for_backup(installed, package).map_err(|error| {
+                    format!("Could not verify the interrupted update recovery ({error}).")
+                })?;
+            let active = package.open_lease(&installed).map_err(|error| {
+                format!("Could not open the installation for recovery ({error}).")
+            })?;
+            if recover_pending(package, &installed, &active, &installation.instance)
+                .map_err(|error| format!("Could not recover the interrupted update ({error})."))?
+            {
+                return Ok(None);
+            }
+            return Err("No interrupted update can be safely recovered from this backup.".into());
+        }
         if is_backup(installed) {
             return Err(
                 "Restore the HoH backup to its installation path before launching it.".into(),
             );
+        }
+        if let Err(error) = publish_recovery_launcher(installed, package) {
+            eprintln!("HoH could not prepare the recovery launcher: {error}");
         }
         let lease_error = |error| format!("Could not lock the HoH installation ({error}).");
         let lease = if candidate || recovered {
@@ -223,9 +248,9 @@ impl Installation {
                 TryLockError::Error(error) => lease_error(error),
             })?;
             check_lease(package, installed, &lease).map_err(lease_error)?;
-            if recover_pending(package, installed, &lease, &installation.instance)
-                .map_err(|error| format!("Could not recover the interrupted HoH update ({error})."))?
-            {
+            if recover_pending(package, installed, &lease, &installation.instance).map_err(
+                |error| format!("Could not recover the interrupted HoH update ({error})."),
+            )? {
                 return Ok(None);
             }
             lease
@@ -244,7 +269,9 @@ impl Installation {
                 |error| format!("Could not connect to the HoH update worker ({error}).");
             let lifecycle =
                 UnixStream::from(take_fd(args.next().as_deref()).map_err(connect_error)?);
-            lifecycle.set_write_timeout(Some(WAIT_STEP)).map_err(connect_error)?;
+            lifecycle
+                .set_write_timeout(Some(WAIT_STEP))
+                .map_err(connect_error)?;
             let recovery = Recovery::open(installed, package)
                 .map_err(connect_error)?
                 .ok_or("Could not find the pending HoH update.")?;
@@ -318,7 +345,10 @@ impl Installation {
             return Err("The update was cancelled.".into());
         }
         if let Some(readiness) = &self.readiness
-            && *readiness.phase.lock().unwrap_or_else(|error| error.into_inner())
+            && *readiness
+                .phase
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
                 != CandidatePhase::Committed
         {
             return Err("HoH is still starting after an update.".into());
@@ -336,7 +366,10 @@ impl Installation {
                 error_message(error)
             }
         })?;
-        if Recovery::open(installed, package).map_err(error_message)?.is_some() {
+        if Recovery::open(installed, package)
+            .map_err(error_message)?
+            .is_some()
+        {
             return Err(
                 "An earlier HoH update is still pending. Restart HoH before trying again.".into(),
             );
@@ -401,7 +434,10 @@ impl Installation {
 
     pub fn report_user_quit(&self) {
         if let Some(readiness) = &self.readiness {
-            let mut phase = readiness.phase.lock().unwrap_or_else(|error| error.into_inner());
+            let mut phase = readiness
+                .phase
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             if matches!(*phase, CandidatePhase::Committed | CandidatePhase::Quitting) {
                 return;
             }
@@ -417,7 +453,10 @@ impl Installation {
 
     pub(super) fn ui_status(&self, view: u32, ready: bool) {
         if let Some(readiness) = &self.readiness {
-            let mut ui = readiness.ui.lock().unwrap_or_else(|error| error.into_inner());
+            let mut ui = readiness
+                .ui
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             if ready {
                 *ui = Some((view, Instant::now()));
             } else if ui.is_some_and(|(active, _)| active == view) {
@@ -428,26 +467,37 @@ impl Installation {
 
     pub(crate) fn ui_loading(&self) {
         if let Some(readiness) = &self.readiness {
-            *readiness.ui.lock().unwrap_or_else(|error| error.into_inner()) = None;
+            *readiness
+                .ui
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
         }
     }
 
     pub(crate) fn engine_ready_handler(&self) -> Option<crate::engine::ReadyHandler> {
         let readiness = self.readiness.clone()?;
         Some(Box::new(move |generation, transport| {
-            let mut phase = readiness.phase.lock().unwrap_or_else(|error| error.into_inner());
+            let mut phase = readiness
+                .phase
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             match *phase {
                 CandidatePhase::Checking => {}
                 CandidatePhase::Waiting | CandidatePhase::Ready => return false,
                 _ => return true,
             }
-            let ui = readiness.ui.lock().unwrap_or_else(|error| error.into_inner());
+            let ui = readiness
+                .ui
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let confirmed = generation.filter(|(_, engine_ready_at)| {
                 ui.is_some_and(|(_, ui_ready_at)| {
                     (*engine_ready_at).max(ui_ready_at).elapsed() >= START_STABILITY
                 }) && transport.confirm_running()
             });
-            let reply = confirmed.map_or(0, |(generation, _)| generation).to_be_bytes();
+            let reply = confirmed
+                .map_or(0, |(generation, _)| generation)
+                .to_be_bytes();
             if let Err(error) = (&*readiness.lifecycle).write_all(&reply) {
                 eprintln!("HoH could not confirm update readiness: {error}");
                 return true;
@@ -482,6 +532,8 @@ fn current_launch_args() -> Vec<OsString> {
         args.nth(2);
     } else if args.peek().is_some_and(|arg| arg == RECOVERED) {
         args.nth(1);
+    } else if args.peek().is_some_and(|arg| arg == RECOVER_UPDATE) {
+        args.next();
     }
     args.collect()
 }
@@ -535,7 +587,9 @@ fn await_ready(child: &mut Child, lifecycle: &mut UnixStream) -> io::Result<Star
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) => {}
             Err(error) => return Err(error),
         }
@@ -659,6 +713,73 @@ fn recover_pending(
     Ok(restored)
 }
 
+pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> io::Result<()> {
+    let path = installed
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .join("hoh-recover-update");
+    let backup = sibling_path(installed, "-rollback-bundle")?;
+    let backup_name = backup
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .to_owned();
+    let executable = if package.binary_dir.is_empty() {
+        "hoh-desktop".to_owned()
+    } else {
+        format!("{}/hoh-desktop", package.binary_dir)
+    };
+    let contents = format!(
+        "#!/bin/sh\nset -eu\n[ \"$#\" -eq 0 ] || {{ echo 'Run this recovery launcher without arguments.' >&2; exit 2; }}\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd -P)\nif [ ! -x \"$base/{backup_name}/{executable}\" ]; then\n  echo 'No interrupted Atelier update matches this recovery launcher.' >&2\n  exit 0\nfi\nexec \"$base/{backup_name}/{executable}\" --hoh-recover-update\n"
+    );
+    match open_regular_file(&path) {
+        Ok(mut existing) => {
+            let mut existing_contents = Vec::new();
+            (&mut existing)
+                .take((contents.len() + 1) as u64)
+                .read_to_end(&mut existing_contents)?;
+            if existing.metadata()?.permissions().mode() & 0o777 != 0o700
+                || existing_contents != contents.as_bytes()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "the recovery launcher path is occupied by a different file",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let temporary = tempfile::NamedTempFile::new_in(parent)?;
+            temporary
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
+            temporary.as_file().write_all(contents.as_bytes())?;
+            temporary.as_file().sync_all()?;
+            match temporary.persist_noclobber(&path) {
+                Ok(_) => File::open(parent)?.sync_all()?,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    let mut existing = open_regular_file(&path)?;
+                    let mut existing_contents = Vec::new();
+                    (&mut existing)
+                        .take((contents.len() + 1) as u64)
+                        .read_to_end(&mut existing_contents)?;
+                    if existing.metadata()?.permissions().mode() & 0o777 != 0o700
+                        || existing_contents != contents.as_bytes()
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "the recovery launcher path is occupied by a different file",
+                        ));
+                    }
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 fn restart_previous(
     package: Package,
     installed: &Path,
@@ -692,6 +813,11 @@ fn worker(
     if let Err(error) = await_parent_exit(&mut parent) {
         let _ = fs::remove_dir_all(staging);
         return Err(error);
+    }
+    if let Err(error) = publish_recovery_launcher(installed, package) {
+        eprintln!("HoH could not prepare the recovery launcher: {error}");
+        let _ = fs::remove_dir_all(staging);
+        return restart_previous(package, installed, args, instance, &lease);
     }
     let (recovery, candidate) = match Recovery::publish(installed, staging, package) {
         Ok(prepared) => prepared,
@@ -824,6 +950,30 @@ fn confirm_child_group_stopped(child: &mut Child) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_launcher_points_only_to_the_sibling_validated_backup() {
+        let parent = tempfile::tempdir().unwrap();
+        let package = package_for("linux", "x86_64").unwrap();
+        let installed = parent.path().join(package.install_dir);
+        fs::create_dir(&installed).unwrap();
+
+        publish_recovery_launcher(&installed, package).unwrap();
+
+        let launcher = parent.path().join("hoh-recover-update");
+        let metadata = fs::symlink_metadata(&launcher).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        let script = fs::read_to_string(launcher).unwrap();
+        let backup = sibling_path(&installed, "-rollback-bundle").unwrap();
+        assert!(script.contains(&format!(
+            "$base/{}/hoh-desktop",
+            backup.file_name().unwrap().to_string_lossy()
+        )));
+        assert!(script.contains("--hoh-recover-update"));
+        assert!(script.contains("[ \"$#\" -eq 0 ]"));
+    }
 
     #[test]
     fn worker_loss_after_readiness_requires_shutdown() {

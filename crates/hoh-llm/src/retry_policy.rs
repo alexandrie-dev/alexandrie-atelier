@@ -1,5 +1,7 @@
 use crate::error::{RETRY_CODE_CHOICES, ValueError};
 use hoh_timeout::MAX_TIMER_DELAY_MS;
+
+const MAX_RETRIES: u64 = 20;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 pub const DEFAULT_RETRYABLE_CODES: &[&str] = &[
@@ -153,10 +155,10 @@ pub fn resolve_retry_policy(
             let max_retries = max_retries.unwrap_or(5.0);
             if !max_retries.is_finite()
                 || max_retries.fract() != 0.0
-                || !(0.0..=9_007_199_254_740_991.0).contains(&max_retries)
+                || !(0.0..=MAX_RETRIES as f64).contains(&max_retries)
             {
                 return Err(fail(format!(
-                    "{path}.maxRetries must be a non-negative safe integer"
+                    "{path}.maxRetries must be an integer from 0 to {MAX_RETRIES}"
                 )));
             }
             let retryable_codes = retryable_codes.clone().unwrap_or_else(|| {
@@ -230,12 +232,10 @@ pub fn resolve_retry_policy_value(
     let (max_retries, retryable_codes) = if mode == "normal" {
         let retries = max_retries
             .as_f64()
-            .filter(|n| {
-                n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= 9_007_199_254_740_991.0
-            })
+            .filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= MAX_RETRIES as f64)
             .ok_or_else(|| {
                 fail(format!(
-                    "{path}.maxRetries must be a non-negative safe integer"
+                    "{path}.maxRetries must be an integer from 0 to {MAX_RETRIES}"
                 ))
             })?;
         let codes = retryable.as_array().ok_or_else(|| {
@@ -324,7 +324,7 @@ pub fn retry_policy_schema() -> Value {
         "jitterRatio":{"type":"number","minimum":0,"maximum":1,"default":0.1}
     }});
     json!({"oneOf":[
-        {"type":"object","required":["mode"],"properties":{"mode":{"const":"normal"},"maxRetries":{"type":"integer","minimum":0,"maximum":9007199254740991_u64,"default":5},"retryableCodes":{"type":"array","minItems":1,"default":DEFAULT_RETRYABLE_CODES,"items":{"anyOf":[{"enum":RETRY_CODE_CHOICES},{"type":"string","minLength":1}]}},"backoff":backoff}},
+        {"type":"object","required":["mode"],"properties":{"mode":{"const":"normal"},"maxRetries":{"type":"integer","minimum":0,"maximum":MAX_RETRIES,"default":5},"retryableCodes":{"type":"array","minItems":1,"default":DEFAULT_RETRYABLE_CODES,"items":{"anyOf":[{"enum":RETRY_CODE_CHOICES},{"type":"string","minLength":1}]}},"backoff":backoff}},
         {"type":"object","required":["mode"],"properties":{"mode":{"const":"always"},"backoff":backoff}}
     ]})
 }
@@ -363,7 +363,7 @@ fn schema_config(value: &Value) -> Option<Value> {
             .cloned()
             .unwrap_or(json!(5));
         let n = retries.as_f64()?;
-        if !(0.0..=9_007_199_254_740_991.0).contains(&n) || n.fract() != 0.0 {
+        if !(0.0..=MAX_RETRIES as f64).contains(&n) || n.fract() != 0.0 {
             return None;
         }
         result.insert("maxRetries".into(), retries);

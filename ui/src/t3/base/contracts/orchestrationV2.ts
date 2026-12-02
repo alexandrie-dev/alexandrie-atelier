@@ -939,6 +939,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   providerThreadId: Schema.NullOr(ProviderThreadId),
   childThreadId: Schema.NullOr(ThreadId),
+  /** The parent timeline item that represents this provider-native child, when available. */
+  sourceItemId: Schema.optional(TrimmedNonEmptyString),
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
@@ -1129,6 +1131,7 @@ export type OrchestrationV2ProviderGoalStatus = typeof OrchestrationV2ProviderGo
 export const OrchestrationV2ProviderGoal = Schema.Struct({
   objective: TrimmedNonEmptyString,
   status: OrchestrationV2ProviderGoalStatus,
+  pauseReason: Schema.optional(TrimmedNonEmptyString),
   tokensUsed: Schema.optional(NonNegativeInt),
   tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
   timeUsedSeconds: Schema.optional(NonNegativeInt),
@@ -1796,6 +1799,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
     outputIndicatesFailure: Schema.optional(Schema.Boolean),
     exitCode: Schema.optional(Schema.Int),
     /** Set when the command is a monitor, so background work lists it as a monitor. */
@@ -1808,6 +1813,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     type: Schema.Literal("file_search"),
     pattern: Schema.optional(Schema.String),
     results: Schema.optional(Schema.Array(OrchestrationV2FileSearchResult)),
+    output: Schema.optional(Schema.String),
+    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
+    outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1943,6 +1953,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
   }),
 ]);
 export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
@@ -2684,6 +2696,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
     outputIndicatesFailure: Schema.optional(Schema.Boolean),
     exitCode: Schema.optional(Schema.Int),
     /** Set when the command is a monitor, so background work lists it as a monitor. */
@@ -2696,6 +2710,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("file_search"),
     pattern: Schema.optional(Schema.String),
     results: Schema.optional(Schema.Array(OrchestrationV2FileSearchResult)),
+    output: Schema.optional(Schema.String),
+    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
+    outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2824,6 +2843,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    /** Number of characters omitted from the bounded saved output. */
+    outputTruncatedChars: Schema.optional(NonNegativeInt),
   }),
 ]);
 export type OrchestrationV2TurnItemJson = typeof OrchestrationV2TurnItemJson.Type;

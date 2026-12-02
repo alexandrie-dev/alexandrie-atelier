@@ -546,12 +546,24 @@ async fn commands_of(config: &ClaudeConfig, cwd: PathBuf) -> HarnessResult<Harne
     .await?;
     let skills = session.control("reload_skills", config.init_timeout).await;
     session.terminate_now().await;
-    Ok(HarnessCommands {
-        commands: commands_from(init.response.get("commands")),
-        skills: skills
-            .map(|answer| commands_from(answer.get("skills")))
-            .unwrap_or_default(),
-    })
+    Ok(commands_with_skills(
+        commands_from(init.response.get("commands")),
+        skills.map(|answer| commands_from(answer.get("skills"))),
+    ))
+}
+
+fn commands_with_skills(
+    commands: Vec<HarnessCommand>,
+    skills: Result<Vec<HarnessCommand>, HarnessFailure>,
+) -> HarnessCommands {
+    match skills {
+        Ok(skills) => HarnessCommands { commands, skills, skills_error: None },
+        Err(_) => HarnessCommands {
+            commands,
+            skills: Vec::new(),
+            skills_error: Some("Claude Code's skill list could not be loaded. Slash commands are still available. Retry the workspace check to refresh skills.".into()),
+        },
+    }
 }
 
 const TITLE_SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}"#;
@@ -1239,9 +1251,17 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
         version: Some(version),
         auth,
         models: models_from(&init.response),
-        detail: (auth == AuthState::Unauthenticated).then(|| {
-            "Вход в Claude Code не выполнен: запустите `claude` в терминале и войдите.".to_owned()
-        }),
+        detail: match auth {
+            AuthState::Unauthenticated => Some(
+                "Вход в Claude Code не выполнен: запустите `claude` в терминале и войдите."
+                    .to_owned(),
+            ),
+            AuthState::Unknown => Some(
+                "Claude Code не сообщил состояние входа при initialize. Откройте Claude Code в терминале, проверьте аккаунт и повторите обнаружение."
+                    .to_owned(),
+            ),
+            AuthState::Authenticated => None,
+        },
         supported_access_modes: Some(modes),
         failure: None,
     };
@@ -1407,16 +1427,16 @@ impl ExternalHarness for ClaudeHarness {
             let skills = session
                 .control("reload_skills", config.init_timeout)
                 .await
-                .map(|answer| commands_from(answer.get("skills")))
-                .unwrap_or_default();
-            session.set_skills(skills.iter().map(|skill| skill.name.clone()).collect());
-            command_snapshots.replace(
-                command_key,
-                HarnessCommands {
-                    commands: commands_from(init.response.get("commands")),
-                    skills,
-                },
+                .map(|answer| commands_from(answer.get("skills")));
+            let skills = commands_with_skills(commands_from(init.response.get("commands")), skills);
+            session.set_skills(
+                skills
+                    .skills
+                    .iter()
+                    .map(|skill| skill.name.clone())
+                    .collect(),
             );
+            command_snapshots.replace(command_key, skills);
             Ok(Started {
                 result: StartResult {
                     native_session_id: native.into(),
@@ -1484,6 +1504,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn skill_reload_failure_is_distinct_from_an_empty_catalog_and_keeps_commands() {
+        let commands = vec![HarnessCommand {
+            name: "review".into(),
+            description: Some("Review the change".into()),
+            argument_hint: None,
+        }];
+        let result = commands_with_skills(
+            commands.clone(),
+            Err(HarnessFailure::new(code::TIMEOUT, "synthetic timeout")),
+        );
+        assert_eq!(result.commands, commands);
+        assert!(result.skills.is_empty());
+        assert!(
+            result
+                .skills_error
+                .as_deref()
+                .is_some_and(|message| message.contains("could not be loaded"))
+        );
+        assert!(
+            commands_with_skills(Vec::new(), Ok(Vec::new()))
+                .skills_error
+                .is_none()
+        );
+    }
+
+    #[test]
     fn published_plan_flags_match_the_actual_full_plan_launch() {
         use hoh_external_harness::ExternalHarness;
         let harness = ClaudeHarness::new(ClaudeConfig::default());
@@ -1507,8 +1553,6 @@ mod tests {
         );
     }
     use serde_json::json;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn only_a_missing_token_without_other_proof_is_signed_out() {
@@ -1934,6 +1978,7 @@ mod tests {
             cwd_identity: None,
             model: None,
             effort: Some("--dangerously-skip-permissions".into()),
+            service_tier: None,
             interaction_mode: InteractionMode::Default,
             policy: HarnessPolicy::default(),
             resume: None,

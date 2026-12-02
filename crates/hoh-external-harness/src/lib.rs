@@ -27,12 +27,12 @@ mod window;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use hoh_agent::{AgentStatus, Agents, SessionExecutor};
+use hoh_agent::{AgentStatus, Agents, SessionExecutor, bound_executor};
 use hoh_destructive_classifier::DestructiveClassifier;
 use hoh_error::BoxError;
 use hoh_kernel::{Cfg, Context, Disposer, Inject, Plugin, Service, Undo};
 use hoh_llm::Llm;
-use hoh_session::Sessions;
+use hoh_session::{SessionId, Sessions};
 use hoh_user_approval::Approval;
 use hoh_user_questions::UserQuestions;
 use hoh_working_directory::WorkingDirectoryAccess;
@@ -126,6 +126,7 @@ pub(crate) struct SessionAccessChoice {
 pub(crate) struct PromptChoice {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub service_tier: Option<String>,
     pub access: Option<AccessMode>,
 }
 
@@ -133,6 +134,7 @@ struct PendingPrompt {
     message: String,
     model: Option<String>,
     effort: Option<String>,
+    service_tier: Option<String>,
     access: Option<(String, AccessMode)>,
     defaults: HashMap<String, AccessMode>,
     per_executor: HashMap<String, AccessMode>,
@@ -232,6 +234,7 @@ impl Choices {
         message: &str,
         effort: Option<String>,
         model: Option<String>,
+        service_tier: Option<String>,
     ) {
         let mut prompts = lock(&self.prompts);
         if !prompts.contains_key(session) {
@@ -263,6 +266,7 @@ impl Choices {
             message: message.to_owned(),
             model,
             effort,
+            service_tier,
             access,
             defaults,
             per_executor,
@@ -282,6 +286,7 @@ impl Choices {
         Some(PromptChoice {
             model: prompt.model,
             effort: prompt.effort,
+            service_tier: prompt.service_tier,
             access: prompt
                 .per_executor
                 .get(executor)
@@ -322,13 +327,14 @@ mod access_snapshot_tests {
         choices.set_access("claude", AccessMode::Confirm);
         choices.set_session_access("chat", "claude", AccessMode::Confirm);
         choices.set_session_access("chat", "codex", AccessMode::Full);
-        choices.note_prompt("chat", "message", None, None);
+        choices.note_prompt("chat", "message", None, None, None);
         choices.serve_prompts("chat", "claude");
         assert_eq!(
             choices.take_prompt("chat", "message"),
             Some(PromptChoice {
                 model: None,
                 effort: None,
+                service_tier: None,
                 access: Some(AccessMode::Confirm),
             })
         );
@@ -338,15 +344,16 @@ mod access_snapshot_tests {
     fn out_of_order_preparation_keeps_each_messages_original_access() {
         let choices = Choices::default();
         choices.set_session_access("chat", "kimi", AccessMode::Confirm);
-        choices.note_prompt("chat", "a", None, Some("first".into()));
+        choices.note_prompt("chat", "a", None, Some("first".into()), None);
         choices.set_session_access("chat", "kimi", AccessMode::Full);
-        choices.note_prompt("chat", "b", None, Some("second".into()));
+        choices.note_prompt("chat", "b", None, Some("second".into()), None);
         choices.serve_prompts("chat", "kimi");
         assert_eq!(
             choices.take_prompt("chat", "b"),
             Some(PromptChoice {
                 model: Some("second".into()),
                 effort: None,
+                service_tier: None,
                 access: Some(AccessMode::Full),
             })
         );
@@ -355,6 +362,7 @@ mod access_snapshot_tests {
             Some(PromptChoice {
                 model: Some("first".into()),
                 effort: None,
+                service_tier: None,
                 access: Some(AccessMode::Confirm),
             })
         );
@@ -381,8 +389,8 @@ mod access_snapshot_tests {
         choices.set_session_access("chat-a", "codex", AccessMode::AutoAcceptEdits);
         choices.set_session_access("chat-b", "codex", AccessMode::Auto);
         // The window prompt hook wins the race against agent construction.
-        choices.note_prompt("chat-a", "message-a1", Some("high".into()), None);
-        choices.note_prompt("chat-b", "message-b1", Some("low".into()), None);
+        choices.note_prompt("chat-a", "message-a1", Some("high".into()), None, None);
+        choices.note_prompt("chat-b", "message-b1", Some("low".into()), None, None);
         choices.set_session_access("chat-a", "codex", AccessMode::Full);
         choices.serve_prompts("chat-a", "codex");
         choices.serve_prompts("chat-b", "codex");
@@ -392,6 +400,7 @@ mod access_snapshot_tests {
             Some(PromptChoice {
                 model: None,
                 effort: Some("low".into()),
+                service_tier: None,
                 access: Some(AccessMode::Auto),
             })
         );
@@ -400,16 +409,18 @@ mod access_snapshot_tests {
             Some(PromptChoice {
                 model: None,
                 effort: Some("high".into()),
+                service_tier: None,
                 access: Some(AccessMode::AutoAcceptEdits),
             })
         );
 
-        choices.note_prompt("chat-a", "message-a2", None, None);
+        choices.note_prompt("chat-a", "message-a2", None, None, None);
         assert_eq!(
             choices.take_prompt("chat-a", "message-a2"),
             Some(PromptChoice {
                 model: None,
                 effort: None,
+                service_tier: None,
                 access: Some(AccessMode::Full),
             })
         );
@@ -418,7 +429,7 @@ mod access_snapshot_tests {
     #[test]
     fn a_prompt_before_legacy_agent_construction_keeps_its_effort() {
         let choices = Choices::default();
-        choices.note_prompt("chat-a", "message-a1", Some("high".into()), None);
+        choices.note_prompt("chat-a", "message-a1", Some("high".into()), None, None);
         choices.serve_prompts("chat-a", "claude");
 
         assert_eq!(
@@ -426,6 +437,7 @@ mod access_snapshot_tests {
             Some(PromptChoice {
                 model: None,
                 effort: Some("high".into()),
+                service_tier: None,
                 access: Some(AccessMode::Confirm),
             })
         );
@@ -435,7 +447,7 @@ mod access_snapshot_tests {
     fn unbound_prompt_captures_the_provider_default_before_it_changes() {
         let choices = Choices::default();
         choices.set_access("claude", AccessMode::Full);
-        choices.note_prompt("chat", "a", None, None);
+        choices.note_prompt("chat", "a", None, None, None);
         choices.set_access("claude", AccessMode::Confirm);
         choices.serve_prompts("chat", "claude");
         assert_eq!(
@@ -443,8 +455,20 @@ mod access_snapshot_tests {
             Some(PromptChoice {
                 model: None,
                 effort: None,
+                service_tier: None,
                 access: Some(AccessMode::Full),
             })
+        );
+    }
+
+    #[test]
+    fn codex_service_tier_stays_bound_to_the_accepted_prompt() {
+        let choices = Choices::default();
+        choices.note_prompt("chat", "fast", None, None, Some("fast".into()));
+        choices.serve_prompts("chat", "codex");
+        assert_eq!(
+            choices.take_prompt("chat", "fast").unwrap().service_tier,
+            Some("fast".into())
         );
     }
 }
@@ -551,6 +575,46 @@ impl ExternalHarnessesService {
             .get(name)
             .ok_or_else(|| format!("no external harness named \"{name}\""))?;
         Ok(harness.discover().await?)
+    }
+
+    /// Stop one active Claude child task in the exact already-loaded conversation. The durable
+    /// executor binding and running native session are both required; this never creates or
+    /// resumes an agent and never falls back to interrupt or terminate.
+    pub async fn stop_subagent_task(
+        &self,
+        session_id: &str,
+        task_id: String,
+        tool_use_id: String,
+    ) -> Result<(), BoxError> {
+        let id = SessionId::from(session_id);
+        let agent = self
+            .inner
+            .deps
+            .agents
+            .get(&id)
+            .ok_or("The requested conversation is not loaded.")?;
+        if agent.id() != &id
+            || bound_executor(&agent.session().snapshot_events(None, None)) != Some("claude")
+            || !agent
+                .model()
+                .current()
+                .is_some_and(|route| route.provider == "claude")
+        {
+            return Err("The requested conversation is not bound to Claude Code.".into());
+        }
+        let shared = self
+            .shared("claude")
+            .ok_or("Claude Code is not registered in this engine.")?;
+        let session = shared
+            .running_session(id.as_ref())
+            .ok_or("The requested Claude session is not running.")?;
+        if !session.is_running() {
+            return Err("The requested Claude session is not running.".into());
+        }
+        session
+            .stop_native_task(task_id, tool_use_id)
+            .await
+            .map_err(|failure| -> BoxError { Box::new(failure) })
     }
 }
 

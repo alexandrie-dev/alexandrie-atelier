@@ -15,8 +15,8 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import { MessageSquareIcon } from "lucide-react";
-import { useState } from "react";
+import { MessageSquareIcon, SearchIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useGT, useMessages } from "gt-react";
 
 import {
@@ -36,7 +36,7 @@ import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "../timestampFormat";
-import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
+import { buildThreadActionItems, ITEM_ICON_CLASS, type CommandPaletteActionItem } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
 import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
 import {
@@ -83,11 +83,61 @@ function useConnectedThreadSearch(query: string) {
           }),
         )
       : undefined;
-  return useThreadSearch(
+  const normalizedQuery = query.trim().slice(0, 200).trim();
+  const [continuation, setContinuation] = useState<{
+    readonly query: string;
+    readonly cursors: Readonly<Record<string, string | null>>;
+    readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
+    readonly coverage: ReadonlyArray<{ environmentId: EnvironmentId; scannedMessages: number; scannedChars: number; cursor: string | null }>;
+  }>({ query: "", cursors: {}, matches: [], coverage: [] });
+  const searchCursors = continuation.query === normalizedQuery ? continuation.cursors : {};
+  const searchCursorsKey = JSON.stringify(searchCursors);
+  const search = useThreadSearch(
     environmentIds,
     query,
-    environmentLabels === undefined ? {} : { environmentLabels },
+    {
+      ...(environmentLabels === undefined ? {} : { environmentLabels }),
+      ...(Object.keys(searchCursors).length === 0 ? {} : { searchCursors }),
+    },
   );
+  useEffect(() => {
+    if (search.isPending || search.query !== normalizedQuery) return;
+    setContinuation((previous) => {
+      const sameQuery = previous.query === normalizedQuery;
+      const combined = new Map((sameQuery ? previous.matches : []).map((match) => [`${match.environmentId}:${match.threadId}`, match]));
+      for (const match of search.matches) {
+        const key = `${match.environmentId}:${match.threadId}`;
+        const old = combined.get(key);
+        if (!old || (match.quality ?? 0) > (old.quality ?? 0)) combined.set(key, match);
+        else if ((match.quality ?? 0) === (old.quality ?? 0) && match.messageId !== old.messageId) combined.set(key, { ...old, hits: (old.hits ?? 1) + (match.hits ?? 1) });
+      }
+      const oldCoverage = new Map((sameQuery ? previous.coverage : []).map((entry) => [entry.environmentId, entry]));
+      const coverage = search.coverage.map((entry) => {
+        const old = oldCoverage.get(entry.environmentId);
+        const continued = Object.hasOwn(searchCursors, entry.environmentId);
+        return {
+          ...entry,
+          scannedMessages: entry.scannedMessages + (continued ? old?.scannedMessages ?? 0 : 0),
+          scannedChars: entry.scannedChars + (continued ? old?.scannedChars ?? 0 : 0),
+        };
+      });
+      return {
+        query: normalizedQuery,
+        cursors: sameQuery ? previous.cursors : {},
+        matches: [...combined.values()],
+        coverage,
+      };
+    });
+  }, [normalizedQuery, search.query, search.isPending, search.matches, search.coverage, searchCursorsKey]);
+  const deepen = () => setContinuation((previous) => previous.query === normalizedQuery && previous.coverage.some((entry) => entry.cursor !== null)
+    ? { ...previous, cursors: Object.fromEntries(previous.coverage.map(({ environmentId, cursor }) => [environmentId, cursor])) }
+    : previous);
+  return {
+    ...search,
+    matches: continuation.query === normalizedQuery ? continuation.matches : search.matches,
+    coverage: continuation.query === normalizedQuery ? continuation.coverage : search.coverage,
+    searchDeeper: deepen,
+  };
 }
 
 /**
@@ -248,9 +298,23 @@ export function useCommandPaletteThreadItems(input: {
   );
   if (order !== shownOrder) setShownOrder(order);
   const messageItemByValue = new Map(rankedMessageItems.map((item) => [item.value, item]));
-  const threadMessageItems = order.keys
+  const threadMessageItems: CommandPaletteActionItem[] = order.keys
     .slice(0, order.shown)
     .flatMap((value) => messageItemByValue.get(value) ?? []);
+  const scannedMessages = messageSearch.coverage.reduce((total, entry) => total + entry.scannedMessages, 0);
+  const scannedChars = messageSearch.coverage.reduce((total, entry) => total + entry.scannedChars, 0);
+  if (messageSearch.coverage.some((entry) => entry.cursor !== null)) {
+    threadMessageItems.push({
+      kind: "action",
+      value: `search-deeper:${threadSearchQuery}`,
+      searchTerms: [threadSearchQuery, "search deeper", "older messages", "искать глубже"],
+      title: gt("Искать глубже"),
+      description: `${scannedMessages.toLocaleString()} messages · ${(scannedChars / (1024 * 1024)).toFixed(1)} MiB checked`,
+      icon: <SearchIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => { messageSearch.searchDeeper(); },
+    });
+  }
 
   return {
     threadItems,

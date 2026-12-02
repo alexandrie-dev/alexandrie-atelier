@@ -51,6 +51,9 @@ interface MarkdownFileLinkProps {
   onOpenMedia?: (() => void) | undefined;
   onReveal?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   revealLabel?: string | undefined;
+  workspaceSearchState?: "searching" | "failed" | null;
+  onCancelWorkspaceSearch?: (() => void) | undefined;
+  onRetryWorkspaceSearch?: (() => void) | undefined;
 }
 
 const MARKDOWN_FILE_LINK_CLASS_NAME = "chat-markdown-file-link";
@@ -75,6 +78,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onOpenMedia,
   onReveal,
   revealLabel,
+  workspaceSearchState,
+  onCancelWorkspaceSearch,
+  onRetryWorkspaceSearch,
   resolveCopyPaths,
   resolveDragPath,
 }: MarkdownFileLinkProps) {
@@ -338,6 +344,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const chipKind = documentChipKindForFileName(iconPath) ?? "mention";
 
   return (
+    <span className="inline-flex flex-wrap items-baseline gap-1">
     <Tooltip>
       <TooltipTrigger
         render={
@@ -408,6 +415,22 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
       </TooltipPopup>
     </Tooltip>
+    {workspaceSearchState === "searching" ? (
+      <span className="text-xs text-muted-foreground" role="status">
+        {gt("Searching workspace files…")}{" "}
+        <button type="button" className="underline" onClick={onCancelWorkspaceSearch}>
+          {gt("Cancel")}
+        </button>
+      </span>
+    ) : workspaceSearchState === "failed" ? (
+      <span className="text-xs text-destructive" role="alert">
+        {gt("Could not search workspace files.")}{" "}
+        <button type="button" className="underline" onClick={onRetryWorkspaceSearch}>
+          {gt("Retry")}
+        </button>
+      </span>
+    ) : null}
+    </span>
   );
 }, areMarkdownFileLinkPropsEqual);
 
@@ -436,7 +459,10 @@ function areMarkdownFileLinkPropsEqual(
     previous.onReveal === next.onReveal &&
     previous.resolveCopyPaths === next.resolveCopyPaths &&
     previous.resolveDragPath === next.resolveDragPath &&
-    previous.revealLabel === next.revealLabel
+    previous.revealLabel === next.revealLabel &&
+    previous.workspaceSearchState === next.workspaceSearchState &&
+    previous.onCancelWorkspaceSearch === next.onCancelWorkspaceSearch &&
+    previous.onRetryWorkspaceSearch === next.onRetryWorkspaceSearch
   );
 }
 

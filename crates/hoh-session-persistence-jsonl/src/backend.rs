@@ -9,7 +9,7 @@ use crate::{
     zstd::*,
 };
 use futures_util::{StreamExt, future::BoxFuture};
-use hoh_error::{BoxError, SharedError};
+use hoh_error::BoxError;
 use hoh_kernel::{Cfg, Context, Plugin, Undo};
 use hoh_session::{
     SESSION_FORMAT_VERSION, SessionEvent, SessionHeader, SessionId, SessionLogOffset,
@@ -21,6 +21,7 @@ use hoh_util_values::{js_json_parse, js_json_stringify};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 type HeaderProbe = (
@@ -28,6 +29,38 @@ type HeaderProbe = (
     Option<JsonlPhysicalIdentity>,
     Option<HeaderMetadata>,
 );
+
+const MAX_RECOVERY_CANDIDATES: usize = 32;
+const MAX_RECOVERY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RECOVERY_SCAN_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_RECOVERY_PROJECTS: usize = 512;
+const MAX_RECOVERY_EVENTS: usize = 10_000;
+const RECOVERY_INTENT_MARKER: &str = ".hoh-recovery-source";
+fn is_recovery_session_id(id: &SessionId) -> bool {
+    id.as_str().starts_with("recovered-")
+}
+
+fn diagnostic_id_from_session_dir(dir: &str) -> Option<SessionId> {
+    let encoded = node_path::basename(dir);
+    if encoded.is_empty() {
+        return None;
+    }
+    let bytes = encoded.as_bytes();
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'~' {
+            let digits = std::str::from_utf8(bytes.get(index + 1..index + 5)?).ok()?;
+            units.push(u16::from_str_radix(digits, 16).ok()?);
+            index += 5;
+        } else {
+            units.push(u16::from(bytes[index]));
+            index += 1;
+        }
+    }
+    let id = String::from_utf16_lossy(&units);
+    (!id.is_empty()).then(|| SessionId::from(id))
+}
 
 fn default_concurrency() -> usize {
     3
@@ -52,17 +85,15 @@ impl Config {
     }
 }
 #[derive(Clone)]
-pub struct JsonlSessionPersistence(Arc<Backend>);
+pub struct JsonlSessionPersistence(Arc<Backend>, JsonlCompression);
 struct Backend {
     ctx: Context,
     root: String,
-    compression: JsonlCompression,
     list_concurrency: usize,
     list_limit: tokio::sync::Semaphore,
     fs: FileSystem,
     tracker: Arc<JsonlBackendTracker>,
     identity: SessionPersistenceIdentity,
-    root_encoding: tokio::sync::OnceCell<std::result::Result<(), SharedError>>,
     memo: Mutex<IndexMap<SessionId, Arc<StoredLog>>>,
     listed: Mutex<IndexMap<String, ListedHeader>>,
 }
@@ -80,6 +111,7 @@ struct Selected {
     source_path: String,
     version: u64,
     current_path: String,
+    compression: JsonlCompression,
 }
 #[derive(Clone)]
 struct HeaderMetadata {
@@ -140,6 +172,51 @@ fn random_token(bytes: usize) -> Result<String> {
     getrandom::fill(&mut value).map_err(|e| error(e.to_string()))?;
     Ok(value.iter().map(|byte| format!("{byte:02x}")).collect())
 }
+fn recovery_version(selected: &Selected, identity: &JsonlPhysicalIdentity, bytes: &[u8]) -> String {
+    let material = format!(
+        "{}\0{}\0{}\0",
+        selected.source_path,
+        selected.version,
+        identity.revision()
+    );
+    let mut digest = Sha256::new();
+    digest.update(material.as_bytes());
+    digest.update(bytes);
+    let digest = digest.finalize();
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("sha256:{hex}")
+}
+fn recovery_target_id(version: &str) -> SessionId {
+    let digest = Sha256::digest(version.as_bytes());
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    SessionId::from(format!("recovered-{}", &hex[..32]))
+}
+fn recovery_events(
+    events: &[Arc<SessionEvent>],
+    source_id: &SessionId,
+    target_id: &SessionId,
+) -> Vec<Arc<SessionEvent>> {
+    events
+        .iter()
+        .map(|event| {
+            let mut value = event.as_value().clone();
+            if value["type"] == "plugin:hoh-window/chat-title"
+                && value["data"]["sessionId"].as_str() == Some(source_id.as_str())
+            {
+                value["data"]["sessionId"] = Value::String(target_id.to_string());
+                Arc::new(SessionEvent::from_value(value))
+            } else {
+                event.clone()
+            }
+        })
+        .collect()
+}
 
 impl JsonlSessionPersistence {
     pub async fn new(ctx: &Context, config: Config) -> Result<Self> {
@@ -166,25 +243,29 @@ impl JsonlSessionPersistence {
             Err(e) if is_not_found(e.as_ref()) => {}
             Err(e) => return Err(e),
         }
-        Ok(Self(Arc::new(Backend {
-            ctx: ctx.clone(),
-            root,
-            compression: config.compression,
-            list_concurrency: config.list_concurrency,
-            list_limit: tokio::sync::Semaphore::new(config.list_concurrency),
-            fs,
-            tracker: Arc::new(JsonlBackendTracker::new(NAME)),
-            identity: SessionPersistenceIdentity::new(),
-            root_encoding: tokio::sync::OnceCell::new(),
-            memo: Mutex::new(IndexMap::new()),
-            listed: Mutex::new(IndexMap::new()),
-        })))
+        Ok(Self(
+            Arc::new(Backend {
+                ctx: ctx.clone(),
+                root,
+                list_concurrency: config.list_concurrency,
+                list_limit: tokio::sync::Semaphore::new(config.list_concurrency),
+                fs,
+                tracker: Arc::new(JsonlBackendTracker::new(NAME)),
+                identity: SessionPersistenceIdentity::new(),
+                memo: Mutex::new(IndexMap::new()),
+                listed: Mutex::new(IndexMap::new()),
+            }),
+            config.compression,
+        ))
     }
     pub fn root(&self) -> &str {
         &self.0.root
     }
     pub fn compression(&self) -> JsonlCompression {
-        self.0.compression
+        self.1
+    }
+    fn with_compression(&self, compression: JsonlCompression) -> Self {
+        Self(self.0.clone(), compression)
     }
     pub(crate) fn writer_for_testing(&self, id: &SessionId) -> Option<Arc<JsonlSessionHandle>> {
         self.0.tracker.writer(id)
@@ -193,20 +274,7 @@ impl JsonlSessionPersistence {
         self.0.tracker.close_all().await
     }
     fn target(&self, header: &SessionHeader) -> Result<String> {
-        log_path(
-            &self.0.root,
-            header.cwd.as_deref(),
-            &header.id,
-            self.0.compression,
-        )
-    }
-    async fn ensure_root_encoding(&self) -> Result<()> {
-        self.0
-            .root_encoding
-            .get_or_init(|| async { self.check_root_encoding().await.map_err(SharedError::new) })
-            .await
-            .clone()
-            .map_err(|e| Box::new(e) as BoxError)
+        log_path(&self.0.root, header.cwd.as_deref(), &header.id, self.1)
     }
     async fn limited<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         let _permit = self
@@ -238,12 +306,12 @@ impl JsonlSessionPersistence {
         ))
     }
     fn encoding_mismatch(&self, path: &str) -> BoxError {
-        error(format!(
+        Box::new(SessionCompressionUnsupportedError::new(format!(
             "session artifact {} uses {}, but this backend is configured for compression {}; use a separate root or select the matching compression mode",
             js_json_stringify(&Value::from(path)),
-            log_suffix(self.0.compression.opposite()),
-            js_json_stringify(&Value::from(self.0.compression.label()))
-        ))
+            log_suffix(self.1.opposite()),
+            js_json_stringify(&Value::from(self.1.label()))
+        )))
     }
     async fn session_dirs(
         &self,
@@ -314,18 +382,6 @@ impl JsonlSessionPersistence {
         }
         Ok(DirectoryBatch { dirs, failure })
     }
-    async fn check_root_encoding(&self) -> Result<()> {
-        let batch = self.all_dirs(None).await?;
-        for dir in batch.dirs {
-            if let Some(path) = self.limited(self.find_opposite(&dir)).await? {
-                return Err(self.encoding_mismatch(&path));
-            }
-        }
-        if let Some(failure) = batch.failure {
-            return Err(failure);
-        }
-        Ok(())
-    }
     async fn entries_optional(&self, dir: &str) -> Result<Vec<(String, bool, bool)>> {
         match self.0.fs.read_dir(dir).await {
             Ok(entries) => Ok(entries),
@@ -338,7 +394,7 @@ impl JsonlSessionPersistence {
         Ok(entries
             .iter()
             .filter_map(|entry| {
-                parse_generation_log_filename(&entry.0, self.0.compression.opposite())
+                parse_generation_log_filename(&entry.0, self.1.opposite())
                     .map(|version| (version, &entry.0))
             })
             .max_by_key(|entry| entry.0)
@@ -353,22 +409,36 @@ impl JsonlSessionPersistence {
         let entries = self.entries_optional(dir).await?;
         check(signal)?;
         let mut selected = None;
+        let mut opposite = None;
         for entry in entries {
-            if let Some(version) = parse_generation_log_filename(&entry.0, self.0.compression) {
+            if let Some(version) = parse_generation_log_filename(&entry.0, self.1) {
                 if selected.as_ref().is_none_or(|(old, _)| version > *old) {
                     selected = Some((version, entry.0));
                 }
-            } else if parse_generation_log_filename(&entry.0, self.0.compression.opposite())
-                .is_some()
+            } else if let Some(version) = parse_generation_log_filename(&entry.0, self.1.opposite())
             {
-                return Err(self.encoding_mismatch(&node_path::join(&[dir, &entry.0])));
+                if opposite.as_ref().is_none_or(|(old, _)| version > *old) {
+                    opposite = Some((version, entry.0));
+                }
             }
         }
-        let current_name = generation_log_filename(SESSION_FORMAT_VERSION, self.0.compression)?;
-        Ok(selected.map(|(version, name)| Selected {
+        if selected.is_some() && opposite.is_some() {
+            return Err(error(format!(
+                "conflicting JSONL compression generations in session directory {}",
+                js_json_stringify(&Value::from(dir))
+            )));
+        }
+        let (version, name, compression) = match (selected, opposite) {
+            (Some((version, name)), None) => (version, name, self.1),
+            (None, Some((version, name))) => (version, name, self.1.opposite()),
+            _ => return Ok(None),
+        };
+        let current_name = generation_log_filename(SESSION_FORMAT_VERSION, compression)?;
+        Ok(Some(Selected {
             source_path: node_path::join(&[dir, &name]),
             version,
             current_path: node_path::join(&[dir, &current_name]),
+            compression,
         }))
     }
     async fn exists(&self, path: &str) -> Result<bool> {
@@ -419,7 +489,7 @@ impl JsonlSessionPersistence {
         let mut content = vec![];
         let mut scratch = vec![0; 8192];
         let value=async {loop {check(signal)?;let count=handle.read(&mut scratch).await?;check(signal)?;if count==0 {return Ok(None);}let slice=&scratch[..count];
-            if self.0.compression==JsonlCompression::None {if let Some(nl)=slice.iter().position(|&b|b==b'\n') {content.extend_from_slice(&slice[..nl]);return Ok(Some(String::from_utf8_lossy(&content).into_owned()));}content.extend_from_slice(slice);}
+            if self.1==JsonlCompression::None {if let Some(nl)=slice.iter().position(|&b|b==b'\n') {content.extend_from_slice(&slice[..nl]);return Ok(Some(String::from_utf8_lossy(&content).into_owned()));}content.extend_from_slice(slice);}
             else {content.extend_from_slice(slice);let decoded=async {let scan=scan_zstd_frames(&content,Some(1))?;let Some(first)=scan.frames.first() else {return Ok(None);};let bytes=decompress_zstd_frame(&content[first.start..first.end]).await?;assert_header_frame(&bytes)?;Ok(Some(String::from_utf8_lossy(&bytes[..bytes.len()-1]).into_owned()))}.await;
                 match decoded {Ok(Some(line))=>return Ok(Some(line)),Ok(None)=>{},Err(failure)=>{check(signal)?;return Err(Box::new(SessionPersistenceCorruptionError::new(format!("corrupt Zstandard session log: header frame failed validation: Error: {failure} (raw log: {path})"),failure)) as BoxError);}}
             }
@@ -449,7 +519,7 @@ impl JsonlSessionPersistence {
             header.cwd.as_deref(),
             &header.id,
             version,
-            self.0.compression,
+            self.1,
         )
         .map_err(|e| {
             cause(
@@ -480,7 +550,28 @@ impl JsonlSessionPersistence {
         id: Option<&SessionId>,
         signal: Option<&AbortSignal>,
     ) -> Result<Option<HeaderMetadata>> {
-        let text = match self.first_line(&selected.source_path, signal).await {
+        let metadata = self.parse_generation_header(selected, signal).await?;
+        if let Some(metadata) = metadata.as_ref() {
+            self.with_compression(selected.compression)
+                .assert_stored_identity(
+                    &selected.source_path,
+                    selected.version,
+                    &metadata.header,
+                    id,
+                    signal,
+                )
+                .await?;
+        }
+        Ok(metadata)
+    }
+
+    async fn parse_generation_header(
+        &self,
+        selected: &Selected,
+        signal: Option<&AbortSignal>,
+    ) -> Result<Option<HeaderMetadata>> {
+        let backend = self.with_compression(selected.compression);
+        let text = match backend.first_line(&selected.source_path, signal).await {
             Ok(text) => text,
             Err(e) => {
                 check(signal)?;
@@ -536,8 +627,6 @@ impl JsonlSessionPersistence {
             _ => return Ok(None),
         };
         let header: SessionHeader = serde_json::from_value(Value::Object(header))?;
-        self.assert_stored_identity(&selected.source_path, version, &header, id, signal)
-            .await?;
         Ok(Some(HeaderMetadata { header, status }))
     }
     async fn read_listed_header(
@@ -605,6 +694,29 @@ impl JsonlSessionPersistence {
         signal: Option<&AbortSignal>,
     ) -> Result<Vec<SessionPersistenceSnapshot>> {
         let generations = self.selected_generations(signal).await?;
+        let (sessions, issues) = self
+            .list_artifacts_from(generations, Vec::new(), signal)
+            .await?;
+        if let Some(issue) = issues.iter().find(|issue| issue.state == "duplicate-id") {
+            let id = issue
+                .id
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string);
+            return Err(error(format!(
+                "duplicate JSONL session id \"{id}\" appears in multiple project directories"
+            )));
+        }
+        Ok(sessions)
+    }
+    async fn list_artifacts_from(
+        &self,
+        generations: Vec<Selected>,
+        mut issues: Vec<SessionPersistenceListIssue>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<(
+        Vec<SessionPersistenceSnapshot>,
+        Vec<SessionPersistenceListIssue>,
+    )> {
         let previous = lock(&self.0.listed).clone();
         let mut jobs: Vec<BoxFuture<'static, Result<HeaderProbe>>> = vec![];
         for selected in generations {
@@ -662,7 +774,57 @@ impl JsonlSessionPersistence {
                     },
                 );
                 if let Some(metadata) = metadata {
+                    let recovery_incomplete = if is_recovery_session_id(&metadata.header.id) {
+                        if let Some(version) =
+                            self.recovery_intent_version(&selected.source_path).await?
+                        {
+                            !self
+                                .recovery_is_complete(&selected.source_path, &version)
+                                .await?
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if recovery_incomplete {
+                        issues.push(SessionPersistenceListIssue {
+                            id: Some(metadata.header.id),
+                            state: "recovery-incomplete".into(),
+                        });
+                        continue;
+                    }
                     entries.push((selected, identity, metadata));
+                } else {
+                    let backend = self.with_compression(selected.compression);
+                    let header = match backend.first_line(&selected.source_path, signal).await {
+                        Ok(Some(line)) => js_json_parse(&line).ok(),
+                        _ => None,
+                    };
+                    let id = header
+                        .as_ref()
+                        .and_then(|header| header.get("id"))
+                        .and_then(Value::as_str)
+                        .map(SessionId::from)
+                        .or_else(|| {
+                            diagnostic_id_from_session_dir(&node_path::dirname(
+                                &selected.source_path,
+                            ))
+                        });
+                    let state = if header
+                        .as_ref()
+                        .and_then(|header| header.get("version"))
+                        .and_then(Value::as_u64)
+                        .is_some_and(|version| version > SESSION_FORMAT_VERSION)
+                    {
+                        "unsupported-format"
+                    } else {
+                        "corrupt-header"
+                    };
+                    issues.push(SessionPersistenceListIssue {
+                        id,
+                        state: state.into(),
+                    });
                 }
             }
         }
@@ -674,12 +836,11 @@ impl JsonlSessionPersistence {
         };
         let mut ids = std::collections::HashSet::new();
         let mut snapshots = vec![];
+        let mut duplicate_ids = std::collections::HashSet::new();
         for (selected, identity, metadata) in entries {
             if !ids.insert(metadata.header.id.clone()) {
-                return Err(error(format!(
-                    "duplicate JSONL session id \"{}\" appears in multiple project directories",
-                    metadata.header.id
-                )));
+                duplicate_ids.insert(metadata.header.id.clone());
+                continue;
             }
             let revision = if selected.version < 4 {
                 format!(
@@ -698,9 +859,385 @@ impl JsonlSessionPersistence {
                 Some(&selected.source_path),
             ));
         }
+        for id in duplicate_ids {
+            snapshots.retain(|snapshot| snapshot.header.id != id);
+            issues.push(SessionPersistenceListIssue {
+                id: Some(id),
+                state: "duplicate-id".into(),
+            });
+        }
         check(signal)?;
         *lock(&self.0.listed) = listed;
-        Ok(snapshots)
+        Ok((snapshots, issues))
+    }
+    async fn recovery_candidates_for(
+        &self,
+        id: &SessionId,
+    ) -> Result<
+        Vec<(
+            Selected,
+            JsonlPhysicalIdentity,
+            HeaderMetadata,
+            SessionRecoveryCandidate,
+        )>,
+    > {
+        if id.as_str().is_empty() || id.as_str().len() > 128 {
+            return Err(error("session ID is outside the recovery limit"));
+        }
+        let projects = self.project_dirs(None).await?;
+        if projects.len() > MAX_RECOVERY_PROJECTS {
+            return Err(error("session recovery exceeded the project scan limit"));
+        }
+        let encoded = encode_segment(id.as_str())?;
+        let mut generations = Vec::new();
+        for project in projects {
+            let dir = node_path::join(&[&project, &encoded]);
+            if let Some(selected) = self.resolve_generation(&dir, None).await? {
+                generations.push(selected);
+            }
+        }
+        let mut candidates = Vec::new();
+        let mut scanned_bytes = 0u64;
+        for selected in generations {
+            if selected.version != SESSION_FORMAT_VERSION {
+                continue;
+            }
+            let Some(metadata) = self.read_listed_header(&selected, None).await? else {
+                continue;
+            };
+            if metadata.header.id.as_str() != id.as_str() {
+                continue;
+            }
+            let identity = match self.0.fs.identity(&selected.source_path).await {
+                Ok(identity) => identity,
+                Err(failure) if is_not_found(failure.as_ref()) => continue,
+                Err(failure) => return Err(failure),
+            };
+            if identity.size > MAX_RECOVERY_BYTES
+                || scanned_bytes.saturating_add(identity.size) > MAX_RECOVERY_SCAN_BYTES
+            {
+                continue;
+            }
+            let bytes = self.0.fs.read(&selected.source_path).await?;
+            if bytes.len() as u64 != identity.size {
+                continue;
+            }
+            scanned_bytes += identity.size;
+            let version = recovery_version(&selected, &identity, &bytes);
+            candidates.push((
+                selected,
+                identity.clone(),
+                metadata.clone(),
+                SessionRecoveryCandidate {
+                    copy_number: 0,
+                    version,
+                    created_at: metadata.header.created_at,
+                    format_version: SESSION_FORMAT_VERSION,
+                    size_bytes: identity.size,
+                },
+            ));
+        }
+        if candidates.len() < 2 {
+            return Ok(Vec::new());
+        }
+        candidates.sort_by(|a, b| a.3.version.cmp(&b.3.version));
+        candidates.truncate(MAX_RECOVERY_CANDIDATES);
+        for (index, candidate) in candidates.iter_mut().enumerate() {
+            candidate.3.copy_number = index as u32 + 1;
+        }
+        Ok(candidates)
+    }
+
+    fn recovery_marker_path(log_path: &str) -> String {
+        node_path::join(&[&node_path::dirname(log_path), ".hoh-recovery-complete"])
+    }
+
+    fn recovery_intent_marker_path(log_path: &str) -> String {
+        node_path::join(&[&node_path::dirname(log_path), RECOVERY_INTENT_MARKER])
+    }
+
+    async fn recovery_intent_version(&self, log_path: &str) -> Result<Option<String>> {
+        match self
+            .0
+            .fs
+            .read(&Self::recovery_intent_marker_path(log_path))
+            .await
+        {
+            Ok(bytes) => {
+                let version = String::from_utf8(bytes).unwrap_or_default();
+                if version.len() == 71
+                    && version.starts_with("sha256:")
+                    && version.as_bytes()[7..]
+                        .iter()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+                {
+                    Ok(Some(version))
+                } else {
+                    Ok(Some(String::new()))
+                }
+            }
+            Err(failure) if is_not_found(failure.as_ref()) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    async fn publish_recovery_intent(&self, log_path: &str, version: &str) -> Result<()> {
+        let marker = Self::recovery_intent_marker_path(log_path);
+        if self.recovery_intent_version(log_path).await?.as_deref() == Some(version) {
+            return Ok(());
+        }
+        match self.0.fs.read(&marker).await {
+            Ok(bytes) if version.as_bytes().starts_with(&bytes) => {
+                self.0.fs.remove(&marker).await?;
+                self.0.fs.sync_dir(&node_path::dirname(log_path)).await?;
+            }
+            Ok(_) => return Err(error("recovery destination belongs to another copy")),
+            Err(failure) if is_not_found(failure.as_ref()) => (),
+            Err(failure) => return Err(failure),
+        }
+        let mut file = self.0.fs.open(&marker, "wx").await?;
+        let result = async {
+            file.write(version.as_bytes()).await?;
+            file.flush().await?;
+            file.sync().await?;
+            Ok::<(), BoxError>(())
+        }
+        .await;
+        let close = file.close().await;
+        result?;
+        close?;
+        self.0.fs.sync_dir(&node_path::dirname(log_path)).await
+    }
+
+    async fn recovery_is_complete(&self, log_path: &str, version: &str) -> Result<bool> {
+        match self.0.fs.read(&Self::recovery_marker_path(log_path)).await {
+            Ok(bytes) => Ok(bytes == version.as_bytes()),
+            Err(failure) if is_not_found(failure.as_ref()) => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    async fn publish_recovery_marker(&self, log_path: &str, version: &str) -> Result<()> {
+        let marker = Self::recovery_marker_path(log_path);
+        if self.recovery_is_complete(log_path, version).await? {
+            return Ok(());
+        }
+        match self.0.fs.read(&marker).await {
+            Ok(bytes) if version.as_bytes().starts_with(&bytes) => {
+                self.0.fs.remove(&marker).await?;
+                self.0.fs.sync_dir(&node_path::dirname(log_path)).await?;
+            }
+            Ok(_) => {
+                return Err(error(
+                    "session recovery completion marker contains another version",
+                ));
+            }
+            Err(failure) if is_not_found(failure.as_ref()) => (),
+            Err(failure) => return Err(failure),
+        }
+        let mut file = match self.0.fs.open(&marker, "wx").await {
+            Ok(file) => file,
+            Err(failure)
+                if failure
+                    .downcast_ref::<crate::io::NodeFileError>()
+                    .is_some_and(|e| e.code == Some("EEXIST")) =>
+            {
+                return Err(error(
+                    "session recovery completion marker contains another version",
+                ));
+            }
+            Err(failure) => return Err(failure),
+        };
+        let result = async {
+            file.write(version.as_bytes()).await?;
+            file.flush().await?;
+            file.sync().await?;
+            Ok::<(), BoxError>(())
+        }
+        .await;
+        let close = file.close().await;
+        result?;
+        close?;
+        self.0.fs.sync_dir(&node_path::dirname(log_path)).await
+    }
+
+    async fn restore_selected(&self, id: &SessionId, version: &str) -> Result<SessionId> {
+        if id.as_str().is_empty() || id.as_str().len() > 128 {
+            return Err(error("session ID is outside the recovery limit"));
+        }
+        let Some(digest) = version.strip_prefix("sha256:") else {
+            return Err(error("invalid session recovery version"));
+        };
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(error("invalid session recovery version"));
+        }
+        let target_id = recovery_target_id(version);
+        // A retry after successful publication is idempotent even if the source later changes.
+        if let Some(selected) = self.find_log(&target_id, None).await? {
+            let backend = self.with_compression(selected.compression);
+            let stored = backend
+                .load_current(&selected.source_path, &target_id, None)
+                .await?;
+            if stored.torn.is_none()
+                && stored.recovered.is_empty()
+                && self
+                    .recovery_intent_version(&selected.source_path)
+                    .await?
+                    .as_deref()
+                    == Some(version)
+                && self
+                    .recovery_is_complete(&selected.source_path, version)
+                    .await?
+            {
+                return Ok(target_id);
+            }
+        }
+
+        self.0.tracker.claim_write(id)?;
+        let _claim = WriteClaimGuard {
+            tracker: self.0.tracker.clone(),
+            id: id.clone(),
+            active: true,
+        };
+        let candidates = self.recovery_candidates_for(id).await?;
+        let (source, identity, _, _) = candidates
+            .iter()
+            .find(|candidate| candidate.3.version == version)
+            .cloned()
+            .ok_or_else(|| {
+                Box::new(SessionPersistenceNotFoundError::new(id.clone())) as BoxError
+            })?;
+        if identity.size > MAX_RECOVERY_BYTES {
+            return Err(error("session copy exceeds the recovery size limit"));
+        }
+        // The in-process claim is ID-wide; acquire every physical copy's lease too,
+        // so another process cannot keep writing a sibling copy during the snapshot.
+        let mut lease_dirs = candidates
+            .iter()
+            .map(|candidate| node_path::dirname(&candidate.0.source_path))
+            .collect::<Vec<_>>();
+        lease_dirs.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        lease_dirs.dedup();
+        let mut _leases = Vec::with_capacity(lease_dirs.len());
+        for dir in lease_dirs {
+            _leases.push(SessionWriteLease::acquire(&dir, id).await?);
+        }
+        let current_identity = self.0.fs.identity(&source.source_path).await?;
+        let current_bytes = self.0.fs.read(&source.source_path).await?;
+        if recovery_version(&source, &current_identity, &current_bytes) != version {
+            return Err(error("session copy changed while recovery was starting"));
+        }
+        let source_backend = self.with_compression(source.compression);
+        let source_log = source_backend
+            .load_current(&source.source_path, id, None)
+            .await?;
+        if source_log.torn.is_some() || !source_log.recovered.is_empty() {
+            return Err(error(
+                "session copy has an incomplete tail and cannot be restored safely",
+            ));
+        }
+        if source_log.events.len() > MAX_RECOVERY_EVENTS {
+            return Err(error("session copy exceeds the recovery event limit"));
+        }
+        let restored_events = recovery_events(&source_log.events, id, &target_id);
+        let mut header = source_log.meta.clone();
+        header.id = target_id.clone();
+
+        let existing = match self.find_log(&target_id, None).await {
+            Ok(Some(selected)) => {
+                if self
+                    .recovery_intent_version(&selected.source_path)
+                    .await?
+                    .as_deref()
+                    != Some(version)
+                {
+                    return Err(error("the recovery destination ID is already in use"));
+                }
+                let backend = self.with_compression(selected.compression);
+                let stored = backend
+                    .load_current(&selected.source_path, &target_id, None)
+                    .await?;
+                let existing_events = &stored.events;
+                if existing_events.len() > restored_events.len()
+                    || existing_events
+                        .iter()
+                        .zip(&restored_events)
+                        .any(|(a, b)| a.as_ref() != b.as_ref())
+                {
+                    return Err(error(
+                        "incomplete recovery data does not match the selected copy",
+                    ));
+                }
+                Some(existing_events.len())
+            }
+            Ok(None) => None,
+            Err(failure) => return Err(failure),
+        };
+
+        if existing.is_none() {
+            let project = project_dir(&self.0.root, header.cwd.as_deref())?;
+            let target_dir = session_dir(&self.0.root, header.cwd.as_deref(), &target_id)?;
+            self.0.fs.mkdir(&self.0.root).await?;
+            self.0
+                .fs
+                .sync_dir(&node_path::dirname(&self.0.root))
+                .await?;
+            self.0.fs.mkdir(&project).await?;
+            self.0.fs.sync_dir(&self.0.root).await?;
+            self.0.fs.mkdir(&target_dir).await?;
+            self.0.fs.sync_dir(&project).await?;
+            let target = self.target(&header)?;
+            self.publish_recovery_intent(&target, version).await?;
+        }
+
+        let handle = if existing.is_some() {
+            self.open(&target_id, SessionAccess::Write, None).await?
+        } else {
+            let options = SessionPersistenceCreateOptions {
+                inherited_event_count: Some(source_log.cut),
+                ..Default::default()
+            };
+            self.create(&header, Some(&options)).await?
+        };
+        let result = async {
+            let start = existing.unwrap_or(0);
+            if start < restored_events.len() {
+                handle.append(&restored_events[start..], None).await?;
+            }
+            handle.flush(None).await?;
+            Ok::<(), BoxError>(())
+        }
+        .await;
+        let close = handle.close().await;
+        result?;
+        close?;
+
+        let selected = self
+            .find_log(&target_id, None)
+            .await?
+            .ok_or_else(|| error("recovered session was not published"))?;
+        let backend = self.with_compression(selected.compression);
+        let restored = backend
+            .load_current(&selected.source_path, &target_id, None)
+            .await?;
+        if restored.torn.is_some()
+            || restored.recovered.len() != 0
+            || restored.events.len() != restored_events.len()
+            || restored
+                .events
+                .iter()
+                .zip(&restored_events)
+                .any(|(a, b)| a.as_ref() != b.as_ref())
+        {
+            return Err(error("recovered session failed its completion check"));
+        }
+        self.publish_recovery_marker(&selected.source_path, version)
+            .await?;
+        Ok(target_id)
     }
     async fn require_stored(
         &self,
@@ -711,8 +1248,9 @@ impl JsonlSessionPersistence {
         let selected = self.find_log(id, signal).await?.ok_or_else(|| {
             Box::new(SessionPersistenceNotFoundError::new(id.clone())) as BoxError
         })?;
+        let backend = self.with_compression(selected.compression);
         if selected.version < 4 {
-            return self
+            return backend
                 .prepare_historical(&selected, id, signal, publish)
                 .await.map_err(|failure| {
                 if signal.is_some_and(AbortSignal::aborted) || is_io(failure.as_ref()) || failure.is::<crate::generation::JsonlGenerationSourceChangedError>() || failure.is::<SessionFormatUnsupportedError>() || failure.is::<SessionPersistenceCorruptionError>() {return failure;}
@@ -723,12 +1261,12 @@ impl JsonlSessionPersistence {
             });
         }
         if selected.version != 4 {
-            if self
+            if backend
                 .read_generation_header(&selected, Some(id), signal)
                 .await?
                 .is_none()
             {
-                let text = self.first_line(&selected.source_path, signal).await?;
+                let text = backend.first_line(&selected.source_path, signal).await?;
                 let detail = match text {
                     None => "empty or header-less session log",
                     Some(ref text) => match js_json_parse(text) {
@@ -756,7 +1294,9 @@ impl JsonlSessionPersistence {
                 Some(location(&selected.source_path)),
             )));
         }
-        self.load_current(&selected.source_path, id, signal).await
+        backend
+            .load_current(&selected.source_path, id, signal)
+            .await
     }
     async fn prepare_historical(
         &self,
@@ -775,6 +1315,7 @@ impl JsonlSessionPersistence {
                 sources.push(crate::catalog_migration::CatalogSource {
                     header: metadata.header,
                     path: child.source_path,
+                    compression: child.compression,
                 });
             }
         }
@@ -784,7 +1325,6 @@ impl JsonlSessionPersistence {
             crate::catalog_migration::prepare_catalog_facts(
                 id,
                 &sources,
-                self.0.compression,
                 signal.unwrap_or(&fallback),
             )
             .await?,
@@ -810,7 +1350,7 @@ impl JsonlSessionPersistence {
             source_path: selected.source_path.clone(),
             source_version: selected.version,
             current_path: selected.current_path.clone(),
-            compression: self.0.compression,
+            compression: self.1,
             format: Arc::new(crate::catalog_adapter::CatalogAdapter(catalog)),
             verify_current_file: Arc::new(move |path, compression, id, count, prefix, signal| {
                 let scheduler = scheduler.clone();
@@ -972,7 +1512,7 @@ impl JsonlSessionPersistence {
         signal: Option<&AbortSignal>,
     ) -> Result<(SessionLogScan, Option<u64>, Vec<SessionEvent>)> {
         check(signal)?;
-        if self.0.compression == JsonlCompression::None {
+        if self.1 == JsonlCompression::None {
             let scan = scan_log(bytes)?;
             let torn = (scan.committed_bytes < bytes.len()).then_some(scan.committed_bytes as u64);
             check(signal)?;
@@ -1076,7 +1616,7 @@ impl JsonlSessionPersistence {
         } else {
             Some(format!("{}\n", event_lines(&plain)?))
         };
-        let content = if self.0.compression == JsonlCompression::Zstd {
+        let content = if self.1 == JsonlCompression::Zstd {
             let mut bytes = compress_zstd_frame(header_line).await?;
             if let Some(body) = body {
                 bytes.extend(compress_zstd_frame(body).await?);
@@ -1125,7 +1665,7 @@ impl JsonlSessionPersistence {
     ) -> Result<()> {
         let plain = events.iter().map(|e| (**e).clone()).collect::<Vec<_>>();
         let text = format!("{}\n", event_lines(&plain)?);
-        let content = if self.0.compression == JsonlCompression::Zstd {
+        let content = if self.1 == JsonlCompression::Zstd {
             compress_zstd_frame(text).await?
         } else {
             text.into_bytes()
@@ -1210,6 +1750,230 @@ fn corpus_digest(revisions: Vec<(String, String)>) -> String {
     crate::error::hex(&hash.finalize())
 }
 
+#[cfg(unix)]
+fn move_session_directory(
+    source: &std::path::Path,
+    destination_dir: &std::path::Path,
+    destination_name: &str,
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, FileType, OFlags, RenameFlags, renameat_with, statat};
+    use std::{io, os::unix::fs::OpenOptionsExt};
+
+    let pin_directory = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+            .open(path)
+    };
+    let source_dir = source
+        .parent()
+        .ok_or_else(|| io::Error::other("session directory has no parent"))?;
+    let source_name = source
+        .file_name()
+        .ok_or_else(|| io::Error::other("session directory has no name"))?;
+    let source_dir = pin_directory(source_dir)?;
+    let destination_dir = pin_directory(destination_dir)?;
+    let metadata = statat(&source_dir, source_name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
+        return Err(io::Error::other(
+            "session directory is not a real directory",
+        ));
+    }
+    renameat_with(
+        source_dir,
+        source_name,
+        destination_dir,
+        destination_name,
+        RenameFlags::NOREPLACE,
+    )?;
+    Ok(())
+}
+
+#[cfg(windows)]
+use crate::windows::move_to_trash as move_session_directory;
+
+impl JsonlSessionPersistence {
+    async fn move_to_trash(&self, id: &SessionId, verify_events: bool) -> Result<()> {
+        self.0.tracker.claim_write(id)?;
+        let _claim = WriteClaimGuard {
+            tracker: self.0.tracker.clone(),
+            id: id.clone(),
+            active: true,
+        };
+        let Some(selected) = self.find_log(id, None).await? else {
+            return Ok(());
+        };
+        let source = std::path::Path::new(&selected.source_path)
+            .parent()
+            .ok_or_else(|| error("session log has no parent directory"))?;
+        let lease = SessionWriteLease::acquire(source.to_string_lossy().as_ref(), id).await?;
+        self.read_generation_header(&selected, Some(id), None)
+            .await?
+            .ok_or_else(|| error("session header disappeared before deletion"))?;
+        if verify_events {
+            let stored = self.require_stored(id, None, false).await?;
+            if stored.torn.is_some() {
+                return Err(error(
+                    "cannot delete a session with an incomplete or corrupt log",
+                ));
+            }
+            let events = stored
+                .events
+                .iter()
+                .map(|event| (**event).clone())
+                .collect::<Vec<_>>();
+            assert_contiguous(id, &events, 0)?;
+        }
+        let trash = std::path::Path::new(&self.0.root).join("trash");
+        match std::fs::create_dir(&trash) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+        let token = random_token(16)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis();
+        let destination = format!(
+            "{stamp}-{}-{token}",
+            crate::format::encode_segment(id.as_str())?
+        );
+        let source = source.to_owned();
+        tokio::task::spawn_blocking(move || move_session_directory(&source, &trash, &destination))
+            .await??;
+        let _ = lease.release().await;
+        self.0
+            .memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shift_remove(id);
+        self.0
+            .listed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok(())
+    }
+
+    async fn list_trash_inner(&self) -> Result<Vec<SessionPersistenceTrashEntry>> {
+        let trash = node_path::join(&[&self.0.root, "trash"]);
+        let entries = match self.0.fs.read_dir(&trash).await {
+            Ok(entries) => entries,
+            Err(failure) if is_not_found(failure.as_ref()) => return Ok(Vec::new()),
+            Err(failure) => return Err(failure),
+        };
+        let mut output = Vec::new();
+        for (name, is_dir, _) in entries {
+            if is_dir && let Ok(Some(entry)) = self.read_trash_entry(&name).await {
+                output.push(entry);
+            }
+        }
+        output.sort_by(|left, right| {
+            left.header
+                .created_at
+                .cmp(&right.header.created_at)
+                .then_with(|| left.entry_id.cmp(&right.entry_id))
+        });
+        Ok(output)
+    }
+
+    async fn read_trash_entry(&self, name: &str) -> Result<Option<SessionPersistenceTrashEntry>> {
+        let Some((stamp, rest)) = name.split_once('-') else {
+            return Ok(None);
+        };
+        let Some((encoded, token)) = rest.rsplit_once('-') else {
+            return Ok(None);
+        };
+        if stamp.parse::<u128>().is_err()
+            || token.len() != 32
+            || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Ok(None);
+        }
+        let Some(id) = diagnostic_id_from_session_dir(encoded) else {
+            return Ok(None);
+        };
+        let dir = node_path::join(&[&self.0.root, "trash", name]);
+        let Some(selected) = self.resolve_generation(&dir, None).await? else {
+            return Ok(None);
+        };
+        let Some(metadata) = self.parse_generation_header(&selected, None).await? else {
+            return Ok(None);
+        };
+        // A trashed directory has a different location. Its entry name still binds the
+        // header to the original session ID and the target is derived from that header.
+        if metadata.header.id != id {
+            return Err(error(
+                "The saved chat identity does not match the trash entry.",
+            ));
+        }
+        Ok(Some(SessionPersistenceTrashEntry {
+            entry_id: name.to_owned(),
+            header: metadata.header,
+        }))
+    }
+
+    async fn restore_trash_inner(&self, entry_id: &str) -> Result<SessionId> {
+        if entry_id.is_empty()
+            || entry_id.len() > 256
+            || entry_id.contains('/')
+            || entry_id.contains('\\')
+            || entry_id == "."
+            || entry_id == ".."
+        {
+            return Err(error("invalid trash entry"));
+        }
+        let Some(entry) = self.read_trash_entry(entry_id).await? else {
+            return Err(error("the selected trashed chat is no longer available"));
+        };
+        let id = entry.header.id.clone();
+        self.0.tracker.claim_write(&id)?;
+        let _claim = WriteClaimGuard {
+            tracker: self.0.tracker.clone(),
+            id: id.clone(),
+            active: true,
+        };
+        let trash = std::path::Path::new(&self.0.root).join("trash");
+        let source = trash.join(entry_id);
+        let target = std::path::Path::new(&self.target(&entry.header)?)
+            .parent()
+            .ok_or_else(|| error("session restore target has no parent directory"))?
+            .to_path_buf();
+        let lease = SessionWriteLease::acquire(source.to_string_lossy().as_ref(), &id).await?;
+        let target_parent = target
+            .parent()
+            .ok_or_else(|| error("session restore target has no project directory"))?
+            .to_path_buf();
+        let target_name = crate::format::encode_segment(id.as_str())?;
+        tokio::task::spawn_blocking(move || {
+            move_session_directory(&source, &target_parent, &target_name)
+        })
+        .await?
+        .map_err(|failure| {
+            if failure.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::new(
+                    failure.kind(),
+                    "A chat already exists at the restore destination.",
+                )
+            } else {
+                failure
+            }
+        })?;
+        let _ = lease.release().await;
+        self.0
+            .memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shift_remove(&id);
+        self.0
+            .listed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok(id)
+    }
+}
+
 impl SessionPersistence for JsonlSessionPersistence {
     fn identity(&self) -> SessionPersistenceIdentity {
         self.0.identity.clone()
@@ -1227,7 +1991,6 @@ impl SessionPersistence for JsonlSessionPersistence {
             let header = admission?;
             to_header_line(&header, options.inherited_event_count)?;
             let cut = options.inherited_event_count.unwrap_or_default();
-            backend.ensure_root_encoding().await?;
             check(options.signal.as_ref())?;
             if backend.0.tracker.has_pending(&header.id)
                 || backend
@@ -1262,8 +2025,6 @@ impl SessionPersistence for JsonlSessionPersistence {
         Box::pin(async move {
             let signal = options.and_then(|o| o.signal.as_ref());
             check(signal)?;
-            self.ensure_root_encoding().await?;
-            check(signal)?;
             if access == SessionAccess::Read
                 && let Some(pending) = self.0.tracker.pending_of(id)
             {
@@ -1292,20 +2053,22 @@ impl SessionPersistence for JsonlSessionPersistence {
             };
             let mut lease = None;
             let opened = async {
+                let selected = self.find_log(id, signal).await?.ok_or_else(|| {
+                    Box::new(SessionPersistenceNotFoundError::new(id.clone())) as BoxError
+                })?;
+                let backend = self.with_compression(selected.compression);
                 if access == SessionAccess::Write {
-                    let selected = self.find_log(id, signal).await?.ok_or_else(|| {
-                        Box::new(SessionPersistenceNotFoundError::new(id.clone())) as BoxError
-                    })?;
                     let provisional = SessionHeader::new(id.clone(), 0);
                     lease = Some(
-                        self.acquire_lease(
-                            &provisional,
-                            Some(&node_path::dirname(&selected.current_path)),
-                        )
-                        .await?,
+                        backend
+                            .acquire_lease(
+                                &provisional,
+                                Some(&node_path::dirname(&selected.current_path)),
+                            )
+                            .await?,
                     );
                 }
-                let stored = self
+                let stored = backend
                     .require_stored(id, signal, access == SessionAccess::Write)
                     .await?;
                 check(signal)?;
@@ -1328,7 +2091,7 @@ impl SessionPersistence for JsonlSessionPersistence {
                     },
                     inherited_event_count: stored.cut,
                     primed: if access == SessionAccess::Write
-                        || self
+                        || backend
                             .find_log(id, signal)
                             .await?
                             .is_some_and(|s| s.version < 4)
@@ -1342,7 +2105,7 @@ impl SessionPersistence for JsonlSessionPersistence {
                     },
                 };
                 Ok(JsonlSessionHandle::new(
-                    Arc::new(self.clone()),
+                    Arc::new(backend),
                     id.clone(),
                     stored.meta.clone(),
                     access,
@@ -1377,112 +2140,16 @@ impl SessionPersistence for JsonlSessionPersistence {
         })
     }
     fn trash<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            // Share the backend's writer gate and the interprocess lease with normal opens.
-            self.0.tracker.claim_write(id)?;
-            let _claim = WriteClaimGuard {
-                tracker: self.0.tracker.clone(),
-                id: id.clone(),
-                active: true,
-            };
-            let Some(selected) = self.find_log(id, None).await? else {
-                return Ok(());
-            };
-            let source = std::path::Path::new(&selected.source_path)
-                .parent()
-                .ok_or_else(|| error("session log has no parent directory"))?;
-            let lease = SessionWriteLease::acquire(source.to_string_lossy().as_ref(), id).await?;
-            // A name match is insufficient on case-insensitive filesystems.
-            self.read_generation_header(&selected, Some(id), None)
-                .await?
-                .ok_or_else(|| error("session header disappeared before deletion"))?;
-            // A failed fsync and failed rollback can leave the same batch on disk twice.
-            // Refuse to move any log that a resumed session would reject.
-            let stored = self.require_stored(id, None, false).await?;
-            if stored.torn.is_some() {
-                return Err(error(
-                    "cannot delete a session with an incomplete or corrupt log",
-                ));
-            }
-            let events = stored
-                .events
-                .iter()
-                .map(|event| (**event).clone())
-                .collect::<Vec<_>>();
-            assert_contiguous(id, &events, 0)?;
-            let trash = std::path::Path::new(&self.0.root).join("trash");
-            match std::fs::create_dir(&trash) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-                Err(e) => return Err(e.into()),
-            }
-            let token = random_token(16)?;
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis();
-            let destination = format!(
-                "{stamp}-{}-{token}",
-                crate::format::encode_segment(id.as_str())?
-            );
-            #[cfg(unix)]
-            {
-                // Pin both directories. Renaming through the descriptors cannot be redirected by
-                // replacing `trash` with a symlink after the no-follow open.
-                use std::os::unix::fs::OpenOptionsExt;
-                let open_dir = |path: &std::path::Path| {
-                    std::fs::OpenOptions::new()
-                        .read(true)
-                        .custom_flags(
-                            (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits()
-                                as i32,
-                        )
-                        .open(path)
-                };
-                let trash_dir = open_dir(&trash)?;
-                let parent = source
-                    .parent()
-                    .ok_or_else(|| error("session directory has no parent"))?;
-                let source_name = source
-                    .file_name()
-                    .ok_or_else(|| error("session directory has no name"))?;
-                let source_parent = open_dir(parent)?;
-                let source_name = source_name.to_os_string();
-                tokio::task::spawn_blocking(move || -> Result<()> {
-                    use rustix::fs::{AtFlags, FileType, renameat, statat};
-                    let metadata = statat(&source_parent, &source_name, AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(std::io::Error::from)?;
-                    if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
-                        return Err(error("session directory is not a real directory"));
-                    }
-                    renameat(source_parent, source_name, trash_dir, destination)
-                        .map_err(std::io::Error::from)?;
-                    Ok(())
-                })
-                .await??;
-            }
-            #[cfg(windows)]
-            {
-                let source = source.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    crate::windows::move_to_trash(&source, &trash, &destination)
-                })
-                .await??;
-            }
-            // The rename is the commit point. A close-hook failure must not report a
-            // failed deletion after the directory has already moved to trash.
-            let _ = lease.release().await;
-            self.0
-                .memo
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .shift_remove(id);
-            self.0
-                .listed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            Ok(())
-        })
+        Box::pin(async move { self.move_to_trash(id, true).await })
+    }
+    fn quarantine<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.move_to_trash(id, false).await })
+    }
+    fn list_trash<'a>(&'a self) -> BoxFuture<'a, Result<Vec<SessionPersistenceTrashEntry>>> {
+        Box::pin(async move { self.list_trash_inner().await })
+    }
+    fn restore_trash<'a>(&'a self, entry_id: &'a str) -> BoxFuture<'a, Result<SessionId>> {
+        Box::pin(async move { self.restore_trash_inner(entry_id).await })
     }
     fn is_trashed<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
@@ -1541,6 +2208,9 @@ impl SessionPersistence for JsonlSessionPersistence {
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(self.0.tracker.flush_all())
     }
+    fn unsaved_tail(&self, id: &SessionId) -> Option<SessionUnsavedTail> {
+        self.0.tracker.writer(id)?.unsaved_tail()
+    }
     fn prepare_delete<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.0.tracker.prepare_delete(id))
     }
@@ -1551,8 +2221,6 @@ impl SessionPersistence for JsonlSessionPersistence {
     ) -> BoxFuture<'a, Result<Option<SessionPersistenceSnapshot>>> {
         Box::pin(async move {
             let signal = options.and_then(|o| o.signal.as_ref());
-            check(signal)?;
-            self.ensure_root_encoding().await?;
             check(signal)?;
             if let Some(pending) = self.0.tracker.pending_of(id) {
                 return Ok(Some(snapshot(
@@ -1609,7 +2277,6 @@ impl SessionPersistence for JsonlSessionPersistence {
             let signal = options.and_then(|o| o.signal.as_ref());
             check(signal)?;
             let pending = self.0.tracker.pending_entries();
-            self.ensure_root_encoding().await?;
             check(signal)?;
             let mut snapshots = self.list_artifacts(signal).await?;
             let ids = snapshots
@@ -1617,13 +2284,88 @@ impl SessionPersistence for JsonlSessionPersistence {
                 .map(|s| s.header.id.clone())
                 .collect::<std::collections::HashSet<_>>();
             for (id, pending) in pending {
-                if !ids.contains(&id) {
+                if !is_recovery_session_id(&id) && !ids.contains(&id) {
                     snapshots.push(snapshot(pending.header, pending.revision, None, None, None));
                 }
             }
             check(signal)?;
             Ok(snapshots)
         })
+    }
+    fn list_tolerant<'a>(
+        &'a self,
+        options: Option<&'a SessionPersistenceListOptions>,
+    ) -> BoxFuture<'a, std::result::Result<SessionPersistenceListReport, BoxError>> {
+        Box::pin(async move {
+            let signal = options.and_then(|o| o.signal.as_ref());
+            check(signal)?;
+            let pending = self.0.tracker.pending_entries();
+            let batch = self.all_dirs(signal).await?;
+            let mut selected = Vec::new();
+            let mut issues = Vec::new();
+            for dir in batch.dirs {
+                check(signal)?;
+                match self.resolve_generation(&dir, signal).await {
+                    Ok(Some(generation)) => selected.push(generation),
+                    Ok(None) => (),
+                    Err(failure) => {
+                        let message = failure.to_string().to_ascii_lowercase();
+                        let state =
+                            if message.contains("duplicate") || message.contains("conflicting") {
+                                "ambiguous-generation"
+                            } else if failure.is::<SessionCompressionUnsupportedError>() {
+                                "compression-mismatch"
+                            } else if failure.is::<SessionFormatUnsupportedError>() {
+                                "unsupported-format"
+                            } else if failure.is::<SessionPersistenceCorruptionError>() {
+                                "corrupt-generation"
+                            } else if is_io(failure.as_ref()) {
+                                return Err(failure);
+                            } else {
+                                "unreadable-generation"
+                            };
+                        issues.push(SessionPersistenceListIssue {
+                            id: diagnostic_id_from_session_dir(&dir),
+                            state: state.into(),
+                        });
+                    }
+                }
+            }
+            if let Some(failure) = batch.failure {
+                return Err(failure);
+            }
+            let (mut sessions, issues) = self.list_artifacts_from(selected, issues, signal).await?;
+            let ids = sessions
+                .iter()
+                .map(|s| s.header.id.clone())
+                .collect::<std::collections::HashSet<_>>();
+            for (id, pending) in pending {
+                if !is_recovery_session_id(&id) && !ids.contains(&id) {
+                    sessions.push(snapshot(pending.header, pending.revision, None, None, None));
+                }
+            }
+            check(signal)?;
+            Ok(SessionPersistenceListReport { sessions, issues })
+        })
+    }
+    fn recovery_candidates<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> BoxFuture<'a, std::result::Result<Vec<SessionRecoveryCandidate>, BoxError>> {
+        Box::pin(async move {
+            let candidates = self.recovery_candidates_for(id).await?;
+            Ok(candidates
+                .into_iter()
+                .map(|candidate| candidate.3)
+                .collect())
+        })
+    }
+    fn restore_copy<'a>(
+        &'a self,
+        id: &'a SessionId,
+        version: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<SessionId, BoxError>> {
+        Box::pin(self.restore_selected(id, version))
     }
 }
 impl JsonlHandleStorage for JsonlSessionPersistence {
@@ -1636,7 +2378,6 @@ impl JsonlHandleStorage for JsonlSessionPersistence {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             lock(&self.0.memo).shift_remove(&header.id);
-            self.ensure_root_encoding().await?;
             if materialized {
                 self.append_lines(header, events).await?;
             } else {
@@ -1653,7 +2394,6 @@ impl JsonlHandleStorage for JsonlSessionPersistence {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             lock(&self.0.memo).shift_remove(&header.id);
-            self.ensure_root_encoding().await?;
             self.materialize(header, cut, &[]).await?;
             self.0.tracker.materialized(&header.id);
             Ok(())
@@ -1685,7 +2425,6 @@ impl JsonlHandleStorage for JsonlSessionPersistence {
         signal: Option<&'a AbortSignal>,
     ) -> BoxFuture<'a, Result<Option<String>>> {
         Box::pin(async move {
-            self.ensure_root_encoding().await?;
             check(signal)?;
             let Some(selected) = self.find_log(id, signal).await? else {
                 return Ok(None);

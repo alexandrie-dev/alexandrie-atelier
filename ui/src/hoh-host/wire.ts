@@ -18,7 +18,7 @@ export interface StreamSink {
   fail(error: unknown): void;
 }
 
-export type UnaryHandler = (payload: any) => Promise<unknown> | unknown;
+export type UnaryHandler = (payload: any, signal?: AbortSignal) => Promise<unknown> | unknown;
 /** Returns what to run when the client stops listening (interrupt or socket close). */
 export type StreamHandler = (payload: any, sink: StreamSink) => (() => void) | void;
 export interface Handlers {
@@ -62,22 +62,31 @@ export class WireServer {
 
     // Replies carry the request id exactly as it came (effect encodes its bigint ids as strings).
     const unary = (id: unknown, method: string, payload: unknown) => {
+      const key = String(id);
       const handler = this.handlers.unary[method];
+      const controller = new AbortController();
+      const interrupt = () => controller.abort();
+      open.set(key, interrupt);
       const run = async () => {
         if (!handler) {
           const { typed, error } = notSupported(method);
           return { _tag: 'Exit', requestId: id, exit: exitFailure(error, typed) };
         }
         try {
-          const value = await handler(payload);
+          const value = await handler(payload, controller.signal);
+          if (controller.signal.aborted) return null;
           // effect's JSON codec writes a void result as null; a missing key fails to decode.
           return { _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value: value === undefined ? null : value } };
         } catch (error) {
+          if (controller.signal.aborted) return null;
           this.options.onError?.(method, error);
           return { _tag: 'Exit', requestId: id, exit: exitFailure(error instanceof RpcFailure ? error.error : error, error instanceof RpcFailure) };
         }
       };
-      void run().then(write);
+      void run().then(message => {
+        if (open.get(key) === interrupt) open.delete(key);
+        if (!controller.signal.aborted && message) write(message);
+      });
     };
 
     const stream = (id: unknown, method: string, payload: unknown) => {

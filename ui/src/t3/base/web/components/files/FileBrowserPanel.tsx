@@ -102,6 +102,7 @@ function FileSearchField({
     <InputGroup variant="ghost" className="h-7 min-w-0 flex-1">
       <InputGroupInput
         ref={ref}
+        data-file-search-input
         type="search"
         name={props.name}
         size="sm"
@@ -148,7 +149,8 @@ function buildTreeEntries(
   // Expanding a folder lists it, and an ignored one such as `node_modules` can hold tens of
   // thousands, so expand all skips ignored folders. They still open by hand.
   const expandableDirectoryPaths = directories.filter((entry) => !entry.ignored).map(treePath);
-  return { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths };
+  const ignoredDirectoryPaths = directories.filter((entry) => entry.ignored).map(treePath);
+  return { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths, ignoredDirectoryPaths };
 }
 
 export default function FileBrowserPanel({
@@ -178,6 +180,7 @@ export default function FileBrowserPanel({
     error,
     isPending,
     loadingDirectories,
+    truncated: directoryListingTruncated,
   } = useDirectoryEntries(environmentId, cwd);
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
@@ -187,7 +190,7 @@ export default function FileBrowserPanel({
     undefined,
     messages,
   );
-  const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =
+  const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths, ignoredDirectoryPaths } =
     buildTreeEntries(directoryEntries, pathSearch.entries, pathSearch.isPending, query);
   const entryKindsRef = useRef(entryKinds);
   const previousTreePathsRef = useRef<readonly string[] | null>(null);
@@ -599,9 +602,19 @@ export default function FileBrowserPanel({
           {gt("{error} Click to retry.", { error: error ?? pathSearch.error })}
         </button>
       ) : null}
+      {directoryListingTruncated ? (
+        <div className="px-3 py-1 text-xs text-warning-foreground" role="status">
+          <T>Folder listings are limited to the first 4,096 entries. Search for a filename or open a narrower folder to find entries beyond this limit.</T>
+        </div>
+      ) : null}
+      {ignoredDirectoryPaths.length > 0 && !hostFolder ? (
+        <div className="px-3 py-1 text-xs text-muted-foreground" role="note">
+          <T>Expand all skips ignored folders such as node_modules because they can contain thousands of files. Open an ignored folder manually to inspect it.</T>
+        </div>
+      ) : null}
       {query.trim() && pathSearch.truncated && !pathSearch.isPending ? (
-        <div className="px-3 py-1 text-xs text-muted-foreground">
-          <T>More matches available. Refine your search.</T>
+        <div className="px-3 py-1 text-xs text-warning-foreground" role="status">
+          <T>Search results are limited; this list may not include every matching file. Refine the name or search a narrower folder.</T>
         </div>
       ) : null}
       {(!ready || pathSearch.isPending) && (
@@ -622,6 +635,10 @@ export default function FileBrowserPanel({
             <T>No matching files.</T>
           </div>
         ) : null
+      ) : ready && !isPending && directoryEntries.length === 0 && !query.trim() && !error ? (
+        <div role="status" className="px-3 py-4 text-xs text-muted-foreground">
+          <T>This project folder is empty.</T>
+        </div>
       ) : (
         <FileTree
           model={model}

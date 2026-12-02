@@ -1,0 +1,10 @@
+--- a/contracts/threadSearch.ts
++++ b/contracts/threadSearch.ts
+@@ -25,0 +26,2 @@
++  /** Opaque continuation for one more capped portion of this same query. */
++  cursor: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_048)))),
+@@ -50,0 +53,4 @@
++  scannedMessages: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
++  scannedChars: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
++  hasMore: Schema.optionalKey(Schema.Boolean),
++  cursor: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_048)))),

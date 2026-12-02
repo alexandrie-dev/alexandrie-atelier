@@ -258,21 +258,15 @@ try {
             if (firstRow !== expected) fail(`${label}: в первом ряду ${firstRow} карточек, нужно ${expected}`);
           }
         }
-        if (busy) { // Learning и живая страница Plugins; «New chat» закрывает обе.
+        if (busy) { // Проверяем отсутствие пустого Learning и живую страницу Plugins.
           step = 'team coming soon';
           await page.getByRole('button', { name: 'Add to team' }).click();
           if (await page.locator('[data-hoh-sidebar-top]').getByRole('status').filter({ hasText: 'Coming Soon' }).count() !== 1) fail(`${label}: Team не показывает Coming Soon`);
           if (process.env.QA_DIR && width === 2000 && height === 1137) await page.screenshot({ path: join(process.env.QA_DIR, 'team-coming-soon-2000x1137.png'), animations: 'disabled' });
           await page.getByRole('button', { name: 'Add to team' }).click();
-          step = 'open Learning';
-          await page.locator('[data-hoh-page-item="learning"]').click();
-          await page.locator('.hoh-page').waitFor({ state: 'visible' });
-          if (process.env.QA_DIR && width === 2000 && height === 1137) await page.screenshot({ path: join(process.env.QA_DIR, 'learning-2000x1137.png'), animations: 'disabled' });
-          const learningText = await page.locator('.hoh-page').innerText();
-          if (learningText.replace(/\s+/g, ' ').trim() !== 'Learning Coming Soon') fail(`${label}: страница Learning: «${learningText.trim()}»`);
-          if (await page.locator('[data-hoh-page-item="learning"][aria-current="page"]').count() !== 1) fail(`${label}: пункт Learning не подсвечен`);
-          const pageMiss = await page.evaluate(() => window.hohGridCheck());
-          for (const miss of pageMiss) fail(`${label}: страница Learning: ${miss.block}.${miss.side} ${miss.px} px от ${miss.expected}`);
+          step = 'assert Learning removed';
+          if (await page.locator('[data-hoh-page-item="learning"]').count() !== 0) fail(`${label}: пустой пункт Learning всё ещё виден`);
+          if (await page.locator('[data-hoh-page="learning"]').count() !== 0) fail(`${label}: пустая страница Learning всё ещё доступна`);
 
           step = 'open Plugins';
           await page.locator('[data-hoh-page-item="plugins"]').click();

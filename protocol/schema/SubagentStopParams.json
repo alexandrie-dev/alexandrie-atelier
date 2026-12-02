@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SubagentStopParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "taskId": {
+      "type": "string"
+    },
+    "toolUseId": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "sessionId",
+    "taskId",
+    "toolUseId"
+  ]
+}

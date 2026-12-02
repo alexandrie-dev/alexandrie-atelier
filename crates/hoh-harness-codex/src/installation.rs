@@ -34,7 +34,7 @@ impl CodexConfig {
             // Keep an explicit choice, but diagnose incomplete native installations before launch.
             if self.executable.is_absolute() {
                 self.executable = launch_path(&self, &self.executable)
-                    .await
+                    .await?
                     .ok_or_else(missing_host)?;
             }
             return Ok(self);
@@ -59,7 +59,7 @@ impl CodexConfig {
             {
                 continue;
             }
-            if let Some(program) = launch_path(&self, &launcher).await {
+            if let Some(program) = launch_path(&self, &launcher).await? {
                 self.executable = program;
                 return Ok(self);
             }
@@ -118,13 +118,14 @@ impl CodexConfig {
                     .or_else(|| default.then(|| npm_native_codex(&candidate)).flatten())
             })
             .await
-            .ok()
-            .flatten();
+            .map_err(|_| {
+                HarnessFailure::new(code::PROTOCOL, "Could not inspect the Codex installation.")
+            })?;
             let Some(program) = program else {
                 continue;
             };
             if is_native_executable(&host_program(&program))
-                || !requires_code_mode_host(&self, &program).await
+                || !requires_code_mode_host(&self, &program).await?
             {
                 self.executable = program;
                 return Ok(self);
@@ -165,13 +166,24 @@ fn missing_host() -> HarnessFailure {
 }
 
 #[cfg(unix)]
-async fn launch_path(config: &CodexConfig, launcher: &Path) -> Option<PathBuf> {
+async fn launch_path(
+    config: &CodexConfig,
+    launcher: &Path,
+) -> Result<Option<PathBuf>, HarnessFailure> {
     let launcher = launcher.to_owned();
     let (program, needs_host_probe) =
         tokio::task::spawn_blocking(move || resolve_launcher(launcher))
             .await
-            .ok()?;
-    (!needs_host_probe || !requires_code_mode_host(config, &program).await).then_some(program)
+            .map_err(|_| {
+                HarnessFailure::new(code::PROTOCOL, "Could not inspect the Codex installation.")
+            })?;
+    if !needs_host_probe {
+        return Ok(Some(program));
+    }
+    match requires_code_mode_host(config, &program).await? {
+        true => Ok(None),
+        false => Ok(Some(program)),
+    }
 }
 
 #[cfg(unix)]
@@ -385,7 +397,10 @@ fn is_native_executable(path: &Path) -> bool {
         }
 }
 
-async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
+async fn requires_code_mode_host(
+    config: &CodexConfig,
+    program: &Path,
+) -> Result<bool, HarnessFailure> {
     let mut command = tokio::process::Command::new(program);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -407,15 +422,31 @@ async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
             command.env_remove(name);
         }
     }
-    let Ok(Ok(output)) = tokio::time::timeout(config.version_timeout, command.output()).await
-    else {
-        return false;
+    let output = match tokio::time::timeout(config.version_timeout, command.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Ok(Ok(_)) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` failed. Retry discovery.",
+            ));
+        }
+        Ok(Err(_)) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` could not run. Retry discovery.",
+            ));
+        }
+        Err(_) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` timed out. Retry discovery.",
+            ));
+        }
     };
-    output.status.success()
-        && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
-            let mut columns = line.split_whitespace();
-            columns.next() == Some("code_mode_host") && columns.last() == Some("true")
-        })
+    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        let mut columns = line.split_whitespace();
+        columns.next() == Some("code_mode_host") && columns.last() == Some("true")
+    }))
 }
 
 #[cfg(unix)]

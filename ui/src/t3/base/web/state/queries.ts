@@ -64,6 +64,7 @@ const EMPTY_THREAD_SEARCH_ATOM = Atom.make<ThreadSearchResultsState>({
   matches: EMPTY_THREAD_SEARCH_MATCHES,
   isLoading: false,
   failed: false,
+  coverage: [],
   rows: [],
 }).pipe(Atom.withLabel("web:thread-search:empty"));
 
@@ -120,6 +121,7 @@ export function useThreadSearch(
   readonly isPending: boolean;
   /** No environment could run the search for the current query, so an empty result is not "no matches". */
   readonly failed: boolean;
+  readonly coverage: ThreadSearchResultsState["coverage"];
 } {
   // A pasted wall of text searches by its start rather than failing the request.
   const normalizedQuery = query.trim().slice(0, THREAD_SEARCH_QUERY_MAX_LENGTH).trim();
@@ -175,6 +177,7 @@ export function useThreadSearch(
     query: visible.query,
     isPending,
     failed,
+    coverage: result.coverage,
   };
 }
 

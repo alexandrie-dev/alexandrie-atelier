@@ -28,6 +28,13 @@ impl SdkServerError {
 #[error("unknown HoH method: {0}")]
 pub struct HohMethodNotFound(pub String);
 
+#[derive(Debug, thiserror::Error)]
+#[error("Recent conversation updates could not be saved.")]
+pub(crate) struct SessionNotDurable {
+    pub from_seq: u64,
+    pub through_seq: u64,
+}
+
 /// Rust carrier for a JavaScript value thrown by an optional owner package.
 /// The SDK ownership rule deliberately inspects only `name` and `code`.
 #[derive(Clone, Debug)]

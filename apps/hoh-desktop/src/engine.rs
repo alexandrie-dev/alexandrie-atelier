@@ -24,6 +24,11 @@ pub const METHOD_UNAVAILABLE: &str = "method-unavailable";
 const MAX_PENDING_REQUESTS: usize = 64;
 const MAX_PENDING_TITLE_CANCELLATIONS: usize = MAX_PENDING_REQUESTS;
 const TITLE_CANCEL: &str = "hoh/executor/title/cancel";
+const MAX_PENDING_STOP_CANCELLATIONS: usize = 8;
+const STOP_CANCEL: &str = "session/cancel";
+const REQUEST_DEADLINE: Duration = Duration::from_secs(310);
+const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(20);
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The machine-readable code an engine error names, when it is a plain upper-case word. The engine puts it in front of
 /// its text (`CODE: words`, the JSON-RPC error carries nothing else); `data.code` is the fallback. The error's own text
@@ -72,6 +77,7 @@ pub enum Message {
         params: Value,
         reply: Reply,
         on_send: Option<OnSend>,
+        deadline: Instant,
     },
     Respond {
         generation: u64,
@@ -181,8 +187,9 @@ impl ProcessConfig {
             .map_err(|error| spawn_problem(error.kind()))?;
         let stdout = child.stdout.take().ok_or("Нет связи с Помощником")?;
         let stdin = child.stdin.take().ok_or("Нет связи с Помощником")?;
-        let (tx, rx) =
-            mpsc::sync_channel::<Value>(MAX_PENDING_REQUESTS + MAX_PENDING_TITLE_CANCELLATIONS);
+        let (tx, rx) = mpsc::sync_channel::<Value>(
+            MAX_PENDING_REQUESTS + MAX_PENDING_TITLE_CANCELLATIONS + MAX_PENDING_STOP_CANCELLATIONS,
+        );
         let errors = inbox.clone();
         let disconnected = Arc::new(AtomicBool::new(false));
         let writer_disconnected = disconnected.clone();
@@ -338,6 +345,7 @@ impl Drop for StdioTransport {
 
 pub struct Engine {
     tx: mpsc::Sender<Message>,
+    stop_tx: mpsc::Sender<Message>,
     initialize: Arc<std::sync::Mutex<Value>>,
     supervisor: std::sync::Mutex<Supervisor>,
 }
@@ -358,13 +366,16 @@ impl Engine {
         ready_handler: Option<ReadyHandler>,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
         let inbox = tx.clone();
         let initialize = Arc::new(std::sync::Mutex::new(initialize));
         let shared = initialize.clone();
-        let join =
-            thread::spawn(move || supervise(connector, shared, sink, inbox, rx, ready_handler));
+        let join = thread::spawn(move || {
+            supervise(connector, shared, sink, inbox, rx, stop_rx, ready_handler)
+        });
         Arc::new(Self {
             tx,
+            stop_tx,
             initialize,
             supervisor: std::sync::Mutex::new(Supervisor::Running(join)),
         })
@@ -380,15 +391,19 @@ impl Engine {
         on_send: Option<OnSend>,
     ) -> Result<Value, String> {
         let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Message::Request {
-                method: method.into(),
-                params,
-                reply,
-                on_send,
-            })
+        let deadline = Instant::now() + REQUEST_DEADLINE;
+        let request = Message::Request {
+            method: method.into(),
+            params,
+            reply,
+            on_send,
+            deadline,
+        };
+        let stop = matches!(&request, Message::Request { method, .. } if method == STOP_CANCEL);
+        (if stop { &self.stop_tx } else { &self.tx })
+            .send(request)
             .map_err(|_| "Помощник остановлен")?;
-        rx.recv_timeout(Duration::from_secs(310))
+        rx.recv_timeout(REQUEST_DEADLINE)
             .map_err(|_| crate::errors::NO_ENGINE_REPLY.to_owned())?
     }
     pub fn respond(&self, generation: u64, frame: Value) -> Result<(), String> {
@@ -400,6 +415,17 @@ impl Engine {
     /// with an error and are not repeated.
     pub fn restart_in(&self, cwd: &std::path::Path) -> Result<(), String> {
         self.initialize.lock().unwrap_or_else(|p| p.into_inner())["cwd"] = json!(cwd);
+        self.restart()
+    }
+
+    /// Change the provider announced to the next normal initialize/restart.
+    pub(crate) fn set_model_route(&self, provider: &str, model: &str) {
+        let mut initialize = self.initialize.lock().unwrap_or_else(|p| p.into_inner());
+        initialize["provider"] = json!(provider);
+        initialize["model"] = json!(model);
+    }
+
+    pub(crate) fn restart(&self) -> Result<(), String> {
         self.tx
             .send(Message::Restart)
             .map_err(|_| "Помощник остановлен".into())
@@ -427,7 +453,7 @@ impl Drop for Engine {
 struct Pending {
     method: String,
     reply: Reply,
-    started: Instant,
+    deadline: Instant,
 }
 /// Why the engine could not be started, in plain words (no paths: the text reaches the window and stderr).
 pub fn spawn_problem(kind: std::io::ErrorKind) -> String {
@@ -472,6 +498,7 @@ fn supervise(
     sink: Sink,
     inbox: mpsc::Sender<Message>,
     rx: mpsc::Receiver<Message>,
+    stop_rx: mpsc::Receiver<Message>,
     mut ready_handler: Option<ReadyHandler>,
 ) -> bool {
     let mut generation = 0;
@@ -482,10 +509,7 @@ fn supervise(
     while !stopping {
         generation += 1;
         let mut transport = match connector.connect(generation, inbox.clone()) {
-            Ok(t) => {
-                failures = 0;
-                t
-            }
+            Ok(t) => t,
             Err(reason) => {
                 failures += 1;
                 if failures <= START_FAILURES_BEFORE_REPORT || failures.is_multiple_of(20) {
@@ -494,12 +518,22 @@ fn supervise(
                     );
                 }
                 let status = if failures >= START_FAILURES_BEFORE_REPORT {
-                    json!({"state":"failed","message":format!("Помощник не запускается: {reason}. Закройте HoH и откройте снова; если не помогает, переустановите программу.")})
+                    let specific_reason =
+                        [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied]
+                            .into_iter()
+                            .any(|kind| spawn_problem(kind) == reason);
+                    let retry = "Проверьте конфигурацию движка или попробуйте перезапустить его.";
+                    let message = if specific_reason {
+                        format!("Atelier не удалось запустить движок: {reason}. {retry}")
+                    } else {
+                        format!("Atelier не удалось запустить движок. {retry}")
+                    };
+                    json!({"state":"failed","reason":"start","message":message})
                 } else {
                     json!({"state":"unavailable","message":"Помощник пока недоступен. Подключаюсь снова…"})
                 };
                 sink(HostEvent::Status(status));
-                if drain_backoff(&rx) {
+                if drain_backoff(&rx, &mut failures) {
                     break;
                 }
                 continue;
@@ -514,25 +548,43 @@ fn supervise(
             ))
             .is_err()
         {
+            failures += 1;
+            if failures >= START_FAILURES_BEFORE_REPORT {
+                sink(HostEvent::Status(
+                    json!({"state":"failed","reason":"initialize","message":"Atelier не удалось запустить движок. Проверьте конфигурацию движка или попробуйте перезапустить его."}),
+                ));
+            }
             if !transport.close_confirmed() {
                 return false;
             }
-            sink(HostEvent::Status(
-                json!({"state":"unavailable","message":"Помощник пока недоступен. Подключаюсь снова…"}),
-            ));
-            if drain_backoff(&rx) {
+            if failures < START_FAILURES_BEFORE_REPORT {
+                sink(HostEvent::Status(
+                    json!({"state":"unavailable","message":"Помощник пока недоступен. Подключаюсь снова…"}),
+                ));
+            }
+            if drain_backoff(&rx, &mut failures) {
                 break;
             }
             continue;
         }
         let mut ready = false;
+        let mut restart_requested = false;
         let mut ready_at = None;
         let started = Instant::now();
-        sink(HostEvent::Status(
-            json!({"state":"starting","message":"Подключаю Помощника…"}),
-        ));
+        let mut last_activity = started;
+        let mut health_probe: Option<(String, Instant)> = None;
+        if failures < START_FAILURES_BEFORE_REPORT {
+            sink(HostEvent::Status(
+                json!({"state":"starting","message":"Подключаю Помощника…"}),
+            ));
+        }
         loop {
-            let event = rx.recv_timeout(Duration::from_millis(50));
+            let event = match stop_rx.try_recv() {
+                Ok(message) => Ok(message),
+                Err(mpsc::TryRecvError::Disconnected | mpsc::TryRecvError::Empty) => {
+                    rx.recv_timeout(Duration::from_millis(50))
+                }
+            };
             match event {
                 Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     request_shutdown(&mut *transport, "native-shutdown", || false);
@@ -544,7 +596,12 @@ fn supervise(
                     params,
                     reply,
                     on_send,
+                    deadline,
                 }) => {
+                    if Instant::now() >= deadline {
+                        let _ = reply.send(Err(crate::errors::ENGINE_DEADLINE.into()));
+                        continue;
+                    }
                     if !ready {
                         let _ = reply.send(Err(crate::errors::CONNECTING.into()));
                         continue;
@@ -553,10 +610,14 @@ fn supervise(
                         .values()
                         .filter(|p| p.method == TITLE_CANCEL)
                         .count();
-                    let at_capacity = if method == TITLE_CANCEL {
+                    let stop_cancellations =
+                        pending.values().filter(|p| p.method == STOP_CANCEL).count();
+                    let at_capacity = if method == STOP_CANCEL {
+                        stop_cancellations >= MAX_PENDING_STOP_CANCELLATIONS
+                    } else if method == TITLE_CANCEL {
                         cancellations >= MAX_PENDING_TITLE_CANCELLATIONS
                     } else {
-                        pending.len() - cancellations >= MAX_PENDING_REQUESTS
+                        pending.len() - cancellations - stop_cancellations >= MAX_PENDING_REQUESTS
                     };
                     if at_capacity {
                         let _ = reply.send(Err("Помощник занят. Повторите запрос позже".into()));
@@ -579,7 +640,7 @@ fn supervise(
                         Pending {
                             method,
                             reply,
-                            started: Instant::now(),
+                            deadline,
                         },
                     );
                 }
@@ -598,19 +659,51 @@ fn supervise(
                                 break;
                             }
                             ready = true;
-                            ready_at = Some(Instant::now());
+                            failures = 0;
+                            last_activity = Instant::now();
+                            ready_at = Some(last_activity);
                             sink(HostEvent::Status(
                                 json!({"state":"ready","message":"Помощник готов"}),
                             ));
+                        } else if health_probe
+                            .as_ref()
+                            .is_some_and(|(key, _)| id.key() == *key)
+                        {
+                            last_activity = Instant::now();
+                            health_probe = None;
                         } else if let Some(p) = pending.remove(&id.key()) {
+                            last_activity = Instant::now();
                             // Error text and arbitrary error data can contain secrets; never expose them.
                             let answer = if let Some(error) = error {
                                 // Only the "no such method" code is told apart, so the window can
                                 // pick its fallback; error text and data can hold secrets.
                                 Err(if error.code == Some(-32601) {
                                     METHOD_UNAVAILABLE.into()
+                                } else if error.code
+                                    == Some(hoh_protocol::SESSION_FORMAT_UNSUPPORTED_ERROR.into())
+                                {
+                                    crate::errors::SESSION_FORMAT_UNSUPPORTED.into()
+                                } else if error.code
+                                    == Some(hoh_protocol::SESSION_DATA_CORRUPT_ERROR.into())
+                                {
+                                    crate::errors::SESSION_DATA_CORRUPT.into()
+                                } else if error.code
+                                    == Some(
+                                        hoh_protocol::SESSION_COMPRESSION_UNSUPPORTED_ERROR.into(),
+                                    )
+                                {
+                                    crate::errors::SESSION_COMPRESSION_UNSUPPORTED.into()
+                                } else if error.code
+                                    == Some(hoh_protocol::SESSION_TEMPORARY_ERROR.into())
+                                {
+                                    crate::errors::SESSION_TEMPORARY.into()
                                 } else if error.code == Some(-32021) {
                                     crate::errors::FOLDER_CHANGED.into()
+                                } else if p.method == "session/wait"
+                                    && error.code
+                                        == Some(hoh_protocol::SESSION_NOT_DURABLE_ERROR.into())
+                                {
+                                    crate::errors::session_durability_error(error.data.as_ref())
                                 } else if error_code(&error) == Some("TRUST_REVOKE_BUSY") {
                                     crate::errors::TRUST_REVOKE_BUSY.into()
                                 } else if p.method == "session/delete"
@@ -648,10 +741,12 @@ fn supervise(
                             serde_json::from_value::<hoh_protocol::Notification>(frame)
                             && let Ok(frame) = serde_json::to_value(typed)
                         {
+                            last_activity = Instant::now();
                             sink(HostEvent::Notification(frame));
                         }
                     }
                     Incoming::Request { id, method, params } if ready => {
+                        last_activity = Instant::now();
                         sink(HostEvent::Request {
                             generation,
                             id: serde_json::to_value(id).expect("RPC id"),
@@ -665,6 +760,7 @@ fn supervise(
                 Ok(Message::Restart) => {
                     // Let the engine flush what it keeps (settings) before it is replaced.
                     request_shutdown(&mut *transport, "native-restart", || false);
+                    restart_requested = true;
                     break;
                 }
                 _ => {}
@@ -678,12 +774,41 @@ fn supervise(
                 ready_handler = None;
             }
             pending.retain(|_, p| {
-                if p.started.elapsed() <= Duration::from_secs(310) {
+                if Instant::now() < p.deadline {
                     return true;
                 }
                 let _ = p.reply.send(Err(crate::errors::ENGINE_DEADLINE.into()));
                 false
             });
+            if let Some((_, sent_at)) = &health_probe {
+                if last_activity > *sent_at {
+                    health_probe = None;
+                } else if sent_at.elapsed() >= HEALTH_CHECK_TIMEOUT {
+                    sink(HostEvent::Status(json!({
+                        "state":"restarting",
+                        "reason":"health-timeout",
+                        "elapsedMs": HEALTH_CHECK_TIMEOUT.as_millis(),
+                        "message":"Помощник не ответил на проверку связи. Переподключаюсь; запросы не будут повторены."
+                    })));
+                    request_shutdown(&mut *transport, "native-health-recovery", || false);
+                    restart_requested = true;
+                    break;
+                }
+            } else if ready && last_activity.elapsed() >= HEALTH_CHECK_INTERVAL {
+                next += 1;
+                let id = format!("native-health-{generation}-{next}");
+                // A reply from the real engine proves transport health even if an older engine
+                // does not support this read. Ordinary responses and events also prove liveness.
+                let probe = framing::request(
+                    json!(id),
+                    "hoh/executor/access/get",
+                    json!({"executor":"codex"}),
+                );
+                if transport.send(probe).is_err() {
+                    break;
+                }
+                health_probe = Some((format!("s:{id}"), Instant::now()));
+            }
         }
         if let Some(handler) = &mut ready_handler
             && handler(None, &mut *transport)
@@ -698,24 +823,44 @@ fn supervise(
         }
         if !transport.close_confirmed() {
             sink(HostEvent::Status(
-                json!({"state":"failed","message":"Не удалось остановить Помощника."}),
+                json!({"state":"failed","reason":"stop","message":"Не удалось остановить Помощника."}),
             ));
             return false;
         }
-        sink(HostEvent::Status(
-            json!({"state":if stopping {"stopped"} else {"restarting"},"message":if stopping {"Помощник остановлен"} else {"Связь с Помощником прервалась. Подключаюсь снова…"}}),
-        ));
+        if restart_requested {
+            failures = 0;
+        } else if !stopping && !ready {
+            failures += 1;
+            if failures >= START_FAILURES_BEFORE_REPORT {
+                sink(HostEvent::Status(
+                    json!({"state":"failed","reason":"initialize","message":"Движок Atelier несколько раз завершился до инициализации. Попробуйте перезапустить его."}),
+                ));
+            }
+        }
+        if stopping {
+            sink(HostEvent::Status(
+                json!({"state":"stopped","message":"Помощник остановлен"}),
+            ));
+        } else if failures < START_FAILURES_BEFORE_REPORT || ready {
+            sink(HostEvent::Status(
+                json!({"state":"restarting","message":"Связь с Помощником прервалась. Подключаюсь снова…"}),
+            ));
+        }
         if !stopping {
-            stopping = drain_backoff(&rx);
+            stopping = drain_backoff(&rx, &mut failures);
         }
     }
     true
 }
-fn drain_backoff(rx: &mpsc::Receiver<Message>) -> bool {
+fn drain_backoff(rx: &mpsc::Receiver<Message>, failures: &mut u32) -> bool {
     let until = Instant::now() + Duration::from_millis(500);
     while let Some(wait) = until.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(wait) {
             Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+            Ok(Message::Restart) => {
+                *failures = 0;
+                return false;
+            }
             Ok(Message::Request { reply, .. }) => {
                 let _ = reply.send(Err(crate::errors::RECONNECTING.into()));
             }
@@ -755,6 +900,62 @@ mod process_shutdown_tests {
 #[cfg(all(test, unix))]
 mod telegram_environment_tests {
     use super::*;
+
+    #[test]
+    fn repeated_early_exit_keeps_terminal_failure_visible() {
+        let directory =
+            std::env::temp_dir().join(format!("hoh-engine-early-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = ProcessConfig {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), "exit 0".into()],
+            env: Vec::new(),
+            stderr_file: None,
+            cwd: directory.clone(),
+            provider: "mock".into(),
+            model: "mock".into(),
+        };
+        let (sender, receiver) = mpsc::channel();
+        let engine = Engine::start(
+            Arc::new(config),
+            json!({}),
+            Arc::new(move |event| {
+                let _ = sender.send(event);
+            }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut failure_seen = false;
+        while Instant::now() < deadline {
+            if let Ok(HostEvent::Status(status)) = receiver.recv_timeout(Duration::from_millis(100))
+                && status["state"] == "failed"
+                && status["reason"] == "initialize"
+            {
+                failure_seen = true;
+                break;
+            }
+        }
+        assert!(
+            failure_seen,
+            "repeated early exits should report a terminal failure"
+        );
+        engine.restart().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut startup_seen = false;
+        while Instant::now() < deadline {
+            if let Ok(HostEvent::Status(status)) = receiver.recv_timeout(Duration::from_millis(100))
+                && status["state"] == "starting"
+            {
+                startup_seen = true;
+                break;
+            }
+        }
+        engine.stop();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(
+            startup_seen,
+            "a manual restart should start a fresh attempt"
+        );
+    }
 
     #[test]
     fn engine_process_does_not_receive_telegram_environment() {

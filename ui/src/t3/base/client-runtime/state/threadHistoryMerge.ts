@@ -4,6 +4,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
+import { addressedWindowGapIds } from "../../../../t3-entry/history-window.logic.mjs";
 
 export type ThreadHistoryMeta = {
   readonly historyCursor: string | null;
@@ -12,6 +13,12 @@ export type ThreadHistoryMeta = {
   readonly error: string | null;
   readonly expanded: boolean;
   readonly latestLocalTurnOrdinal: number | null;
+  readonly windowTarget: string | null;
+  readonly windowCursor: string | null;
+  readonly windowHasMore: boolean;
+  readonly windowLoading: boolean;
+  readonly windowError: string | null;
+  readonly windowItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
 };
 
 export const EMPTY_THREAD_HISTORY_META: ThreadHistoryMeta = {
@@ -21,7 +28,23 @@ export const EMPTY_THREAD_HISTORY_META: ThreadHistoryMeta = {
   error: null,
   expanded: false,
   latestLocalTurnOrdinal: null,
+  windowTarget: null,
+  windowCursor: null,
+  windowHasMore: false,
+  windowLoading: false,
+  windowError: null,
+  windowItems: [],
 };
+
+export function mergeAddressedWindowItems(
+  current: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  page: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): OrchestrationV2ProjectedTurnItem[] {
+  const rows = new Map<string, OrchestrationV2ProjectedTurnItem>();
+  for (const row of current) rows.set(projectedItemKey(row), row);
+  for (const row of page) rows.set(projectedItemKey(row), row);
+  return [...rows.values()].sort((left, right) => left.item.ordinal - right.item.ordinal);
+}
 
 export function isActiveHistoryRequestCursor(
   requestCursor: string,
@@ -197,6 +220,36 @@ export function mergeOlderHistoryIntoProjection(
   };
 }
 
+/** Adds a disconnected addressed range while keeping chronological timeline order. */
+export function mergeAddressedWindowIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  windowItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): OrchestrationV2ThreadProjection {
+  if (windowItems.length === 0) return projection;
+  const merged = mergeOlderHistoryIntoProjection(projection, windowItems);
+  const ordered = [...merged.visibleTurnItems].sort((left, right) => left.item.ordinal - right.item.ordinal);
+  return { ...merged, visibleTurnItems: renumberVisible(ordered) };
+}
+
+/** Excludes addressed rows older than the live cursor from the persistent snapshot. */
+export function omitAddressedWindowGap(
+  projection: OrchestrationV2ThreadProjection,
+  history: ThreadHistoryMeta,
+): OrchestrationV2ThreadProjection {
+  if (history.windowItems.length === 0) return projection;
+  const gapIds = addressedWindowGapIds(history.windowItems, history.historyCursor);
+  if (gapIds.size === 0) return projection;
+  const visible = projection.visibleTurnItems.filter((row) => !gapIds.has(String(row.sourceItemId)));
+  const turnItems = projection.turnItems.filter((item) => !gapIds.has(String(item.id)));
+  const messages = projection.messages.filter((message) => !gapIds.has(String(message.id)));
+  return {
+    ...projection,
+    turnItems,
+    messages,
+    visibleTurnItems: renumberVisible(visible),
+  };
+}
+
 /** Adds the records of older subagents; a record already held is newer and stays. */
 export function mergeOlderSubagentsIntoProjection(
   projection: OrchestrationV2ThreadProjection,
@@ -222,6 +275,12 @@ export function applyHistoryPageMeta(
     error: null,
     expanded: true,
     latestLocalTurnOrdinal: current.latestLocalTurnOrdinal,
+    windowTarget: current.windowTarget,
+    windowCursor: current.windowCursor,
+    windowHasMore: current.windowHasMore,
+    windowLoading: current.windowLoading,
+    windowError: current.windowError,
+    windowItems: current.windowItems,
   };
 }
 

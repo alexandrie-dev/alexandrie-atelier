@@ -1,35 +1,129 @@
 --- a/web/components/CommandPalette.tsx
 +++ b/web/components/CommandPalette.tsx
-@@ -1345 +1345 @@
+@@ -566,0 +567 @@
++  const [isAddingProject, setIsAddingProject] = useState(false);
+@@ -568,0 +570 @@
++  const addProjectSubmittingRef = useRef(false);
+@@ -700,4 +701,0 @@
+-  const browsePath = getFilesystemBrowsePath(query, browseEnvironmentPlatform, canBrowsePaths);
+-  const isBrowsing = browsePath.isBrowsing;
+-  const browseDirectoryPath = browsePath.directoryPath;
+-  const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
+@@ -752,0 +751,10 @@
++  const typedPath = query.trim();
++  const isBareProjectPath = typedPath !== "" && !/^(?:[/\\]|~|\.\.?[/\\]|[A-Za-z]:)/.test(typedPath);
++  const projectBrowseInput =
++    addProjectEnvironmentId !== null && !isRemoteProjectCloneFlow && isBareProjectPath
++      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${typedPath}`
++      : query;
++  const browsePath = getFilesystemBrowsePath(projectBrowseInput, browseEnvironmentPlatform, canBrowsePaths);
++  const isBrowsing = browsePath.isBrowsing;
++  const browseDirectoryPath = browsePath.directoryPath;
++  const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
+@@ -1345 +1353 @@
 -            New thread in{" "}
 +            New chat in{" "}
-@@ -1351 +1351 @@
+@@ -1351 +1359 @@
 -        searchTitle: gt("New thread in {project}", { project: activeProjectTitle }),
 +        searchTitle: gt("New chat in {project}", { project: activeProjectTitle }),
-@@ -1369 +1369 @@
+@@ -1369 +1377 @@
 -      title: gt("New thread in..."),
 +      title: gt("New chat in..."),
-@@ -1381 +1381 @@
+@@ -1381 +1389 @@
 -      title: gt("New thread without a project"),
 +      title: gt("New chat without a project"),
-@@ -1404 +1404 @@
+@@ -1404 +1412 @@
 -      title: gt("Find in current thread"),
 +      title: gt("Find in current chat"),
-@@ -1489 +1489 @@
+@@ -1489 +1497 @@
 -          : gt("Copy thread"),
 +          : gt("Copy chat"),
-@@ -1506 +1506 @@
+@@ -1506 +1514 @@
 -      title: gt("Link pull request to thread"),
 +      title: gt("Link pull request to chat"),
-@@ -2004 +2004 @@
+@@ -2004 +2012 @@
 -      projects.filter((project) => project.environmentId === input.environmentId),
 +      projects.filter((project) => project.environmentId === input.environmentId && project.id !== "hoh-project"),
-@@ -2720 +2720 @@
+@@ -2086 +2093,0 @@
+-      const error = squashAtomCommandFailure(navigationResult);
+@@ -2090,2 +2097,14 @@
+-          title: gt("Failed to add project"),
+-          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
++          title: gt("Project added"),
++          description: gt("Could not open a chat for this project."),
++          actionProps: {
++            children: gt("Open project"),
++            onClick: () => {
++              void handleNewThread(scopeProjectRef(input.environmentId, projectId)).catch((error) => {
++                toastManager.add(stackedThreadToast({
++                  type: "error",
++                  title: gt("Could not open project"),
++                  description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
++                }));
++              });
++            },
++          },
+@@ -2093,0 +2113 @@
++      setOpen(false);
+@@ -2100,7 +2120,16 @@
+-    if (!browseEnvironmentId) return;
+-    await handleAddProjectForEnvironment({
+-      environmentId: browseEnvironmentId,
+-      rawCwd,
+-      platform: browseEnvironmentPlatform,
+-      currentProjectCwd: currentProjectCwdForBrowse,
+-    });
++    if (!browseEnvironmentId || addProjectSubmittingRef.current) return;
++    addProjectSubmittingRef.current = true;
++    setIsAddingProject(true);
++    const result = await settlePromise(() =>
++      handleAddProjectForEnvironment({
++        environmentId: browseEnvironmentId,
++        rawCwd,
++        platform: browseEnvironmentPlatform,
++        currentProjectCwd: currentProjectCwdForBrowse,
++      }),
++    );
++    addProjectSubmittingRef.current = false;
++    setIsAddingProject(false);
++    if (result._tag === "Failure") {
++      reportProjectFailure(gt("Failed to add project"), result);
++    }
+@@ -2589,0 +2619 @@
++    !isAddingProject &&
+@@ -2720 +2750 @@
 -          title: gt("Thread search is unavailable on this server."),
 +          title: gt("Chat search is unavailable on this server."),
-@@ -3174 +3174 @@
+@@ -3010 +3040 @@
+-        label={isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
++        label={isAddingProject ? gt("Adding…") : isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
+@@ -3014,0 +3045 @@
++          isAddingProject ||
+@@ -3041,0 +3073,2 @@
++      : isAddingProject
++        ? gt("Adding…")
+@@ -3061,0 +3095,4 @@
++  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput.trim())
++    ? resolveProjectPathForDispatch(projectBrowseInput.trim(), currentProjectCwdForBrowse)
++    : null;
++  const displayedProjectPath = relativeProjectPath ?? resolvedAddProjectPath;
+@@ -3069 +3106,12 @@
+-      footerTrailing={footerTrailing}
++      footerTrailing={
++        addProjectEnvironmentId !== null && isBrowsing && !isRemoteProjectCloneFlow ? (
++          <div className="flex min-w-0 items-center gap-2">
++            <span className="min-w-0 truncate text-muted-foreground text-xs" title={displayedProjectPath}>
++              {relativeProjectPath && currentProjectCwdForBrowse
++                ? gt("{path} from {folder}", { path: displayedProjectPath, folder: currentProjectCwdForBrowse })
++                : displayedProjectPath}
++            </span>
++            {footerTrailing}
++          </div>
++        ) : footerTrailing
++      }
+@@ -3174 +3222 @@
 -                  ? { emptyStateMessage: gt("Searching thread messages…") }
 +                  ? { emptyStateMessage: gt("Searching chat messages…") }
-@@ -3176 +3176 @@
+@@ -3176 +3224 @@
 -                    ? { emptyStateMessage: gt("Couldn't search thread messages.") }
 +                    ? { emptyStateMessage: gt("Couldn't search chat messages.") }

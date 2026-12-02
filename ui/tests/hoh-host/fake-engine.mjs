@@ -7,11 +7,12 @@ export const DEFAULT_FOLDER = '/home/person/Documents/HoH';
 const FOLDERS = [HOME, '/home/person/Documents', DEFAULT_FOLDER, '/home/person/Projects', '/home/person/Projects/site', '/home/person/Projects/tools', '/home/person/.config'];
 
 export class FakeEngine {
-  constructor({ store = new Map(), discovery, codexDiscovery, piDiscovery, kimiDiscovery, access = { mode: 'confirm', selected: { executor: 'claude', model: 'claude-sonnet' } }, folders = FOLDERS } = {}) {
+  constructor({ store = new Map(), discovery, codexDiscovery, piDiscovery, kimiDiscovery, agentSessionProjects = [], access = { mode: 'confirm', selected: { executor: 'claude', model: 'claude-sonnet' } }, folders = FOLDERS } = {}) {
     /** Folders on the fake disk; `refuseFolder` makes the person press «Отклонить» in the protection window. */
     this.folders = new Set(folders); this.refuseFolder = false;
     /** Folders added as projects (`hoh/workspace/add`). */
     this.projectFolders = new Set();
+    this.agentSessionProjects = agentSessionProjects;
     this.store = store; // sessionId -> { title, events: [], updatedAt }
     this.listeners = new Set(); this.questionListeners = new Set(); this.statusListeners = new Set();
     this.requests = []; this.decisions = []; this.answers = []; this.starts = []; this.counter = 0; this.clock = 1_700_000_000_000;
@@ -56,6 +57,10 @@ export class FakeEngine {
   async subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async subscribeQuestions(listener) { this.questionListeners.add(listener); return () => this.questionListeners.delete(listener); }
   async subscribeStatus(listener) { this.statusListeners.add(listener); return () => this.statusListeners.delete(listener); }
+  async scanAgentSessionProjects() {
+    this.requests.push({ method: 'scan_agent_session_projects', params: {} });
+    return { candidates: this.agentSessionProjects, truncated: false };
+  }
   setStatus(state) { for (const listener of this.statusListeners) listener({ state }); }
   async answerQuestion(requestId, answer) { this.answers.push({ requestId, answer }); }
   async decideApproval(approvalId, outcome) {
@@ -76,7 +81,8 @@ export class FakeEngine {
     return { parentPath: parent, entries };
   }
   async request(method, params) {
-    this.requests.push({ method, params });
+    this.requests ??= [];
+    this.requests.push({ method, params: structuredClone(params) });
     switch (method) {
       case 'hoh/executor/discover': return ({ pi: this.piDiscovery, kimi: this.kimiDiscovery, codex: this.codexDiscovery })[params.executor] ?? this.discovery;
       case 'hoh/executor/access/get': {
@@ -132,6 +138,7 @@ export class FakeEngine {
         return { applied: true, chatTitle: next, seq: event.seq };
       }
       case 'session/resume': if (!this.store.has(params.sessionId)) throw new Error('session not found'); this.open.add(params.sessionId); return {};
+      case 'session/wait': return {};
       case 'session/working-directory/get':
         if (!this.store.has(params.sessionId)) this.store.set(params.sessionId, {
           title: '', events: [], updatedAt: this.tick(),
@@ -153,7 +160,9 @@ export class FakeEngine {
       case 'session/events': {
         const session = this.store.get(params.sessionId); if (!session) throw new Error('unknown SDK session');
         const after = params.afterSeq ?? -1;
-        const events = session.events.filter(e => e.seq > after).slice(0, params.limit);
+        const events = params.tail === true
+          ? session.events.slice(-params.limit)
+          : session.events.filter(e => e.seq > after).slice(0, params.limit);
         return { events, nextSeq: events.at(-1)?.seq ?? after };
       }
       case 'session/fork-side-chat': {
@@ -183,12 +192,22 @@ export class FakeEngine {
       case 'session/prompt': {
         if (!this.store.has(params.sessionId)) throw new Error('unknown SDK session');
         const session = this.store.get(params.sessionId);
+        session.promptReceipts ??= new Map();
+        const content = JSON.stringify(params.contentBlocks);
+        if (typeof params.messageId === 'string') {
+          const prior = session.promptReceipts.get(params.messageId);
+          if (prior !== undefined) {
+            if (prior !== content) throw new Error('This message ID was already accepted with different content.');
+            return { messageId: params.messageId };
+          }
+          session.promptReceipts.set(params.messageId, content);
+        }
         session.executor ??= this.access.selected.executor;
         session.model ??= this.access.selected.model;
         session.runningRuntimeMode = params.interactionMode === 'plan' ? 'plan' : session.runtimeMode ?? 'confirm';
         this.starts.push({ sessionId: params.sessionId, executor: session.executor, cwd: session.cwd ?? DEFAULT_FOLDER });
         const text = params.contentBlocks.map(block => block.text ?? '').join('');
-        const messageId = `engine-m-${++this.counter}`;
+        const messageId = params.messageId ?? `engine-m-${++this.counter}`;
         // After answering, the engine starts the turn and then records its message (session.v4 order).
         setTimeout(() => {
           this.emitEvent(params.sessionId, 'plugin:external-harness/launch', { runtimeMode: session.runningRuntimeMode, interactionMode: params.interactionMode === 'plan' ? 'plan' : 'default' });

@@ -273,8 +273,8 @@ async fn uses_a_bounded_provider_retry_after_verbatim() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn delegates_an_over_cap_provider_retry_after_in_normal_mode() {
-    let env = Env::new("retry-after-rejected").await;
+async fn caps_an_over_cap_provider_retry_after_in_normal_mode() {
+    let env = Env::new("retry-after-capped").await;
     install(&env, [0.5]).await;
     let mut failure = LlmFailure::new("wait too long", "RATE_LIMIT");
     failure.provider_retry_after_ms = Some(10_001.0);
@@ -285,13 +285,18 @@ async fn delegates_an_over_cap_provider_retry_after_in_normal_mode() {
         Some(normal(1, &["RATE_LIMIT"], 500.0, 10_000.0, 0.0)),
         AbortController::new().signal(),
     );
-    assert_eq!(task.await.unwrap().unwrap(), None);
-    assert!(retry_events(&env).is_empty());
+    wait_for_events(&env, "llm/retry", 1).await;
+    assert_eq!(retry_events(&env)[0]["delayMs"], json!(10_000.0));
+    tokio::time::advance(Duration::from_millis(10_000)).await;
+    assert_eq!(
+        task.await.unwrap().unwrap(),
+        Some(RequestErrorAction::Retry)
+    );
     env.close().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn uses_local_jittered_backoff_when_always_mode_receives_an_over_cap_retry_after() {
+async fn caps_an_over_cap_provider_retry_after_in_always_mode() {
     let env = Env::new("retry-always-over-cap").await;
     install(&env, [1.0]).await;
     let mut failure = LlmFailure::new("wait too long", "AUTH");
@@ -304,8 +309,8 @@ async fn uses_local_jittered_backoff_when_always_mode_receives_an_over_cap_retry
         AbortController::new().signal(),
     );
     wait_for_events(&env, "llm/retry", 1).await;
-    assert_eq!(retry_events(&env)[0]["delayMs"], json!(3.0));
-    tokio::time::advance(Duration::from_millis(3)).await;
+    assert_eq!(retry_events(&env)[0]["delayMs"], json!(4.0));
+    tokio::time::advance(Duration::from_millis(4)).await;
     assert_eq!(
         task.await.unwrap().unwrap(),
         Some(RequestErrorAction::Retry)

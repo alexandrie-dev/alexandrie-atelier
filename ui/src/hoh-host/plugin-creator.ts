@@ -31,9 +31,13 @@ const STANDALONE_INTRO = `# Author an external HoH plugin
 
 The selected folder belongs to the author. The installed HoH binary is enough to start this workflow. Do not require Git, a HoH checkout, or a build of the app. Keep plugin files inside the selected folder. The user profile's external_plugins directory is for installed artifacts, not source projects.
 
-## Start with an interview
+## Start from the request
 
-Use the author's language and ask exactly one design question per turn. Offer a recommendation and a short reason. The first reply must ask a question, even if it is only to confirm the plan. Use a structured question tool when available. Before writing files, show the proposed files, permissions and checks. Wait for approval before scaffolding or implementing. If scope changes, confirm the revised plan.
+Use the author's language. If the request already explains the intended behavior, start implementing it in the selected folder and do not require an interview, plan approval, or an extra confirmation. Ask one focused question only when a missing choice blocks safe implementation. Keep work within the selected folder. Explain the files, checks, and any assumptions as you work.
+
+## Keep permission approval explicit
+
+Before adding or changing requested permissions, explain each permission and what it allows. Wait for the user's explicit approval before writing or activating a permission change. Never infer permission approval from approval of the feature or plan. If permissions do not change, proceed without an extra approval round.
 
 ## Author inside the selected folder`;
 
@@ -49,7 +53,7 @@ ${SKILL_DRAFT}
 const STANDALONE_PLUGIN_AUTHORING = `${STANDALONE_INTRO}
 
 - For an interactive page inside HoH, build a local UI package for Linux desktop. Create a folder named for the plugin ID with hoh-package.json and dist/ui.js. The JavaScript must be self-contained and export a synchronous mount(root) function. Use the supplied root for elements and element.style for styling.
-- Include formatVersion: 2, id, version, digest, ui: { "entry": "dist/ui.js" }, requestedPermissions: { "ui": ["page"] }, contributes: { "ui": { "pages": [{ "id": "main", "name": "Your page name", "handler": "mount" }] } }, and requires: { "services": { "ui": { "protocolVersions": [1] } } }. Set digest to "sha256:" followed by the lowercase SHA-256 of the exact dist/ui.js bytes. Recompute it after each change.
+- Include formatVersion: 2, id, version, digest, ui: { "entry": "dist/ui.js" }, requestedPermissions: { "ui": ["page"] }, contributes: { "ui": { "pages": [{ "id": "main", "name": "Your page name", "handler": "mount" }] } }, and requires: { "services": { "ui": { "protocolVersions": [1] } } }. Run hoh plugin pack <package-folder> to validate the completed package and compute the lowercase SHA-256 digest of the exact ui.entry bytes. Run it again after changing the entry.
 - Keep the plugin UI inside its own page. This surface has no HoH API, project or chat access, direct network, or persistent storage. For data the user wants to retain, discuss the missing storage capability before promising it. Only suggest a browser app if the user asks for one.
 - Send the user the package folder and explain how to open it in Plugins. Mounting the page does not require Node or rebuilding HoH. Never write directly into external_plugins without the user's explicit request.
 ${SKILL_DRAFT}

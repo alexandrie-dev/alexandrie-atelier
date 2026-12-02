@@ -16,6 +16,7 @@ hoh-llm = { path = "../hoh-llm" }
 hoh-timeout = { path = "../hoh-timeout" }
 hoh-util-crypto = { path = "../hoh-util-crypto" }
 futures-util.workspace = true
+jiff.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

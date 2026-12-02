@@ -2,7 +2,7 @@
 
 mod session;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use schemars::JsonSchema;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::RwLock;
 
 use session::PiSession;
 
@@ -117,6 +118,7 @@ fn windows_launcher_finds_npm_and_native_entrypoints_only_on_absolute_paths() {
 pub struct PiHarness {
     executable: PathBuf,
     session_dir: PathBuf,
+    pending_sessions: Arc<RwLock<HashMap<(String, String), String>>>,
 }
 
 impl PiHarness {
@@ -124,6 +126,7 @@ impl PiHarness {
         Self {
             executable,
             session_dir,
+            pending_sessions: Arc::default(),
         }
     }
 
@@ -344,7 +347,7 @@ impl PiHarness {
             auth: AuthState::Unknown,
             models: Vec::new(),
             detail: None,
-            supported_access_modes: None,
+            supported_access_modes: Some(vec![AccessMode::Full]),
             failure: None,
         };
         let mut spec = match self.spec(&std::env::temp_dir()) {
@@ -385,6 +388,30 @@ impl PiHarness {
         ensure_policy(&params, access)?;
         let mut spec = self.spec(Path::new(&params.cwd))?;
         check_version(&Self::version(&mut spec).await?)?;
+        let selected_model = params
+            .model
+            .as_deref()
+            .filter(|model| *model != "default")
+            .map(parse_model_selection)
+            .transpose()?;
+        if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
+            let mut probe = spec.clone();
+            probe.cwd = Some(std::env::temp_dir());
+            let available = Self::models(probe).await.map_err(|_| {
+                HarnessFailure::new(
+                    code::HARNESS,
+                    "Pi's model catalog could not be refreshed. Retry the provider check or return to the model picker; no Pi session was created.",
+                )
+            })?;
+            if !available.iter().any(|entry| entry.id == model) {
+                return Err(HarnessFailure::new(
+                    code::HARNESS,
+                    format!(
+                        "Pi no longer lists the selected model `{model}`. Return to the model picker, choose an available replacement, then retry your saved message; no Pi session was created."
+                    ),
+                ));
+            }
+        }
         let mut directories = tokio::fs::DirBuilder::new();
         directories.recursive(true);
         #[cfg(unix)]
@@ -404,7 +431,18 @@ impl PiHarness {
         })?;
         spec.args
             .extend(["--session-dir".to_owned(), session_dir.to_owned()]);
-        let resume = params.resume.as_ref().map(|id| id.as_str());
+        let recovery_key = (params.session_id.clone(), params.cwd.clone());
+        let pending = self
+            .pending_sessions
+            .read()
+            .await
+            .get(&recovery_key)
+            .cloned();
+        let resume = params
+            .resume
+            .as_ref()
+            .map(|id| id.as_str())
+            .or(pending.as_deref());
         if let Some(id) = resume {
             if !valid_session_id(id) {
                 return Err(missing_session());
@@ -414,30 +452,47 @@ impl PiHarness {
         let (session, events) = PiSession::spawn(&spec)?;
         let state = session.call(json!({"type":"get_state"})).await?;
         let native_id = session_id(&state)?;
-        if let Some(resume) = resume {
+        if let Some(resume) = resume
+            && native_id != resume
+        {
+            return Err(missing_session());
+        }
+        if params.resume.is_some() {
             let message_count = state["messageCount"].as_u64().ok_or_else(|| {
                 HarnessFailure::new(code::PROTOCOL, "Pi did not return a valid message count.")
             })?;
-            if native_id != resume || message_count == 0 {
+            if message_count == 0 {
                 return Err(missing_session());
             }
+        } else {
+            // A setup failure after get_state can leave a newly allocated native session behind.
+            // Retain its identity so an explicit retry can finish setting it up.
+            self.pending_sessions
+                .write()
+                .await
+                .insert(recovery_key.clone(), native_id.to_owned());
         }
-        if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
-            let (provider, model_id) = model.split_once('/').ok_or_else(|| {
-                HarnessFailure::new(
-                    code::HARNESS,
-                    "Choose a Pi model from the provider catalog.",
-                )
-            })?;
+        if let Some((provider, model_id)) = selected_model {
             session
                 .call(json!({"type":"set_model","provider":provider,"modelId":model_id}))
                 .await?;
         }
         if let Some(effort) = params.effort {
-            session
-                .call(json!({"type":"set_thinking_level","level":effort}))
+            let levels = session
+                .call(json!({"type":"get_available_thinking_levels"}))
                 .await?;
+            let supported = levels["levels"].as_array().is_some_and(|levels| {
+                levels
+                    .iter()
+                    .any(|level| level.as_str() == Some(effort.as_str()))
+            });
+            if supported {
+                session
+                    .call(json!({"type":"set_thinking_level","level":effort}))
+                    .await?;
+            }
         }
+        self.pending_sessions.write().await.remove(&recovery_key);
         Ok(Started {
             result: StartResult {
                 native_session_id: native_id.to_owned().into(),
@@ -573,6 +628,22 @@ fn model_id(model: &Value) -> Option<String> {
         .filter(|s| !s.is_empty() && !s.contains('/'))?;
     let id = model["id"].as_str().filter(|s| !s.is_empty())?;
     Some(format!("{provider}/{id}"))
+}
+
+fn parse_model_selection(model: &str) -> HarnessResult<(&str, &str)> {
+    let Some((provider, id)) = model.split_once('/') else {
+        return Err(HarnessFailure::new(
+            code::HARNESS,
+            "This Pi model selection is invalid. Return to the model picker, choose an available model, and retry your saved message.",
+        ));
+    };
+    if provider.is_empty() || provider.contains('/') || id.is_empty() {
+        return Err(HarnessFailure::new(
+            code::HARNESS,
+            "This Pi model selection is invalid. Return to the model picker, choose an available model, and retry your saved message.",
+        ));
+    }
+    Ok((provider, id))
 }
 
 fn model_efforts(model: &Value) -> Option<Vec<&'static str>> {

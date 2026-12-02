@@ -1,8 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, Var, useGT, useMessages } from "gt-react";
 import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -61,7 +61,6 @@ import {
   type ContextMenuSource,
   ProjectId,
   type ScopedThreadRef,
-  type ThreadId,
 } from "@t3tools/contracts";
 import {
   resolveListedAncestorThreadRef,
@@ -75,6 +74,7 @@ import {
   ListFilterIcon,
   PlusIcon,
   SettingsIcon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -855,6 +855,118 @@ function useSidebarLookups() {
     projectGroupByScopeKey,
     projectScopeItems,
   };
+}
+
+type StorageRecoveryCandidate = { readonly copyNumber: number; readonly version: string; readonly createdAt: number; readonly formatVersion: number; readonly sizeBytes: number };
+type StorageDiagnostic = { readonly id?: string; readonly state: string; readonly recoveryCandidates?: readonly StorageRecoveryCandidate[] };
+
+function StorageDiagnosticsNotice({ diagnostics, onOpenRestored }: {
+  diagnostics: readonly StorageDiagnostic[];
+  onOpenRestored(id: string): Promise<void>;
+}) {
+  const gt = useGT();
+  const restoreInFlight = useRef(false);
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+  const [unopenedChat, setUnopenedChat] = useState<string | null>(null);
+  if (diagnostics.length === 0) return null;
+  const safeId = (id: string | undefined) =>
+    id !== undefined && /^[A-Za-z0-9._:-]{1,80}$/u.test(id) ? id : null;
+  const detail = (state: string) => {
+    switch (state) {
+      case "compression-mismatch":
+        return gt("This chat uses a compression format Atelier cannot read. Keep Atelier updated and back up your profile before attempting conversion.");
+      case "duplicate-id":
+        return gt("Two stored copies have the same chat ID. Both copies are preserved. Back up your Atelier profile before asking support to help choose a copy.");
+      case "unsupported-format":
+        return gt("This chat was saved by a newer or unsupported format. Keep the original and update Atelier before trying to open it.");
+      case "corrupt-header":
+      case "corrupt-generation":
+      case "corrupt-log":
+        return gt("Atelier found damaged chat data and left it in place. Back up your Atelier profile before seeking help.");
+      case "unreadable-session":
+      case "unreadable-generation":
+      case "ambiguous-generation":
+        return gt("Atelier could not safely read this chat and left its stored data in place. Back up your profile before seeking help.");
+      default:
+        return gt("Atelier needs attention to this stored chat and has left its data in place. Back up your profile before seeking help.");
+    }
+  };
+  return (
+    <details
+      className="mx-2 mb-2 rounded-md border border-border bg-muted/50 p-3 text-sm text-foreground"
+      data-testid="storage-diagnostics-notice"
+    >
+      <summary className="flex cursor-pointer items-center gap-2 font-medium">
+        <TriangleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden />
+        <T>Some saved chats need attention.</T>
+      </summary>
+      <ul className="mt-2 max-h-40 list-disc space-y-2 overflow-y-auto pl-5 text-muted-foreground">
+        {diagnostics.map((diagnostic, index) => {
+          const id = safeId(diagnostic.id);
+          const candidates = diagnostic.state === "duplicate-id" ? diagnostic.recoveryCandidates ?? [] : [];
+          return (
+            <li key={`${diagnostic.state}:${diagnostic.id ?? "unknown"}:${index}`}>
+              {id ? <span className="font-medium text-foreground"><T>Chat <Var>{id}</Var>: </T></span> : null}
+              {candidates.length > 1
+                ? gt("This chat has multiple saved copies. Choose the copy you want to restore.")
+                : detail(diagnostic.state)}
+              {id && candidates.length > 1 ? (
+                <ol className="mt-2 list-decimal space-y-2 pl-5">
+                  {candidates.map((candidate) => {
+                    const key = `${id}:${candidate.version}`;
+                    const date = Number.isSafeInteger(candidate.createdAt) ? new Date(candidate.createdAt).toLocaleString() : gt("Unknown date");
+                    const size = candidate.sizeBytes < 1024 * 1024
+                      ? `${Math.max(1, Math.round(candidate.sizeBytes / 1024))} KB`
+                      : `${(candidate.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+                    return (
+                      <li key={candidate.version} className="rounded border border-border p-2">
+                        <div className="text-foreground"><T>Copy <Var>{candidate.copyNumber}</Var> · saved {date} · format v<Var>{candidate.formatVersion}</Var> · <Var>{size}</Var></T></div>
+                        <button
+                          type="button"
+                          className="mt-1 rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-60"
+                          disabled={restoring !== null}
+                          onClick={async () => {
+                            if (restoreInFlight.current) return;
+                            const bridge = (globalThis as any).__HOH_SESSION_RECOVERY__;
+                            if (typeof bridge?.restore !== "function") {
+                              setRestoreMessage(gt("Chat recovery is unavailable in this window."));
+                              return;
+                            }
+                            restoreInFlight.current = true;
+                            setRestoring(key);
+                            setRestoreMessage(null);
+                            setUnopenedChat(null);
+                            try {
+                              const restoredId = await bridge.restore(id, candidate.version);
+                              setRestoreMessage(gt("Restored as a new chat."));
+                              await onOpenRestored(restoredId).catch(() => setUnopenedChat(restoredId));
+                            } catch {
+                              setRestoreMessage(gt("Atelier could not finish restoring this copy. The original copies are preserved. Retry from diagnostics."));
+                            }
+                            restoreInFlight.current = false;
+                            setRestoring(null);
+                          }}
+                        >
+                          {restoring === key ? <T>Restoring…</T> : <T>Restore this copy as a new chat</T>}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {restoreMessage ? <p className="mt-2" role="status">{restoreMessage}</p> : null}
+      {unopenedChat ? <button type="button" className="mt-1 underline" onClick={() => {
+        void onOpenRestored(unopenedChat).then(() => setUnopenedChat(null), () => {
+          setRestoreMessage(gt("The restored chat is saved. Try opening it again."));
+        });
+      }}><T>Open restored chat</T></button> : null}
+    </details>
+  );
 }
 
 function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }) {
@@ -2978,6 +3090,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  const primaryConfig = primaryEnvironmentId ? serverConfigs.get(primaryEnvironmentId) : undefined;
+  const storageDiagnostics = primaryConfig?.sessionDiagnostics ?? [];
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3224,6 +3338,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <StorageDiagnosticsNotice diagnostics={storageDiagnostics} onOpenRestored={(id) => (
+          primaryEnvironmentId
+            ? navigateToThread(scopeThreadRef(primaryEnvironmentId, ThreadId.make(id)))
+            : Promise.reject(new Error("The local environment is not connected."))
+        )} />
         <SidebarGroup className="flex-1" role="presentation">
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (

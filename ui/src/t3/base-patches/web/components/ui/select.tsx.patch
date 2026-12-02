@@ -1,0 +1,14 @@
+--- a/web/components/ui/select.tsx
++++ b/web/components/ui/select.tsx
+@@ -132 +132 @@
+-          className="origin-(--transform-origin) rounded-lg text-foreground outline-none [-webkit-app-region:no-drag]"
++          className="origin-(--transform-origin) rounded-lg text-foreground outline-none [--select-window-width:min(var(--available-width,100vw),calc(100vw_-_1rem))] max-w-(--select-window-width) [-webkit-app-region:no-drag]"
+@@ -145 +145 @@
+-              matchTriggerWidth && "min-w-(--anchor-width)",
++              matchTriggerWidth && "min-w-[min(var(--anchor-width),var(--select-window-width))]",
+@@ -178 +178 @@
+-        "flex min-h-8 in-data-[side=none]:min-w-[calc(var(--anchor-width)+1.25rem)] cursor-pointer items-center rounded-sm px-2 py-1 text-base outline-none data-selected:bg-foreground/[0.08] data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
++        "flex min-h-8 in-data-[side=none]:min-w-[min(calc(var(--anchor-width)+1.25rem),var(--select-window-width))] cursor-pointer items-center rounded-sm px-2 py-1 text-base outline-none data-selected:bg-foreground/[0.08] data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+@@ -185 +185 @@
+-        className="min-w-0 flex-1 [&_svg:not([class*='text-'])]:text-muted-foreground"
++        className="min-w-0 flex-1 [overflow-wrap:anywhere] [&_svg:not([class*='text-'])]:text-muted-foreground"

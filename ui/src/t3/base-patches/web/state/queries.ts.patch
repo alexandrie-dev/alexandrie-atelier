@@ -1,0 +1,8 @@
+--- a/web/state/queries.ts
++++ b/web/state/queries.ts
+@@ -66,0 +67 @@
++  coverage: [],
+@@ -122,0 +124 @@
++  readonly coverage: ThreadSearchResultsState["coverage"];
+@@ -177,0 +180 @@
++    coverage: result.coverage,

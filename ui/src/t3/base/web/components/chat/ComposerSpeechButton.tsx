@@ -1,5 +1,5 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type PointerEvent, type ReactElement } from "react";
 
@@ -82,6 +82,13 @@ function RecordingStatus(props: {
           ? ` / ${formatElapsed(props.recordingLimitSeconds)}`
           : ""}
       </span>
+      {props.recordingLimitSeconds !== undefined &&
+        props.recordingLimitSeconds - elapsedSeconds <= 10 &&
+        props.recordingLimitSeconds - elapsedSeconds > 0 ? (
+          <span role="status" aria-live="polite" className="sr-only">
+            <T>Recording will stop soon.</T>
+          </span>
+        ) : null}
       <div className="me-1.5 flex w-16 min-w-0 shrink grow">
         <VoiceWaveform level={props.level} />
       </div>

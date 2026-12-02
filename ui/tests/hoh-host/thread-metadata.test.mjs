@@ -87,7 +87,12 @@ test('a storage failure does not report a successful pin or mutate its state', a
   f.storage.setItem = (key, value) => { if (key === 'hoh-host.thread-metadata.v1') throw new Error('full'); original(key, value); };
   const first = await f.open();
   const result = await first.client.request('orchestration.dispatchCommand', { type: 'thread.pin', commandId: 'test', threadId: 'chat' });
-  assert.equal(result._tag, 'Failure'); assert.equal((await projection(first.client)).pinnedAt, null); close(first);
+  assert.equal(result._tag, 'Failure');
+  assert.equal((await projection(first.client)).pinnedAt, null);
+  f.storage.setItem = original;
+  assert.equal(first.host.home.retrySave(), true);
+  assert.ok((await projection(first.client)).pinnedAt);
+  close(first);
 });
 
 test('metadata is restored when an event arrives before a delayed session list', async () => {

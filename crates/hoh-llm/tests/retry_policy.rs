@@ -52,6 +52,7 @@ fn rejects_invalid_policy() {
             json!({"mode":"normal","maxRetries":9007199254740992_u64}),
             "maxRetries",
         ),
+        (json!({"mode":"normal","maxRetries":21}), "0 to 20"),
         (
             json!({"mode":"always","backoff":{"initialDelayMs":0}}),
             "initialDelayMs",
@@ -125,6 +126,7 @@ fn declares_the_resolver_bound_in_the_schema() {
     }
     let s = retry_policy_schema();
     assert_eq!(s["oneOf"][0]["properties"]["retryableCodes"]["minItems"], 1);
+    assert_eq!(s["oneOf"][0]["properties"]["maxRetries"]["maximum"], 20);
 }
 #[test]
 fn accepts_the_smallest_values_inside_the_schema_bounds_and_still_defaults_the_codes() {
@@ -184,7 +186,7 @@ fn validates_typed_non_finite_backoff_and_publishes_its_bounds_through_schemars(
     let schema = value(schema);
     assert_eq!(
         schema["oneOf"][0]["properties"]["maxRetries"]["maximum"],
-        json!(9007199254740991_u64)
+        json!(20)
     );
     assert_eq!(
         schema["oneOf"][0]["properties"]["retryableCodes"]["items"]["anyOf"][0]["enum"],

@@ -1,5 +1,8 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { type ComponentProps, useLayoutEffect } from "react";
+import { type ComponentProps, use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { T } from "gt-react";
+import { useRouter } from "@tanstack/react-router";
+import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
@@ -10,6 +13,11 @@ import {
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+import { Button } from "../ui/button";
+import { addressedCitationTarget, addressedWindowEnd } from "../../../../../t3-entry/history-window.logic.mjs";
+import { addressedTurnEnd } from "../../../../../hoh-host/history-window-range";
+import { readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
 
 /**
  * The timeline with the streamed text. ChatView reads the thread through its quiet
@@ -36,9 +44,129 @@ export function ThreadTimeline({
   detailLoading: boolean;
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
-  const serverEntries = useIncrementalTimelineEntries(activeThreadKey, {
+  const find = use(ThreadFindTimelineContext);
+  const [liveWindowBoundary, setLiveWindowBoundary] = useState<{ readonly threadKey: string; readonly ordinal: number } | null>(null);
+  const liveBoundaryOrdinal = liveWindowBoundary?.threadKey === activeThreadKey
+    ? liveWindowBoundary.ordinal
+    : null;
+  const router = useRouter();
+  const [dismissedRestoreKey, setDismissedRestoreKey] = useState<string | null>(null);
+  const [dismissedCitationKey, setDismissedCitationKey] = useState<string | null>(null);
+  const citationRequest = timelineProps.citationRequest?.key === dismissedCitationKey
+    ? null
+    : timelineProps.citationRequest;
+  const citationMessageId = citationRequest?.citation.messageId;
+  const returnToLatest = () => {
+    if (activeThreadKey && rememberedPosition && rememberedMessageId !== null) {
+      rememberTimelinePosition(activeThreadKey, { ...rememberedPosition, atEnd: true }, true);
+      setDismissedRestoreKey(`${activeThreadKey}:${rememberedMessageId}`);
+    }
+    if (citationRequest) {
+      setDismissedCitationKey(citationRequest.key);
+      const current = router.state.location.href;
+      const href = withoutAssistantCitationHash(current);
+      if (href !== current) void router.navigate({ href, replace: true, resetScroll: false });
+    }
+    find?.returnToLatest();
+  };
+  const citedEntryId = timelineProps.citationHistory?._tag === "found" && citationMessageId
+    ? addressedCitationTarget(citationMessageId)
+    : null;
+  const requestedCitationEntryId = citationMessageId
+    ? addressedCitationTarget(citationMessageId)
+    : null;
+  const rememberedPosition = activeThreadKey ? readTimelinePosition(activeThreadKey) : undefined;
+  const rememberedMessageId = rememberedPosition?.atEnd === false ? rememberedPosition.rowId : null;
+  const attemptedPositionRestore = useRef(new Set<string>());
+  const rememberedMessageIsVisible = rememberedMessageId !== null && visibleTurnItems.some(({ item }) =>
+    item.id === rememberedMessageId || item.messageId === rememberedMessageId || item.sourceItemId === rememberedMessageId,
+  );
+  const rememberedAddressSettled = rememberedMessageId !== null &&
+    timelineProps.historyControls?.windowTarget === rememberedMessageId &&
+    timelineProps.historyControls.windowLoading !== true &&
+    (timelineProps.historyControls.windowError != null || timelineProps.historyControls.windowHasMore === false);
+  useEffect(() => {
+    const restoreKey = activeThreadKey && rememberedMessageId !== null
+      ? `${activeThreadKey}:${rememberedMessageId}`
+      : null;
+    if (
+      !find || rememberedMessageId === null || rememberedMessageIsVisible ||
+      visibleTurnItems.length === 0 || find.historyWindowEntryId !== null || !timelineProps.historyControls ||
+      restoreKey === null || attemptedPositionRestore.current.has(restoreKey)
+    ) return;
+    attemptedPositionRestore.current.add(restoreKey);
+    find.setHistoryWindowEntryId(rememberedMessageId);
+    void timelineProps.historyControls.onLoadEarlier(rememberedMessageId);
+  }, [activeThreadKey, find, rememberedMessageId, rememberedMessageIsVisible, visibleTurnItems.length, timelineProps.historyControls]);
+  useEffect(() => {
+    if (!find || rememberedMessageId === null || find.historyWindowEntryId !== rememberedMessageId || !rememberedMessageIsVisible) return;
+    find.setNavigationReady(true);
+    find.registerReturnToLatest(() => timelineProps.listRef?.current?.scrollToEnd({ animated: true }));
+  }, [find, rememberedMessageId, rememberedMessageIsVisible, timelineProps.listRef]);
+  useEffect(() => {
+    if (!find || requestedCitationEntryId === null) return;
+    const index = addressedWindowEnd(visibleTurnItems, requestedCitationEntryId);
+    const rowOrdinal = index >= 0 ? visibleTurnItems[index]?.item.ordinal : undefined;
+    const isInLiveWindow = rowOrdinal !== undefined &&
+      (liveBoundaryOrdinal === null || rowOrdinal >= liveBoundaryOrdinal);
+    if (!isInLiveWindow) find.setHistoryWindowEntryId(requestedCitationEntryId);
+  }, [find, requestedCitationEntryId, visibleTurnItems, liveBoundaryOrdinal]);
+  useEffect(() => {
+    if (!find) return;
+    if (citedEntryId !== null && find.historyWindowEntryId === citedEntryId) {
+      find.setNavigationReady(true);
+      find.registerReturnToLatest(() => timelineProps.listRef?.current?.scrollToEnd({ animated: true }));
+    }
+  }, [citedEntryId, find, timelineProps.listRef]);
+  const windowEntryId = find?.historyWindowEntryId ?? null;
+  const liveCursorOrdinal = /^\d+$/.test(timelineProps.historyControls?.historyCursor ?? "")
+    ? Number(timelineProps.historyControls?.historyCursor)
+    : null;
+  useEffect(() => {
+    if (
+      windowEntryId !== null &&
+      activeThreadKey !== null &&
+      liveBoundaryOrdinal === null &&
+      visibleTurnItems.length > 0
+    )
+      setLiveWindowBoundary({ threadKey: activeThreadKey, ordinal: visibleTurnItems[0]!.item.ordinal });
+  }, [windowEntryId, activeThreadKey, liveBoundaryOrdinal, visibleTurnItems]);
+  useEffect(() => {
+    if (
+      windowEntryId === null &&
+      liveWindowBoundary?.threadKey === activeThreadKey &&
+      liveBoundaryOrdinal !== null &&
+      liveCursorOrdinal !== null &&
+      liveCursorOrdinal < liveBoundaryOrdinal
+    )
+      setLiveWindowBoundary({ threadKey: activeThreadKey!, ordinal: liveCursorOrdinal });
+  }, [windowEntryId, activeThreadKey, liveWindowBoundary, liveBoundaryOrdinal, liveCursorOrdinal]);
+  const windowEnd = windowEntryId === null ? -1 : addressedWindowEnd(visibleTurnItems, windowEntryId);
+  const liveVisibleItems = liveBoundaryOrdinal === null
+    ? visibleTurnItems
+    : visibleTurnItems.filter(({ item }) => item.ordinal >= liveBoundaryOrdinal);
+  const timelineItems = windowEnd >= 0
+    ? visibleTurnItems.slice(0, addressedTurnEnd(visibleTurnItems, windowEnd))
+    : liveVisibleItems;
+  const liveHistoryControls = timelineProps.historyControls;
+  const windowHistoryControls = windowEntryId !== null && liveHistoryControls
+    ? {
+        ...liveHistoryControls,
+        hasMoreHistory: windowEnd >= 0 && liveHistoryControls.windowTarget === windowEntryId && liveHistoryControls.windowHasMore === true,
+        loading: windowEnd >= 0 && liveHistoryControls.windowTarget === windowEntryId && liveHistoryControls.windowLoading === true,
+        error: windowEnd >= 0 && liveHistoryControls.windowTarget === windowEntryId ? liveHistoryControls.windowError ?? null : null,
+        onLoadEarlier: () => liveHistoryControls.onLoadEarlier(windowEntryId),
+      }
+    : liveHistoryControls;
+  const serverEntries = useIncrementalTimelineEntries(
+    windowEntryId !== null
+      ? `${activeThreadKey}:history-window:${windowEntryId}`
+      : liveBoundaryOrdinal === null
+        ? activeThreadKey
+        : `${activeThreadKey}:live-window:${liveBoundaryOrdinal}`,
+    {
     ...entriesInput,
-    visibleTurnItems,
+    visibleTurnItems: timelineItems,
   });
   const entries = draftEntries ?? serverEntries;
   const displayedEntries = resolveThreadSwitchTimeline({
@@ -55,6 +183,24 @@ export function ThreadTimeline({
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <>
+      {windowEnd >= 0 ? (
+        <div role="status" className="flex shrink-0 items-center justify-center gap-2 border-b border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+          <span><T>Showing an earlier chat fragment.</T></span>
+          <Button size="xs" variant="ghost" onClick={returnToLatest}>
+            <T>Return to latest</T>
+          </Button>
+        </div>
+      ) : null}
+      <MessagesTimeline
+        {...timelineProps}
+        citationRequest={citationRequest}
+        {...(windowHistoryControls ? { historyControls: windowHistoryControls } : {})}
+        deferPositionRestore={rememberedMessageId !== null && !rememberedMessageIsVisible && !rememberedAddressSettled &&
+          dismissedRestoreKey !== `${activeThreadKey}:${rememberedMessageId}`}
+        syncing={syncing}
+        timelineEntries={displayedEntries}
+      />
+    </>
   );
 }

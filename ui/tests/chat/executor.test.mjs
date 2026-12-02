@@ -57,6 +57,10 @@ test('project settings are off exactly when --setting-sources has no `project`',
 });
 test('sign-in state that is not known is not "ready"; garbage answers never throw', () => {
   assert.equal(discoverView({ ...base, auth: 'unknown' }).ready, false);
+  const unknown = discoverView({ ...base, auth: 'unknown', detail: 'initialize did not report account information.' });
+  assert.match(unknown.headline, /initialize did not report account information/);
+  assert.match(unknown.headline, /Повторите проверку после входа/);
+  assert.doesNotMatch(unknown.headline, /не вошли/);
   for (const garbage of [null, undefined, {}, 'x', { installed: true, models: 'no' }]) assert.equal(discoverView(garbage).ready, false);
 });
 test('model names: displayName, then id; default is «По умолчанию»', () => {

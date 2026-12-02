@@ -31,6 +31,8 @@ pub struct PagePlugin {
     name: String,
     version: String,
     digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "chatPanel")]
     chat_panel: Option<ChatPanel>,
     #[serde(
@@ -51,6 +53,16 @@ pub struct PagePlugin {
         rename = "secretaryChat"
     )]
     secretary_chat: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarketplaceRelease {
+    pub(super) id: String,
+    pub(super) version: String,
+    pub(super) commit: String,
+    pub(super) digest: String,
+    pub(super) permissions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -165,17 +177,26 @@ pub enum PanelEvent {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Catalog {
-    directory: String,
     packages: Vec<PagePlugin>,
     rejected: Vec<Rejection>,
     prepared: Option<PagePlugin>,
+    prepared_error: Option<String>,
+    rollback_available: Vec<String>,
 }
 
 #[derive(Serialize)]
 pub struct InstalledPlugin {
     package: PagePlugin,
     catalog: Catalog,
+}
+
+#[derive(Serialize)]
+pub struct ReplacementPreview {
+    token: String,
+    candidate: PagePlugin,
+    installed: Option<PagePlugin>,
 }
 
 #[derive(Serialize)]
@@ -213,6 +234,8 @@ pub async fn list_external_ui_plugins(window: WebviewWindow) -> Result<Catalog, 
 pub async fn install_external_ui_plugin(
     window: WebviewWindow,
     prepared: Option<PagePlugin>,
+    replace: Option<PagePlugin>,
+    approved_permissions: Vec<String>,
 ) -> Result<Option<InstalledPlugin>, String> {
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
@@ -231,7 +254,20 @@ pub async fn install_external_ui_plugin(
             std::path::PathBuf::from(folder)
         };
         tauri::async_runtime::spawn_blocking(move || {
-            let package = linux::install(&profile, &source, prepared.as_ref())?;
+            let package = if let Some(expected) = replace.as_ref() {
+                let expected_prepared = prepared
+                    .as_ref()
+                    .ok_or("Refresh Plugins before replacing an installed package.")?;
+                linux::install_replacing(
+                    &profile,
+                    &source,
+                    expected_prepared,
+                    expected,
+                    &approved_permissions,
+                )?
+            } else {
+                linux::install(&profile, &source, prepared.as_ref())?
+            };
             let catalog = linux::catalog_with_prepared(&profile)?;
             Ok(Some(InstalledPlugin { package, catalog }))
         })
@@ -240,7 +276,97 @@ pub async fn install_external_ui_plugin(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = prepared;
+        let _ = (prepared, replace, approved_permissions);
+        Err("External UI plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn preview_external_ui_plugin(
+    window: WebviewWindow,
+) -> Result<Option<ReplacementPreview>, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let Some(folder) = crate::native::pick_folder(window.clone()).await? else {
+            return Ok(None);
+        };
+        let profile = window
+            .app_handle()
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            linux::preview_replacement(&profile, std::path::Path::new(&folder))
+        })
+        .await
+        .map_err(|_| "The plugin preview was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("External UI plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn confirm_external_ui_replacement(
+    window: WebviewWindow,
+    token: String,
+    installed: Option<PagePlugin>,
+    approved_permissions: Vec<String>,
+) -> Result<InstalledPlugin, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let profile = window
+            .app_handle()
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let package = linux::confirm_replacement(
+                &profile,
+                &token,
+                installed.as_ref(),
+                &approved_permissions,
+            )?;
+            let catalog = linux::catalog_with_prepared(&profile)?;
+            Ok(InstalledPlugin { package, catalog })
+        })
+        .await
+        .map_err(|_| "The plugin replacement was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (token, installed, approved_permissions);
+        Err("External UI plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn rollback_external_ui_plugin(
+    window: WebviewWindow,
+    current: PagePlugin,
+) -> Result<InstalledPlugin, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let profile = window
+            .app_handle()
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let package = linux::rollback(&profile, &current)?;
+            let catalog = linux::catalog_with_prepared(&profile)?;
+            Ok(InstalledPlugin { package, catalog })
+        })
+        .await
+        .map_err(|_| "The plugin rollback was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = current;
         Err("External UI plugins require the isolated Linux WebKit view.".into())
     }
 }
@@ -251,8 +377,10 @@ mod marketplace;
 #[tauri::command]
 pub async fn install_marketplace_plugin(
     window: WebviewWindow,
-    id: String,
+    release: MarketplaceRelease,
     installed_digest: Option<String>,
+    repair_rejected: bool,
+    approved_permissions: Vec<String>,
 ) -> Result<InstalledPlugin, String> {
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
@@ -263,7 +391,13 @@ pub async fn install_marketplace_plugin(
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
-            let package = marketplace::install(&profile, &id, installed_digest.as_deref())?;
+            let package = marketplace::install(
+                &profile,
+                &release,
+                installed_digest.as_deref(),
+                repair_rejected,
+                &approved_permissions,
+            )?;
             let catalog = linux::catalog_with_prepared(&profile)?;
             Ok(InstalledPlugin { package, catalog })
         })
@@ -272,8 +406,61 @@ pub async fn install_marketplace_plugin(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (id, installed_digest);
+        let _ = (
+            release,
+            installed_digest,
+            repair_rejected,
+            approved_permissions,
+        );
         Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn remove_external_ui_plugin(
+    window: WebviewWindow,
+    package: PagePlugin,
+) -> Result<Catalog, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let app = window.app_handle().clone();
+        let profile = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || linux::remove(&profile, &package, app))
+            .await
+            .map_err(|_| "The plugin removal was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = package;
+        Err("External UI plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn remove_rejected_external_ui_plugin(
+    window: WebviewWindow,
+    id: String,
+) -> Result<Catalog, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        let app = window.app_handle().clone();
+        let profile = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || linux::remove_rejected(&profile, &id, app))
+            .await
+            .map_err(|_| "The unavailable plugin could not be removed.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("External UI plugins require the isolated Linux WebKit view.".into())
     }
 }
 
@@ -299,6 +486,7 @@ pub async fn open_external_ui_plugin(
         ),
         (Some(_), None, Some(_), None, Some(_))
             | (None, Some(true), None, Some(1..), Some(_))
+            | (None, None, None, Some(1..), Some(_))
             | (None, None, None, None, None)
     ) {
         return Err("The requested placement does not match the plugin.".into());
@@ -339,6 +527,18 @@ pub async fn open_external_ui_plugin(
                             &folder,
                             engine,
                             Some((id, channel.channel_on(window.as_ref().clone()))),
+                        )
+                    }),
+                (None, None, Some(channel)) if snapshot.is_workspace_page() => window
+                    .default_vbox()
+                    .map_err(|_| "The main HoH window is unavailable.".into())
+                    .and_then(|parent| {
+                        linux::open_workspace(
+                            &parent,
+                            snapshot,
+                            &folder,
+                            engine,
+                            Some((0, channel.channel_on(window.as_ref().clone()))),
                         )
                     }),
                 (None, None, None) if snapshot.is_workspace_page() => window
@@ -480,6 +680,7 @@ mod linux {
         },
         path::{Path, PathBuf},
         rc::Rc,
+        sync::{Mutex, OnceLock},
         time::{Duration, Instant},
     };
     use tauri::ipc::Channel;
@@ -488,6 +689,13 @@ mod linux {
     const MAX_PACKAGES: usize = 64;
     pub(super) const MANIFEST_MAX: u64 = 32 * 1024;
     pub(super) const ENTRY_MAX: u64 = 1024 * 1024;
+    struct PendingReplacement {
+        source: File,
+        candidate: PagePlugin,
+    }
+    static PENDING_REPLACEMENTS: OnceLock<
+        Mutex<std::collections::HashMap<String, PendingReplacement>>,
+    > = OnceLock::new();
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -664,7 +872,8 @@ mod linux {
     }
 
     fn read_package(dir: &File, id: &str) -> Result<Snapshot, String> {
-        let manifest_bytes = read_file(dir, Path::new("hoh-package.json"), MANIFEST_MAX)?;
+        let manifest_bytes = read_file(dir, Path::new("hoh-package.json"), MANIFEST_MAX)
+            .map_err(|error| format!("The plugin manifest could not be read: {error}"))?;
         let manifest = parse_manifest(&manifest_bytes)?;
         if manifest.format_version != 2
             || manifest.id != id
@@ -700,6 +909,7 @@ mod linux {
                             "sha256:{}",
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
+                        permissions: permissions.clone(),
                         chat_panel: None,
                         home_review_carousel: Some(carousel),
                         workspace_label: None,
@@ -736,6 +946,7 @@ mod linux {
                             "sha256:{}",
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
+                        permissions: permissions.clone(),
                         chat_panel: Some(panel),
                         home_review_carousel: None,
                         workspace_label: None,
@@ -764,7 +975,16 @@ mod linux {
                     [6] => Some(WorkspaceBridge::Tracker(&manifest_bytes)),
                     _ => None,
                 };
-                read_page(dir, id, manifest.version, page, ui, digest, bridge)
+                read_page(
+                    dir,
+                    id,
+                    manifest.version,
+                    permissions.clone(),
+                    page,
+                    ui,
+                    digest,
+                    bridge,
+                )
             }
             _ => Err("This package does not match a supported external UI contract.".into()),
         }
@@ -796,6 +1016,7 @@ mod linux {
         dir: &File,
         id: &str,
         version: String,
+        permissions: Vec<String>,
         page: Page,
         ui: Ui,
         expected_digest: String,
@@ -845,7 +1066,7 @@ mod linux {
         } else {
             (
                 expected_digest,
-                ";mount(document.getElementById('hoh-plugin-root'));\n".into(),
+                ";Promise.resolve().then(() => mount(document.getElementById('hoh-plugin-root'))).catch(error => { window.webkit?.messageHandlers?.hohMountFailure?.postMessage(String(error?.message ?? error)); });\n".into(),
             )
         };
         Ok(Snapshot {
@@ -854,6 +1075,7 @@ mod linux {
                 name: page.name,
                 version,
                 digest,
+                permissions,
                 chat_panel: None,
                 home_review_carousel: None,
                 workspace_label: page.sidebar_label,
@@ -909,12 +1131,13 @@ mod linux {
     }
 
     pub(super) fn catalog(profile: &Path) -> Result<Catalog, String> {
-        let (path, directory) = folder(profile)?;
+        let (_, directory) = folder(profile)?;
         let mut catalog = Catalog {
-            directory: path.to_string_lossy().into_owned(),
             packages: Vec::new(),
             rejected: Vec::new(),
             prepared: None,
+            prepared_error: None,
+            rollback_available: Vec::new(),
         };
         let Some(directory) = directory else {
             return Ok(catalog);
@@ -924,12 +1147,18 @@ mod linux {
                 continue;
             };
             match read(&directory, &id) {
-                Ok(snapshot) => catalog.packages.push(snapshot.package),
+                Ok(snapshot) => {
+                    if previous_version(&directory, &id).is_ok() {
+                        catalog.rollback_available.push(id);
+                    }
+                    catalog.packages.push(snapshot.package);
+                }
                 Err(reason) => catalog.rejected.push(Rejection { id, reason }),
             }
         }
         catalog.packages.sort_by(|a, b| a.id.cmp(&b.id));
         catalog.rejected.sort_by(|a, b| a.id.cmp(&b.id));
+        catalog.rollback_available.sort();
         Ok(catalog)
     }
 
@@ -976,17 +1205,178 @@ mod linux {
         Ok((id, source))
     }
 
+    pub(super) fn preview_replacement(
+        profile: &Path,
+        path: &Path,
+    ) -> Result<Option<ReplacementPreview>, String> {
+        let (id, source) = source_package(path)?;
+        let candidate = read_package(&source, id)?.package;
+        let (_, root) = folder(profile)?;
+        let installed = if let Some(root) = root {
+            let entries = catalog_entries(&root)?;
+            if entries.iter().any(|entry| entry.file_name() == id) {
+                Some(read(&root, id)?.package)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut random = [0; 16];
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut random))
+            .map_err(|_| "Could not prepare a plugin replacement preview.")?;
+        let token = hoh_protocol::approval::hex(&random);
+        let state =
+            PENDING_REPLACEMENTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let mut pending = state
+            .lock()
+            .map_err(|_| "The plugin preview is unavailable.")?;
+        pending.clear();
+        pending.insert(
+            token.clone(),
+            PendingReplacement {
+                source,
+                candidate: candidate.clone(),
+            },
+        );
+        Ok(Some(ReplacementPreview {
+            token,
+            candidate,
+            installed,
+        }))
+    }
+
+    pub(super) fn confirm_replacement(
+        profile: &Path,
+        token: &str,
+        expected_installed: Option<&PagePlugin>,
+        approved_permissions: &[String],
+    ) -> Result<PagePlugin, String> {
+        let state = PENDING_REPLACEMENTS
+            .get()
+            .ok_or("The replacement preview expired. Choose the folder again.")?;
+        let pending = state
+            .lock()
+            .map_err(|_| "The plugin preview is unavailable.")?
+            .remove(token)
+            .ok_or("The replacement preview expired. Choose the folder again.")?;
+        let current = read_package(&pending.source, &pending.candidate.id)?.package;
+        if current != pending.candidate {
+            return Err("The selected plugin changed after preview. Review it again.".into());
+        }
+        let manifest = read_file(&pending.source, Path::new("hoh-package.json"), MANIFEST_MAX)?;
+        let expected_candidate = pending.candidate;
+        let previous_permissions = expected_installed
+            .map(|installed| installed.permissions.as_slice())
+            .unwrap_or(&[]);
+        let new_permissions: Vec<_> = expected_candidate
+            .permissions
+            .iter()
+            .filter(|permission| !previous_permissions.contains(permission))
+            .cloned()
+            .collect();
+        if new_permissions.as_slice() != approved_permissions {
+            return Err(
+                "The plugin permissions changed. Review and confirm the requested access again."
+                    .into(),
+            );
+        }
+        let mode = match expected_installed {
+            Some(installed) => InstallMode::ReplaceExternal {
+                expected_prepared: &expected_candidate,
+                expected_installed: installed,
+                approved_permissions,
+            },
+            None => InstallMode::KeepExisting(Some(&expected_candidate)),
+        };
+        let result = install_snapshot(profile, &expected_candidate.id, manifest, mode, |entry| {
+            read_file(&pending.source, entry, ENTRY_MAX)
+        });
+        result
+    }
+
+    pub(super) fn rollback(profile: &Path, current: &PagePlugin) -> Result<PagePlugin, String> {
+        if !valid_id(&current.id) {
+            return Err("The plugin ID is invalid.".into());
+        }
+        let (_, root) = folder(profile)?;
+        let root = root.ok_or("The installed plugin directory is missing.")?;
+        root.lock()
+            .map_err(|_| "Could not lock the plugin directory.")?;
+        let current_snapshot = read(&root, &current.id)?.package;
+        if current_snapshot != *current {
+            return Err(
+                "The installed plugin changed. Refresh and review the rollback again.".into(),
+            );
+        }
+        let previous = previous_version(&root, &current.id)?;
+        let from = CString::new(format!(".rollback-{}", current.id)).unwrap();
+        let to = CString::new(current.id.clone()).unwrap();
+        // SAFETY: descriptors and names remain valid for the atomic directory exchange.
+        if unsafe {
+            libc::renameat2(
+                root.as_raw_fd(),
+                from.as_ptr(),
+                root.as_raw_fd(),
+                to.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        } != 0
+        {
+            return Err("The previous plugin version could not be restored.".into());
+        }
+        Ok(previous)
+    }
+
+    fn previous_version(root: &File, id: &str) -> Result<PagePlugin, String> {
+        let backup = open_beneath(
+            root,
+            Path::new(&format!(".rollback-{id}")),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )
+        .map_err(|_| "There is no previous version to restore.")?;
+        Ok(read_package(&backup, id)?.package)
+    }
+
     pub(super) fn catalog_with_prepared(profile: &Path) -> Result<Catalog, String> {
         let mut catalog = catalog(profile)?;
-        if let Some(path) = prepared_path()
-            && let Ok((id, source)) = source_package(&path)
-            && !catalog.packages.iter().any(|plugin| plugin.id == id)
-        {
-            catalog.prepared = read_package(&source, id)
-                .ok()
-                .map(|snapshot| snapshot.package);
+        if let Some(path) = std::env::var_os("HOH_PLUGIN_PACKAGE") {
+            match read_prepared(Path::new(&path)) {
+                Ok(package) => catalog.prepared = Some(package),
+                Err(reason) => catalog.prepared_error = Some(reason),
+            }
         }
         Ok(catalog)
+    }
+
+    fn read_prepared(path: &Path) -> Result<PagePlugin, String> {
+        if !path.is_absolute() {
+            return Err(
+                "The prepared package path must be absolute. Set HOH_PLUGIN_PACKAGE to its folder."
+                    .into(),
+            );
+        }
+        let (id, source) = source_package(path).map_err(|_| {
+            "The prepared package folder is unavailable. Check HOH_PLUGIN_PACKAGE and choose the folder containing hoh-package.json."
+        })?;
+        read_package(&source, id)
+            .map(|snapshot| snapshot.package)
+            .map_err(|reason| prepared_package_error(&reason))
+    }
+
+    fn prepared_package_error(reason: &str) -> String {
+        if reason.starts_with("Unsupported plugin manifest")
+            || reason.contains("plugin ID, format or version")
+        {
+            "The prepared package manifest is invalid. Fix hoh-package.json and run the package command again.".into()
+        } else if reason.to_ascii_lowercase().contains("manifest") {
+            "The prepared package manifest is missing or unreadable. Check hoh-package.json and run the package command again.".into()
+        } else if reason.contains("UI entry") || reason.contains("JavaScript") {
+            "The prepared package UI entry is missing or its SHA-256 digest does not match. Run the package command again.".into()
+        } else {
+            "The prepared package failed validation. Check its manifest, declared permissions, and UI entry.".into()
+        }
     }
 
     pub(super) fn install(
@@ -994,21 +1384,53 @@ mod linux {
         source: &Path,
         expected: Option<&PagePlugin>,
     ) -> Result<PagePlugin, String> {
+        install_with_mode(profile, source, InstallMode::KeepExisting(expected))
+    }
+
+    pub(super) fn install_replacing(
+        profile: &Path,
+        source: &Path,
+        expected_prepared: &PagePlugin,
+        expected_installed: &PagePlugin,
+        approved_permissions: &[String],
+    ) -> Result<PagePlugin, String> {
+        install_with_mode(
+            profile,
+            source,
+            InstallMode::ReplaceExternal {
+                expected_prepared,
+                expected_installed,
+                approved_permissions,
+            },
+        )
+    }
+
+    fn install_with_mode(
+        profile: &Path,
+        source: &Path,
+        mode: InstallMode<'_>,
+    ) -> Result<PagePlugin, String> {
         let (id, source) = source_package(source)?;
         let manifest_bytes = read_file(&source, Path::new("hoh-package.json"), MANIFEST_MAX)?;
-        install_snapshot(
-            profile,
-            id,
-            manifest_bytes,
-            InstallMode::KeepExisting(expected),
-            |path| read_file(&source, path, ENTRY_MAX),
-        )
+        install_snapshot(profile, id, manifest_bytes, mode, |path| {
+            read_file(&source, path, ENTRY_MAX)
+        })
     }
 
     #[derive(Clone, Copy)]
     pub(super) enum InstallMode<'a> {
         KeepExisting(Option<&'a PagePlugin>),
-        UpdateMarketplace { installed_digest: &'a str },
+        ReplaceExternal {
+            expected_prepared: &'a PagePlugin,
+            expected_installed: &'a PagePlugin,
+            approved_permissions: &'a [String],
+        },
+        RepairRejected {
+            approved_permissions: &'a [String],
+        },
+        UpdateMarketplace {
+            installed_digest: &'a str,
+        },
     }
 
     pub(super) fn install_snapshot(
@@ -1054,6 +1476,8 @@ mod linux {
             .map_err(|error| format!("Could not prepare a plugin snapshot: {error}"))?;
         let prefix = match mode {
             InstallMode::KeepExisting(_) => ".install",
+            InstallMode::ReplaceExternal { .. } => ".replace",
+            InstallMode::RepairRejected { .. } => ".repair",
             InstallMode::UpdateMarketplace { .. } => ".previous",
         };
         let staging_name = format!("{prefix}-{}", hoh_protocol::approval::hex(&random));
@@ -1062,7 +1486,7 @@ mod linux {
             .mode(0o700)
             .create(&staging)
             .map_err(|error| format!("Could not stage the plugin: {error}"))?;
-        let mut keep_previous = false;
+        let mut keep_staging = false;
         let result = (|| {
             fs::write(staging.join("hoh-package.json"), manifest_bytes)
                 .map_err(|error| format!("Could not write the plugin manifest: {error}"))?;
@@ -1079,10 +1503,20 @@ mod linux {
             )
             .map_err(|_| "The staged plugin folder could not be opened safely.")?;
             let package = read_package(&directory, id)?.package;
-            if let InstallMode::KeepExisting(Some(expected)) = mode
-                && *expected != package
-            {
-                return Err("The prepared plugin changed. Refresh Plugins and try again.".into());
+            match mode {
+                InstallMode::KeepExisting(Some(expected)) if *expected != package => {
+                    return Err(
+                        "The prepared plugin changed. Refresh Plugins and try again.".into(),
+                    );
+                }
+                InstallMode::ReplaceExternal {
+                    expected_prepared, ..
+                } if *expected_prepared != package => {
+                    return Err(
+                        "The prepared plugin changed. Refresh Plugins and review it again.".into(),
+                    );
+                }
+                _ => {}
             }
             let entries = catalog_entries(&installed)?;
             let occupied = entries.iter().any(|entry| entry.file_name() == id);
@@ -1104,6 +1538,51 @@ mod linux {
                     }
                     libc::RENAME_NOREPLACE
                 }
+                InstallMode::ReplaceExternal {
+                    expected_installed,
+                    approved_permissions,
+                    ..
+                } => {
+                    let new_permissions: Vec<_> = package
+                        .permissions
+                        .iter()
+                        .filter(|permission| !expected_installed.permissions.contains(permission))
+                        .cloned()
+                        .collect();
+                    if new_permissions.as_slice() != approved_permissions {
+                        return Err("The plugin permissions changed. Review and confirm the requested access again.".into());
+                    }
+                    let existing = existing
+                        .ok()
+                        .flatten()
+                        .map(|snapshot| snapshot.package)
+                        .filter(|package| *package == *expected_installed)
+                        .ok_or(
+                            "The installed plugin changed. Refresh Plugins and review it again.",
+                        )?;
+                    if existing.id != package.id {
+                        return Err(
+                            "The installed plugin ID changed. Refresh Plugins and review it again."
+                                .into(),
+                        );
+                    }
+                    libc::RENAME_EXCHANGE
+                }
+                InstallMode::RepairRejected {
+                    approved_permissions,
+                } => {
+                    let mut requested_permissions = package.permissions.clone();
+                    let mut confirmed_permissions = approved_permissions.to_vec();
+                    requested_permissions.sort();
+                    confirmed_permissions.sort();
+                    if requested_permissions != confirmed_permissions {
+                        return Err("The plugin permissions changed. Review and confirm the requested access again.".into());
+                    }
+                    if !occupied || !catalog(profile)?.rejected.iter().any(|item| item.id == id) {
+                        return Err("The unavailable plugin changed. Refresh Plugins and review the repair again.".into());
+                    }
+                    libc::RENAME_EXCHANGE
+                }
                 InstallMode::UpdateMarketplace { installed_digest } => {
                     let existing = existing
                         .ok()
@@ -1124,8 +1603,35 @@ mod linux {
                     libc::RENAME_EXCHANGE
                 }
             };
-            let from = CString::new(staging_name).expect("generated staging name");
+            let from = CString::new(staging_name.clone()).expect("generated staging name");
             let to = CString::new(id).expect("validated package ID");
+            let rollback_target = if flags == libc::RENAME_EXCHANGE
+                && !matches!(mode, InstallMode::RepairRejected { .. })
+            {
+                let name = format!(".rollback-{id}");
+                let backup = root.join(&name);
+                let flags = match backup.symlink_metadata() {
+                    Ok(_) => {
+                        let directory = open_beneath(
+                            &installed,
+                            Path::new(&name),
+                            libc::O_RDONLY | libc::O_DIRECTORY,
+                        )
+                        .map_err(|_| "The previous rollback package could not be opened safely.")?;
+                        read_package(&directory, id)?;
+                        libc::RENAME_EXCHANGE
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        libc::RENAME_NOREPLACE
+                    }
+                    Err(_) => {
+                        return Err("The previous rollback package could not be checked.".into());
+                    }
+                };
+                Some((CString::new(name).expect("validated package ID"), flags))
+            } else {
+                None
+            };
             // SAFETY: both C strings and the shared directory descriptor outlive the call.
             let status = unsafe {
                 libc::renameat2(
@@ -1140,11 +1646,107 @@ mod linux {
                 let error = std::io::Error::last_os_error();
                 return Err(format!("Could not install the plugin: {error}"));
             }
-            // After an exchange the hidden staging path holds the previous package.
-            keep_previous = flags == libc::RENAME_EXCHANGE;
+            keep_staging = rollback_target.is_some();
+            let revert_exchange = |keep_staging: &mut bool| {
+                // SAFETY: restore the two known child names in the same held directory.
+                let restored = unsafe {
+                    libc::renameat2(
+                        installed.as_raw_fd(),
+                        to.as_ptr(),
+                        installed.as_raw_fd(),
+                        from.as_ptr(),
+                        libc::RENAME_EXCHANGE,
+                    )
+                };
+                if restored == 0 {
+                    *keep_staging = false;
+                }
+            };
+            let expected_old = match mode {
+                InstallMode::ReplaceExternal {
+                    expected_installed, ..
+                } => Some(expected_installed),
+                InstallMode::UpdateMarketplace { installed_digest } => {
+                    // The Marketplace path already checked its digest before the exchange.
+                    let old_dir = match open_beneath(
+                        &installed,
+                        Path::new(&staging_name),
+                        libc::O_RDONLY | libc::O_DIRECTORY,
+                    ) {
+                        Ok(dir) => dir,
+                        Err(_) => {
+                            revert_exchange(&mut keep_staging);
+                            return Err(
+                                "The previous plugin snapshot could not be verified.".into()
+                            );
+                        }
+                    };
+                    let old = match read_package(&old_dir, id) {
+                        Ok(snapshot) => snapshot.package,
+                        Err(_) => {
+                            revert_exchange(&mut keep_staging);
+                            return Err(
+                                "The previous plugin snapshot could not be verified.".into()
+                            );
+                        }
+                    };
+                    if old.digest != installed_digest {
+                        revert_exchange(&mut keep_staging);
+                        return Err(
+                            "The installed package changed during the Marketplace update.".into(),
+                        );
+                    }
+                    None
+                }
+                InstallMode::KeepExisting(_) => None,
+                InstallMode::RepairRejected { .. } => None,
+            };
+            if let Some(expected_old) = expected_old {
+                let old_dir = match open_beneath(
+                    &installed,
+                    Path::new(&staging_name),
+                    libc::O_RDONLY | libc::O_DIRECTORY,
+                ) {
+                    Ok(dir) => dir,
+                    Err(_) => {
+                        revert_exchange(&mut keep_staging);
+                        return Err("The previous plugin snapshot could not be verified.".into());
+                    }
+                };
+                let old = match read_package(&old_dir, id) {
+                    Ok(snapshot) => snapshot.package,
+                    Err(_) => {
+                        revert_exchange(&mut keep_staging);
+                        return Err("The previous plugin snapshot could not be verified.".into());
+                    }
+                };
+                if old != *expected_old {
+                    revert_exchange(&mut keep_staging);
+                    return Err(
+                        "The installed plugin changed during replacement. Review it again.".into(),
+                    );
+                }
+            }
+            if let Some((backup, flags)) = rollback_target {
+                // SAFETY: rotate the checked siblings through the held install directory.
+                let rotated = unsafe {
+                    libc::renameat2(
+                        installed.as_raw_fd(),
+                        from.as_ptr(),
+                        installed.as_raw_fd(),
+                        backup.as_ptr(),
+                        flags,
+                    )
+                };
+                if rotated != 0 {
+                    revert_exchange(&mut keep_staging);
+                    return Err("Could not save the previous version for rollback. Refresh Plugins to check the installed version.".into());
+                }
+                keep_staging = false;
+            }
             Ok(package)
         })();
-        if !keep_previous {
+        if !keep_staging {
             let _ = fs::remove_dir_all(staging);
         }
         result
@@ -1165,6 +1767,7 @@ mod linux {
 
     struct PanelView {
         id: u32,
+        package_id: String,
         widget: gtk::Box,
         view: webkit2gtk::WebView,
         bridge: Rc<PanelBridge>,
@@ -1180,6 +1783,8 @@ mod linux {
     thread_local! {
         static PANEL: RefCell<Option<PanelView>> = const { RefCell::new(None) };
         static WORKSPACE: RefCell<Option<WorkspaceView>> = const { RefCell::new(None) };
+        static PLUGIN_WINDOWS: RefCell<Vec<(u64, String, gtk::Window)>> = const { RefCell::new(Vec::new()) };
+        static NEXT_PLUGIN_WINDOW_ID: Cell<u64> = const { Cell::new(0) };
     }
 
     struct WorkspaceView {
@@ -1190,8 +1795,15 @@ mod linux {
         backdrop: RefCell<Option<WorkspaceBackdrop>>,
     }
 
+    #[derive(Default)]
+    struct WorkspaceMount {
+        failed: Cell<bool>,
+        events: RefCell<Option<Channel<secretary_chat::WorkspaceEvent>>>,
+    }
+
     struct WorkspacePage {
         package: PagePlugin,
+        mount: Rc<WorkspaceMount>,
         view: webkit2gtk::WebView,
         secretary_chat: Option<Rc<secretary_chat::Bridge>>,
         preview: Option<RefCell<Option<ReportPreview>>>,
@@ -1251,8 +1863,11 @@ mod linux {
             if let Some(page) = workspace
                 .page
                 .as_ref()
-                .filter(|page| page.package == snapshot.package)
+                .filter(|page| page.package == snapshot.package && !page.mount.failed.get())
             {
+                page.mount
+                    .events
+                    .replace(channel.as_ref().map(|(_, events)| events.clone()));
                 if let (Some(bridge), Some((id, events))) = (&page.secretary_chat, channel) {
                     bridge.replace_channel(&page.view, id, events);
                 }
@@ -1263,8 +1878,15 @@ mod linux {
             } else {
                 None
             };
-            let secretary_chat =
-                channel.map(|(id, events)| secretary_chat::Bridge::new(id, events));
+            let mount = Rc::new(WorkspaceMount {
+                failed: Cell::new(false),
+                events: RefCell::new(channel.as_ref().map(|(_, events)| events.clone())),
+            });
+            let secretary_chat = if snapshot.secretary {
+                channel.map(|(id, events)| secretary_chat::Bridge::new(id, events))
+            } else {
+                None
+            };
             let tracker = snapshot
                 .tracker
                 .then(|| tracker::Bridge::new(profile.to_owned(), snapshot.package.id.clone()));
@@ -1275,6 +1897,7 @@ mod linux {
                 secretary_engine,
                 secretary_chat.clone(),
                 tracker,
+                Some(mount.clone()),
             )?;
             if let Some(previous) = workspace.page.take() {
                 remove_report(&workspace.overlay, &previous);
@@ -1287,6 +1910,7 @@ mod linux {
             view.load_uri(&url);
             workspace.page = Some(WorkspacePage {
                 package: snapshot.package,
+                mount,
                 view,
                 secretary_chat,
                 preview: snapshot.tracker.then(|| RefCell::new(None)),
@@ -1294,6 +1918,148 @@ mod linux {
             });
             Ok(())
         })
+    }
+
+    pub(super) fn remove(
+        profile: &Path,
+        expected: &PagePlugin,
+        app: tauri::AppHandle,
+    ) -> Result<Catalog, String> {
+        let (_, directory) = folder(profile)?;
+        let directory = directory.ok_or(
+            "The plugin changed since the catalog was read. Refresh the list before removing it.",
+        )?;
+        directory
+            .lock()
+            .map_err(|error| format!("Could not lock the plugin directory: {error}"))?;
+        let installed = read(&directory, &expected.id).map_err(|_| {
+            "The plugin changed since the catalog was read. Refresh the list before removing it."
+        })?;
+        if installed.package != *expected {
+            return Err("The plugin changed since the catalog was read. Refresh the list before removing it.".into());
+        }
+
+        let id = expected.id.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            close_surface(&id);
+            let _ = send.send(());
+        })
+        .map_err(|_| "The plugin surface could not be closed.")?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| "The plugin surface could not be closed.")?;
+
+        retire_plugin(&directory, &expected.id)?;
+        catalog_with_prepared(profile)
+    }
+
+    pub(super) fn remove_rejected(
+        profile: &Path,
+        id: &str,
+        app: tauri::AppHandle,
+    ) -> Result<Catalog, String> {
+        if !valid_id(id) {
+            return Err(
+                "The unavailable plugin ID is invalid. Refresh Plugins and try again.".into(),
+            );
+        }
+        let (_, directory) = folder(profile)?;
+        let directory =
+            directory.ok_or("The unavailable plugin changed. Refresh Plugins and try again.")?;
+        directory
+            .lock()
+            .map_err(|_| "Could not lock the plugin directory.")?;
+        if !catalog(profile)?.rejected.iter().any(|item| item.id == id) {
+            return Err("The unavailable plugin changed. Refresh Plugins and try again.".into());
+        }
+        if read(&directory, id).is_ok() {
+            return Err(
+                "The plugin is now valid. Refresh Plugins and use its regular Remove action."
+                    .into(),
+            );
+        }
+        let id_owned = id.to_owned();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            close_surface(&id_owned);
+            let _ = send.send(());
+        })
+        .map_err(|_| "The plugin surface could not be closed.")?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| "The plugin surface could not be closed.")?;
+        retire_plugin(&directory, id)?;
+        catalog_with_prepared(profile)
+    }
+
+    fn retire_plugin(directory: &File, id: &str) -> Result<(), String> {
+        let installed_root = descriptor_path(directory);
+        let retired = tempfile::Builder::new()
+            .prefix(".removed-")
+            .tempdir_in(&installed_root)
+            .map_err(|error| format!("Could not prepare to remove the plugin: {error}"))?;
+        let rollback = format!(".rollback-{id}");
+        let backup = installed_root.join(&rollback);
+        let retired_backup = retired.path().join(&rollback);
+        let backup_moved = match fs::rename(&backup, &retired_backup) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("Could not remove the plugin rollback: {error}")),
+        };
+        if let Err(error) = fs::rename(installed_root.join(id), retired.path().join(id)) {
+            if backup_moved && fs::rename(&retired_backup, &backup).is_err() {
+                let _ = retired.keep();
+            }
+            return Err(format!("Could not remove the installed plugin: {error}"));
+        }
+        Ok(())
+    }
+
+    fn close_surface(id: &str) {
+        use gtk::prelude::*;
+
+        let panel_parent = PANEL.with_borrow(|panel| {
+            panel
+                .as_ref()
+                .filter(|panel| panel.package_id == id)
+                .and_then(|panel| panel.widget.parent())
+                .and_downcast::<gtk::Box>()
+        });
+        if let Some(parent) = panel_parent {
+            close_panel(&parent);
+        }
+        WORKSPACE.with_borrow_mut(|workspace| {
+            let Some(workspace) = workspace.as_mut() else {
+                return;
+            };
+            if workspace
+                .page
+                .as_ref()
+                .is_some_and(|page| page.package.id == id)
+                && let Some(page) = workspace.page.take()
+            {
+                remove_report(&workspace.overlay, &page);
+                detach_workspace(&workspace.overlay, &page.view);
+                workspace.bounds.set(None);
+            }
+        });
+        let closing = PLUGIN_WINDOWS.with_borrow_mut(|windows| {
+            let mut retained = Vec::with_capacity(windows.len());
+            let mut closing = Vec::new();
+            for (window_id, package_id, window) in windows.drain(..) {
+                if package_id == id {
+                    closing.push(window);
+                } else {
+                    retained.push((window_id, package_id, window));
+                }
+            }
+            *windows = retained;
+            closing
+        });
+        for window in closing {
+            window.close();
+        }
     }
 
     pub(super) fn owns_workspace_view(view: &webkit2gtk::WebView) -> bool {
@@ -1601,6 +2367,7 @@ mod linux {
             None,
             None,
             None,
+            None,
         )?;
         close_panel(parent);
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1641,6 +2408,7 @@ mod linux {
         PANEL.with_borrow_mut(|active| {
             *active = Some(PanelView {
                 id,
+                package_id: snapshot.package.id.clone(),
                 widget: panel.clone(),
                 view: view.clone(),
                 bridge,
@@ -1657,6 +2425,7 @@ mod linux {
         secretary_engine: Option<std::sync::Arc<crate::engine::Engine>>,
         secretary_chat: Option<Rc<secretary_chat::Bridge>>,
         tracker: Option<Rc<tracker::Bridge>>,
+        mount: Option<Rc<WorkspaceMount>>,
     }
 
     fn isolated_view(
@@ -1666,6 +2435,7 @@ mod linux {
         secretary_engine: Option<std::sync::Arc<crate::engine::Engine>>,
         secretary_chat: Option<Rc<secretary_chat::Bridge>>,
         tracker: Option<Rc<tracker::Bridge>>,
+        mount: Option<Rc<WorkspaceMount>>,
     ) -> Result<(webkit2gtk::WebView, String), String> {
         let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
         let style = if workspace || panel.is_some() {
@@ -1690,6 +2460,7 @@ mod linux {
                 secretary_engine,
                 secretary_chat,
                 tracker,
+                mount,
             },
         )
     }
@@ -1786,6 +2557,30 @@ mod linux {
         }
         if let Some(bridge) = bridges.secretary_chat {
             secretary_chat::attach(&view, &manager, bridge)?;
+        }
+        if let Some(mount) = bridges.mount {
+            use javascriptcore::ValueExt;
+            manager.connect_script_message_received(Some("hohMountFailure"), move |_, result| {
+                let Some(value) = result.js_value().filter(|value| value.is_string()) else {
+                    return;
+                };
+                let mut message = value
+                    .to_str()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect::<String>();
+                if message.is_empty() {
+                    message = "The plugin page failed while starting.".into();
+                }
+                mount.failed.set(true);
+                if let Some(events) = mount.events.borrow().as_ref() {
+                    let _ = events.send(secretary_chat::WorkspaceEvent::MountFailed { message });
+                }
+            });
+            if !manager.register_script_message_handler("hohMountFailure") {
+                return Err("The plugin recovery signal could not be registered.".into());
+            }
         }
         if let Some(bridge) = bridges.tracker {
             tracker::attach(&view, &manager, bridge)?;
@@ -1900,10 +2695,10 @@ mod linux {
     pub(super) fn show(parent: &gtk::ApplicationWindow, snapshot: Snapshot) -> Result<(), String> {
         use gtk::prelude::*;
         use webkit2gtk::WebViewExt;
-        let (view, url) = isolated_view(snapshot.script, None, false, None, None, None)?;
+        let (view, url) = isolated_view(snapshot.script, None, false, None, None, None, None)?;
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         let title = format!(
-            "HoH — Plugin {} ({})",
+            "Atelier — Plugin {} ({})",
             snapshot.package.name, snapshot.package.id
         );
         window.set_title(&title);
@@ -1915,6 +2710,20 @@ mod linux {
         window.set_destroy_with_parent(true);
         window.set_default_size(900, 650);
         window.add(&view);
+        let window_id = PLUGIN_WINDOWS.with_borrow_mut(|windows| {
+            let id = NEXT_PLUGIN_WINDOW_ID.with(|next| {
+                let id = next.get().wrapping_add(1);
+                next.set(id);
+                id
+            });
+            windows.push((id, snapshot.package.id, window.clone()));
+            id
+        });
+        window.connect_destroy(move |_| {
+            PLUGIN_WINDOWS.with_borrow_mut(|windows| {
+                windows.retain(|(id, _, _)| *id != window_id);
+            });
+        });
         view.load_uri(&url);
         window.show_all();
         Ok(())
@@ -1973,6 +2782,167 @@ mod linux {
         }
 
         #[test]
+        fn side_loaded_replacement_keeps_the_installed_snapshot_until_the_new_one_validates() {
+            let profile = Profile::new();
+            let author = Profile::new();
+            let source = author.0.join("carousel");
+            fs::create_dir(&source).unwrap();
+            let manifest = |version: &str| {
+                serde_json::json!({
+                    "formatVersion": 2, "id": "carousel", "version": version,
+                    "requestedPermissions": {"ui": ["homeReviewCarousel", "reviewQueue", "openQuickView"]},
+                    "contributes": {"ui": {"homeReviewCarousel": {"title": "Tasks for review"}}},
+                    "requires": {"services": {"ui": {"protocolVersions": [6]}}}
+                })
+            };
+            let old_manifest = manifest("0.3.0");
+            let old = install_snapshot(
+                &profile.0,
+                "carousel",
+                serde_json::to_vec(&old_manifest).unwrap(),
+                InstallMode::KeepExisting(None),
+                |_| unreachable!(),
+            )
+            .unwrap();
+
+            let prepared_manifest = manifest("0.4.0");
+            fs::write(
+                source.join("hoh-package.json"),
+                prepared_manifest.to_string(),
+            )
+            .unwrap();
+            let prepared = install(&author.0, &source, None).unwrap();
+            let invalid =
+                serde_json::json!({"formatVersion": 2, "id": "carousel", "version": "0.4.0"});
+            assert!(
+                install_snapshot(
+                    &profile.0,
+                    "carousel",
+                    serde_json::to_vec(&invalid).unwrap(),
+                    InstallMode::ReplaceExternal {
+                        expected_prepared: &prepared,
+                        expected_installed: &old,
+                        approved_permissions: &[],
+                    },
+                    |_| unreachable!(),
+                )
+                .is_err()
+            );
+            assert_eq!(
+                read(&folder(&profile.0).unwrap().1.unwrap(), "carousel")
+                    .unwrap()
+                    .package,
+                old
+            );
+
+            let replaced = install_snapshot(
+                &profile.0,
+                "carousel",
+                serde_json::to_vec(&prepared_manifest).unwrap(),
+                InstallMode::ReplaceExternal {
+                    expected_prepared: &prepared,
+                    expected_installed: &old,
+                    approved_permissions: &[],
+                },
+                |_| unreachable!(),
+            )
+            .unwrap();
+            assert_eq!(replaced, prepared);
+            assert_eq!(
+                catalog(&profile.0).unwrap().packages.as_slice(),
+                std::slice::from_ref(&replaced)
+            );
+            assert_eq!(
+                fs::read_dir(profile.0.join("external_plugins"))
+                    .unwrap()
+                    .count(),
+                2
+            );
+            let rolled_back = rollback(&profile.0, &replaced).unwrap();
+            assert_eq!(rolled_back, old);
+            assert_eq!(catalog(&profile.0).unwrap().packages, [old]);
+            let (_, root) = folder(&profile.0).unwrap();
+            let root = root.unwrap();
+            assert_eq!(
+                read_package(
+                    &open_beneath(
+                        &root,
+                        Path::new(".rollback-carousel"),
+                        libc::O_RDONLY | libc::O_DIRECTORY
+                    )
+                    .unwrap(),
+                    "carousel"
+                )
+                .unwrap()
+                .package,
+                replaced
+            );
+        }
+
+        #[test]
+        fn folder_replacement_preview_confirms_same_id_and_keeps_an_explicit_rollback() {
+            let profile = Profile::new();
+            let author = Profile::new();
+            let source = author.0.join("carousel");
+            fs::create_dir(&source).unwrap();
+            let manifest = |version: &str| {
+                serde_json::json!({
+                    "formatVersion": 2, "id": "carousel", "version": version,
+                    "requestedPermissions": {"ui": ["homeReviewCarousel", "reviewQueue", "openQuickView"]},
+                    "contributes": {"ui": {"homeReviewCarousel": {"title": "Tasks for review"}}},
+                    "requires": {"services": {"ui": {"protocolVersions": [6]}}}
+                })
+            };
+            let old = install_snapshot(
+                &profile.0,
+                "carousel",
+                serde_json::to_vec(&manifest("0.3.0")).unwrap(),
+                InstallMode::KeepExisting(None),
+                |_| unreachable!(),
+            )
+            .unwrap();
+            assert!(catalog(&profile.0).unwrap().rollback_available.is_empty());
+            fs::write(
+                source.join("hoh-package.json"),
+                manifest("0.4.0").to_string(),
+            )
+            .unwrap();
+            let preview = preview_replacement(&profile.0, &source).unwrap().unwrap();
+            assert_eq!(preview.installed.as_ref(), Some(&old));
+            assert_eq!(preview.candidate.version, "0.4.0");
+            let installed =
+                confirm_replacement(&profile.0, &preview.token, preview.installed.as_ref(), &[])
+                    .unwrap();
+            assert_eq!(installed.version, "0.4.0");
+            let catalog_after_install = catalog(&profile.0).unwrap();
+            assert_eq!(catalog_after_install.packages, [installed.clone()]);
+            assert_eq!(catalog_after_install.rollback_available, ["carousel"]);
+            assert_eq!(rollback(&profile.0, &installed).unwrap(), old);
+            assert_eq!(catalog(&profile.0).unwrap().packages, [old]);
+        }
+
+        #[test]
+        fn prepared_package_distinguishes_the_folder_from_an_invalid_manifest() {
+            let profile = Profile::new();
+            let folder = profile.0.join("candidate");
+            assert!(
+                read_prepared(&folder)
+                    .unwrap_err()
+                    .contains("folder is unavailable")
+            );
+            fs::create_dir(&folder).unwrap();
+            assert!(
+                read_prepared(&folder)
+                    .unwrap_err()
+                    .contains("manifest is missing")
+            );
+            fs::write(folder.join("hoh-package.json"), "not valid JSON").unwrap();
+            let reason = read_prepared(&folder).unwrap_err();
+            assert!(reason.contains("manifest is invalid"), "{reason}");
+            assert!(!reason.contains(&folder.to_string_lossy()[..]));
+        }
+
+        #[test]
         fn installs_a_validated_snapshot_without_replacing_an_existing_package() {
             let profile = Profile::new();
             let author = Profile::new();
@@ -2010,7 +2980,7 @@ mod linux {
         }
 
         #[test]
-        fn marketplace_update_keeps_the_old_snapshot_until_replacement_is_validated() {
+        fn marketplace_update_keeps_the_previous_version_after_an_idempotent_retry() {
             let profile = Profile::new();
             let mut manifest = serde_json::json!({
                 "formatVersion": 2, "id": "carousel", "version": "0.3.0",
@@ -2059,25 +3029,19 @@ mod linux {
             let new = install(&manifest, update).unwrap();
             assert_eq!(new.version, "0.4.0");
             assert_eq!(install(&manifest, update).unwrap(), new);
-            assert_eq!(catalog(&profile.0).unwrap().packages, [new]);
-            let previous = entries()
-                .find(|path| {
-                    path.file_name()
-                        .unwrap()
-                        .as_bytes()
-                        .starts_with(b".previous-")
-                })
-                .unwrap();
-            let (_, root) = folder(&profile.0).unwrap();
-            let root = root.unwrap();
-            let previous = open_beneath(
-                &root,
-                Path::new(previous.file_name().unwrap()),
-                libc::O_RDONLY | libc::O_DIRECTORY,
-            )
-            .unwrap();
-            assert_eq!(read_package(&previous, "carousel").unwrap().package, old);
+            assert_eq!(
+                catalog(&profile.0).unwrap().packages.as_slice(),
+                std::slice::from_ref(&new)
+            );
             assert_eq!(entries().count(), 2);
+            assert!(entries().all(|path| {
+                !path
+                    .file_name()
+                    .unwrap()
+                    .as_bytes()
+                    .starts_with(b".previous-")
+            }));
+            assert_eq!(rollback(&profile.0, &new).unwrap(), old);
         }
 
         #[test]

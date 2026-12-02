@@ -17,7 +17,7 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 const PERMISSIONS: &str =
     "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()";
-const NOT_FOUND: &[u8] = b"Preview unavailable. Reload the preview.";
+const NOT_FOUND: &[u8] = b"<!doctype html><meta charset=\"utf-8\"><p>Preview unavailable. Reload the preview.</p><script>window.parent.postMessage('hoh-preview-unavailable','*')</script>";
 
 struct Document {
     token: String,
@@ -296,6 +296,29 @@ mod tests {
                 Some(b"newest".to_vec())
             );
         }
+    }
+
+    #[test]
+    fn expired_html_preview_returns_unavailable_for_the_shell_to_reload() {
+        let previews = HtmlPreviews::default();
+        let url = Url::parse(&previews.store("synthetic html".into()).unwrap()).unwrap();
+        let preview_token = token(&url).unwrap().to_owned();
+        {
+            let mut cache = previews.0.lock().unwrap();
+            cache.front_mut().unwrap().inserted -= TTL + Duration::from_secs(1);
+        }
+
+        assert_eq!(previews.get(&preview_token), None);
+        assert!(
+            std::str::from_utf8(NOT_FOUND)
+                .unwrap()
+                .contains("Preview unavailable. Reload the preview.")
+        );
+        assert!(
+            std::str::from_utf8(NOT_FOUND)
+                .unwrap()
+                .contains("hoh-preview-unavailable")
+        );
     }
 
     #[test]

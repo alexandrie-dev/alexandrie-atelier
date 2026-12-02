@@ -1,12 +1,41 @@
 --- a/web/components/chat/MarkdownFileLink.tsx
 +++ b/web/components/chat/MarkdownFileLink.tsx
-@@ -120,4 +120,9 @@
- 
-   const handleOpenInFilePreview = () => {
+@@ -53,0 +54,3 @@
++  workspaceSearchState?: "searching" | "failed" | null;
++  onCancelWorkspaceSearch?: (() => void) | undefined;
++  onRetryWorkspaceSearch?: (() => void) | undefined;
+@@ -77,0 +81,3 @@
++  workspaceSearchState,
++  onCancelWorkspaceSearch,
++  onRetryWorkspaceSearch,
+@@ -121,0 +128,5 @@
 +    // HoH can load GIF/JPEG/PNG/WebP assets; the workspace file API is not available.
 +    if (onOpenMedia && /\.(?:gif|jpe?g|png|webp)$/i.test(iconPath)) {
 +      onOpenMedia();
 +      return;
 +    }
-     if (threadRef && panelPath) {
-       onOpenInPanel(panelPath, line);
+@@ -335,0 +347 @@
++    <span className="inline-flex flex-wrap items-baseline gap-1">
+@@ -405,0 +418,16 @@
++    {workspaceSearchState === "searching" ? (
++      <span className="text-xs text-muted-foreground" role="status">
++        {gt("Searching workspace files…")}{" "}
++        <button type="button" className="underline" onClick={onCancelWorkspaceSearch}>
++          {gt("Cancel")}
++        </button>
++      </span>
++    ) : workspaceSearchState === "failed" ? (
++      <span className="text-xs text-destructive" role="alert">
++        {gt("Could not search workspace files.")}{" "}
++        <button type="button" className="underline" onClick={onRetryWorkspaceSearch}>
++          {gt("Retry")}
++        </button>
++      </span>
++    ) : null}
++    </span>
+@@ -434 +462,4 @@
+-    previous.revealLabel === next.revealLabel
++    previous.revealLabel === next.revealLabel &&
++    previous.workspaceSearchState === next.workspaceSearchState &&
++    previous.onCancelWorkspaceSearch === next.onCancelWorkspaceSearch &&
++    previous.onRetryWorkspaceSearch === next.onRetryWorkspaceSearch

@@ -183,6 +183,8 @@ export function turnItemNeedsDetailFetch(item: OrchestrationV2TurnItem): boolean
   switch (item.type) {
     case "command_execution":
       return item.outputOmitted === true;
+    case "file_search":
+      return item.outputOmitted === true;
     case "dynamic_tool":
       return item.outputOmitted === true || isSummarizedValue(item.input);
     default:
@@ -211,18 +213,18 @@ export function turnItemOutputText(item: OrchestrationV2TurnItem): string | null
     case "dynamic_tool":
       return item.outputOmitted === true ? null : dynamicToolOutputText(item);
     case "file_search":
-      return item.results?.length
-        ? item.results
-            .map((result) =>
-              [
-                `${result.fileName}${result.line === undefined ? "" : `:${result.line}`}`,
-                result.preview?.trim(),
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            )
-            .join("\n")
-        : null;
+      if (item.outputOmitted) return null;
+      if (item.status === "failed" || !item.results?.length) return item.output?.trim() || null;
+      return item.results
+        .map((result) =>
+          [
+            `${result.fileName}${result.line === undefined ? "" : `:${result.line}`}`,
+            result.preview?.trim(),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        )
+        .join("\n");
     case "web_search":
       return item.results?.length
         ? item.results

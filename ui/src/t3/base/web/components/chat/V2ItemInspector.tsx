@@ -12,7 +12,7 @@ import {
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { ExternalLinkIcon } from "lucide-react";
-import { memo, type ReactNode, Suspense, use } from "react";
+import { memo, type ReactNode, Suspense, use, useState } from "react";
 
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
@@ -99,6 +99,7 @@ function useFetchedTurnItem(
   environmentId: EnvironmentId,
   source: TurnItemSource | undefined,
   skip = false,
+  outputOffset: number | null = null,
 ) {
   const gt = useGT();
   const wireItem = projectedItem.item;
@@ -109,7 +110,7 @@ function useFetchedTurnItem(
           environmentId,
           threadId: projectedItem.sourceThreadId,
           itemId: projectedItem.sourceItemId,
-          revision: turnItemDetailRevision(wireItem),
+          revision: outputOffset === null ? turnItemDetailRevision(wireItem) : `full-output:${outputOffset}`,
         }
       : null,
     source?.detail,
@@ -243,9 +244,11 @@ function ToolCallBody(
 
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const gt = useGT();
+  const [fullOutputOffset, setFullOutputOffset] = useState<number | null>(null);
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
+    fullOutputOffset === null &&
     (props.source !== undefined || environmentStreamsOutput) &&
     props.projectedItem.item.type === "command_execution";
   const fetched = useFetchedTurnItem(
@@ -253,8 +256,10 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     props.environmentId,
     props.source,
     streamsOutput,
+    fullOutputOffset,
   );
   const item = fetched.item;
+  const truncatedChars = "outputTruncatedChars" in item ? item.outputTruncatedChars ?? 0 : 0;
   const outputState = fetched.output;
   useInitialOutputReady(streamsOutput || outputState.pending, props.onInitialOutputReady);
   const agentMarkdown =
@@ -275,6 +280,52 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     ) : undefined;
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
+      {truncatedChars > 0 ? (
+        <div className="text-muted-foreground" role="status">
+          {fullOutputOffset === null ? (
+            <T>
+              Output truncated. Showing the beginning and ending with <Var>{truncatedChars}</Var> characters omitted.
+            </T>
+          ) : (
+            <T>Showing a page of the saved full output.</T>
+          )}
+        </div>
+      ) : null}
+      {truncatedChars > 0 ? (() => {
+        const pageSize = 16_384;
+        const previewSize = 131_072;
+        const markerSize = "\n\n…\n\n".length;
+        const totalChars = previewSize - markerSize + truncatedChars;
+        const lastOffset = Math.floor(Math.max(0, totalChars - 1) / pageSize) * pageSize;
+        const page = Math.floor((fullOutputOffset ?? 0) / pageSize) + 1;
+        const pages = Math.ceil(totalChars / pageSize);
+        return fullOutputOffset === null ? (
+          <Button size="xs" variant="outline" onClick={() => setFullOutputOffset(0)}>
+            <T>Open full output</T>
+          </Button>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label={gt("Full output pages")}>
+            <Button size="xs" variant="outline" disabled={fullOutputOffset === 0}
+              onClick={() => setFullOutputOffset(Math.max(0, fullOutputOffset - pageSize))}>
+              <T>Previous page</T>
+            </Button>
+            <span className="text-muted-foreground" role="status">
+              <T>Page <Var>{page}</Var> of <Var>{pages}</Var></T>
+            </span>
+            <Button size="xs" variant="outline" disabled={fullOutputOffset >= lastOffset}
+              onClick={() => setFullOutputOffset(Math.min(lastOffset, fullOutputOffset + pageSize))}>
+              <T>Next page</T>
+            </Button>
+            <Button size="xs" variant="outline" disabled={fullOutputOffset >= lastOffset}
+              onClick={() => setFullOutputOffset(lastOffset)}>
+              <T>Last page</T>
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setFullOutputOffset(null)}>
+              <T>Show preview</T>
+            </Button>
+          </div>
+        );
+      })() : null}
       {item.type === "reasoning" && item.text ? (
         <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
           <ChatMarkdown
@@ -379,6 +430,16 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {item.type === "file_search" && item.status === "completed" && !item.results?.length && !item.output?.trim() && !item.outputOmitted ? (
+        <div className="text-muted-foreground">
+          <T>No files found.</T>
+        </div>
+      ) : null}
+
+      {item.type === "file_search" && (item.status === "failed" || (!item.results?.length && Boolean(item.output?.trim() || item.outputOmitted))) ? (
+        <ToolOutput {...outputState} onImageExpand={props.onImageExpand} />
       ) : null}
 
       {item.type === "web_search" && item.results?.length ? (

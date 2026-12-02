@@ -771,6 +771,8 @@ dependencies = [
  "hoh-headless",
  "hoh-home-paths",
  "hoh-http-proxy",
+ "hoh-jobs",
+ "hoh-jobs-local",
  "hoh-kernel",
  "hoh-launch-environment",
  "hoh-llm",
@@ -2062,6 +2064,7 @@ dependencies = [
  "hoh-kernel",
  "hoh-launch-environment",
  "hoh-llm",
+ "hoh-llm-deepseek",
  "hoh-package-manifest",
  "hoh-timeout",
  "hoh-util-values",
@@ -2101,6 +2104,7 @@ dependencies = [
  "hoh-llm",
  "hoh-timeout",
  "hoh-util-crypto",
+ "jiff",
  "reqwest",
  "serde",
  "serde_json",
@@ -2328,10 +2332,13 @@ dependencies = [
  "hoh-protocol",
  "hoh-sdk-jsonrpc-server",
  "hoh-timeout",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2457,6 +2464,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

@@ -5,6 +5,8 @@ pub mod dump_config;
 pub mod dump_config_schema;
 mod plugin_creator;
 mod plugin_inventory;
+mod jobs_rpc;
+mod schedule_rpc;
 pub mod plugin_new;
 pub mod process_shutdown;
 pub mod profile_boot;

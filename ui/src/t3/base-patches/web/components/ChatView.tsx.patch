@@ -1,22 +1,49 @@
 --- a/web/components/ChatView.tsx
 +++ b/web/components/ChatView.tsx
-@@ -204 +203,0 @@
+@@ -111,0 +112 @@
++  retryEnvironmentThreadSubscription,
+@@ -204 +204,0 @@
 -import { ComposerContextPermissions } from "./ComposerContextPermissions";
-@@ -494 +493 @@
+@@ -282,0 +283 @@
++  useThreadError,
+@@ -345 +346 @@
+-import { resolveThreadSyncPhase } from "../threadSync";
++import { resolveThreadSyncPhase, resolveThreadSyncView } from "../threadSync";
+@@ -494 +495 @@
 -    label: "load earlier thread history",
 +    label: "load earlier chat history",
-@@ -926 +925 @@
+@@ -546,0 +548,7 @@
++  const threadSyncError = useThreadError(routeThreadDetailRef);
++  const threadSyncView = resolveThreadSyncView({
++    detailExists: serverProjection !== null,
++    shellExists: serverThread !== null,
++    status: threadStatus,
++    error: threadSyncError,
++  });
+@@ -550,0 +559 @@
++    error: threadSyncError,
+@@ -570,0 +580 @@
++      historyCursor: serverThreadHistory.historyCursor,
+@@ -572,0 +583,4 @@
++      windowTarget: serverThreadHistory.windowTarget,
++      windowHasMore: serverThreadHistory.windowHasMore,
++      windowLoading: serverThreadHistory.windowLoading,
++      windowError: serverThreadHistory.windowError,
+@@ -574 +588 @@
+-        void loadEarlierThreadHistory({
++        return loadEarlierThreadHistory({
+@@ -926 +940 @@
 -      const title = sideChatParent?.title ?? gt("Parent thread");
 +      const title = sideChatParent?.title ?? gt("Parent chat");
-@@ -942 +941 @@
+@@ -942 +956 @@
 -        title: parentSubagentThread?.title ?? gt("Parent thread"),
 +        title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -977 +976 @@
+@@ -977 +991 @@
 -          title: parentSubagentThread?.title ?? gt("Parent thread"),
 +          title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -995,0 +995 @@
+@@ -995,0 +1010 @@
 +    activeThread?.runtimeMode === "unknown" ? "unknown" :
-@@ -1518,0 +1519,8 @@
+@@ -1518,0 +1534,8 @@
 +  // Optimistic sends can render before the provider run summary. A fallback
 +  // Thinking there would immediately regress to Starting once the summary arrives.
 +  const hohActiveRun = activeActivityRun && ["preparing", "starting", "running", "waiting"].includes(activeActivityRun.status) ? activeActivityRun.runId : null;
@@ -25,7 +52,7 @@
 +    ((hohActiveRun !== null && item.runId === hohActiveRun) || (item.runId === null && item.status === "running")),
 +  ) || (hohActiveRun !== null && (serverProjection?.messages ?? []).some((message) => message.role === "assistant" && message.runId === hohActiveRun));
 +  const hohStartingLabel = isWorking && !hohHasResponse ? "Starting" : null;
-@@ -1641,0 +1650,9 @@
+@@ -1641,0 +1665,9 @@
 +  const [projectNewChatDraft, setProjectNewChatDraft] = useState<string | null>(() => {
 +    try { return sessionStorage.getItem("hoh-project-new-chat"); } catch { return null; }
 +  });
@@ -35,40 +62,86 @@
 +    return () => window.removeEventListener("hoh-project-new-chat", onProjectNewChat);
 +  }, []);
 +  const isProjectNewChat = draftId !== null && draftId === projectNewChatDraft;
-@@ -1649 +1666 @@
+@@ -1649 +1681 @@
 -    draftHeroDockRequested,
 +    draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
-@@ -1915 +1932 @@
+@@ -1872 +1904 @@
+-  const onInterrupt = async () => {
++  const onInterrupt = async (): Promise<boolean> => {
+@@ -1877 +1909 @@
+-      return;
++      return false;
+@@ -1880 +1912 @@
+-      input: { threadId: activeThread.id },
++      input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
+@@ -1887,0 +1920 @@
++      return false;
+@@ -1888,0 +1922 @@
++    return result._tag === "Success";
+@@ -1915 +1949 @@
 -      throw new Error(gt("Messages from apps need a started thread."));
 +      throw new Error(gt("Messages from apps need a started chat."));
-@@ -2876 +2893 @@
+@@ -2453,0 +2488,4 @@
++  const [standaloneCommandProvider, setStandaloneCommandProvider] = useState<{
++    readonly threadKey: string;
++    readonly available: boolean;
++  } | null>(null);
+@@ -2487,0 +2526,5 @@
++    isSendBusy,
++    goalCommandProviderAvailable:
++      composerMounted && standaloneCommandProvider?.threadKey === routeThreadKey
++        ? standaloneCommandProvider.available
++        : null,
+@@ -2876 +2919 @@
 -        ? gt("Subagent threads cannot start side chats.")
 +        ? gt("Subagent chats cannot start side chats.")
-@@ -2888 +2905 @@
+@@ -2888 +2931 @@
 -                ? gt("Available once the thread's worktree is set up.")
 +                ? gt("Available once the chat's worktree is set up.")
-@@ -3419,0 +3437 @@
+@@ -3162 +3205,9 @@
+-  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
++  const shownThreadSyncError = activeEnvironmentUnavailable || !isServerThread
++    ? null
++    : threadSyncView.error;
++  const shownThreadSyncPhase = shownThreadSyncError || activeEnvironmentUnavailable
++    ? null
++    : delayedThreadSyncPhase;
++  const retryThreadSync = shownThreadSyncError
++    ? () => { retryEnvironmentThreadSubscription(environmentId, threadId); }
++    : null;
+@@ -3164 +3215,2 @@
+-    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
++    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null
++    || shownThreadSyncError !== null;
+@@ -3209,0 +3262,2 @@
++          syncError={shownThreadSyncError}
++          onRetrySync={retryThreadSync}
+@@ -3419,0 +3474 @@
 +              draftId={isServerThread || isSendBusy || backgroundSubmissionPending ? null : draftId}
-@@ -3422,0 +3441 @@
+@@ -3422,0 +3478 @@
 +              workspaceRoot={activeWorkspaceRoot ?? null}
-@@ -3431,0 +3451,5 @@
+@@ -3431,0 +3488,5 @@
 +            {activeThread.runtimeMode === "unknown" ? (
 +              <span role="status" className="shrink-0 text-xs text-muted-foreground" data-hoh-unknown-access>
 +                {activeThread.modelSelection.instanceId === "unknown" ? <>Executor: <strong>Unknown</strong> · </> : null}Access: <strong>Unknown</strong>
 +              </span>
 +            ) : null}
-@@ -3514 +3538 @@
+@@ -3514 +3575 @@
 -                    activeActivityRun?.providerStartingLabelMsg
 +                    hohHasResponse ? null : activeActivityRun?.providerStartingLabelMsg
-@@ -3516 +3540 @@
+@@ -3516 +3577 @@
 -                      : null
 +                      : hohStartingLabel
-@@ -3719 +3743 @@
+@@ -3677,0 +3739,3 @@
++                                onStandaloneCommandProviderAvailableChange={
++                                  activeThreadShell?.goal ? setStandaloneCommandProvider : undefined
++                                }
+@@ -3719 +3783 @@
 -                                    ? gt("This connection cannot change threads.")
 +                                    ? gt("This connection cannot change chats.")
-@@ -3760,0 +3785 @@
+@@ -3760,0 +3825 @@
 +                                currentRuntimeMode={activeRunningTurnId ? activeThread?.runtimeMode : undefined}
-@@ -3879,14 +3903,0 @@
+@@ -3879,14 +3943,0 @@
 -                                  {...(isServerThread
 -                                    ? {}
 -                                    : {
@@ -83,11 +156,11 @@
 -                                          />
 -                                        ),
 -                                      })}
-@@ -3937 +3948 @@
+@@ -3937 +3988 @@
 -                <ThreadDetailsPanel
 +                {isServerThread || isProjectNewChat ? <ThreadDetailsPanel
-@@ -4000,0 +4012 @@
+@@ -4000,0 +4052 @@
 +                  projection={serverProjection}
-@@ -4007 +4019 @@
+@@ -4007 +4059 @@
 -                />
 +                /> : null}

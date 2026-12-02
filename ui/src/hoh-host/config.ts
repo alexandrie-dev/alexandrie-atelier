@@ -9,7 +9,7 @@ import type { EditorId, ProviderInstanceId, ResolvedKeybindingsConfig } from '@t
 import type { HohWindowPreferences } from '../t3-entry/local-settings.ts';
 
 export const HOH_ENVIRONMENT_ID = 'hoh-local';
-export const HOH_LABEL = 'HoH';
+export const HOH_LABEL = 'Atelier';
 export const KEYBINDINGS_LOCATION = 'HoH window preferences';
 export const CLAUDE_INSTANCE_ID = 'claudeAgent';
 export const CODEX_INSTANCE_ID = 'codex';
@@ -40,7 +40,7 @@ export function environmentDescriptor(platform: EnvironmentPlatform = { os: 'unk
     serverVersion: '0.0.0-hoh',
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     capabilities: {
-      repositoryIdentity: false, connectionProbe: true, threadForceStop: true, inlineMessageContext: true,
+      repositoryIdentity: false, connectionProbe: true, threadForceStop: false, inlineMessageContext: true,
       providerWorkspaceSnapshotsOnDemand: true, projectOrganization: true, sideChats: true,
       threadVisitedTracking: true, threadSettlement: true, threadSnooze: true,
       threadPinning: true, threadPinReorder: true, threadActiveReorder: true,
@@ -228,6 +228,12 @@ function claudeMessage(discovery: ClaudeDiscovery | null, requestFailure?: unkno
   if (discovery.auth === 'unauthenticated') return 'Claude Code is not authenticated. Run `claude auth login` and try again.';
   const failure = probeFailureMessage(discovery.failure);
   if (failure) return failure;
+  if (discovery.auth !== 'authenticated') {
+    const detail = discovery.detail?.trim();
+    return detail
+      ? englishError(detail, 'Claude Code sign-in could not be verified. Check the account state and retry the health check.')
+      : 'Claude Code sign-in could not be verified. Retry the health check to confirm access.';
+  }
   const detail = discovery.detail?.trim();
   return detail ? englishError(detail, 'Claude Agent CLI is installed but failed to run.') : undefined;
 }
@@ -286,6 +292,12 @@ export function codexEffortOf(selection: unknown): string | null {
   return typeof chosen === 'string' && chosen.trim() ? chosen : null;
 }
 
+/** Only Fast is supported by Atelier's Codex turn/start adapter. */
+export function codexServiceTierOf(selection: unknown): 'fast' | null {
+  const chosen = Array.isArray(selection) ? selection.find((entry: any) => entry?.id === 'serviceTier')?.value : undefined;
+  return chosen === 'fast' ? 'fast' : null;
+}
+
 function codexMessage(discovery: CodexDiscovery | null, requestFailure?: unknown): string | undefined {
   if (discovery === null) return requestFailure === undefined ? undefined : englishError(requestFailure, 'Failed to execute Codex CLI health check.');
   const detail = discovery.detail?.trim();
@@ -300,7 +312,7 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
   const ready = discovery === null
     ? requestFailure === undefined
     : discovery.installed && discovery.auth !== 'unauthenticated'
-      && message === undefined && discovery.models.length > 0;
+      && (message === undefined || message === 'Codex model list is incomplete. Retry discovery.') && discovery.models.length > 0;
   return {
     instanceId: CODEX_INSTANCE_ID,
     driver: CODEX_INSTANCE_ID,
@@ -313,14 +325,15 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
     installed: discovery?.installed ?? requestFailure === undefined,
     version: discovery?.version?.trim() || null,
     status: ready ? 'ready' : 'error',
+    availability: ready ? 'available' : 'unavailable',
     auth: { status: discovery?.auth ?? 'unknown' },
     checkedAt: now,
     ...(message === undefined ? {} : { message }),
     models: codexModels(discovery),
     slashCommands: [{
       name: 'goal',
-      description: 'Set or manage a persistent goal for this chat',
-      input: { hint: '<objective> | pause | resume | clear' },
+      description: 'View or manage this chat goal, separate from its first request',
+      input: { hint: 'view | <objective> | edit <objective> | pause [reason] | resume | clear' },
     }],
     skills: [],
   };
@@ -344,6 +357,7 @@ export function fullAccessProvider(executor: FullAccessExecutor, discovery: Harn
     installed: discovery?.installed ?? false,
     version: discovery?.version ?? null,
     status: ready ? 'ready' : 'error',
+    availability: ready ? 'available' : 'unavailable',
     auth: { status: discovery?.auth ?? 'unknown' },
     checkedAt: now,
     ...(message ? { message } : {}),
@@ -355,9 +369,11 @@ export function fullAccessProvider(executor: FullAccessExecutor, discovery: Harn
 
 /** What T3's welcome page and provider settings show: found or not, signed in or not, as the engine says. */
 export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, accessKnown = true, requestFailure?: unknown) {
-  const healthReady = discovery === null
-    ? requestFailure === undefined
-    : discovery.installed && discovery.auth !== 'unauthenticated' && discovery.failure == null;
+  const pendingHealth = discovery === null && requestFailure === undefined;
+  const healthReady = discovery !== null
+    && discovery.installed
+    && discovery.auth === 'authenticated'
+    && discovery.failure == null;
   // Provider health and access-policy readiness are independent lanes. While the engine is
   // starting, keep Claude's pending health state stable but expose no runtime modes until
   // access/get succeeds; the host still blocks session/prompt traffic fail-closed.
@@ -374,11 +390,16 @@ export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, a
     enabled: true,
     installed: discovery?.installed ?? requestFailure === undefined,
     version: discovery?.version?.trim() || null,
-    // Pending startup is optimistic so T3 can render the usable shell; a bounded failure replaces it.
-    status: ready ? 'ready' : 'error',
+    // Keep the shell usable while discovery runs, but never let unknown auth enter Ready selection.
+    status: ready ? 'ready' : pendingHealth ? 'warning' : 'error',
+    availability: ready || pendingHealth ? 'available' : 'unavailable',
     auth: { status: discovery?.auth ?? 'unknown' },
     checkedAt: now,
-    ...(claudeMessage(discovery, requestFailure) === undefined ? {} : { message: claudeMessage(discovery, requestFailure) }),
+    ...(pendingHealth
+      ? { message: 'Checking Claude Code sign-in…' }
+      : claudeMessage(discovery, requestFailure) === undefined
+        ? {}
+        : { message: claudeMessage(discovery, requestFailure) }),
     models: claudeModels(discovery),
     slashCommands: [],
     skills: [],
@@ -437,6 +458,12 @@ export interface ConfigInput {
   readonly settingsOverrides?: Record<string, unknown>;
   readonly windowPreferences?: HohWindowPreferences;
   readonly keybindings?: ResolvedKeybindingsConfig;
+  readonly sessionDiagnostics?: readonly {
+    readonly id?: string;
+    readonly state: string;
+    readonly recoveryCandidates?: readonly { readonly copyNumber: number; readonly version: string; readonly createdAt: number; readonly formatVersion: number; readonly sizeBytes: number }[];
+  }[];
+  readonly sessionListFailure?: string;
   readonly now: string;
 }
 
@@ -486,6 +513,8 @@ export function serverConfig(input: ConfigInput) {
     threadSnapshotPagination: true,
     threadFind: true,
     threadFindProgressive: true,
+    sessionDiagnostics: input.sessionDiagnostics ?? [],
+    ...(input.sessionListFailure ? { sessionListFailure: input.sessionListFailure } : {}),
     managedPolicy: HOH_MANAGED_POLICY,
     keybindingsConfigPath: KEYBINDINGS_LOCATION,
     keybindings: input.keybindings ?? [],

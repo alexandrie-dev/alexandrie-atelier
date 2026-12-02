@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/queued-message/cancel","method":"hoh/queued-message/cancel","params":{"sessionId":"fixture-session-only","messageId":"fixture-queued-message"}}

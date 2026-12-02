@@ -26,16 +26,20 @@ test('desktop checks automatically and installs the requested Preview revision i
         if (command === 'check_for_update') return new Promise(resolve => { answerCheck = resolve; });
         assert.equal(command, 'auto_update');
         assert.equal(args.expectedVersion, available.version);
-        args.onProgress.onmessage({ kind: 'downloading', version: available.version });
+        args.onProgress.onmessage({
+          kind: 'downloading', version: available.version, receivedBytes: 512, totalBytes: 4096,
+        });
         return Promise.resolve({ kind: 'restarting', version: available.version });
       },
     },
     'zustand/vanilla': { createStore },
   };
   const controls = {};
-  Function('exports', 'require', 'window', compiled)(controls, id => modules[id], {
+  Function('exports', 'require', 'window', 'navigator', compiled)(controls, id => modules[id], {
     setInterval: (callback, delay) => timers.push({ callback, delay }),
-  });
+    addEventListener() {},
+    setTimeout() {},
+  }, { onLine: true });
 
   controls.startUpdateChecks();
   assert.deepEqual(commands, []);
@@ -86,4 +90,65 @@ test('switching a non-Preview Mac installation to Preview opens its release', as
     { command: 'open_update_releases', args: { macosPreview: preview.version } },
   ]);
   assert.deepEqual(controls.desktopUpdate.getState(), preview);
+});
+
+test('a manual update opens the release for the selected version', async () => {
+  const commands = [];
+  const available = { kind: 'manualUpdateAvailable', version: '0.1.9' };
+  const modules = {
+    '@tauri-apps/api/core': {
+      invoke(command, args) {
+        commands.push({ command, args });
+        return Promise.resolve(command === 'check_for_update' ? available : undefined);
+      },
+    },
+    'zustand/vanilla': { createStore },
+  };
+  const controls = {};
+  Function('exports', 'require', 'window', compiled)(controls, id => modules[id], {});
+
+  await controls.checkForUpdate();
+  await controls.openUpdateReleases();
+  assert.deepEqual(commands, [
+    { command: 'check_for_update', args: undefined },
+    { command: 'open_update_releases', args: { version: available.version } },
+  ]);
+});
+
+test('retry resumes the selected update version without checking for a release again', async () => {
+  const commands = [];
+  let installCount = 0;
+  const available = { kind: 'available', version: '0.1.8' };
+  const modules = {
+    '@tauri-apps/api/core': {
+      isTauri: () => true,
+      Channel: class {},
+      invoke(command, args) {
+        commands.push({ command, args });
+        if (command === 'check_for_update') return Promise.resolve(available);
+        installCount += 1;
+        assert.equal(args.expectedVersion, available.version);
+        return installCount === 1
+          ? Promise.reject('HoH update transfer interrupted')
+          : Promise.resolve({ kind: 'restarting', version: available.version });
+      },
+    },
+    'zustand/vanilla': { createStore },
+  };
+  const controls = {};
+  Function('exports', 'require', 'window', compiled)(controls, id => modules[id], {});
+
+  await controls.checkForUpdate();
+  await controls.installUpdate();
+  assert.deepEqual(controls.desktopUpdate.getState(), {
+    kind: 'error',
+    version: available.version,
+    message: `Atelier could not install version ${available.version}. Retry the update.`,
+    details: 'Atelier update transfer interrupted',
+  });
+  await controls.retryUpdate();
+  assert.deepEqual(controls.desktopUpdate.getState(), { kind: 'restarting', version: available.version });
+  assert.deepEqual(commands.map(({ command }) => command), [
+    'check_for_update', 'auto_update', 'auto_update',
+  ]);
 });

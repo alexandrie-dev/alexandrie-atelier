@@ -15,12 +15,16 @@ const HOST: &str = "codex-code-mode-host";
 static INSTALLATION_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn harness(path: &Path, codex_home: &Path) -> CodexHarness {
+    harness_with_scenario(path, codex_home, "discover")
+}
+
+fn harness_with_scenario(path: &Path, codex_home: &Path, scenario: &str) -> CodexHarness {
     CodexHarness::new(CodexConfig {
         extra_env: vec![
             ("PATH".into(), path.to_str().unwrap().into()),
             ("CODEX_HOME".into(), codex_home.to_str().unwrap().into()),
             ("CODEX_STUB_VERSION".into(), "codex-cli 0.166.0".into()),
-            ("CODEX_STUB_SCENARIO".into(), "discover".into()),
+            ("CODEX_STUB_SCENARIO".into(), scenario.into()),
             (
                 "CODEX_STUB_LOG".into(),
                 codex_home.with_extension("log").to_str().unwrap().into(),
@@ -31,6 +35,75 @@ fn harness(path: &Path, codex_home: &Path) -> CodexHarness {
     })
 }
 
+#[tokio::test]
+async fn discovery_distinguishes_launch_probe_version_and_incomplete_catalog_states() {
+    let _serial = INSTALLATION_TESTS.lock().await;
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("path");
+    fs::create_dir(&path).unwrap();
+    fs::copy(STUB, path.join("codex")).unwrap();
+    symlink("codex", path.join(HOST)).unwrap();
+
+    let no_version = harness_with_scenario(
+        &path,
+        &temp.path().join("no-version-home"),
+        "discovery-no-version",
+    )
+    .discover_with_status()
+    .await
+    .unwrap();
+    assert!(no_version.0.installed);
+    assert_eq!(no_version.0.version, None);
+    assert_eq!(no_version.0.detail, None);
+    assert_eq!(no_version.1, VersionStatus::Unknown);
+
+    let probe_failed = harness_with_scenario(
+        &path,
+        &temp.path().join("probe-failed-home"),
+        "probe-method-missing",
+    )
+    .discover_with_status()
+    .await
+    .unwrap();
+    assert!(probe_failed.0.installed);
+    assert_eq!(probe_failed.0.models.len(), 0);
+    assert!(
+        probe_failed
+            .0
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("required discovery method"))
+    );
+    assert_eq!(probe_failed.1, VersionStatus::Unsupported);
+
+    let incomplete = harness_with_scenario(
+        &path,
+        &temp.path().join("incomplete-home"),
+        "models-incomplete",
+    )
+    .discover_with_status()
+    .await
+    .unwrap();
+    assert!(incomplete.0.installed);
+    assert_eq!(
+        incomplete.0.models.len(),
+        1,
+        "duplicate ids across pages are collapsed"
+    );
+    assert_eq!(
+        incomplete.0.detail.as_deref(),
+        Some("Codex model list is incomplete. Retry discovery.")
+    );
+
+    let missing_path = temp.path().join("empty-path");
+    fs::create_dir(&missing_path).unwrap();
+    let cannot_launch = harness(&missing_path, &temp.path().join("missing-home"))
+        .discover()
+        .await
+        .unwrap();
+    assert!(!cannot_launch.installed);
+}
+
 fn start_params(temp: &TempDir) -> StartParams {
     StartParams {
         session_id: "hoh-installation-test".into(),
@@ -38,6 +111,7 @@ fn start_params(temp: &TempDir) -> StartParams {
         cwd_identity: None,
         model: None,
         effort: None,
+        service_tier: None,
         interaction_mode: Default::default(),
         policy: Default::default(),
         resume: None,
@@ -71,7 +145,7 @@ async fn discovery_skips_an_unpaired_native_cli_and_uses_the_standalone_package(
         .unwrap();
 
     assert!(found.installed);
-    assert_eq!(status, VersionStatus::Supported, "{:?}", found.detail);
+    assert_eq!(status, VersionStatus::Unknown, "{:?}", found.detail);
     assert_eq!(found.auth, AuthState::Authenticated);
     assert_eq!(found.models[0].id, "gpt-stub");
     let log = fs::read_to_string(codex_home.with_extension("log")).unwrap();
@@ -104,7 +178,7 @@ async fn discovery_accepts_a_symlink_to_a_macos_bundle_with_a_packaged_helper() 
         .discover_with_status()
         .await
         .unwrap();
-    assert_eq!(status, VersionStatus::Supported, "{:?}", found.detail);
+    assert_eq!(status, VersionStatus::Unknown, "{:?}", found.detail);
     assert_eq!(found.models[0].id, "gpt-stub");
 }
 
@@ -118,7 +192,8 @@ async fn an_unpaired_native_cli_reports_the_missing_helper_in_discovery_and_star
     let found = harness.discover().await.unwrap();
     let detail = found.detail.unwrap();
     assert!(detail.contains(HOST), "{detail}");
-    assert!(detail.contains("complete Codex CLI package"), "{detail}");
+    assert!(detail.contains("Установка Codex неполная"), "{detail}");
+    assert!(detail.contains("перезапустите Atelier"), "{detail}");
     assert!(found.models.is_empty());
 
     let result = harness.start_or_resume(start_params(&temp)).await;
@@ -151,7 +226,7 @@ async fn an_older_cli_without_the_code_mode_host_feature_can_start() {
     });
 
     let (discovery, status) = harness.discover_with_status().await.unwrap();
-    assert_eq!(status, VersionStatus::Supported, "{:?}", discovery.detail);
+    assert_eq!(status, VersionStatus::Unknown, "{:?}", discovery.detail);
     assert_eq!(discovery.models[0].id, "gpt-stub");
     let started = harness.start_or_resume(start_params(&temp)).await.unwrap();
     started.session.terminate(Duration::ZERO).await;
@@ -169,7 +244,7 @@ async fn local_installation_probe_recovers_after_a_missing_runtime_companion_is_
     let harness = harness(temp.path(), &home);
 
     let (initial, status) = harness.discover_with_status().await.unwrap();
-    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(initial.models[0].id, "gpt-stub");
 
     let log_file = home.with_extension("log");
@@ -182,8 +257,38 @@ async fn local_installation_probe_recovers_after_a_missing_runtime_companion_is_
 
     fs::hard_link(executable, companion).unwrap();
     let (restored, status) = harness.discover_with_status().await.unwrap();
-    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(restored.auth, AuthState::Authenticated);
     assert_eq!(restored.models[0].id, "gpt-stub");
     assert!(fs::read(&log_file).unwrap().len() > initial_log.len());
+}
+
+#[tokio::test]
+async fn a_code_mode_feature_probe_timeout_is_retryable_and_does_not_start_app_server() {
+    let _serial = INSTALLATION_TESTS.lock().await;
+    let temp = TempDir::new().unwrap();
+    let executable = temp.path().join("codex");
+    fs::copy(STUB, &executable).unwrap();
+    let log = temp.path().join("codex.log");
+    let harness = CodexHarness::new(CodexConfig {
+        executable,
+        extra_env: vec![
+            ("CODEX_STUB_FEATURES_DELAY_MS".into(), "200".into()),
+            ("CODEX_STUB_LOG".into(), log.to_string_lossy().into_owned()),
+        ],
+        version_timeout: Duration::from_millis(20),
+        ..CodexConfig::default()
+    });
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unknown);
+    assert!(
+        found
+            .detail
+            .as_deref()
+            .is_some_and(|text| text.contains("timed out"))
+    );
+    assert!(
+        !log.exists(),
+        "a timed out compatibility probe must not launch app-server"
+    );
 }

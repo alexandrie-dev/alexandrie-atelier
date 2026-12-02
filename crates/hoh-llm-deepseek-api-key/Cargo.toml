@@ -15,6 +15,7 @@ hoh-kernel = { path = "../hoh-kernel" }
 hoh-brand = { path = "../hoh-brand" }
 hoh-launch-environment = { path = "../hoh-launch-environment" }
 hoh-llm = { path = "../hoh-llm" }
+hoh-llm-deepseek = { path = "../hoh-llm-deepseek" }
 hoh-package-manifest = { path = "../hoh-package-manifest" }
 hoh-timeout = { path = "../hoh-timeout" }
 hoh-util-values = { path = "../hoh-util-values" }

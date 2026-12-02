@@ -730,6 +730,7 @@ function backgroundWorkSingleTitle(
 export interface ProviderGoalPresentation {
   readonly title: string;
   readonly objective: string;
+  readonly pauseReason: string | null;
   readonly usage: string | null;
   readonly canResume: boolean;
 }
@@ -784,6 +785,7 @@ export function presentProviderGoal(
         ? resolve(msg("Goal set"))
         : resolve(PROVIDER_GOAL_TITLES[goal.status]),
     objective: goal.objective,
+    pauseReason: goal.pauseReason ?? null,
     usage: usage.length === 0 ? null : usage.join(" · "),
     canResume: goal.status !== "active" && goal.status !== "complete",
   };

@@ -34,13 +34,42 @@ export function tauriEngine(): HohEngine {
       listener(notification);
       captureImages(notification);
     }),
-    subscribeStatus: listener => listen<EngineStatus>('engine-status', event => listener(event.payload)),
-    subscribeQuestions: listener => listen<EngineQuestion>('engine-question', event => listener(event.payload)),
-    answerQuestion: (requestId, answer) => invoke<void>('question_answer', { requestId, answer }),
+    async subscribeStatus(listener) {
+      let receivedEvent = false;
+      let active = true;
+      const unlisten = await listen<EngineStatus>('engine-status', event => {
+        receivedEvent = true;
+        if (active) listener(event.payload);
+      });
+      void invoke<EngineStatus>('engine_request', {
+        method: 'app/engine-status',
+        params: {},
+      }).then(current => {
+        if (active && !receivedEvent) listener(current);
+      }).catch(() => undefined);
+      return () => { active = false; unlisten(); };
+    },
+    async subscribeQuestions(listener) {
+      let pending: Set<string> | null = new Set();
+      const keyOf = (question: EngineQuestion) => `${question.requestId}:${question.generation ?? 0}`;
+      const unlisten = await listen<EngineQuestion>('engine-question', event => {
+        pending?.add(keyOf(event.payload));
+        listener(event.payload);
+      });
+      try {
+        for (const question of await invoke<EngineQuestion[]>('pending_engine_questions')) {
+          if (!pending.has(keyOf(question))) listener(question);
+        }
+      } catch { /* Older native hosts may not have the snapshot command. */ }
+      pending = null;
+      return unlisten;
+    },
+    answerQuestion: (requestId, answer, generation) => invoke<void>('question_answer', { requestId, expectedGeneration: generation ?? null, answer }),
     answerSecret: (sessionId, requestId, secret) => invoke<void>('question_secret_answer', { sessionId, requestId, secret }),
     decideApproval: (approvalId, outcome) => invoke<void>('approval_decide', { approvalId, outcome }),
     // `browse_folders` of the Tauri host (apps/hoh-desktop, u4): T3's folder list for "Add project".
     browseFolders: input => invoke<FolderListing>('browse_folders', { partialPath: input.partialPath, cwd: input.cwd ?? null }),
+    scanAgentSessionProjects: () => invoke('scan_agent_session_projects'),
     listProjectEntries: input => invoke('project_list_entries', input),
     readProjectFile: input => invoke('project_read_file', input),
     availableProjectEditors: () => invoke('project_available_editors'),

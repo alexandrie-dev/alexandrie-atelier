@@ -21,6 +21,7 @@ import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
+import { confirmedDeletedSessionIds } from "../../../../t3-entry/deleted-session-drafts.mjs";
 import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
@@ -490,15 +491,9 @@ export function useThreadActions() {
         input: { threadId: target.threadId },
       });
       if (result._tag === "Success") {
-        for (const ref of [
-          target,
-          ...threads
-            .filter(
-              (entry) =>
-                entry.lineage.sideChat === true && entry.lineage.parentThreadId === target.threadId,
-            )
-            .map((entry) => scopeThreadRef(target.environmentId, entry.id)),
-        ]) {
+        // The HoH engine moves only the requested session to recoverable trash.
+        // Side chats remain live, so keep their drafts and uploaded attachments.
+        for (const ref of [target]) {
           releaseComposerDraftUploads(ref);
           clearComposerDraftForThread(ref);
         }
@@ -527,13 +522,9 @@ export function useThreadActions() {
             }),
           )
         : undefined;
-    // Deleting a thread also deletes its side chats, which share its worktree.
-    const removedIds = new Set<ThreadId>(deletedIds);
-    for (const entry of threads) {
-      if (entry.lineage.sideChat === true && entry.lineage.parentThreadId === threadRef.threadId) {
-        removedIds.add(entry.id);
-      }
-    }
+    // HoH moves one session to trash per request. A parent relationship does not
+    // mean its side chats were removed, so only confirmed selected IDs count.
+    const removedIds = confirmedDeletedSessionIds(threadRef.threadId, deletedIds);
     const survivingThreads = threads.filter(
       (entry) => entry.id === threadRef.threadId || !removedIds.has(entry.id),
     );
@@ -630,14 +621,11 @@ export function useThreadActions() {
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
     releaseComposerDraftUploads(threadRef);
     clearComposerDraftForThread(threadRef);
-    // The server deletes the thread's side chats with it.
-    for (const entry of threads) {
-      if (entry.lineage.sideChat !== true || entry.lineage.parentThreadId !== threadRef.threadId) {
-        continue;
-      }
-      const sideChatRef = scopeThreadRef(threadRef.environmentId, entry.id);
-      releaseComposerDraftUploads(sideChatRef);
-      clearComposerDraftForThread(sideChatRef);
+    for (const id of removedIds) {
+      if (id === threadRef.threadId) continue;
+      const deletedRef = scopeThreadRef(threadRef.environmentId, id);
+      releaseComposerDraftUploads(deletedRef);
+      clearComposerDraftForThread(deletedRef);
     }
     clearProjectDraftThreadById(
       scopeProjectRef(threadRef.environmentId, thread.projectId),

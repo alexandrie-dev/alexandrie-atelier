@@ -217,7 +217,6 @@ html.dark[data-theme-id="hoh.midnight-prism"] [data-mobile="true"][data-sidebar=
 .hoh-side__group { display: flex; align-items: center; justify-content: space-between; min-height: 20px; padding-inline: 8px; font-size: 0.75rem; font-weight: 500; color: var(--sidebar-muted-foreground); }
 .hoh-side__recent { padding-top: 9px; border-top: 1px solid var(--sidebar-border); }
 [data-hoh-sidebar-top] .hoh-side__recent-trigger { display: none; }
-.hoh-side__coming-soon { margin: 0 8px; font-size: 0.8125rem; color: var(--sidebar-muted-foreground); }
 
 .hoh-side__tray,
 .hoh-sidebar-utilities {
@@ -280,13 +279,19 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
   translate: none;
 }
 
-[data-app-sidebar] :has(> [data-hoh-sidebar-header]) {
-  overflow-y: auto;
-  scrollbar-width: none;
+[data-app-sidebar] [data-slot="sidebar-inner"] > :has(> [data-hoh-sidebar-header]) {
+  min-height: 0;
+  overflow: hidden;
 }
 
-[data-app-sidebar] :has(> [data-hoh-sidebar-header]) > :has([data-slot="sidebar-content"]) {
-  min-height: 64px;
+[data-app-sidebar] [data-slot="sidebar-inner"] > :has(> [data-hoh-sidebar-header]) > :is([data-slot="sidebar-content"], :has([data-slot="sidebar-content"])) {
+  min-height: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+
+[data-app-sidebar] [data-slot="sidebar-inner"] > :has(> [data-hoh-sidebar-header]) > [data-slot="sidebar-footer"] {
+  flex: none;
 }
 
 @media (min-width: 768px) {
@@ -323,6 +328,21 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
   [data-hoh-shell] [data-collapsible="icon"] :is(.hoh-sidebar-utilities, .hoh-sidebar-settings-row) { flex-direction: column; }
   [data-hoh-shell] [data-collapsible="icon"] :is(.hoh-sidebar-utilities, .hoh-sidebar-settings-row) > li { margin-inline: 0; max-width: 100%; }
   [data-hoh-shell] [data-collapsible="icon"] .hoh-sidebar-settings-row [data-hoh-update-icon] { display: block; }
+}
+
+/* In compact windows, warnings reserve space before the welcome state and first timeline row. */
+@media (max-width: 900px), (max-height: 620px) {
+  [data-chat-column] .chat-banner-lane {
+    position: relative;
+    inset: auto;
+    top: auto;
+    z-index: 1;
+    max-height: 36%;
+    flex: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+  }
 }
 
 @media (max-height: 500px) {
@@ -383,13 +403,27 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
 .hoh-workspace-page__surface { flex: 1; min-height: 0; }
 .hoh-workspace-page__error { margin: 24px; }
 .hoh-workspace-page__error p { color: inherit; }
-.hoh-workspace-page__error button { margin-top: 8px; text-decoration: underline; }
 
 @media (max-width: 767px) {
   .hoh-workspace-page__bar { padding-inline-start: 64px; }
 }
 
-/* Trust is a separate, wrapping line: neither its action nor the chat title may leave a narrow window. */
-[data-chat-header]:has([data-hoh-folder-trust]) { height: auto; padding-block: 6px; }
-[data-chat-header] > div:has(> [data-hoh-folder-trust]) { flex-wrap: wrap; row-gap: 4px; }
+/* Trust stays compact in narrow chat headers while its full status remains available on demand. */
+[data-chat-header]:has([data-hoh-folder-trust]) { height: auto; min-height: 0; padding-block: 6px; }
+[data-chat-header] > div:has(> [data-hoh-folder-trust]) { min-width: 0; flex-wrap: wrap; row-gap: 4px; }
 [data-hoh-folder-trust] { order: 1; flex: 0 1 100%; min-width: 0; flex-wrap: wrap; }
+.hoh-folder-trust__details,
+.hoh-folder-trust__compact-action { display: none; }
+.hoh-folder-trust__details > span { display: block; max-width: min(76vw, 36rem); overflow-wrap: anywhere; padding-block: 3px; }
+.hoh-folder-trust__details summary { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+@media (min-width: 320px) and (max-width: 800px) {
+  [data-chat-header] { min-width: 0; }
+  [data-chat-header] > div:has(> [data-hoh-folder-trust]) { width: 100%; }
+  [data-chat-header] > div:has(> [data-hoh-folder-trust]) > :not([data-hoh-folder-trust]) { min-width: 0; }
+  [data-hoh-folder-trust] { flex: 0 1 100%; gap: 6px; }
+  [data-hoh-folder-trust] .hoh-folder-trust__text { display: none; }
+  [data-hoh-folder-trust] .hoh-folder-trust__details { display: block; min-width: 0; }
+  [data-hoh-folder-trust] .hoh-folder-trust__details summary { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  [data-hoh-folder-trust] .hoh-folder-trust__compact-action { display: inline; }
+}

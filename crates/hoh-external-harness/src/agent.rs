@@ -289,6 +289,8 @@ struct State {
     /// The effort level of the turns (HOH-40): the one the last prompt named, when the harness
     /// has it; a turn without a prompt of its own keeps it.
     effort: Option<String>,
+    /// Codex's supported Fast service tier for the next native turn.
+    service_tier: Option<String>,
     /// Access snapshotted for the last accepted prompt. A later choice affects only a later
     /// prompt, even when this turn waited in the inbox.
     access: AccessMode,
@@ -825,8 +827,20 @@ impl ExternalAgent {
             _ = signal.cancelled() => return TurnOutcome::Aborted,
             started = self.ensure_live(live, signal) => started,
         };
-        if let Err(failure) = started {
-            return TurnOutcome::Failed(failure);
+        let lost = match started {
+            Ok(lost) => lost,
+            Err(failure) => return TurnOutcome::Failed(failure),
+        };
+        if lost.is_some() {
+            log.write_assistant(
+                format!(
+                    "The previous {} conversation could not be restored. This message will start a new conversation without its earlier context.",
+                    self.shared.name
+                ),
+                false,
+                Vec::new(),
+                None,
+            );
         }
         let Some(session) = live.as_mut() else {
             return TurnOutcome::Failed(HarnessFailure::new(code::CLOSED, "no harness session"));
@@ -1105,7 +1119,7 @@ impl ExternalAgent {
         self: &Arc<Self>,
         live: &mut Option<LiveSession>,
         signal: &AbortSignal,
-    ) -> Result<(), HarnessFailure> {
+    ) -> Result<Option<NativeSessionId>, HarnessFailure> {
         if let Some(session) = live.as_ref() {
             lock(&self.state).goal_resume_pending = session.control.goal_resume_pending();
         }
@@ -1123,9 +1137,13 @@ impl ExternalAgent {
                     )
                 })?;
         }
-        let (effort, interaction_mode) = {
+        let (effort, service_tier, interaction_mode) = {
             let state = lock(&self.state);
-            (state.effort.clone(), state.interaction_mode)
+            (
+                state.effort.clone(),
+                state.service_tier.clone(),
+                state.interaction_mode,
+            )
         };
         let current_trust =
             if live.is_some() && matches!(self.shared.name.as_str(), "claude" | "codex") {
@@ -1184,6 +1202,7 @@ impl ExternalAgent {
             let retired = self.shared.running_launch_of(self.id.as_ref()).is_none();
             // Another effort level is another process on the same native session, as in T3.
             let other_effort = session.effort != effort;
+            let other_service_tier = session.service_tier != service_tier;
             let other_trust =
                 current_trust.is_some_and(|trusted| trusted != session.folder_trusted);
             let other_interaction = session.interaction_mode != interaction_mode;
@@ -1191,6 +1210,7 @@ impl ExternalAgent {
                 || chosen
                 || retired
                 || other_effort
+                || other_service_tier
                 || other_trust
                 || other_interaction
                 || self.model.restart.swap(false, Ordering::SeqCst)
@@ -1216,7 +1236,7 @@ impl ExternalAgent {
                 .as_ref()
                 .is_some_and(|session| session.cwd == cwd && session.cwd_identity == identity)
             {
-                return Ok(());
+                return Ok(None);
             }
             if let Some(old) = live.take() {
                 self.terminate_harness(&old).await;
@@ -1256,6 +1276,7 @@ impl ExternalAgent {
             cwd_identity: Some(identity),
             model: lock(&self.model.model).clone(),
             effort: effort.clone(),
+            service_tier: service_tier.clone(),
             interaction_mode,
             policy,
             resume: resume.clone(),
@@ -1380,12 +1401,13 @@ impl ExternalAgent {
                 && header["parentSession"].is_string(),
             access,
             effort,
+            service_tier,
             folder_trusted: launched_trusted,
             interaction_mode,
             cwd: launch_cwd,
             cwd_identity: launch_identity,
         });
-        Ok(())
+        Ok(lost)
     }
 
     fn remember_title_route(&self, boundary: SessionSeq, native: &Arc<dyn HarnessSession>) {
@@ -1439,6 +1461,7 @@ impl ExternalAgent {
                 crate::PromptChoice {
                     model: None,
                     effort: None,
+                    service_tier: None,
                     access: Some(self.shared.access_for(self.id.as_ref())),
                 }
             });
@@ -1458,8 +1481,14 @@ impl ExternalAgent {
             }
             known
         });
+        let service_tier = if self.shared.name == "codex" {
+            choice.service_tier.filter(|tier| tier == "fast")
+        } else {
+            None
+        };
         let mut state = lock(&self.state);
         state.effort = effort;
+        state.service_tier = service_tier;
         // Unknown external bindings are never widened to a later global choice.
         state.access = choice.access.unwrap_or(AccessMode::Confirm);
         drop(state);
@@ -1983,6 +2012,7 @@ pub(crate) struct LiveSession {
     access: AccessMode,
     /// The effort level it was started with: another one in a prompt restarts it.
     effort: Option<String>,
+    service_tier: Option<String>,
     folder_trusted: bool,
     /// The interaction mode it was started with: another prompt mode restarts it.
     interaction_mode: InteractionMode,

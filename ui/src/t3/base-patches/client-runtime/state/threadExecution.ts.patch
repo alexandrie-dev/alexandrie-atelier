@@ -8,3 +8,24 @@
 @@ -148 +152 @@
 -      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status)
 +      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) && !providerHasResponded
+
+diff --git a/client-runtime/state/threadExecution.ts b/client-runtime/state/threadExecution.ts
+index 4c7932bf9..2a2d5e3ca 100644
+--- a/client-runtime/state/threadExecution.ts
++++ b/client-runtime/state/threadExecution.ts
+@@ -730,6 +730,7 @@ function backgroundWorkSingleTitle(
+ export interface ProviderGoalPresentation {
+   readonly title: string;
+   readonly objective: string;
++  readonly pauseReason: string | null;
+   readonly usage: string | null;
+   readonly canResume: boolean;
+ }
+@@ -784,6 +785,7 @@ export function presentProviderGoal(
+         ? resolve(msg("Goal set"))
+         : resolve(PROVIDER_GOAL_TITLES[goal.status]),
+     objective: goal.objective,
++    pauseReason: goal.pauseReason ?? null,
+     usage: usage.length === 0 ? null : usage.join(" · "),
+     canResume: goal.status !== "active" && goal.status !== "complete",
+   };

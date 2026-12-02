@@ -1,0 +1,48 @@
+--- a/web/components/chat/AssistantSelectionToolbar.tsx
++++ b/web/components/chat/AssistantSelectionToolbar.tsx
+@@ -12,0 +13 @@
++  selectionSpansAssistantResponses,
+@@ -33,0 +35 @@
++    kind: "cite";
+@@ -37 +39 @@
+-  } | null>(null);
++  } | { kind: "cross-response"; position: SelectionActionPoint } | null>(null);
+@@ -38,0 +41 @@
++  const selectionHintRef = useRef<HTMLSpanElement>(null);
+@@ -45 +48 @@
+-    const toolbar = toolbarRef.current;
++    const toolbar = toolbarRef.current ?? selectionHintRef.current;
+@@ -60,0 +64,17 @@
++        if (nativeSelection && !nativeSelection.isCollapsed && nativeSelection.rangeCount === 1) {
++          const range = nativeSelection.getRangeAt(0);
++          if (selectionSpansAssistantResponses(viewport, range)) {
++            const rect = range.getBoundingClientRect();
++            const bounds = viewport.getBoundingClientRect();
++            setSelection({
++              kind: "cross-response",
++              position: resolveSelectionActionPosition({
++                bounds,
++                selectionRect: rect,
++                pointer,
++                viewport: { width: window.innerWidth, height: window.innerHeight },
++              }),
++            });
++            return;
++          }
++        }
+@@ -126,0 +147 @@
++        kind: "cite",
+@@ -181,0 +203,13 @@
++  if (selection.kind === "cross-response") {
++    return createPortal(
++      <span
++        ref={selectionHintRef}
++        role="status"
++        className="pointer-events-none fixed z-50 max-w-[calc(100vw-1rem)] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
++        style={{ left: selection.position.x, top: selection.position.y }}
++      >
++        {gt("Select text within one response to cite. You can still copy this selection.")}
++      </span>,
++      document.body,
++    );
++  }

@@ -237,6 +237,21 @@ impl Stub {
                 match message["request"]["subtype"].as_str() {
                     Some("initialize") => self.initialize(&id),
                     Some("interrupt") => self.ok(&id, json!({})),
+                    Some("stop_task") => {
+                        let task_id = message["request"]["task_id"].as_str().unwrap_or_default();
+                        let tool_use_id = match task_id {
+                            "fixture-alpha" => "toolu-fixture-alpha",
+                            "fixture-beta" => "toolu-fixture-beta",
+                            _ => return,
+                        };
+                        write_line(&json!({
+                            "type": "system", "subtype": "task_notification",
+                            "session_id": self.session, "task_id": task_id, "tool_use_id": tool_use_id,
+                            "run_id": "fixture-live-run", "status": "stopped",
+                            "uuid": format!("stopped-{task_id}")
+                        }));
+                        self.ok(&id, json!({}));
+                    }
                     Some("reload_skills") if env("STUB_MODE").as_deref() == Some("no-skills") => {
                         write_line(&json!({
                             "type": "control_response",
@@ -581,6 +596,22 @@ impl Stub {
                 }));
             }
             self.result("success", false, "late child settled");
+            return;
+        }
+
+        if text == "native-stop-tasks" {
+            for (task_id, tool_use_id) in [
+                ("fixture-alpha", "toolu-fixture-alpha"),
+                ("fixture-beta", "toolu-fixture-beta"),
+            ] {
+                write_line(&json!({
+                    "type": "system", "subtype": "task_started",
+                    "session_id": self.session, "task_id": task_id, "tool_use_id": tool_use_id,
+                    "task_type": "local_agent", "run_id": "fixture-live-run",
+                    "uuid": format!("started-{task_id}")
+                }));
+            }
+            self.result("success", false, "Both child tasks started");
             return;
         }
         if text == "telemetry-tasks" {

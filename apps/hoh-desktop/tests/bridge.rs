@@ -12,7 +12,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Frames = Arc<Mutex<Vec<Value>>>;
@@ -28,6 +28,106 @@ struct MemoryTransport {
     generation: u64,
     inbox: mpsc::Sender<Message>,
     closed: bool,
+}
+
+struct StalledEngineConnector {
+    submitted: Arc<AtomicUsize>,
+}
+
+struct StalledEngineTransport {
+    generation: u64,
+    inbox: mpsc::Sender<Message>,
+    submitted: Arc<AtomicUsize>,
+    closed: bool,
+}
+
+impl Connector for StalledEngineConnector {
+    fn connect(
+        &self,
+        generation: u64,
+        inbox: mpsc::Sender<Message>,
+    ) -> Result<Box<dyn Transport>, String> {
+        Ok(Box::new(StalledEngineTransport {
+            generation,
+            inbox,
+            submitted: self.submitted.clone(),
+            closed: false,
+        }))
+    }
+}
+
+impl Transport for StalledEngineTransport {
+    fn send(&mut self, frame: Value) -> Result<(), String> {
+        match frame["method"].as_str() {
+            Some("initialize") => {
+                let result = json!({"serverInfo":{"name":"fixture-engine","version":"test"},"hoh":{"protocolVersion":1,"approvals":"host"}});
+                let reply = classify(framing::success(frame["id"].clone(), result)).unwrap();
+                self.inbox
+                    .send(Message::Incoming(self.generation, reply))
+                    .unwrap();
+            }
+            Some("shutdown") => self.closed = true,
+            Some("hoh/settings/get") => {
+                self.submitted.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn exited(&mut self) -> bool {
+        self.closed
+    }
+    fn close(&mut self) {
+        self.closed = true;
+    }
+}
+
+#[test]
+#[ignore = "uses the production engine liveness interval"]
+fn silent_engine_is_replaced_without_resubmitting_requests() {
+    let (send_status, status) = mpsc::channel();
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let engine = Engine::start(
+        Arc::new(StalledEngineConnector {
+            submitted: submitted.clone(),
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            if let HostEvent::Status(value) = event {
+                let _ = send_status.send(value);
+            }
+        }),
+    );
+    loop {
+        let value = status.recv_timeout(Duration::from_secs(5)).unwrap();
+        if value["state"] == "ready" {
+            break;
+        }
+    }
+    let requesting = engine.clone();
+    let pending = thread::spawn(move || requesting.request("hoh/settings/get", json!({})));
+    let deadline = Instant::now() + Duration::from_secs(42);
+    let mut restarted = false;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(value) = status.recv_timeout(remaining) else {
+            break;
+        };
+        if value["state"] == "restarting" && value["reason"] == "health-timeout" {
+            assert_eq!(value["elapsedMs"], 10_000);
+            restarted = true;
+        }
+        if restarted && value["state"] == "ready" {
+            assert_eq!(
+                pending.join().unwrap().unwrap_err(),
+                hoh_desktop::errors::CONNECTION_INTERRUPTED
+            );
+            assert_eq!(submitted.load(Ordering::SeqCst), 1);
+            return;
+        }
+    }
+    engine.stop();
+    panic!("the still-open transport was never replaced");
 }
 
 struct FailingInitializeConnector {
@@ -206,6 +306,7 @@ fn title_cancellation_is_acknowledged_with_all_ordinary_request_slots_full() {
             params: json!({"executor":"pi","sessionId":"s","prompt":"Title this","cancellationId":"auto"}),
             reply,
             on_send: None,
+            deadline: Instant::now() + Duration::from_secs(310),
         }).unwrap();
         replies.push(response);
     }
@@ -236,6 +337,55 @@ fn title_cancellation_is_acknowledged_with_all_ordinary_request_slots_full() {
     );
     assert_eq!(wire.last().unwrap()["method"], "hoh/executor/title/cancel");
     drop(wire);
+    assert_eq!(
+        bridge::request(&engine, "main", "session/cancel", json!({"sessionId":"s"})).unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        frames.lock().unwrap().last().unwrap()["method"],
+        "session/cancel"
+    );
+    engine.stop();
+}
+
+#[test]
+fn expired_queued_request_is_rejected_without_writing_to_engine() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (controls, control_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let engine = Engine::start(
+        Arc::new(MemoryConnector {
+            host: true,
+            frames: frames.clone(),
+            launches: Arc::default(),
+            controls,
+        }),
+        json!({}),
+        Arc::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    let (_, inbox) = control_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    wait_memory_ready(&event_rx);
+    let (reply, response) = mpsc::channel();
+    inbox.send(Message::Request {
+        method: "session/prompt".into(),
+        params: json!({"sessionId":"s","contentBlocks":[{"type":"text","text":"must not run"}]}),
+        reply,
+        on_send: None,
+        deadline: Instant::now() - Duration::from_millis(1),
+    }).unwrap();
+    assert_eq!(
+        response.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(hoh_desktop::errors::ENGINE_DEADLINE.into())
+    );
+    assert!(
+        !frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|frame| frame["method"] == "session/prompt")
+    );
     engine.stop();
 }
 
@@ -693,19 +843,38 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
             "hoh/executor/trust/set"
         ]
     );
-    // 47 methods before the executor ones, the ten executor ones, `hoh/workspace/entries` and
-    // `hoh/workspace/add` (HOH-41), delete, two folder-rebinding methods, plugin inventory,
-    // dictation, side-chat forks and persisted chat titles.
-    assert_eq!(
-        bridge::WINDOW_METHODS.len(),
-        47 + 10 + 2 + 1 + 2 + 2 + 1 + 1 + 1
-    );
-    assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    assert_eq!(bridge::WINDOW_METHODS.len(), 75);
     let title_method = "session/chat-title/set";
     let title = json!({"sessionId":"chat","chatTitle":{"kind":"manual","title":"Notes"}});
     assert!(bridge::check_main("main", title_method, &title).is_ok());
     assert!(bridge::check_main("other", title_method, &title).is_err());
     assert!(bridge::check_main("main", title_method, &json!({"sessionId":"chat"})).is_err());
+    let task_stop = json!({
+        "sessionId":"session-1",
+        "taskId":"task-1",
+        "toolUseId":"toolu-1"
+    });
+    assert!(bridge::check_main("main", "hoh/subagent/stop", &task_stop).is_ok());
+    assert!(bridge::check_main("secondary", "hoh/subagent/stop", &task_stop).is_err());
+    assert!(
+        bridge::check_main(
+            "main",
+            "hoh/subagent/stop",
+            &json!({"sessionId":"session-1"})
+        )
+        .is_err()
+    );
+    assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    for (method, invalid) in [
+        ("session/recovery/restore", json!({"sessionId":"existing"})),
+        ("session/trash/list", json!({"entries":[]})),
+        ("session/trash/restore", json!({"sessionId":"existing"})),
+        ("session/quarantine", json!({"entryId":"existing"})),
+    ] {
+        assert!(bridge::WINDOW_METHODS.contains(&method));
+        assert!(bridge::check_main("secondary", method, &json!({})).is_err());
+        assert!(bridge::check_main("main", method, &invalid).is_err());
+    }
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/status"));
     assert!(bridge::WINDOW_METHODS.contains(&"session/working-directory/rebind"));
     assert!(bridge::needs_approval(
@@ -1150,6 +1319,7 @@ fn t3_disconnect_fails_inflight_request_without_replaying_it_after_reconnect() {
         method:"hoh/executor/title/generate".into(),
         params:json!({"executor":"pi","sessionId":"held","prompt":"Title","cancellationId":"once"}),
         reply,
+        deadline: Instant::now() + Duration::from_secs(30),
         on_send:Some(Box::new(move |g, id| {let _ = sent.send((g, id.to_owned()));})),
     }).unwrap();
     assert_eq!(
@@ -1314,6 +1484,7 @@ impl ManualConnection {
                 method: method.into(),
                 params,
                 reply,
+                deadline: Instant::now() + Duration::from_secs(30),
                 on_send: None,
             })
             .unwrap();
@@ -1355,6 +1526,7 @@ fn t3_ready_handshake_refuses_early_actions_and_forwards_only_current_notices() 
             method: "session/cancel".into(),
             params: json!({"sessionId":"early"}),
             reply,
+            deadline: Instant::now() + Duration::from_secs(30),
             on_send: None,
         })
         .unwrap();
@@ -1516,4 +1688,27 @@ fn t3_restart_in_new_directory_fails_each_old_waiter_and_initializes_only_the_ne
         json!({"sessions":[]})
     );
     engine.stop();
+}
+
+#[test]
+fn run_stop_identity_passes_only_for_valid_main_window_prompt_and_cancel() {
+    let stamp = json!({"source":"window-a","generation":1,"runId":"run-message-id"});
+    let prompt = json!({"sessionId":"chat","contentBlocks":[{"type":"text","text":"Test"}],
+        "hohStopGeneration":stamp});
+    let cancel = json!({"sessionId":"chat","hohStopGeneration":stamp});
+    assert!(bridge::check_main("main", "session/prompt", &prompt).is_ok());
+    assert!(bridge::check_main("main", "session/cancel", &cancel).is_ok());
+    assert!(bridge::check_main("other", "session/cancel", &cancel).is_err());
+    assert!(bridge::check_main("main", "session/wait", &cancel).is_err());
+    for bad in [
+        json!(null),
+        json!({"source":"window-a","generation":1}),
+        json!({"source":"window-a","generation":1,"runId":" "}),
+        json!({"source":"window-a","generation":1,"runId":"run-a", "other": true}),
+        json!({"source":"window-a","generation":9_007_199_254_740_992_u64,"runId":"run-a"}),
+    ] {
+        let mut invalid = cancel.clone();
+        invalid["hohStopGeneration"] = bad;
+        assert!(bridge::check_main("main", "session/cancel", &invalid).is_err());
+    }
 }

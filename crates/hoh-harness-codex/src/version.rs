@@ -29,7 +29,7 @@ pub fn not_installed_message() -> String {
 }
 
 pub(crate) fn missing_code_mode_host_message() -> String {
-    "The Codex CLI installation is missing an executable codex-code-mode-host. Install the complete Codex CLI package and restart HoH."
+    "Установка Codex неполная: не найден исполняемый файл codex-code-mode-host. Установите полный пакет Codex CLI и перезапустите Atelier."
         .to_owned()
 }
 
@@ -52,5 +52,13 @@ mod tests {
             from_initialize(&json!({"serverInfo":{"version":"local build"}})),
             None
         );
+    }
+
+    #[test]
+    fn incomplete_installation_diagnostic_uses_atelier_branding_in_russian() {
+        let message = missing_code_mode_host_message();
+        assert!(message.contains("Установка Codex неполная"));
+        assert!(message.contains("перезапустите Atelier"));
+        assert!(!message.contains("HoH"));
     }
 }

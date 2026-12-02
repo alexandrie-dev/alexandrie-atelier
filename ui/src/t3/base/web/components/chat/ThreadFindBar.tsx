@@ -18,6 +18,8 @@ interface ThreadFindBarProps {
   readonly counting?: boolean;
   readonly status: "loading" | "error" | null;
   readonly onRetry: () => void;
+  readonly navigationError?: string | null;
+  readonly onRetryNavigation?: () => void;
   readonly activeIndex: number;
   /** Bumped by each user search or step; background refreshes keep it. */
   readonly navigationId: number;
@@ -30,7 +32,7 @@ interface ThreadFindBarProps {
   readonly onClose: () => void;
 }
 
-export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
+export const THREAD_FIND_BAR_RESERVED_HEIGHT = 52 + THREAD_DETAILS_CARD_GAP;
 
 export function ThreadFindBar(props: ThreadFindBarProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -39,8 +41,8 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses and selects the input DOM node when the bar opens or a find shortcut fires
   useEffect(() => {
     if (!props.open) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
+    inputRef.current?.focus?.();
+    inputRef.current?.select?.();
   }, [
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Each find shortcut bumps the request id, so an already-open bar refocuses and reselects its query.
     props.focusRequestId,
@@ -118,6 +120,16 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           >
             {label}
           </span>
+          {props.navigationError ? (
+            <>
+              <span role="status" className="max-w-40 truncate text-xs text-destructive">
+                {props.navigationError}
+              </span>
+              <Button size="xs" variant="ghost" onClick={props.onRetryNavigation}>
+                <T>Retry</T>
+              </Button>
+            </>
+          ) : null}
           {props.status === "error" ? (
             <Button size="xs" variant="ghost" onClick={props.onRetry}>
               <T>Retry</T>
@@ -151,6 +163,9 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           </Button>
         </InputGroupAddon>
       </InputGroup>
+      <p className="px-2 pt-1 text-[10px] leading-3 text-muted-foreground">
+        <T>Searches messages and plans; tool output is not included.</T>
+      </p>
     </div>
   );
 }

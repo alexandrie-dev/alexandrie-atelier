@@ -597,7 +597,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "voice-microphone",
     title: msg("Microphone"),
     to: "/settings/voice",
-    searchTerms: [msg("mic input audio device order priority preferred")],
+    searchTerms: [msg("mic microphone input audio device select choose order priority preferred test check recording permission")],
   },
   {
     id: "dictation-shortcut-mode",
@@ -685,7 +685,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "microphone-test",
     title: msg("Test microphone"),
     to: "/settings/voice",
-    searchTerms: [msg("test mic audio playback loopback record input level")],
+    searchTerms: [msg("microphone mic test check permission access record playback device audio loopback input level")],
   },
   {
     id: "transcription-test",

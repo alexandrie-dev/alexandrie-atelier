@@ -113,6 +113,8 @@ interface ThreadLifecycleInput {
   readonly serverConfig: EnvironmentServerConfig | null;
   readonly runtimeMode: RuntimeMode;
   readonly isWorking: boolean;
+  readonly isSendBusy: boolean;
+  readonly goalCommandProviderAvailable: boolean | null;
   /** Also true while the server prepares, starts, or queues a run this client did not send. */
   readonly runIsLive: boolean;
   readonly pendingBackgroundTasks: Parameters<typeof backgroundWorkNowItem>[0]["tasks"];
@@ -167,6 +169,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     serverConfig,
     runtimeMode,
     isWorking,
+    isSendBusy,
+    goalCommandProviderAvailable,
     runIsLive,
     pendingBackgroundTasks,
     turnItems,
@@ -586,6 +590,15 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   };
   const sendStandaloneCommandStable = useStableCallback(sendStandaloneCommand);
   const activeGoal = activeThreadShell?.goal ?? null;
+  const goalCommandBlockedReason = !clientSettingsHydrated
+    ? gt("Checking provider availability…")
+    : isSendBusy
+      ? gt("A message is already being sent. Wait for it to finish.")
+      : goalCommandProviderAvailable === null
+        ? gt("The chat is still connecting.")
+        : !goalCommandProviderAvailable
+          ? gt("No available provider. Connect or select a provider before using goal actions.")
+          : null;
   const goalNow =
     activeThread && activeGoal !== null
       ? goalNowItem(
@@ -593,6 +606,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             threadId: activeThread.id,
             goal: activeGoal,
             isWorking,
+            actionDisabled: goalCommandBlockedReason !== null,
+            blockedReason: goalCommandBlockedReason,
             onSendCommand: sendStandaloneCommandStable,
           },
           messages,

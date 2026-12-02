@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import {
   createTerminalSession,
@@ -65,6 +65,8 @@ it("keeps a detached terminal from being mistaken for a live exit", () => {
 it("leaves the history a viewer was reading when operate is granted", () => {
   expect(run([{ type: "observed" }, status("exited")])).toEqual([]);
 });
+
+afterEach(() => vi.useRealTimers());
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("thread");
@@ -207,6 +209,7 @@ it("replays the measured grid on every new attachment generation", () => {
 });
 
 it("sends each failed resize again once, in every attachment generation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   // Resizes stay in flight until the test settles them, and every one fails.
   const resizes: Array<() => void> = [];
   const { session, attached, emit, detach, mount, of } = setup({
@@ -227,11 +230,16 @@ it("sends each failed resize again once, in every attachment generation", async 
 
   emit({ status: "running", version: 1, generation: 2 });
   await failResize(1);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(of("resize")).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
   expect(of("resize")).toHaveLength(3);
   await failResize(2);
   session.reportGridSize({ cols: 100, rows: 30 });
   await failResize(3);
+  await vi.advanceTimersByTimeAsync(250);
   await failResize(4);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(of("resize")).toEqual([
     { threadId, terminalId: "term-1", cols: 120, rows: 40 },
     { threadId, terminalId: "term-1", cols: 120, rows: 40 },
@@ -315,6 +323,7 @@ it.each(["failed resize", "starting snapshot", "unmeasured grid"] as const)(
   "keeps launch input pending after a %s until a running shell is successfully resized",
   async (scenario) => {
     let failResize = scenario === "failed resize";
+    if (failResize) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const written = Promise.withResolvers<void>();
     const { session, attached, emit, mount, of, completeCommands } = setup({
       initialInput: "pnpm dev\r",
@@ -328,17 +337,23 @@ it.each(["failed resize", "starting snapshot", "unmeasured grid"] as const)(
     mount(attached);
     emit({ status: scenario === "starting snapshot" ? "starting" : "running", version: 1 });
     await completeCommands();
+    if (failResize) await vi.advanceTimersByTimeAsync(250);
     expect(of("write")).toEqual([{ threadId, terminalId: "term-1", data: "typed" }]);
-    // A failed resize is sent again once, and the retry fails too.
     expect(of("resize")).toHaveLength(
       { "failed resize": 2, "starting snapshot": 0, "unmeasured grid": 1 }[scenario],
     );
 
     failResize = false;
-    session.reportGridSize(
-      scenario === "unmeasured grid" ? { cols: 120, rows: 40 } : { cols: 100, rows: 30 },
-    );
-    emit({ status: "running", version: 2 });
+    if (scenario === "failed resize") {
+      // The next retry succeeds without requiring a new measurement or attachment.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(of("resize")).toHaveLength(3);
+    } else {
+      session.reportGridSize(
+        scenario === "unmeasured grid" ? { cols: 120, rows: 40 } : { cols: 100, rows: 30 },
+      );
+      emit({ status: "running", version: 2 });
+    }
     await written.promise;
     emit({ status: "running", version: 3 });
     await completeCommands();

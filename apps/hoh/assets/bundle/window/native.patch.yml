@@ -49,3 +49,10 @@
       name: '@deepseek-ai/dsh-agent-loop'
       config:
         agents: []
+
+    # Background job lifecycle/output for native tools; the Jobs RPC has its own optional demand.
+    - id: jobs
+      name: '@deepseek-ai/dsh-jobs-local'
+
+    - id: jobs-rpc
+      name: 'hoh:jobs-rpc'

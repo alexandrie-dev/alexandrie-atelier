@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-cli-sessions"
+description = "Enables the import_cli_sessions command without any pre-configured scope."
+commands.allow = ["import_cli_sessions"]
+
+[[permission]]
+identifier = "deny-import-cli-sessions"
+description = "Denies the import_cli_sessions command without any pre-configured scope."
+commands.deny = ["import_cli_sessions"]

@@ -66,6 +66,7 @@ export function FirstRun({ onFinish }: FirstRunProps) {
   const [folderNote, setFolderNote] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [probeRunning, setProbeRunning] = useState(false);
   const checkId = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const first = useRef(true);
@@ -91,8 +92,23 @@ export function FirstRun({ onFinish }: FirstRunProps) {
 
   function invalidate() {
     checkId.current++;
+    if (pending.current && probeRunning) {
+      pending.current = false;
+      setProbeRunning(false);
+      setBusy(false);
+    }
     setProbe({ kind: 'idle' });
     setProblem('');
+  }
+
+  function stopCheck() {
+    if (probe.kind !== 'checking' || !probeRunning) return;
+    checkId.current++;
+    pending.current = false;
+    setProbeRunning(false);
+    setBusy(false);
+    setProbe({ kind: 'idle' });
+    setProblem('Ожидание проверки остановлено. Исправьте адрес или попробуйте ещё раз.');
   }
 
   function chooseMode(next: Mode) {
@@ -132,6 +148,7 @@ export function FirstRun({ onFinish }: FirstRunProps) {
         }
         if (id !== checkId.current) return null;
       }
+      setProbeRunning(true);
       const result = await probeModel(url, name);
       if (id !== checkId.current) return null;
       if (!result.ok) return bad(cloud ? 'По этому адресу никто не отвечает. Проверьте адрес и ключ.' : 'По этому адресу никто не отвечает. Если вы сами не запускали модель на этом компьютере, выберите другой способ или попросите того, кто ставил программу.');
@@ -148,7 +165,11 @@ export function FirstRun({ onFinish }: FirstRunProps) {
       if (id === checkId.current) return bad(refusalText(error, 'check') || (error instanceof Error && /^Вы не разрешили|^Время на ответ|^Не удалось сохранить ключ/.test(error.message) ? error.message : `Не удалось проверить. ${problemText(error)}`));
       return null;
     } finally {
-      pending.current = false; setBusy(false);
+      if (id === checkId.current) {
+        pending.current = false;
+        setProbeRunning(false);
+        setBusy(false);
+      }
     }
   }
 
@@ -238,7 +259,7 @@ export function FirstRun({ onFinish }: FirstRunProps) {
           })}
         </ol>
 
-        <fieldset className="fr-card" aria-label="Настройка Помощника" disabled={busy}>
+        <fieldset className="fr-card" aria-label="Настройка Помощника" disabled={busy && !probeRunning}>
           {step === 1 && (
             <section aria-labelledby="fr-h">
               <h2 id="fr-h" ref={heading} tabIndex={-1}>Кто будет отвечать</h2>
@@ -269,6 +290,7 @@ export function FirstRun({ onFinish }: FirstRunProps) {
                 <span className="fr-result" data-tone={probeTone} role="status">
                   {probeIcon}{probeLine}
                 </span>
+                {probe.kind === 'checking' && probeRunning && <button type="button" className="btn" onClick={stopCheck}>Остановить ожидание</button>}
               </div>
               {probe.kind === 'ok' && probe.warning && <p className="fr-warning" role="status">{probe.warning}</p>}
               </>}

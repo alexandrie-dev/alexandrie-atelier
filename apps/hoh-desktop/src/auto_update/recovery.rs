@@ -70,7 +70,9 @@ pub(super) fn is_backup(bundle: &Path) -> bool {
         .parent()
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(RETIRED_PREFIX) || is_recovery_name(name, ROLLBACK_SUFFIX))
+        .is_some_and(|name| {
+            name.starts_with(RETIRED_PREFIX) || is_recovery_name(name, ROLLBACK_SUFFIX)
+        })
 }
 
 fn is_recovery_name(name: &str, suffix: &str) -> bool {
@@ -80,6 +82,43 @@ fn is_recovery_name(name: &str, suffix: &str) -> bool {
 }
 
 impl Recovery {
+    pub(super) fn find_installation_for_backup(
+        backup: &Path,
+        package: Package,
+    ) -> io::Result<PathBuf> {
+        let parent = parent(backup)?;
+        let mut matched = None;
+        for entry in parent.read_dir()? {
+            let entry = entry?;
+            let installed = entry.path();
+            if !entry.file_type()?.is_dir() || sibling_path(&installed, BACKUP_SUFFIX)? != backup {
+                continue;
+            }
+            let executable = installed.join(package.binary_dir).join("hoh-desktop");
+            if package.installed_at(&executable).is_none() {
+                continue;
+            }
+            let Some(recovery) = Self::open(&installed, package)? else {
+                continue;
+            };
+            if recovery.backup() != backup || !recovery.is_swapped(&installed)? {
+                continue;
+            }
+            if matched.replace(installed).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "more than one installation matches the pending update recovery",
+                ));
+            }
+        }
+        matched.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the recovery launcher could not verify this backup against an installed bundle",
+            )
+        })
+    }
+
     pub(super) fn check_exchange_permissions(installed: &Path, staged: &Path) -> io::Result<()> {
         let directory = parent(installed)?;
         for (path, mode) in [
@@ -88,7 +127,8 @@ impl Recovery {
             (staged, libc::W_OK),
         ] {
             let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-            if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) } < 0 {
+            if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) } < 0
+            {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -359,7 +399,8 @@ fn retire_directory(
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent().ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    path.parent()
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 fn sync_directory(path: &Path) -> io::Result<()> {
@@ -588,6 +629,34 @@ mod tests {
         assert_eq!(installed.metadata().unwrap().ino(), previous);
         reopened.finish(package).unwrap();
         assert!(!published.backup().exists());
+    }
+
+    #[test]
+    fn finds_only_the_installation_bound_to_the_exchanged_backup() {
+        let parent = tempfile::tempdir().unwrap();
+        let package =
+            super::super::package_for(std::env::consts::OS, std::env::consts::ARCH).unwrap();
+        let (installed, staging) = prepare_update(parent.path(), package);
+        let (recovery, _candidate) = Recovery::publish(&installed, &staging, package).unwrap();
+        assert_eq!(
+            Recovery::find_installation_for_backup(recovery.backup(), package)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        recovery.install_candidate(&installed).unwrap();
+        assert_eq!(
+            Recovery::find_installation_for_backup(recovery.backup(), package).unwrap(),
+            installed
+        );
+        recovery.restore_previous(&installed).unwrap();
+        assert_eq!(
+            Recovery::find_installation_for_backup(recovery.backup(), package)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        recovery.finish(package).unwrap();
     }
 
     fn prepare_update(parent: &Path, package: Package) -> (PathBuf, PathBuf) {

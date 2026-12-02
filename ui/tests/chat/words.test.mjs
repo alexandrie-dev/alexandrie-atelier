@@ -11,6 +11,7 @@ const FORBIDDEN = [/API-ключ/i, /\/v1/, /провайдер/i, /движок
 /** The only places where a listed word is a value, not a text: model addresses and the exact local image-reference namespace pattern. */
 const ALLOWED = [
   { file: 'screens/firstrun/FirstRun.tsx', line: /const LOCAL_ADDRESS = /},
+  { file: 't3-entry/hoh-screens/ModelConnectionSettings.tsx', line: /^const LOCAL_DEFAULT = 'http:\/\/127\.0\.0\.1:8080\/v1';$/ },
   { file: 'lib/providers.mjs', line: /v1/ },
   { file: 'hoh-host/composer.ts', line: /^const IMAGE_CONTEXT_REFERENCE = / },
 ];

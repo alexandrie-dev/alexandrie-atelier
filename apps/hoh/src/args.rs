@@ -178,7 +178,7 @@ pub fn parse_dsh_args(
         });
     if first == Some("plugin") {
         let result = resolved.clone();
-        program.command("plugin").usage("[параметры] [аргументы…]").description("Управление пакетами профиля. В этой сборке команда недоступна.")
+        program.command("plugin").usage("[параметры] [аргументы…]").description("Команды Plugin Creator и управление пакетами профиля.")
             .add_help_text("after", plugin_creator::HELP)
             .help_option("-h, --help","Показать справку").pass_through_options(true)
             .required_option_with_parser("--profile <имя>","Имя профиля",select_profile)

@@ -387,15 +387,13 @@ describe("thread action permissions", () => {
     expect(state.localEffects).toEqual([
       "release-uploads:thread",
       "clear-draft:thread",
-      "release-uploads:side-chat",
-      "clear-draft:side-chat",
       "refresh-archive",
       "clear-terminal-ui",
     ]);
     expect(state.localEffects).not.toContain("clear-draft:fork");
     expect(state.localEffects).not.toContain("clear-draft:other-side-chat");
 
-    // The family read only finds drafts to clear; it never blocks the delete.
+    // Reading the family is unnecessary when only the selected chat moves to trash.
     state.familyLookupFails = true;
     state.requests = [];
     state.localEffects = [];
@@ -453,7 +451,7 @@ describe("thread action permissions", () => {
     expect(state.requests.map((request) => request.action)).toEqual(["delete"]);
   });
 
-  it("clears the drafts of the side chats deleted with it", async () => {
+  it("preserves related drafts when only the selected chat moves to trash", async () => {
     state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
     const parent = state.threads[0]!;
     state.threads.push(
@@ -470,8 +468,10 @@ describe("thread action permissions", () => {
     );
     expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
     expect(state.localEffects).toEqual(
-      expect.arrayContaining(["release-uploads:side-chat", "clear-draft:side-chat"]),
+      expect.arrayContaining(["release-uploads:thread", "clear-draft:thread"]),
     );
+    expect(state.localEffects).not.toContain("release-uploads:side-chat");
+    expect(state.localEffects).not.toContain("clear-draft:side-chat");
     expect(state.localEffects).not.toContain("clear-draft:fork");
   });
 

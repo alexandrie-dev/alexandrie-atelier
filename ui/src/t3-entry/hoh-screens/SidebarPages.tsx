@@ -1,4 +1,4 @@
-// Слой страниц боковой панели над областью справа от панели: «Learning» и каталог «Plugins».
+// Слой страниц боковой панели над областью справа от панели.
 // Закрывается, когда человек открывает что-то другое: «New chat», разговор из «Recent chats», другой маршрут.
 import { useNavigate, useParams, useRouterState } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
@@ -32,7 +32,7 @@ export function PageLayer({ workspace }: { workspace?: PagePlugin }) {
   if (workspace) {
     return createPortal(<ExternalUiWorkspace key={workspace.id} item={workspace} />, host);
   }
-  if (page !== 'learning' && page !== 'plugins' && page !== 'plugin-marketplace' && page !== 'plugin-creator') return null;
+  if (page !== 'plugins' && page !== 'plugin-marketplace' && page !== 'plugin-creator') return null;
   return createPortal(
     <div className="hoh-page" data-hoh-page={page}>
       {page === 'plugins' ? <PluginsPage session={threadId} /> : page === 'plugin-marketplace' ? <PluginMarketplace /> : page === 'plugin-creator' ? (
@@ -42,12 +42,7 @@ export function PageLayer({ workspace }: { workspace?: PagePlugin }) {
             void navigate({ to: '/$environmentId/$threadId', params: { environmentId: HOH_ENVIRONMENT_ID, threadId } });
           }}
         />
-      ) : (
-        <div className="hoh-page__column">
-          <h1>{PAGE_TITLES[page]}</h1>
-          <p>Coming Soon</p>
-        </div>
-      )}
+      ) : null}
     </div>,
     host,
   );

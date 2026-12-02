@@ -254,6 +254,9 @@ pub struct Discovery {
 pub struct HarnessCommands {
     pub commands: Vec<HarnessCommand>,
     pub skills: Vec<HarnessCommand>,
+    /// Present when a provider's skill inventory failed to load; commands may still be usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -385,6 +388,9 @@ pub struct StartParams {
     /// [`effort_levels`](crate::ExternalHarness::effort_levels); none: the harness's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Codex app-server's supported service tier, when selected by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// The interaction mode selected for this turn. A changed mode starts another native
     /// process on the same continued conversation.
     #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
@@ -729,6 +735,8 @@ pub struct HarnessWorkflowProgress {
 pub struct HarnessGoal {
     pub objective: String,
     pub status: HarnessGoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
     pub tokens_used: u64,
     pub token_budget: Option<u64>,
     pub time_used_seconds: u64,

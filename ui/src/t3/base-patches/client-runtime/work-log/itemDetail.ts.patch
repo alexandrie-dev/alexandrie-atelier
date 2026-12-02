@@ -1,0 +1,30 @@
+--- a/client-runtime/work-log/itemDetail.ts
++++ b/client-runtime/work-log/itemDetail.ts
+@@ -185,0 +186,2 @@
++    case "file_search":
++      return item.outputOmitted === true;
+@@ -214,12 +216,12 @@
+-      return item.results?.length
+-        ? item.results
+-            .map((result) =>
+-              [
+-                `${result.fileName}${result.line === undefined ? "" : `:${result.line}`}`,
+-                result.preview?.trim(),
+-              ]
+-                .filter(Boolean)
+-                .join("\n"),
+-            )
+-            .join("\n")
+-        : null;
++      if (item.outputOmitted) return null;
++      if (item.status === "failed" || !item.results?.length) return item.output?.trim() || null;
++      return item.results
++        .map((result) =>
++          [
++            `${result.fileName}${result.line === undefined ? "" : `:${result.line}`}`,
++            result.preview?.trim(),
++          ]
++            .filter(Boolean)
++            .join("\n"),
++        )
++        .join("\n");

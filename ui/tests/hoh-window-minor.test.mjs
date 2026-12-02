@@ -70,6 +70,58 @@ test('ThreadDetails does not add a second inset to the T3 conversation axis', as
   assert.doesNotMatch(css, /\[data-thread-details-panel="inline"\][^{]*\{[^}]*--chat-lane-inset-(?:start|end)/s);
 });
 
+test('a replaced work group restores the user message of the same turn', async () => {
+  const { resolveTimelineRestoreAnchor } = await import('../src/t3/base/web/components/chat/useTimelinePositionRestore.ts');
+  const position = { rowId: 'old-work', fallbackRowId: 'same-turn', offsetWithinRow: 83, atEnd: false };
+  const before = [
+    { id: 'previous-turn', kind: 'message' },
+    { id: 'same-turn', kind: 'message' },
+    { id: 'old-work', kind: 'work' },
+  ];
+  const after = [...before.slice(0, 2), { id: 'new-work', kind: 'work' }];
+  assert.deepEqual(resolveTimelineRestoreAnchor(before, position), { index: 2, rowId: 'old-work', offset: 83 });
+  assert.deepEqual(resolveTimelineRestoreAnchor(after, position), { index: 1, rowId: 'same-turn', offset: 0 });
+  assert.deepEqual(resolveTimelineRestoreAnchor(after.slice(0, 1), position), { index: 0, rowId: 'previous-turn', offset: 0 });
+});
+
+test('area 04 clipboard and adjacent audit fixes retain their reviewable contracts', async () => {
+  const [toolbar, csv, table, code, copyHook, image, edit, search, manifestText] = await Promise.all([
+    readFile(new URL('src/t3/base/web/components/chat/AssistantSelectionToolbar.tsx', root), 'utf8'),
+    readFile(new URL('src/t3/base/web/markdown-clipboard.ts', root), 'utf8'),
+    readFile(new URL('src/t3/base/web/components/chat/MarkdownTable.tsx', root), 'utf8'),
+    readFile(new URL('src/t3/base/web/components/chat/MarkdownCodeBlock.tsx', root), 'utf8'),
+    readFile(new URL('src/t3/base/web/hooks/useCopyToClipboard.ts', root), 'utf8'),
+    readFile(new URL('src/t3-entry/RemoteMarkdownImage.tsx', root), 'utf8'),
+    readFile(new URL('src/t3-entry/hoh-screens/EditUserMessageAction.tsx', root), 'utf8'),
+    readFile(new URL('src/hoh-host/thread-search.ts', root), 'utf8'),
+    readFile(new URL('src/t3/manifest.json', root), 'utf8'),
+  ]);
+  assert.match(toolbar, /kind: "cross-response"/);
+  assert.match(toolbar, /Select text within one response to cite/);
+  assert.match(csv, /return \/\[",\\r\\n\]\/\.test\(value\)/);
+  assert.match(csv, /replaceAll\('"', '""'\)/);
+  assert.doesNotMatch(csv, /replace\(\/\\s\+\/g, " "\)\.trim\(\)/);
+  assert.match(table, /role="status"[\s\S]*Copy failed\. Try again\./);
+  assert.match(code, /still being written; copying gets the current partial text/);
+  assert.match(code, /Copied current partial code/);
+  assert.match(code, /role="status"[\s\S]*Copy failed\. Try again\./);
+  assert.match(copyHook, /writeTextToClipboard[\s\S]*setIsCopied\(true\)/);
+  assert.match(image, /const loadedImages = new Map<string, Blob>\(\)/);
+  assert.match(image, /loadedImages\.set\(url, image\)/);
+  assert.match(image, /cachedBytes <= MAX_CACHED_IMAGE_BYTES/);
+  assert.match(image, /return \(\) => URL\.revokeObjectURL\(objectUrl\)/);
+  assert.match(edit, /Wait for the current turn to finish or stop it/);
+  assert.match(search, /input\.query\.trim\(\) : ''/);
+  const patched = JSON.parse(manifestText).base.patched;
+  for (const file of [
+    'web/components/chat/MarkdownCodeBlock.tsx',
+    'web/components/chat/MarkdownTable.tsx',
+    'web/components/chat/AssistantSelectionToolbar.tsx',
+    'web/markdown-clipboard.ts',
+    'web/hooks/useCopyToClipboard.ts',
+  ]) assert(patched[file], `${file} must remain represented by the T3 patch manifest`);
+});
+
 test('Agent and Task inspector output uses T3 Markdown without an inner raw-output scroller', async () => {
   const [patch, manifestText, map, css] = await Promise.all([
     readFile(new URL('src/t3/base-patches/web/components/chat/V2ItemInspector.tsx.patch', root), 'utf8'),

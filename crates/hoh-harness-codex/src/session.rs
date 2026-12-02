@@ -215,6 +215,7 @@ struct State {
     hoh_turn: Option<String>,
     native_turn: Option<String>,
     turn_opened: bool,
+    last_opened_hoh_turn: Option<String>,
     /// Stop may arrive while `turn/start` is still in flight. Remember it until the canonical
     /// `turn/started` notification opens the native turn; its result alone is too early to stop.
     interrupt_requested: bool,
@@ -245,6 +246,7 @@ fn own_turn(state: &mut State, turn_id: &str) -> Result<(), HarnessFailure> {
     state.hoh_turn = Some(turn_id.to_owned());
     state.native_turn = None;
     state.turn_opened = false;
+    state.last_opened_hoh_turn = None;
     state.interrupt_requested = false;
     state.interrupt_sent = false;
     state.goal.activation_error = None;
@@ -285,6 +287,7 @@ struct Inner {
     trusted: bool,
     model: Option<String>,
     effort: Option<String>,
+    service_tier: Option<String>,
     #[cfg(unix)]
     title_route: OnceLock<TitleRoute>,
     goal_operations: tokio::sync::Mutex<()>,
@@ -313,12 +316,14 @@ pub(crate) struct StartSettings {
     pub trusted: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub service_tier: Option<String>,
     pub resume: Option<String>,
 }
 
 pub(crate) struct Probe {
     pub version: Option<String>,
     pub models: Vec<Value>,
+    pub models_complete: bool,
     pub account: Value,
     pub supported_access_modes: Option<Vec<AccessMode>>,
 }
@@ -332,6 +337,7 @@ impl CodexSession {
         trusted: bool,
         model: Option<String>,
         effort: Option<String>,
+        service_tier: Option<String>,
     ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, Value), HarnessFailure> {
         let frames = supervisor
             .take_frames()
@@ -351,6 +357,7 @@ impl CodexSession {
             trusted,
             model,
             effort,
+            service_tier,
             #[cfg(unix)]
             title_route: OnceLock::new(),
             goal_operations: tokio::sync::Mutex::new(()),
@@ -391,6 +398,7 @@ impl CodexSession {
             trusted,
             model,
             effort,
+            service_tier,
             resume,
         } = settings;
         let (session, events, initialization) = Self::open(
@@ -401,6 +409,7 @@ impl CodexSession {
             trusted,
             model,
             effort,
+            service_tier,
         )
         .await?;
         #[cfg(not(unix))]
@@ -518,6 +527,7 @@ impl CodexSession {
             false,
             None,
             None,
+            None,
         )
         .await?;
         let result = session
@@ -577,8 +587,17 @@ impl CodexSession {
         trusted: bool,
         expected_home: &std::path::Path,
     ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, Value), HarnessFailure> {
-        let (session, events, initialization) =
-            Self::open(supervisor, 1, request_timeout, cwd, trusted, None, None).await?;
+        let (session, events, initialization) = Self::open(
+            supervisor,
+            1,
+            request_timeout,
+            cwd,
+            trusted,
+            None,
+            None,
+            None,
+        )
+        .await?;
         if !title::matches_home(&initialization, expected_home) {
             return Err(title::unavailable());
         }
@@ -623,7 +642,7 @@ impl CodexSession {
         cwd: String,
     ) -> Result<Value, HarnessFailure> {
         let (session, _events, _) =
-            Self::open(supervisor, 1, request_timeout, cwd, false, None, None).await?;
+            Self::open(supervisor, 1, request_timeout, cwd, false, None, None, None).await?;
         let result = session
             .request("account/rateLimits/read", Value::Null)
             .await;
@@ -641,6 +660,7 @@ impl CodexSession {
             request_timeout,
             std::env::temp_dir().to_string_lossy().into_owned(),
             false,
+            None,
             None,
             None,
         )
@@ -670,6 +690,7 @@ impl CodexSession {
                 break;
             }
         }
+        let models_complete = cursor.is_none();
         let account = session
             .request("account/read", json!({"refreshToken":false}))
             .await?;
@@ -680,6 +701,7 @@ impl CodexSession {
         Ok(Probe {
             version: crate::version::from_initialize(&initialization),
             models,
+            models_complete,
             account,
             supported_access_modes,
         })
@@ -732,6 +754,9 @@ impl CodexSession {
         }
         if let Some(effort) = &self.inner.effort {
             params["effort"] = json!(effort);
+        }
+        if self.inner.service_tier.as_deref() == Some("fast") {
+            params["serviceTier"] = json!("fast");
         }
         params
     }
@@ -963,6 +988,11 @@ impl CodexSession {
                 "Codex app-server changed the active turn id",
             ));
         }
+        tokio::spawn(watch_turn_start(
+            session.inner.clone(),
+            params.turn_id,
+            session.inner.request_timeout,
+        ));
         Ok(())
     }
 
@@ -988,6 +1018,62 @@ impl CodexSession {
         };
         send_interrupt_if_current(&session.inner, &context).await
     }
+}
+
+async fn watch_turn_start(inner: Arc<Inner>, turn_id: String, timeout: Duration) {
+    let opened = tokio::time::timeout(timeout, async {
+        loop {
+            let notified = inner.goal_activity.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let state = lock(&inner.state);
+                if state.hoh_turn.as_deref() != Some(turn_id.as_str()) {
+                    return state.last_opened_hoh_turn.as_deref() == Some(turn_id.as_str());
+                }
+                if state.turn_opened {
+                    return true;
+                }
+            }
+            notified.await;
+        }
+    })
+    .await;
+    if opened.is_ok_and(|opened| opened) {
+        return;
+    }
+    let failure = HarnessFailure::new(
+        code::PROTOCOL,
+        "Codex app-server accepted turn/start but did not report turn/started",
+    );
+    let cleared = {
+        let mut state = lock(&inner.state);
+        if state.hoh_turn.as_deref() != Some(turn_id.as_str()) || state.turn_opened {
+            false
+        } else {
+            state.hoh_turn = None;
+            state.native_turn = None;
+            state.turn_opened = false;
+            state.interrupt_requested = false;
+            state.interrupt_sent = false;
+            state.goal.activating = false;
+            state.goal.follow_up = None;
+            state.goal.hold = None;
+            true
+        }
+    };
+    if !cleared {
+        return;
+    }
+    inner.goal_activity.notify_waiters();
+    emit_event(
+        &inner,
+        HarnessEvent::TurnFailed {
+            turn_id,
+            error: failure,
+        },
+    )
+    .await;
 }
 
 impl HarnessSession for CodexSession {
@@ -1024,6 +1110,9 @@ impl HarnessSession for CodexSession {
         let session = self.owned();
         Box::pin(async move {
             session.read_resumed_goal().await?;
+            if let Some(text) = session.take_goal_diagnostic() {
+                emit_event(&session.inner, HarnessEvent::Status { text }).await;
+            }
             if goal::should_resume_for_prompt(&session.inner) {
                 let _operations = session.inner.goal_operations.lock().await;
                 session.prompt_then_resume_goal(params).await
@@ -1528,7 +1617,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                     match &action {
                         HarnessAction::FileChange { changes }
                             if params.get("changes").is_none()
-                                || file_changes(&params) == changes.clone() => {}
+                                || file_changes(&params) == Ok(changes.clone()) => {}
                         _ => {
                             return Err(
                                 "Codex file approval reused or changed another action's itemId"
@@ -1772,6 +1861,8 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
                             Some(hoh_turn)
                         };
                         state.turn_opened = true;
+                        let opened_turn = state.hoh_turn.clone();
+                        state.last_opened_hoh_turn = opened_turn;
                         let interrupt = take_pending_interrupt(&mut state);
                         Ok((emit, interrupt))
                     }
@@ -1814,38 +1905,50 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
             }
         }
         "item/agentMessage/delta" => {
-            if let (Some(message_id), Some(text)) =
+            let (Some(message_id), Some(text)) =
                 (string(&params, "itemId"), string(&params, "delta"))
-            {
-                let parent_item_id = event_parent_item_id(&params)
-                    .or_else(|| lock(&inner.state).item_parents.get(&message_id).cloned());
-                emit_event(
+            else {
+                protocol_violation(
                     inner,
-                    HarnessEvent::TextDelta {
-                        message_id,
-                        text,
-                        parent_item_id,
-                    },
+                    "Codex sent an incomplete answer update. Retry the turn.",
                 )
                 .await;
-            }
+                return;
+            };
+            let parent_item_id = event_parent_item_id(&params)
+                .or_else(|| lock(&inner.state).item_parents.get(&message_id).cloned());
+            emit_event(
+                inner,
+                HarnessEvent::TextDelta {
+                    message_id,
+                    text,
+                    parent_item_id,
+                },
+            )
+            .await;
         }
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-            if let (Some(message_id), Some(text)) =
+            let (Some(message_id), Some(text)) =
                 (string(&params, "itemId"), string(&params, "delta"))
-            {
-                let parent_item_id = event_parent_item_id(&params)
-                    .or_else(|| lock(&inner.state).item_parents.get(&message_id).cloned());
-                emit_event(
+            else {
+                protocol_violation(
                     inner,
-                    HarnessEvent::ReasoningDelta {
-                        message_id,
-                        text,
-                        parent_item_id,
-                    },
+                    "Codex sent an incomplete reasoning update. Retry the turn.",
                 )
                 .await;
-            }
+                return;
+            };
+            let parent_item_id = event_parent_item_id(&params)
+                .or_else(|| lock(&inner.state).item_parents.get(&message_id).cloned());
+            emit_event(
+                inner,
+                HarnessEvent::ReasoningDelta {
+                    message_id,
+                    text,
+                    parent_item_id,
+                },
+            )
+            .await;
         }
         "item/commandExecution/outputDelta"
         | "item/fileChange/outputDelta"
@@ -1877,8 +1980,13 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
                         .item_parents
                         .insert(item_id, parent_item_id.clone());
                 }
-                let Some((item_id, action)) = action_of(item) else {
-                    return;
+                let (item_id, action) = match action_of(item) {
+                    Ok(Some(action)) => action,
+                    Ok(None) => return,
+                    Err(message) => {
+                        protocol_violation(inner, message).await;
+                        return;
+                    }
                 };
                 let inserted = {
                     let mut state = lock(&inner.state);
@@ -2032,7 +2140,8 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
         .pointer("/turn/status")
         .or_else(|| params.get("status"))
         .and_then(Value::as_str)
-        .unwrap_or("completed");
+        .unwrap_or("unknown");
+    let unsupported = !matches!(status, "completed" | "failed" | "interrupted" | "cancelled");
     let failure = || {
         HarnessFailure::new(
             code::HARNESS,
@@ -2042,6 +2151,16 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("Codex turn failed"),
         )
+    };
+    let terminal_failure = || {
+        if unsupported {
+            HarnessFailure::new(
+                code::PROTOCOL,
+                format!("Codex app-server returned unsupported terminal turn status: {status}"),
+            )
+        } else {
+            failure()
+        }
     };
     let completed = {
         let mut state = lock(&inner.state);
@@ -2069,38 +2188,60 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
             state.items.clear();
             state.item_parents.clear();
             state.items_seen.clear();
-            let follow_up = state.goal.follow_up.take();
-            if follow_up.is_some() && status != "completed" {
-                state.goal.activating = false;
-            }
-            let held = state.goal.activating || state.goal.suspending || state.goal.active();
-            if held {
-                state.goal.next_hold += 1;
-                let hold = state.goal.next_hold;
-                state.goal.hold = Some(hold);
-                if status == "failed" {
-                    state.goal.activation_error = Some(failure());
-                }
-                if interrupted {
-                    state.interrupt_requested = true;
-                }
-                if let Some(follow_up) = follow_up {
-                    let _ = follow_up.send(true);
-                }
-                Ok((None, interrupted, Some(hold), None, retired))
-            } else {
-                if let Some(follow_up) = follow_up {
+            if unsupported {
+                if let Some(follow_up) = state.goal.follow_up.take() {
                     let _ = follow_up.send(false);
                 }
+                state.goal.activating = false;
+                state.goal.suspending = false;
+                state.goal.hold = None;
+                state.goal.activation_error = None;
                 state.interrupt_requested = false;
-                let activation_error = state.goal.activation_error.take();
                 Ok((
                     state.hoh_turn.take(),
-                    interrupted,
+                    false,
                     None,
-                    activation_error,
+                    Some(terminal_failure()),
                     retired,
                 ))
+            } else {
+                let follow_up = state.goal.follow_up.take();
+                if follow_up.is_some() && status != "completed" {
+                    state.goal.activating = false;
+                }
+                let held = state.goal.activating || state.goal.suspending || state.goal.active();
+                if held {
+                    state.goal.next_hold += 1;
+                    let hold = state.goal.next_hold;
+                    state.goal.hold = Some(hold);
+                    if status == "failed" || unsupported {
+                        state.goal.activation_error = Some(terminal_failure());
+                    }
+                    if interrupted {
+                        state.interrupt_requested = true;
+                    }
+                    if let Some(follow_up) = follow_up {
+                        let _ = follow_up.send(true);
+                    }
+                    Ok((None, interrupted, Some(hold), None, retired))
+                } else {
+                    if let Some(follow_up) = follow_up {
+                        let _ = follow_up.send(false);
+                    }
+                    state.interrupt_requested = false;
+                    let activation_error = state.goal.activation_error.take();
+                    Ok((
+                        state.hoh_turn.take(),
+                        interrupted,
+                        None,
+                        if unsupported {
+                            Some(terminal_failure())
+                        } else {
+                            activation_error
+                        },
+                        retired,
+                    ))
+                }
             }
         }
     };
@@ -2127,6 +2268,11 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
         HarnessEvent::TurnFailed {
             turn_id,
             error: failure(),
+        }
+    } else if !matches!(status, "completed" | "interrupted" | "cancelled") {
+        HarnessEvent::TurnFailed {
+            turn_id,
+            error: terminal_failure(),
         }
     } else {
         HarnessEvent::TurnCompleted { turn_id }
@@ -2172,6 +2318,13 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
             lock(&inner.state).item_parents.remove(&item_id);
         }
         kind if is_step(kind) => {
+            let action = match action_of(item) {
+                Ok(action) => action.map(|(_, action)| action),
+                Err(message) => {
+                    protocol_violation(inner, message).await;
+                    return;
+                }
+            };
             let started = {
                 let mut state = lock(&inner.state);
                 if state.items.contains_key(&item_id) {
@@ -2180,7 +2333,7 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
                     Err(format!(
                         "Codex reused completed itemId {item_id:?} in one turn"
                     ))
-                } else if let Some((_, action)) = action_of(item) {
+                } else if let Some(action) = action {
                     if let Some(parent_item_id) = parent_item_id.as_ref() {
                         state
                             .item_parents
@@ -2252,33 +2405,43 @@ fn is_step(kind: &str) -> bool {
     )
 }
 
-fn action_of(item: &Value) -> Option<(String, HarnessAction)> {
-    let id = string(item, "id")?;
-    let action = match item.get("type").and_then(Value::as_str)? {
+fn action_of(item: &Value) -> Result<Option<(String, HarnessAction)>, String> {
+    let Some(id) = string(item, "id") else {
+        return Ok(None);
+    };
+    let Some(kind) = item.get("type").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let action = match kind {
         "commandExecution" => HarnessAction::Command {
             command: string(item, "command").unwrap_or_else(|| "command".to_owned()),
             cwd: string(item, "cwd"),
         },
         "fileChange" => HarnessAction::FileChange {
-            changes: file_changes(item),
+            changes: file_changes(item)?,
         },
         kind if is_step(kind) => HarnessAction::Tool {
             name: kind.to_owned(),
             input: item.clone(),
         },
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some((id, action))
+    Ok(Some((id, action)))
 }
 
-fn file_changes(value: &Value) -> Vec<FileChange> {
-    value
-        .get("changes")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|change| {
-            let path = string(change, "path")?;
+fn file_changes(value: &Value) -> Result<Vec<FileChange>, String> {
+    let Some(changes) = value.get("changes").and_then(Value::as_array) else {
+        return Err("Codex sent an incomplete file-change list. No partial approval was shown; retry the turn.".to_owned());
+    };
+    if changes.is_empty() {
+        return Err("Codex sent an incomplete file-change list. No partial approval was shown; retry the turn.".to_owned());
+    }
+    changes
+        .iter()
+        .map(|change| {
+            let Some(path) = string(change, "path").filter(|path| !path.trim().is_empty()) else {
+                return Err("Codex sent an incomplete file-change list. No partial approval was shown; retry the turn.".to_owned());
+            };
             let raw_kind = change.get("kind");
             let (kind, move_path) =
                 if let Some(legacy_move) = raw_kind.and_then(|kind| kind.get("move")) {
@@ -2303,7 +2466,7 @@ fn file_changes(value: &Value) -> Vec<FileChange> {
                         _ => (FileChangeKind::Update, None),
                     }
                 };
-            Some(FileChange {
+            Ok(FileChange {
                 path,
                 kind,
                 move_path,

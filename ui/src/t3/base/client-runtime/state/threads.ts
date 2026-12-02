@@ -51,11 +51,20 @@ import {
   clearActiveHistoryLoading,
   EMPTY_THREAD_HISTORY_META,
   isActiveHistoryRequestCursor,
+  mergeAddressedWindowIntoProjection,
+  mergeAddressedWindowItems,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
+  omitAddressedWindowGap,
   type ThreadHistoryMeta,
 } from "./threadHistoryMerge.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
+import { addressedWindowCursor, preserveAddressedWindow } from "../../../../t3-entry/history-window.logic.mjs";
+import {
+  clearThreadSyncErrorAfterSuccess,
+  registerThreadSyncRetry,
+  retryThreadSync,
+} from "../../../../t3-entry/thread-sync-state.mjs";
 import { makeThreadRequestsResolvedAnnouncer } from "./threadRequests.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -74,6 +83,13 @@ function statusWithoutLiveData(
 const THREAD_SYNC_ERROR = msg("Could not synchronize the chat.");
 const HISTORY_LOAD_ERROR = msg("Could not load earlier activity.");
 const WORK_HISTORY_CHANGED_ERROR = msg("Work history changed. Retry loading it.");
+/** Ask the mounted thread subscription to retry its current stream immediately. */
+export function retryEnvironmentThreadSubscription(
+  environmentId: EnvironmentIdType,
+  threadId: ThreadIdType,
+): boolean {
+  return retryThreadSync(threadKey({ environmentId, threadId }));
+}
 const THREAD_ERRORS: ReadonlySet<string> = new Set([
   THREAD_SYNC_ERROR,
   HISTORY_LOAD_ERROR,
@@ -126,6 +142,12 @@ function historyMetaFromCachedSnapshot(
     error: null,
     expanded: false,
     latestLocalTurnOrdinal: snapshot.latestLocalTurnOrdinal ?? null,
+    windowTarget: null,
+    windowCursor: null,
+    windowHasMore: false,
+    windowLoading: false,
+    windowError: null,
+    windowItems: [],
   };
 }
 
@@ -140,7 +162,7 @@ function snapshotToPersist(
   if (acceptsBoundedSnapshots || history.hasMoreHistory || history.historyCursor !== null) {
     return {
       snapshotSequence,
-      projection,
+      projection: omitAddressedWindowGap(projection, history),
       historyCursor: history.historyCursor,
       hasMoreHistory: history.hasMoreHistory,
       latestLocalTurnOrdinal: history.latestLocalTurnOrdinal,
@@ -478,13 +500,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const next = yield* SubscriptionRef.updateAndGet(state, (previous) => {
       const history =
         options?.history !== undefined
-          ? options.history
+          ? preserveAddressedWindow(previous.history, options.history)
           : options?.resetHistory === true
-            ? EMPTY_THREAD_HISTORY_META
+            ? preserveAddressedWindow(previous.history, EMPTY_THREAD_HISTORY_META)
             : previous.history;
       return {
         ...previous,
-        data: Option.some(thread),
+        data: Option.some(mergeAddressedWindowIntoProjection(thread, history.windowItems)),
         status: Option.isSome(previous.error)
           ? ("cached" as const)
           : waiting
@@ -672,9 +694,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
       yield* SubscriptionRef.update(state, (current) =>
-        Option.isSome(current.data) && current.status !== "deleted" && Option.isNone(current.error)
-          ? { ...current, status: "live" as const, error: Option.none() }
-          : current,
+        clearThreadSyncErrorAfterSuccess(current, Option.isSome(current.data), Option.none()),
       );
       return;
     }
@@ -696,6 +716,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 error: null,
                 expanded: false,
                 latestLocalTurnOrdinal: item.latestLocalTurnOrdinal ?? null,
+                windowTarget: null,
+                windowCursor: null,
+                windowHasMore: false,
+                windowLoading: false,
+                windowError: null,
+                windowItems: [],
               },
             }
           : { resetHistory: true },
@@ -741,19 +767,28 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         (row) => row.sourceItemId === workAnchorId,
       )?.item.deferredWork?.cursor ?? null;
     const current = yield* SubscriptionRef.get(state);
-    const initialCursor =
-      workAnchorId === undefined ? current.history.historyCursor : workCursor(current);
+    const targetRequest = workAnchorId === undefined ? throughEntryId : undefined;
+    const isWindowRequest = targetRequest !== undefined;
+    const initialCursor = workAnchorId !== undefined
+      ? workCursor(current)
+      : isWindowRequest
+        ? addressedWindowCursor(current.history, targetRequest)
+        : current.history.historyCursor;
     if (
       current.status === "deleted" ||
       Option.isNone(current.data) ||
       initialCursor === null ||
-      (workAnchorId === undefined && !current.history.hasMoreHistory)
+      (workAnchorId === undefined && !isWindowRequest && !current.history.hasMoreHistory) ||
+      (isWindowRequest && current.history.windowTarget === targetRequest && !current.history.windowHasMore)
     )
       return { _tag: "noop" };
-    if (workAnchorId === undefined && current.history.loading) return { _tag: "busy" };
+    if (workAnchorId === undefined && !isWindowRequest && current.history.loading) return { _tag: "busy" };
+    if (isWindowRequest && current.history.windowLoading) return { _tag: "busy" };
     let requestCursor = initialCursor;
     const isCurrent = (latest: EnvironmentThreadState) =>
-      workAnchorId === undefined
+      isWindowRequest
+        ? latest.history.windowTarget === targetRequest && latest.history.windowCursor === requestCursor
+        : workAnchorId === undefined
         ? isActiveHistoryRequestCursor(requestCursor, latest.history)
         : workCursor(latest) === requestCursor;
     const staleResult = (
@@ -762,7 +797,27 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       workAnchorId !== undefined && workCursor(latest) !== null
         ? { _tag: "error", message: WORK_HISTORY_CHANGED_ERROR }
         : { _tag: "noop" };
-    if (workAnchorId === undefined)
+    if (isWindowRequest) {
+      yield* SubscriptionRef.update(state, (latest) => {
+        const newTarget = latest.history.windowTarget !== targetRequest;
+        const history = {
+          ...latest.history,
+          windowTarget: targetRequest,
+          windowCursor: requestCursor,
+          windowHasMore: true,
+          windowLoading: true,
+          windowError: null,
+          windowItems: newTarget ? [] : latest.history.windowItems,
+        };
+        return {
+          ...latest,
+          ...(newTarget && Option.isSome(latest.data)
+            ? { data: Option.some(omitAddressedWindowGap(latest.data.value, latest.history)) }
+            : {}),
+          history,
+        };
+      });
+    } else if (workAnchorId === undefined)
       yield* patchHistoryMeta((history) =>
         isActiveHistoryRequestCursor(requestCursor, history)
           ? { ...history, loading: true, error: null }
@@ -783,7 +838,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 {
                   ...latest,
                   history:
-                    workAnchorId === undefined
+                    isWindowRequest
+                      ? { ...latest.history, windowLoading: false, windowError: message }
+                      : workAnchorId === undefined
                       ? { ...latest.history, loading: false, error: message }
                       : latest.history,
                 },
@@ -816,6 +873,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           if (Result.isFailure(pageResult))
             return yield* failLoad(formatHistoryError(pageResult.failure));
           const page = pageResult.success;
+          if (
+            throughEntryId !== undefined &&
+            workAnchorId === undefined &&
+            view !== "conversation" &&
+            page.items.length === 0 &&
+            !page.hasMoreHistory
+          ) {
+            if (isWindowRequest) {
+              yield* patchHistoryMeta((history) => history.windowTarget === targetRequest
+                ? { ...history, windowLoading: false, windowHasMore: false }
+                : history);
+            }
+            return { _tag: "noop" } as const;
+          }
           const complete = view !== "conversation";
           const keepPaging =
             complete &&
@@ -843,29 +914,46 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 if (!isCurrent(latest)) return [staleResult(latest), latest];
                 if (Option.isNone(latest.data) || latest.status === "deleted")
                   return [{ _tag: "noop" }, { ...latest, history: EMPTY_THREAD_HISTORY_META }];
+                const windowItems = isWindowRequest
+                  ? mergeAddressedWindowItems(latest.history.windowItems, page.items)
+                  : latest.history.windowItems;
+                const projection = isWindowRequest
+                  ? mergeAddressedWindowIntoProjection(latest.data.value, windowItems)
+                  : mergeOlderHistoryIntoProjection(
+                      latest.data.value,
+                      page.items,
+                      workAnchorId === undefined
+                        ? undefined
+                        : { anchorId: workAnchorId, nextCursor: page.nextCursor },
+                    );
                 return [
                   { _tag: "loaded" },
                   {
                     ...latest,
                     data: Option.some(
                       mergeOlderSubagentsIntoProjection(
-                        mergeOlderHistoryIntoProjection(
-                          latest.data.value,
-                          page.items,
-                          workAnchorId === undefined
-                            ? undefined
-                            : { anchorId: workAnchorId, nextCursor: page.nextCursor },
-                        ),
+                        projection,
                         page.subagents,
                       ),
                     ),
                     status:
-                      workAnchorId === undefined && complete && waiting
+                      workAnchorId === undefined && complete && throughEntryId === undefined && waiting
                         ? "synchronizing"
                         : latest.status,
-                    history:
-                      workAnchorId === undefined && complete
-                        ? { ...applyHistoryPageMeta(latest.history, page), loading: keepPaging }
+                    history: isWindowRequest
+                      ? {
+                          ...latest.history,
+                          windowTarget: targetRequest,
+                          windowCursor: complete ? page.nextCursor : requestCursor,
+                          windowHasMore: complete ? page.hasMoreHistory : latest.history.windowHasMore,
+                          windowLoading: !complete,
+                          windowError: null,
+                          windowItems,
+                        }
+                      : workAnchorId === undefined && complete
+                        ? throughEntryId === undefined
+                          ? { ...applyHistoryPageMeta(latest.history, page), loading: keepPaging }
+                          : latest.history
                         : { ...latest.history, expanded: true },
                   },
                 ];
@@ -873,7 +961,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ),
           );
           if (result._tag !== "loaded") return result;
-          if (complete) yield* applyLock.withPermits(1)(remember);
+          if (complete && throughEntryId === undefined) yield* applyLock.withPermits(1)(remember);
           nextCursor = keepPaging ? page.nextCursor : null;
         }
         if (nextCursor === null) return { _tag: "loaded" } as const;
@@ -884,7 +972,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.onInterrupt(() =>
         SubscriptionRef.update(state, (latest) => ({
           ...latest,
-          history: clearActiveHistoryLoading(requestCursor, latest.history),
+          history: isWindowRequest
+            ? latest.history.windowTarget === targetRequest && latest.history.windowCursor === requestCursor
+              ? { ...latest.history, windowLoading: false }
+              : latest.history
+            : clearActiveHistoryLoading(requestCursor, latest.history),
         })),
       ),
     );
@@ -1007,6 +1099,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // A stream defect parks the subscription until something resubscribes it.
   const resubscribes = yield* Queue.unbounded<void>();
+  const retryKey = threadKey({ environmentId, threadId });
+  const retrySubscription = () => {
+    void Effect.runFork(Queue.offer(resubscribes, undefined));
+  };
+  const releaseRetry = registerThreadSyncRetry(retryKey, retrySubscription);
+  yield* Effect.addFinalizer(() => Effect.sync(releaseRetry));
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
@@ -1091,6 +1189,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                           error: null,
                           expanded: false,
                           latestLocalTurnOrdinal: httpResult.history.latestLocalTurnOrdinal ?? null,
+                          windowTarget: null,
+                          windowCursor: null,
+                          windowHasMore: false,
+                          windowLoading: false,
+                          windowError: null,
+                          windowItems: [],
                         }
                       : EMPTY_THREAD_HISTORY_META;
                   yield* setThread(httpResult.snapshot.projection, { history });

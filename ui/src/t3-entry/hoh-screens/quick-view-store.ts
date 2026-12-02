@@ -47,6 +47,16 @@ export function openFullFromQuickView(navigate: (threadId: string) => void): voi
   navigate(threadId);
 }
 
+/** File links in the embedded chat first update the shared file selection, then continue in full chat. */
+export function continueFromQuickViewFileLink(
+  target: EventTarget | null,
+  openFullConversation: () => void,
+): boolean {
+  if (!(target instanceof Element) || !target.closest('.chat-markdown-file-link')) return false;
+  window.setTimeout(openFullConversation, 0);
+  return true;
+}
+
 export const quickViewStore = {
   getSnapshot: (): QuickViewState => state,
   subscribe(listener: () => void): () => void {

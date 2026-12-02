@@ -19,7 +19,14 @@ import json
 from pathlib import Path
 import sys
 
-def send(**kwargs):
+def send(record_completion=True, **kwargs):
+    if (record_completion and kwargs.get("result", {}).get("stopReason") == "end_turn"
+            and not (root / "omit-journal-outcome").exists()):
+        import time
+        with journal_path.open("a") as journal:
+            journal.write(json.dumps({"type":"turn.ended","agentId":"main",
+                "time":time.time_ns() // 1_000_000,"durationMs":0,"reason":"completed"},
+                separators=(",", ":")) + "\n")
     print(json.dumps(dict(jsonrpc="2.0", **kwargs)), flush=True)
 
 def update(event, **kwargs):
@@ -40,7 +47,7 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
         sys.exit(1)
     import time
     (root / "account-helper-launched").touch()
-    if executable == "with-api-slow-bootstrap":
+    if executable == "with-api-slow-bootstrap" and (root / "model-catalog-checked").exists():
         (root / "usage-started").touch()
         time.sleep(30)
         sys.exit(1)
@@ -79,6 +86,10 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
                 data[self.path] = {"kind":"unavailable"}
             if self.path == "/api/v1/models" and (root / "model-list.json").exists():
                 data[self.path] = {"items":json.loads((root / "model-list.json").read_text())}
+            if self.path == "/api/v1/models":
+                (root / "model-catalog-checked").touch()
+                if executable == "with-api-custom":
+                    data[self.path]["items"].append({"model":"model-2","display_name":"Kimi Test 2"})
             self.send_json(data[self.path])
         def do_POST(self):
             assert self.path == "/api/v1/shutdown"
@@ -103,6 +114,8 @@ if sys.argv[1:] == ["web", "--json", "--host", "127.0.0.1", "--port", "0"]:
 assert sys.argv[1:] == ["acp"]
 (root / "started").touch()
 session = "kimi-test-session"
+journal_path = root / "journal-home" / "sessions" / "wd_fixture" / session / "agents" / "main" / "wire.jsonl"
+journal_path.parent.mkdir(parents=True, exist_ok=True)
 catalog = {"configOptions": [
     {"id":"model","currentValue":"model-1","options":[{"value":"model-1","name":"Kimi Test"},{"value":"model-2","name":"Kimi Test 2"}]},
     {"id":"thinking","currentValue":"off","options":[{"value":"off"},{"value":"high"}]},
@@ -164,6 +177,8 @@ for line in sys.stdin:
             send(id=request["id"], error={"code":-32000, "message":"Authentication required"})
             continue
         (root / "created").touch()
+        if executable == "fail-config-once":
+            (root / "history").touch()
         assert Path(params["cwd"]).is_absolute()
         assert params["mcpServers"] == []
         result = {"sessionId": session, **catalog}
@@ -186,6 +201,10 @@ for line in sys.stdin:
             if fixture["configId"] == params["configId"]:
                 send(id=request["id"], error=fixture["error"])
                 continue
+        if executable == "fail-config-once" and params["configId"] == "model" and not (root / "failed-once").exists():
+            (root / "failed-once").touch()
+            send(id=request["id"], error={"code":-32603, "message":"synthetic model configuration failure"})
+            continue
         selected = next(item for item in catalog["configOptions"] if item["id"] == params["configId"])
         selected["currentValue"] = params["value"]
         fixture = root / "model-dependent-effort"
@@ -201,9 +220,10 @@ for line in sys.stdin:
             assert catalog["configOptions"][0]["currentValue"] == catalog["configOptions"][0]["options"][1]["value"]
             assert catalog["configOptions"][1]["currentValue"] == "high"
         text = params["prompt"][0]["text"]
+        if Path(sys.argv[0]).name == "exit-during-prompt":
+            sys.exit(0)
         if text in ["journal-complete", "journal-fail", "journal-recover"]:
             import time
-            journal_path = root / "journal-home" / "sessions" / "wd_fixture" / session / "agents" / "main" / "wire.jsonl"
             failed = text == "journal-fail"
             record = json.dumps({
                 "type": "turn.ended", "agentId": "main",
@@ -216,12 +236,12 @@ for line in sys.stdin:
                 with journal_path.open("a") as journal:
                     journal.write(record[:split])
                     journal.flush()
-                    send(id=request["id"], result={"stopReason":"end_turn"})
+                    send(id=request["id"], result={"stopReason":"end_turn"}, record_completion=False)
                     journal.write(record[split:])
             else:
                 with journal_path.open("a") as journal:
                     journal.write(record)
-                send(id=request["id"], result={"stopReason":"end_turn"})
+                send(id=request["id"], result={"stopReason":"end_turn"}, record_completion=False)
             continue
         if text.startswith("stop:"):
             (root / "history").touch()
@@ -312,6 +332,9 @@ for line in sys.stdin:
         (root / "history").touch()
         update("agent_thought_chunk", content={"type":"text","text":"thinking"})
         update("agent_message_chunk", content={"type":"text","text":"hello"})
+        if params["prompt"][0]["text"] == "max-tokens":
+            send(id=request["id"], result={"stopReason":"max_tokens"})
+            continue
         update("tool_call", toolCallId="tool-1", title="Shell", kind="execute",
                status="pending", rawInput={"command":"pwd"})
         if text in ["status-completed", "status-failed"]:
@@ -328,8 +351,23 @@ for line in sys.stdin:
         assert pending is not None
         if (root / "delay-cancel").exists():
             update("agent_message_chunk", content={"type":"text","text":"late cancelled output"})
+            if (root / "overflow-cancel").exists():
+                for index in range(32):
+                    update("agent_message_chunk", content={"type":"text","text":f"late text {index}"})
+                    update("tool_call", toolCallId=f"late-tool-{index}", title="Shell",
+                           kind="execute", status="pending", rawInput={"command":"pwd"})
             hold_reply("cancel-seen", "release-cancel")
-        send(id=pending, result={"stopReason":"cancelled"})
+        if Path(sys.argv[0]).name == "cancel-without-outcome":
+            continue
+        if Path(sys.argv[0]).name == "cancel-races-completion":
+            import time
+            time.sleep(0.25)
+            update("agent_message_chunk", content={"type":"text","text":"late partial"})
+            send(id=pending, result={"stopReason":"end_turn"})
+        elif Path(sys.argv[0]).name == "cancel-rpc-error":
+            send(id=pending, error={"code":-32603, "message":"prompt interrupted"})
+        else:
+            send(id=pending, result={"stopReason":"cancelled"})
         pending = None
         continue
     else:
@@ -337,7 +375,7 @@ for line in sys.stdin:
     send(id=request["id"], result=result)
 "#).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    KimiHarness::new(path)
+    KimiHarness::new(path).with_journal_home(dir.join("journal-home"))
 }
 
 fn params(cwd: &Path) -> StartParams {
@@ -347,6 +385,7 @@ fn params(cwd: &Path) -> StartParams {
         cwd_identity: None,
         model: Some("model-2".into()),
         effort: Some("high".into()),
+        service_tier: None,
         interaction_mode: Default::default(),
         policy: HarnessPolicy {
             sandbox: SandboxMode::FullAccess,
@@ -378,6 +417,36 @@ async fn next(started: &mut Started) -> HarnessEvent {
 }
 
 #[tokio::test]
+async fn retries_kimi_configuration_in_the_partially_created_native_session() {
+    let dir = TempDir::new().unwrap();
+    let kimi = stub(dir.path(), "fail-config-once");
+    let params = params(dir.path());
+
+    let error = kimi
+        .start_with_access(params.clone(), AccessMode::Full)
+        .await
+        .err()
+        .expect("the first model configuration is rejected");
+    assert!(
+        error.message.contains("rejected session/set_config_option"),
+        "{error:?}"
+    );
+    assert!(dir.path().join("created").exists());
+    assert!(
+        dir.path().join("history").exists(),
+        "native history is retained"
+    );
+
+    let started = kimi
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .expect("retry should resume the saved native session");
+    assert!(started.result.resumed);
+    assert_eq!(started.result.native_session_id.as_str(), ID);
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
 async fn discovers_installation_and_login_without_opening_a_native_session() {
     let dir = TempDir::new().unwrap();
     let missing = KimiHarness::new(dir.path().join("missing"));
@@ -389,6 +458,7 @@ async fn discovers_installation_and_login_without_opening_a_native_session() {
     assert_eq!(version, VersionStatus::Supported, "{found:?}");
     assert!(found.installed);
     assert_eq!(found.auth, AuthState::Unauthenticated);
+    assert_eq!(found.supported_access_modes, Some(vec![AccessMode::Full]));
     assert!(found.detail.unwrap().contains("kimi login"));
 
     let kimi = stub(dir.path(), "kimi");
@@ -396,6 +466,7 @@ async fn discovers_installation_and_login_without_opening_a_native_session() {
     assert_eq!(version, VersionStatus::Supported, "{found:?}");
     assert_eq!(found.auth, AuthState::Authenticated);
     assert_eq!(found.version.as_deref(), Some("2.5.3"));
+    assert_eq!(found.supported_access_modes, Some(vec![AccessMode::Full]));
     assert!(found.models.is_empty());
     assert!(!dir.path().join("created").exists());
 }
@@ -428,6 +499,7 @@ async fn requires_full_and_rejects_restricted_policy_before_starting_kimi() {
 #[tokio::test]
 async fn streams_cancels_and_resumes_a_native_conversation() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("omit-journal-outcome"), "").unwrap();
     let kimi = stub(dir.path(), "kimi");
     let mut params = params(dir.path());
     let mut started = kimi
@@ -463,7 +535,7 @@ async fn streams_cancels_and_resumes_a_native_conversation() {
         matches!(next(&mut started).await, HarnessEvent::ItemCompleted { outcome: ItemOutcome::Completed, output: Some(text), .. } if text == "project")
     );
     assert!(
-        matches!(next(&mut started).await, HarnessEvent::TurnCompleted { turn_id } if turn_id == "first")
+        matches!(next(&mut started).await, HarnessEvent::TurnFailed { turn_id, error } if turn_id == "first" && error.message.contains("tool log is unavailable"))
     );
 
     started.session.prompt(prompt("wait")).await.unwrap();
@@ -502,6 +574,133 @@ async fn streams_cancels_and_resumes_a_native_conversation() {
             .code,
         code::SESSION_NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn cancel_write_does_not_settle_the_turn_until_kimi_reports_its_outcome() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "cancel-races-completion")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TextDelta { .. }
+    ));
+    started.session.interrupt().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), started.events.recv())
+            .await
+            .is_err(),
+        "writing session/cancel must not report a final outcome"
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "late partial")
+    );
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnCompleted { turn_id } if turn_id == "wait")
+    );
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_without_a_kimi_turn_outcome_fails_and_ends_the_session_at_a_bound() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "cancel-without-outcome")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { turn_id } if turn_id == "wait"
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TextDelta { .. }
+    ));
+
+    tokio::time::pause();
+    started.session.interrupt().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), started.events.recv())
+            .await
+            .is_err(),
+        "the cancel write receipt is not a turn outcome"
+    );
+    tokio::time::advance(Duration::from_secs(31)).await;
+
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "wait" && error.message.contains("did not confirm the Stop request")
+                && error.message.contains("will not resend it automatically")
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_kimi_process_exit_during_a_prompt_reports_uncertain_failure_not_success() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "exit-during-prompt")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(prompt("preserve this request"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { turn_id } if turn_id == "preserve this request"
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "preserve this request"
+                && error.message.contains("before the outcome of this message was confirmed")
+                && error.message.contains("will not resend the message automatically")
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::SessionEnded { .. }
+    ));
+}
+
+#[tokio::test]
+async fn preserves_partial_kimi_output_when_the_model_token_limit_is_reached() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path(), "kimi")
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("max-tokens")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::ReasoningDelta { .. }
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TextDelta { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TurnFailed { error, .. }
+        if error.message.contains("token limit") && error.message.contains("partial response was preserved"))
+    );
+    started.session.terminate(Duration::from_millis(100)).await;
 }
 
 #[tokio::test]
@@ -571,9 +770,47 @@ async fn offers_configured_models_and_account_windows_before_the_first_chat() {
     assert!(cached[0].effort_levels.is_empty());
     assert!(cached[0].default_effort.is_none());
     assert_eq!(cached[2].default_effort.as_deref(), Some("max"));
+    let stale = harness.discover().await.unwrap();
+    assert!(
+        stale
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("stale"))
+    );
 
     std::fs::remove_file(dir.path().join("fail-models")).unwrap();
     assert!(harness.discover().await.unwrap().models[1].is_default);
+}
+
+#[tokio::test]
+async fn refuses_unavailable_kimi_models_before_creating_a_native_session() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "with-api");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/removed-model".into());
+    let failure = match harness.start_with_access(params, AccessMode::Full).await {
+        Err(failure) => failure,
+        Ok(_) => panic!("removed model must be rejected during preflight"),
+    };
+    assert!(
+        failure.message.contains("choose an available replacement"),
+        "{failure:?}"
+    );
+    assert!(!dir.path().join("created").exists());
+}
+
+#[tokio::test]
+async fn reports_a_catalog_refresh_failure_before_creating_a_native_session() {
+    let dir = TempDir::new().unwrap();
+    let harness = stub(dir.path(), "api-crash");
+    let mut params = params(dir.path());
+    params.model = Some("kimi-code/pro".into());
+    let failure = match harness.start_with_access(params, AccessMode::Full).await {
+        Err(failure) => failure,
+        Ok(_) => panic!("unverified catalog must block session creation"),
+    };
+    assert!(failure.message.contains("no native session was created"));
+    assert!(!dir.path().join("created").exists());
 }
 
 #[tokio::test]
@@ -1095,6 +1332,11 @@ async fn t3_malformed_turn_frame_retires_only_that_process_and_history_can_reope
     );
     assert!(matches!(
         next(&mut started).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "malformed-turn" && error.message.contains("outcome of this message")
+    ));
+    assert!(matches!(
+        next(&mut started).await,
         HarnessEvent::SessionEnded {
             reason: EndReason::ProtocolError,
             ..
@@ -1394,6 +1636,83 @@ async fn wait_for_fixture_marker(path: &Path) {
     .unwrap();
 }
 
+async fn overflow_pending_stop(root: &Path, executable: &str) -> Started {
+    std::fs::write(root.join("delay-cancel"), "").unwrap();
+    std::fs::write(root.join("overflow-cancel"), "").unwrap();
+    let mut started = stub(root, executable)
+        .start_with_access(params(root), AccessMode::Full)
+        .await
+        .unwrap();
+    started.session.prompt(prompt("wait")).await.unwrap();
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(
+        matches!(next(&mut started).await, HarnessEvent::TextDelta { text, .. } if text == "waiting")
+    );
+    started.session.interrupt().await.unwrap();
+    wait_for_fixture_marker(&root.join("cancel-seen")).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), started.events.recv())
+            .await
+            .is_err(),
+        "the overflowing provider stream must stay hidden until Stop settles"
+    );
+    std::fs::write(root.join("release-cancel"), "").unwrap();
+    started
+}
+
+#[tokio::test]
+async fn overflowing_post_stop_updates_never_escape_a_confirmed_kimi_cancellation() {
+    let dir = TempDir::new().unwrap();
+    let mut started = overflow_pending_stop(dir.path(), "kimi").await;
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnAborted { turn_id } if turn_id == "wait"
+    ));
+    assert!(started.events.try_recv().is_err());
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn a_kimi_rpc_error_after_stop_discards_deferred_output() {
+    let dir = TempDir::new().unwrap();
+    let mut started = overflow_pending_stop(dir.path(), "cancel-rpc-error").await;
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "wait"
+                && error.code == code::HARNESS
+                && error.message == "Kimi Code could not complete the turn."
+    ));
+    assert!(started.events.try_recv().is_err());
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn a_kimi_completion_winning_an_overflowed_stop_reports_incomplete_output() {
+    let dir = TempDir::new().unwrap();
+    let mut started = overflow_pending_stop(dir.path(), "cancel-races-completion").await;
+    let mut shown = 0;
+    loop {
+        match next(&mut started).await {
+            HarnessEvent::TextDelta { .. } | HarnessEvent::ItemStarted { .. } => shown += 1,
+            HarnessEvent::TurnFailed { turn_id, error } => {
+                assert_eq!(turn_id, "wait");
+                assert!(error.message.contains("output shown may be incomplete"));
+                break;
+            }
+            event => panic!("unexpected event: {event:?}"),
+        }
+    }
+    assert!(
+        shown > 0 && shown < 32,
+        "only the bounded output prefix is disclosed"
+    );
+    started.session.terminate(Duration::from_secs(1)).await;
+}
+
 #[tokio::test]
 async fn t3_cancelled_prompt_filters_late_updates_and_blocks_new_work_until_settled() {
     let dir = TempDir::new().unwrap();
@@ -1581,7 +1900,12 @@ async fn discovery_distinguishes_authentication_failures_and_recovers_without_a_
     let (found, status) = harness.discover_with_status().await.unwrap();
     assert_eq!(status, VersionStatus::Supported);
     assert_eq!(found.auth, AuthState::Unauthenticated);
-    assert!(found.models.is_empty());
+    assert!(
+        found
+            .models
+            .iter()
+            .any(|model| model.id == "kimi-code/compact")
+    );
     assert!(found.detail.unwrap().contains("kimi login"));
 
     std::fs::remove_file(&reject).unwrap();
@@ -1589,8 +1913,16 @@ async fn discovery_distinguishes_authentication_failures_and_recovers_without_a_
     let found = harness.discover().await.unwrap();
     assert_eq!(found.auth, AuthState::Authenticated);
     assert!(
-        found.models.is_empty(),
-        "old authenticated models were restored"
+        found
+            .models
+            .iter()
+            .any(|model| model.id == "kimi-code/compact")
+    );
+    assert!(
+        found
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("stale"))
     );
 
     std::fs::remove_file(dir.path().join("fail-models")).unwrap();
@@ -1728,18 +2060,24 @@ async fn check_native_config_retry(rejected: &str, rpc_code: i64, resumed: bool)
         .iter()
         .map(|call| call["method"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        methods,
-        [
-            "initialize",
-            route,
-            "session/set_config_option",
-            "session/set_config_option",
-            "session/set_mode"
-        ]
-    );
-    assert_eq!(retry[before.len() + 2]["params"]["value"], "model-2");
-    assert_eq!(retry[before.len() + 3]["params"]["value"], "high");
+    let mut expected = vec!["initialize", "session/resume"];
+    if !resumed {
+        // This older fixture forgot the unconfigured session. The explicit retry first
+        // attempts its saved ID, then allocates again only after that ID is missing.
+        expected.push("session/new");
+    }
+    expected.extend([
+        "session/set_config_option",
+        "session/set_config_option",
+        "session/set_mode",
+    ]);
+    assert_eq!(methods, expected);
+    let writes: Vec<_> = retry[before.len()..]
+        .iter()
+        .filter(|call| call["method"] == "session/set_config_option")
+        .map(|call| call["params"]["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(writes, ["model-2", "high"]);
 
     started
         .session
@@ -2026,6 +2364,11 @@ async fn invalid_utf8_in_an_acp_update_fails_instead_of_emitting_replacement_tex
     assert!(matches!(
         next(&mut started).await,
         HarnessEvent::TurnStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut started).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "invalid-utf8" && error.message.contains("outcome of this message")
     ));
     assert!(matches!(
         next(&mut started).await,

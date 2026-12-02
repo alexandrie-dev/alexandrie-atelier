@@ -206,6 +206,10 @@ struct State {
     /// Requests the CLI sent here and still waits for, by the CLI's request id.
     pending: HashMap<String, Pending>,
     started: HashSet<String>,
+    /// Currently live, provider-native agent tasks in this CLI process. A task is stoppable only
+    /// after a `task_started` frame identifies it as a local agent and ties it to a Claude tool
+    /// call; task IDs from progress, snapshots, or unknown CLI versions are insufficient.
+    native_tasks: HashMap<String, NativeTask>,
     /// A subagent tool call id to the Agent/Task call that owns it.
     item_parents: HashMap<String, String>,
     /// Provider tool ids keep the HoH turn where they originated. This outlives visible item
@@ -242,6 +246,12 @@ struct State {
     /// The last model context window Claude reported. The CLI supplies this on a result, so the
     /// first turn gains it at completion and later streaming snapshots can reuse it immediately.
     context_window: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NativeTask {
+    run_id: Option<String>,
+    tool_use_id: String,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -487,6 +497,67 @@ impl ClaudeSession {
                 Err(HarnessFailure::new(
                     code::PROTOCOL,
                     format!("no answer to {subtype}"),
+                ))
+            }
+        }
+    }
+
+    /// Stop one known Claude Code agent task without interrupting its containing turn. Unknown,
+    /// terminal, or non-agent task IDs fail closed. The control response is correlated by the
+    /// unique request ID through `handle_control_response`.
+    async fn stop_task_inner(
+        inner: Arc<Inner>,
+        task_id: &str,
+        tool_use_id: &str,
+    ) -> Result<(), HarnessFailure> {
+        if task_id.is_empty() || tool_use_id.is_empty() {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "missing Claude task identity",
+            ));
+        }
+        let known = native_task_matches(&lock(&inner.state), task_id, tool_use_id);
+        if !known {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Claude task is not a known active agent task",
+            ));
+        }
+        Self::control_request_inner(
+            inner,
+            json!({ "subtype": "stop_task", "task_id": task_id }),
+            Duration::from_secs(30),
+            "stop_task",
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn control_request_inner(
+        inner: Arc<Inner>,
+        request: Value,
+        timeout: Duration,
+        operation: &str,
+    ) -> Result<Value, HarnessFailure> {
+        let id = inner.request_id();
+        let (tx, rx) = oneshot::channel();
+        lock(&inner.state).host.insert(id.clone(), tx);
+        if let Err(failure) = inner
+            .send(json!({ "type": "control_request", "request_id": id, "request": request }))
+            .await
+        {
+            lock(&inner.state).host.remove(&id);
+            return Err(failure);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(Ok(answer))) => Ok(answer),
+            Ok(Ok(Err(error))) => Err(HarnessFailure::new(code::HARNESS, error)),
+            Ok(Err(_)) => Err(HarnessFailure::new(code::CLOSED, "the process ended")),
+            Err(_) => {
+                lock(&inner.state).host.remove(&id);
+                Err(HarnessFailure::new(
+                    code::TIMEOUT,
+                    format!("no answer to {operation}"),
                 ))
             }
         }
@@ -777,6 +848,17 @@ async fn handle_system(inner: &Inner, message: &Value) {
             let Some(task) = background_task(message) else {
                 return;
             };
+            if subtype == "task_started" {
+                register_native_task(&mut lock(&inner.state), &task);
+            } else if subtype == "task_notification"
+                && text(message, "status").is_some_and(task_status_is_terminal)
+            {
+                retire_native_task(
+                    &mut lock(&inner.state),
+                    &task.task_id,
+                    task.run_id.as_deref(),
+                );
+            }
             let workflow_progress = message
                 .get("workflow_progress")
                 .and_then(Value::as_array)
@@ -820,6 +902,9 @@ async fn handle_system(inner: &Inner, message: &Value) {
                     .or_else(|| patch.get("is_backgrounded"))
                     .and_then(Value::as_bool),
             };
+            if patch.status.as_deref().is_some_and(task_status_is_terminal) {
+                retire_native_task(&mut lock(&inner.state), task_id, text(message, "run_id"));
+            }
             emit_telemetry(
                 inner,
                 message,
@@ -856,6 +941,55 @@ async fn handle_system(inner: &Inner, message: &Value) {
         }
         _ => {}
     }
+}
+
+fn task_status_is_terminal(status: &str) -> bool {
+    matches!(
+        status,
+        "completed" | "failed" | "killed" | "stopped" | "cancelled"
+    )
+}
+
+fn register_native_task(state: &mut State, task: &HarnessBackgroundTask) {
+    // The UI's provider-native stop affordance is specifically for child agents. Do not expose
+    // Bash, MCP, monitor, workflow, or ambient task IDs as independently stoppable agents.
+    let (Some(task_type), Some(tool_use_id)) =
+        (task.task_type.as_deref(), task.tool_use_id.as_deref())
+    else {
+        return;
+    };
+    if task_type != "local_agent" || task.task_id.is_empty() || tool_use_id.is_empty() {
+        return;
+    }
+    state.native_tasks.insert(
+        task.task_id.clone(),
+        NativeTask {
+            run_id: task.run_id.clone(),
+            tool_use_id: tool_use_id.to_owned(),
+        },
+    );
+}
+
+fn retire_native_task(state: &mut State, task_id: &str, run_id: Option<&str>) {
+    let matches_current_run = state.native_tasks.get(task_id).is_some_and(|task| {
+        match (task.run_id.as_deref(), run_id) {
+            (Some(current), Some(event)) => current == event,
+            // Legacy SDK frames do not include run_id. They may close by task ID only when the
+            // current registration is also legacy; a late old run cannot retire a newer one.
+            (None, None) => true,
+            _ => false,
+        }
+    });
+    if matches_current_run {
+        state.native_tasks.remove(task_id);
+    }
+}
+
+fn native_task_matches(state: &State, task_id: &str, tool_use_id: &str) -> bool {
+    state
+        .native_tasks
+        .get(task_id)
+        .is_some_and(|task| task.tool_use_id == tool_use_id)
 }
 
 async fn handle_stream_event(inner: &Inner, message: &Value) {
@@ -1899,6 +2033,15 @@ async fn settle_unanswered_interrupt(inner: Arc<Inner>, turn_id: String) {
 }
 
 impl HarnessSession for ClaudeSession {
+    fn stop_native_task(
+        &self,
+        task_id: String,
+        tool_use_id: String,
+    ) -> BoxFuture<'static, Result<(), HarnessFailure>> {
+        let inner = self.inner.clone();
+        Box::pin(async move { ClaudeSession::stop_task_inner(inner, &task_id, &tool_use_id).await })
+    }
+
     fn prompt(&self, params: PromptParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
         self.prompt_with_history_prefix(params, 0)
     }
@@ -2153,6 +2296,112 @@ fn answers_by_question(questions: &[String], answers: &[QuestionAnswer]) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_task_stop_registry_is_agent_only_and_run_scoped() {
+        let mut state = State::default();
+        let first = HarnessBackgroundTask {
+            task_id: "task-a".into(),
+            run_id: Some("run-a".into()),
+            tool_use_id: Some("toolu-a".into()),
+            parent_task_id: None,
+            task_type: Some("local_agent".into()),
+            description: None,
+        };
+        let sibling = HarnessBackgroundTask {
+            task_id: "task-b".into(),
+            run_id: Some("run-b".into()),
+            tool_use_id: Some("toolu-b".into()),
+            parent_task_id: None,
+            task_type: Some("local_agent".into()),
+            description: None,
+        };
+        register_native_task(&mut state, &first);
+        register_native_task(&mut state, &sibling);
+        assert_eq!(state.native_tasks.len(), 2);
+        assert_eq!(state.native_tasks["task-a"].tool_use_id, "toolu-a");
+        assert!(native_task_matches(&state, "task-a", "toolu-a"));
+        assert!(!native_task_matches(&state, "task-a", "toolu-b"));
+        assert!(!native_task_matches(&state, "missing", "toolu-a"));
+
+        // A late terminal frame from a prior run cannot remove a reused task ID.
+        retire_native_task(&mut state, "task-a", Some("old-run"));
+        assert!(state.native_tasks.contains_key("task-a"));
+        // Unknown IDs and non-agent/missing-correlation starts are never authorized.
+        retire_native_task(&mut state, "missing", Some("run-a"));
+        let mut shell = first.clone();
+        shell.task_id = "shell".into();
+        shell.task_type = Some("local_bash".into());
+        register_native_task(&mut state, &shell);
+        let mut uncorrelated = first.clone();
+        uncorrelated.task_id = "uncorrelated".into();
+        uncorrelated.tool_use_id = None;
+        register_native_task(&mut state, &uncorrelated);
+        let mut missing_id = first.clone();
+        missing_id.task_id.clear();
+        missing_id.tool_use_id = Some("toolu-without-task-id".into());
+        register_native_task(&mut state, &missing_id);
+        assert!(!state.native_tasks.contains_key("shell"));
+        assert!(!state.native_tasks.contains_key("uncorrelated"));
+        assert!(
+            state
+                .native_tasks
+                .values()
+                .all(|task| task.tool_use_id != "toolu-without-task-id")
+        );
+
+        retire_native_task(&mut state, "task-a", Some("run-a"));
+        assert!(!state.native_tasks.contains_key("task-a"));
+        assert!(state.native_tasks.contains_key("task-b"));
+    }
+
+    #[tokio::test]
+    async fn unrelated_or_late_control_reply_cannot_resolve_a_task_stop() {
+        let (tx, mut rx) = oneshot::channel();
+        let (events, _events_rx) = mpsc::channel(1);
+        let inner = Inner {
+            // This handler only consults state; it never touches the process supervisor.
+            sup: Supervisor::spawn(
+                &hoh_external_harness::ProcessSpec {
+                    program: PathBuf::from("sh"),
+                    args: vec!["-c".into(), "sleep 30".into()],
+                    cwd: None,
+                    cwd_identity: None,
+                    env: Vec::new(),
+                    env_remove: Vec::new(),
+                },
+                hoh_external_harness::SupervisorLimits::default(),
+                None,
+            )
+            .unwrap(),
+            events: Mutex::new(Some(events)),
+            state: Mutex::new(State::default()),
+            launch_id: "test".into(),
+            cwd: PathBuf::from("/tmp"),
+            next_request: AtomicU64::new(1),
+            terminated: AtomicBool::new(false),
+            interrupt_timeout: Duration::from_secs(1),
+            config_dir: None,
+            bypass: false,
+            timers: Mutex::new(Vec::new()),
+        };
+        lock(&inner.state).host.insert("stop-request-1".into(), tx);
+
+        handle_control_response(
+            &inner,
+            &json!({"response":{"request_id":"old-request","subtype":"success"}}),
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        handle_control_response(
+            &inner,
+            &json!({"response":{"request_id":"stop-request-1","subtype":"success"}}),
+        );
+        assert_eq!(rx.await.unwrap().unwrap(), Value::Null);
+        inner.sup.terminate(Duration::from_millis(100)).await;
+    }
 
     #[test]
     fn the_prompt_is_the_command_then_title_description_reason_then_a_summary() {

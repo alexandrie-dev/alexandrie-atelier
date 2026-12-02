@@ -114,7 +114,7 @@
 | Метод | Параметры → результат | Crate |
 |---|---|---|
 | `session/list` | `{employeeId?}` → `{sessions:[{id,title,employeeId,updatedAt}]}` | `hoh-session-query`-часть в `hoh-session` |
-| `session/events` | `{sessionId, afterSeq?, limit}` → `{events, nextSeq}` (история для ленты) | `hoh-session`, `hoh-session-projection` |
+| `session/events` | `{sessionId, afterSeq?, limit}` → `{events, nextSeq, hasMore?}` (история для ленты; страница ограничена размером, `hasMore` продолжает forward-чтение) | `hoh-session`, `hoh-session-projection` |
 | `session/cancel` | `{sessionId}` → `{}` (в SDK нет остановки хода) | `hoh-agent` |
 | `hoh/employee/list|get` | `{}` / `{id}` → `Employee` | новый `hoh-employee` |
 | `hoh/employee/create|update|delete` | `{draft}` / `{id,patch,rev}` / `{id}` → `{id,rev}`; конфликт версии → ошибка | `hoh-employee` над `hoh-agent-preset-registry`, `hoh-persona`, `hoh-agent-instructions`, `hoh-storage-domain` |

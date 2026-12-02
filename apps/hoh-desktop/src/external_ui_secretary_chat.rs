@@ -61,6 +61,9 @@ pub(super) enum WorkspaceEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         input: Option<SecretaryContext>,
     },
+    MountFailed {
+        message: String,
+    },
 }
 
 impl Request {

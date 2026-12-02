@@ -162,8 +162,8 @@ async fn refuses_publication_when_a_related_child_disappears() {
         &[CatalogSource {
             header: h.clone(),
             path: path.clone(),
+            compression: JsonlCompression::None,
         }],
-        JsonlCompression::None,
         &c.signal(),
     )
     .await
@@ -173,8 +173,11 @@ async fn refuses_publication_when_a_related_child_disappears() {
     assert!(
         prepare_catalog_facts(
             &"parent".into(),
-            &[CatalogSource { header: h, path }],
-            JsonlCompression::None,
+            &[CatalogSource {
+                header: h,
+                path,
+                compression: JsonlCompression::None
+            }],
             &c.signal()
         )
         .await
@@ -198,8 +201,8 @@ async fn rejects_changed_header_identities_invalid_source_selection_and_cancella
             &[CatalogSource {
                 header: h.clone(),
                 path: path.clone(),
+                compression: JsonlCompression::None,
             }],
-            JsonlCompression::None,
             &c.signal(),
         )
         .await,
@@ -211,8 +214,8 @@ async fn rejects_changed_header_identities_invalid_source_selection_and_cancella
             &[CatalogSource {
                 header: h.clone(),
                 path: format!("{path}.foreign"),
+                compression: JsonlCompression::None,
             }],
-            JsonlCompression::None,
             &c.signal(),
         )
         .await,
@@ -222,8 +225,11 @@ async fn rejects_changed_header_identities_invalid_source_selection_and_cancella
     fail(
         prepare_catalog_facts(
             &"parent".into(),
-            &[CatalogSource { header: h, path }],
-            JsonlCompression::None,
+            &[CatalogSource {
+                header: h,
+                path,
+                compression: JsonlCompression::None,
+            }],
             &c.signal(),
         )
         .await,

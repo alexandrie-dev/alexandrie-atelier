@@ -46,7 +46,10 @@ fn disk_space(staging: &Path) -> io::Result<(u128, u128)> {
     let stat = unsafe { stat.assume_init() };
     let block_size = u128::from(stat.f_frsize);
     let available = u128::from(stat.f_bavail) * block_size;
-    Ok((available.saturating_sub(u128::from(DISK_RESERVE)), block_size))
+    Ok((
+        available.saturating_sub(u128::from(DISK_RESERVE)),
+        block_size,
+    ))
 }
 
 pub(super) fn check_download_space(staging: &Path, size: u64) -> Result<(), String> {
@@ -56,6 +59,37 @@ pub(super) fn check_download_space(staging: &Path, size: u64) -> Result<(), Stri
         return Err("There is not enough disk space to download the HoH release.".into());
     }
     Ok(())
+}
+
+pub(super) fn required_download_bytes(size: u64, cached_bytes: u64) -> u64 {
+    size.saturating_sub(cached_bytes.min(size))
+}
+
+pub(super) fn check_update_dependencies() -> Result<(), String> {
+    for (path, name) in [("/usr/bin/curl", "curl"), ("/usr/bin/tar", "tar")] {
+        if !Path::new(path).is_file() {
+            return Err(format!(
+                "The update requires {name}, but {path} is missing."
+            ));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if !find_executable("zstd") {
+        return Err("The update requires zstd, but it was not found on PATH.".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn find_executable(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|directory| {
+        let candidate = directory.join(name);
+        candidate.is_file()
+            && candidate
+                .metadata()
+                .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    })
 }
 
 fn disk_budget(staging: &Path) -> io::Result<(u64, u64)> {
@@ -77,7 +111,12 @@ fn extractor(archive: &Path, staging: &Path, flags: &str) -> Command {
         .env_remove("TAR_OPTIONS")
         .stdin(Stdio::null());
     #[cfg(target_os = "macos")]
-    command.args(["--no-acls", "--no-xattrs", "--no-fflags", "--no-mac-metadata"]);
+    command.args([
+        "--no-acls",
+        "--no-xattrs",
+        "--no-fflags",
+        "--no-mac-metadata",
+    ]);
     #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
@@ -123,8 +162,12 @@ fn measure(
     stopped: impl Fn() -> bool,
 ) -> io::Result<u64> {
     let mut streams = [
-        File::from(OwnedFd::from(child.stdout.take().expect("tar stdout is piped"))),
-        File::from(OwnedFd::from(child.stderr.take().expect("tar stderr is piped"))),
+        File::from(OwnedFd::from(
+            child.stdout.take().expect("tar stdout is piped"),
+        )),
+        File::from(OwnedFd::from(
+            child.stderr.take().expect("tar stderr is piped"),
+        )),
     ];
     let mut descriptors = streams.each_ref().map(|stream| libc::pollfd {
         fd: stream.as_raw_fd(),
@@ -191,7 +234,8 @@ pub(super) fn extract(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(start_error)?;
-    let size_error = "The expanded HoH release exceeds the extraction limit or available disk space.";
+    let size_error =
+        "The expanded HoH release exceeds the extraction limit or available disk space.";
     let size = match measure(&mut preview, limit, path_cost, stopped) {
         Ok(size) => size,
         Err(error) => {

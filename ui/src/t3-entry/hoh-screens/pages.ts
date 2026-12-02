@@ -1,9 +1,9 @@
-// Страницы боковой панели: пустая «Learning» и живой раунд дизайна «Plugins» (HOH-42).
+// Страницы боковой панели: каталог «Plugins» и пользовательские рабочие экраны.
 // Это не маршруты T3 (дерево маршрутов не трогаем): страница — слой поверх области справа от боковой панели (SidebarPages.tsx).
-type BuiltinPage = 'learning' | 'plugins' | 'plugin-marketplace' | 'plugin-creator' | 'usage';
+type BuiltinPage = 'plugins' | 'plugin-marketplace' | 'plugin-creator' | 'usage';
 export type PageKey = BuiltinPage | `workspace:${string}`;
 export const PAGE_TITLES: Readonly<Record<BuiltinPage, string>> = {
-  learning: 'Learning', plugins: 'Plugins', 'plugin-marketplace': 'Marketplace',
+  plugins: 'Plugins', 'plugin-marketplace': 'Marketplace',
   'plugin-creator': 'Plugin Creator', usage: 'Usage',
 };
 

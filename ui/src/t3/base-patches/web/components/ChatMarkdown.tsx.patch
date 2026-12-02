@@ -1,11 +1,84 @@
 --- a/web/components/ChatMarkdown.tsx
 +++ b/web/components/ChatMarkdown.tsx
-@@ -1207,0 +1208 @@
+@@ -586,0 +587,5 @@
++  const [linkSearchState, setLinkSearchState] = useState<{
++    key: string;
++    state: "searching" | "failed";
++  } | null>(null);
++  const linkSearchRequest = useRef(0);
+@@ -589,0 +595,4 @@
++  const retrySearchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
++    reportFailure: false,
++    refresh: true,
++  });
+@@ -821 +830 @@
+-  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
++  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false) => {
+@@ -840 +849,2 @@
+-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
++      if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
++      if (metadata.value.entries[0] !== null) return null;
+@@ -845 +855 @@
+-      const result = await searchProjectEntries({
++      const result = await (refreshSearch ? retrySearchProjectEntries : searchProjectEntries)({
+@@ -854 +864,2 @@
+-      return { root, entries: result._tag === "Success" ? result.value.entries : [] };
++      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
++      return { root, entries: result.value.entries };
+@@ -875 +886,2 @@
+-      if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
++      if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
++      if (metadata.value.entries[0] !== null) return null;
+@@ -887 +899 @@
+-    if (metadata._tag !== "Success") return null;
++    if (metadata._tag !== "Success") throw squashAtomCommandFailure(metadata);
+@@ -894 +906 @@
+-  const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
++  const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string, retry = false) => {
+@@ -909,0 +922,3 @@
++    const requestId = ++linkSearchRequest.current;
++    const searchKey = `${fileLinkMeta.filePath}:${fileLinkMeta.line ?? ""}`;
++    setLinkSearchState({ key: searchKey, state: "searching" });
+@@ -911,7 +926,16 @@
+-      const match = await findWorkspaceFileMatch(fileLinkMeta);
+-      if (
+-        scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
+-        useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
+-      )
+-        return;
+-      openAt(match ?? panelPath);
++      try {
++        const match = await findWorkspaceFileMatch(fileLinkMeta, retry);
++        if (requestId !== linkSearchRequest.current) return;
++        if (
++          scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
++          useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
++        ) {
++          setLinkSearchState(null);
++          return;
++        }
++        setLinkSearchState(null);
++        openAt(match ?? panelPath);
++      } catch {
++        if (requestId === linkSearchRequest.current)
++          setLinkSearchState({ key: searchKey, state: "failed" });
++      }
+@@ -946,0 +971,2 @@
++    const linkSearchKey = `${fileLinkMeta.filePath}:${fileLinkMeta.line ?? ""}`;
++    const linkStatus = linkSearchState?.key === linkSearchKey ? linkSearchState.state : null;
+@@ -1005,0 +1032,6 @@
++        workspaceSearchState={linkStatus}
++        onCancelWorkspaceSearch={() => {
++          linkSearchRequest.current++;
++          setLinkSearchState(null);
++        }}
++        onRetryWorkspaceSearch={() => openFileInPanel(fileLinkMeta, panelPath, true)}
+@@ -1207,0 +1240 @@
 +      expandMedia,
-@@ -1246 +1247 @@
+@@ -1246 +1279 @@
 -        <span>{label ?? gt("Thread")}</span>
 +        <span>{label ?? gt("Chat")}</span>
-@@ -1517,0 +1519,16 @@
+@@ -1517,0 +1551,16 @@
 +    if (mediaKindFromPath(fileLinkMeta.filePath) === "image" && threadRef) {
 +      return (
 +        <ChatMarkdownAssetImage

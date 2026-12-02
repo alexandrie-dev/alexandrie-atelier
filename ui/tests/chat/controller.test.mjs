@@ -184,14 +184,21 @@ test('5000 real stub history messages are loaded across exclusive-cursor pages',
     const history = Array.from({ length: 5000 }, (_, i) => ({ type: 'user/message', data: { id: 'history-' + i, source: { kind: 'user' }, content: [{ type: 'text', text: 'Сообщение ' + i }] } }));
     const path = join(directory, 'history.jsonl');
     await writeFile(path, [rows[0], ...history, ...rows.slice(1)].map(row => JSON.stringify(row)).join('\n') + '\n');
-    await withController(async (controller, stub) => {
+    await withController(async (controller, stub, _frames, updates) => {
       assert.equal(controller.state.entries.length, 5000);
       assert.equal(controller.state.entries[0].text, 'Сообщение 0');
       assert.equal(controller.state.entries[4999].text, 'Сообщение 4999');
       const requests = stub.requests.filter(r => r.method === 'session/events');
       const [tail, ...backfill] = requests;
       assert.equal(tail.params.tail, true);
-      assert.deepEqual(backfill.map(r => r.params.afterSeq), [159, 1159, 2159, 3159, 4159]);
+      assert.equal(tail.params.limit, 160);
+      const preview = updates.find(update => update.entries.length > 0 && update.entries.length <= tail.params.limit)?.entries;
+      assert(preview, 'the real tail page is shown before the forward replay finishes');
+      // The tail also counts non-message permission records, which create no timeline rows.
+      assert.equal(preview[0].text, 'Сообщение ' + (history.length - preview.length));
+      assert.equal(preview.at(-1).text, 'Сообщение 4999');
+      assert(backfill.every(request => request.params.tail === undefined && request.params.limit === 1000));
+      assert.deepEqual(backfill.map(request => request.params.afterSeq), [undefined, 999, 1999, 2999, 3999, 4999]);
     }, { immediate: true, extra: ['--recording', path] });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -673,6 +680,26 @@ async function withChats(callback, options = {}) {
   finally { controller.disconnect(); await engine.close(); }
 }
 const shown = controller => controller.state.entries.map(e => e.text);
+
+test('legacy history follows hasMore after a short byte-bounded page', async () => {
+  await withChats(async (controller, engine) => {
+    const request = engine.request.bind(engine);
+    const events = engine.sessions.get('chat-old').events;
+    const cursors = [];
+    engine.request = async (method, params) => {
+      if (method === 'session/events' && params.sessionId === 'chat-old') {
+        if (params.tail) throw new Error('tail unsupported');
+        cursors.push(params.afterSeq);
+        if (params.afterSeq === undefined) return { events: [events[0]], nextSeq: events[0].seq, hasMore: true };
+        return { events: events.slice(1), nextSeq: events.at(-1).seq, hasMore: false };
+      }
+      return request(method, params);
+    };
+    await controller.openSession('chat-old');
+    assert.deepEqual(cursors, [undefined, 0]);
+    assert.deepEqual(shown(controller), ['Старый вопрос', 'Старый ответ']);
+  });
+});
 
 test('the sidebar lists the chats of the engine with their titles; the open one is marked', async () => {
   await withChats(async controller => {

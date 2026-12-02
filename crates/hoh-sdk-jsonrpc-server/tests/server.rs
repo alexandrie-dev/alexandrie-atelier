@@ -1,6 +1,7 @@
 mod support;
 use hoh_agent::{
     AgentError, AgentSessionMeta, AgentStatus, AgentStatusChanged, Agents, CreateAgentOptions,
+    InboxTarget,
 };
 use hoh_error::{BoxError, SharedError};
 use hoh_kernel::Event;
@@ -12,7 +13,7 @@ use hoh_protocol::{InitializeParams, SessionWaitParams};
 use hoh_sdk_jsonrpc_server::{
     HarnessSdkJsonRpcServer, HarnessSdkJsonRpcServerOptions, integration::SubagentRunEndInfo,
 };
-use hoh_session::{CreateSessionOptions, SessionCreated, Sessions};
+use hoh_session::{CreateSessionOptions, SessionCreated, Sessions, append_plugin_record};
 use hoh_timeout::AbortSignal;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -39,6 +40,102 @@ async fn queues_overlapping_prompts_for_one_session_without_blocking_other_sessi
             .count(),
         2
     );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn idempotent_prompt_returns_receipt_only_for_identical_durable_message() {
+    let h = Env::new().await;
+    h.initialize().await;
+    let request = |text: &str| {
+        json!({
+            "sessionId": "retry-id",
+            "messageId": "attempt-001",
+            "contentBlocks": [{"type":"text", "text":text}],
+        })
+    };
+    let first = h
+        .server
+        .handle_request("session/prompt", request("same request"))
+        .await
+        .unwrap();
+    h.wait("retry-id").await;
+    let duplicate = h
+        .server
+        .handle_request("session/prompt", request("same request"))
+        .await
+        .unwrap();
+    assert_eq!(first, duplicate);
+    let mismatch = h
+        .server
+        .handle_request("session/prompt", request("different request"))
+        .await
+        .unwrap_err();
+    assert!(
+        mismatch
+            .to_string()
+            .contains("already accepted with different content")
+    );
+    let messages = h
+        .agent("retry-id")
+        .session()
+        .own_events()
+        .iter()
+        .filter(|event| event.event_type() == "user/message" && event.data()["id"] == "attempt-001")
+        .count();
+    assert_eq!(messages, 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn queued_kimi_message_cancellation_removes_only_the_exact_unclaimed_inbox_item() {
+    let h = Env::new().await;
+    h.initialize().await;
+    let agent = h.open("kimi-queue").await;
+    append_plugin_record(
+        agent.session(),
+        "plugin:external-harness/session",
+        json!({"harness":"kimi","model":"kimi-code/pro"}),
+    )
+    .unwrap();
+    let queued_id = hoh_llm::MessageId::from("kimi-native-queued-id");
+    agent
+        .inbox()
+        .append(
+            InboxTarget::NextTurn,
+            hoh_llm::UserMessage {
+                content: vec![hoh_llm::ContentBlock::text("queued")],
+                source: hoh_llm::MessageSource::new("user"),
+                id: queued_id.clone(),
+            },
+        )
+        .unwrap();
+
+    let result = h
+        .server
+        .handle_request(
+            "hoh/queued-message/cancel",
+            json!({"sessionId":"kimi-queue","messageId":"kimi-native-queued-id"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"cancelled":true}));
+    assert!(agent.inbox().next_turn().is_empty());
+    assert_eq!(agent.status(), AgentStatus::Idle, "addressed cancellation must not stop the parent agent");
+    assert!(agent.session().own_events().iter().any(|event| {
+        event.event_type() == "plugin:external-harness/kimi-inbox-cancelled"
+            && event.data()["messageIds"][0] == "kimi-native-queued-id"
+    }));
+
+    let already_claimed = h
+        .server
+        .handle_request(
+            "hoh/queued-message/cancel",
+            json!({"sessionId":"kimi-queue","messageId":"kimi-native-queued-id"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(already_claimed, json!({"cancelled":false}));
     h.close().await;
 }
 #[tokio::test]
@@ -336,6 +433,25 @@ async fn does_not_reregister_an_llm_adapter_whose_provider_already_has_an_owner(
     );
     h.close().await;
 }
+
+#[tokio::test]
+async fn official_deepseek_initializes_without_a_key_so_connections_can_be_repaired() {
+    let h = Env::new().await;
+    let mut params = h.params();
+    params.provider = "deepseek-official".into();
+    params.model = "deepseek-flash".into();
+    h.server.initialize(params).await.unwrap();
+    assert!(
+        h.ctx
+            .get::<Llm>()
+            .unwrap()
+            .list_providers()
+            .iter()
+            .any(|provider| provider.id == "deepseek-official")
+    );
+    h.close().await;
+}
+
 #[tokio::test]
 async fn rejects_a_missing_non_deepseek_provider_when_an_llm_service_already_exists() {
     let h = Env::new().await;
@@ -794,7 +910,13 @@ async fn cancel_invalidates_a_model_prompt_waiting_on_attachment_storage() {
             "session/prompt",
             json!({
                 "sessionId": "cancel-admission",
+                "messageId": "delayed",
                 "executorModel": "kimi-code/pro",
+                "hohStopGeneration": {
+                    "source": "window-a",
+                    "generation": 0,
+                    "runId": "run-delayed"
+                },
                 "contentBlocks": [block]
             }),
         )
@@ -803,7 +925,17 @@ async fn cancel_invalidates_a_model_prompt_waiting_on_attachment_storage() {
         store.entered.notified().await;
         let result = h
             .server
-            .handle_request("session/cancel", json!({"sessionId": "cancel-admission"}))
+            .handle_request(
+                "session/cancel",
+                json!({
+                    "sessionId": "cancel-admission",
+                    "hohStopGeneration": {
+                        "source": "window-a",
+                        "generation": 1,
+                        "runId": "run-delayed"
+                    }
+                }),
+            )
             .await;
         gate.add_permits(1);
         result.unwrap();
@@ -819,7 +951,20 @@ async fn cancel_invalidates_a_model_prompt_waiting_on_attachment_storage() {
     h.wait("cancel-admission").await;
     assert!(!types(&agent).iter().any(|kind| kind == "user/message"));
 
-    prompt(json!({"type":"text","text":"Sent after Stop"}))
+    h.server.handle_request(
+        "session/prompt",
+        json!({
+            "sessionId": "cancel-admission",
+            "messageId": "after-stop",
+            "executorModel": "kimi-code/pro",
+            "hohStopGeneration": {
+                "source": "window-a",
+                "generation": 1,
+                "runId": "run-after-stop"
+            },
+            "contentBlocks": [{"type":"text","text":"Sent after Stop"}]
+        }),
+    )
         .await
         .unwrap();
     h.wait("cancel-admission").await;

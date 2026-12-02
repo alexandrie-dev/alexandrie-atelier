@@ -2,6 +2,7 @@
 import type { HohStorage } from './host.ts';
 import type { OrchestrationV2ThreadOpens } from '@t3tools/contracts';
 import type { SessionListResult } from '../../../protocol/core.ts';
+import { THREAD_METADATA_CORRUPT_BACKUP_KEY, STORAGE_WARNING_EVENT } from './local-transfer.ts';
 type SessionSideChat = NonNullable<SessionListResult['sessions'][number]['sideChat']>;
 
 export const THREAD_METADATA_KEY = 'hoh-host.thread-metadata.v1';
@@ -30,6 +31,17 @@ export interface ThreadMetadata extends Partial<ThreadOrganization> {
   promptTimes?: Record<string, number>;
   stopTimes?: Record<string, number>;
   appliedProjectTrust?: { cwd: string; executor: string } | null;
+  durabilityWarning?: { state: 'unsaved' | 'interrupted'; fromSeq: number; throughSeq: number } | null;
+}
+
+export function readDurabilityWarning(value: unknown): ThreadMetadata['durabilityWarning'] {
+  if (!value || typeof value !== 'object') return null;
+  const warning = value as Record<string, unknown>;
+  return (warning.state === 'unsaved' || warning.state === 'interrupted')
+    && Number.isSafeInteger(warning.fromSeq) && Number.isSafeInteger(warning.throughSeq)
+    && (warning.fromSeq as number) >= 0 && (warning.throughSeq as number) >= (warning.fromSeq as number)
+    ? { state: warning.state, fromSeq: warning.fromSeq as number, throughSeq: warning.throughSeq as number }
+    : null;
 }
 
 export const threadTag = (value: unknown) => {
@@ -59,24 +71,68 @@ export function readThreadOrganization(value: Partial<ThreadOrganization>): Thre
 }
 
 export class ThreadMetadataStore {
+  private readonly pending = new Map<string, ThreadMetadata>();
   constructor(private readonly storage: HohStorage | null) {}
+  private warn(message: string) {
+    const target = globalThis as typeof globalThis & { __HOH_STORAGE_WARNING__?: string };
+    target.__HOH_STORAGE_WARNING__ = message;
+    try { globalThis.dispatchEvent(new CustomEvent(STORAGE_WARNING_EVENT, { detail: { message } })); } catch { /* diagnostic page reads the current warning */ }
+  }
+  private preserveDamaged(raw: string): void {
+    const saved = this.storage?.getItem(THREAD_METADATA_CORRUPT_BACKUP_KEY);
+    if (saved === null) this.storage!.setItem(THREAD_METADATA_CORRUPT_BACKUP_KEY, raw);
+    else if (saved !== raw) throw new Error('Damaged conversation settings were kept, but the backup slot already contains different data.');
+    const message = 'Atelier found damaged conversation settings. The original bytes were kept in Settings → Storage; new changes can now be saved.';
+    const target = globalThis as typeof globalThis & { __HOH_STORAGE_WARNING__?: string };
+    target.__HOH_STORAGE_WARNING__ = message;
+    try { globalThis.dispatchEvent(new CustomEvent(STORAGE_WARNING_EVENT, { detail: { message } })); } catch { /* the warning remains available on Home */ }
+  }
   private read(): Record<string, ThreadMetadata> {
     if (!this.storage) throw new Error('Conversation settings cannot be saved on this device.');
     const raw = this.storage.getItem(THREAD_METADATA_KEY);
-    const value = raw === null ? {} : JSON.parse(raw);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid conversation settings.');
-    return Object.assign(Object.create(null), value);
+    let value: unknown = {};
+    if (raw !== null) {
+      try { value = JSON.parse(raw); }
+      catch {
+        this.preserveDamaged(raw);
+        value = {};
+      }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      if (raw !== null) { this.preserveDamaged(raw); value = {}; }
+      else throw new Error('Invalid conversation settings.');
+    }
+    return Object.assign(Object.create(null), value as Record<string, ThreadMetadata>);
   }
   get(id: string): ThreadMetadata {
-    try { return this.read()[id] ?? {}; } catch { return {}; }
+    try { return { ...this.read()[id] }; } catch { return {}; }
   }
   update(id: string, patch: ThreadMetadata): ThreadMetadata {
+    this.pending.set(id, { ...this.pending.get(id), ...patch });
     try {
       const all = this.read();
-      const next = { ...all[id], ...patch };
+      const next = { ...all[id], ...this.pending.get(id) };
       all[id] = next;
       this.storage!.setItem(THREAD_METADATA_KEY, JSON.stringify(all));
+      this.pending.delete(id);
       return next;
-    } catch { throw new Error('Conversation settings could not be saved on this device.'); }
+    } catch {
+      this.warn('Atelier could not save conversation settings. Retry saving window data before closing to keep the change.');
+      throw new Error('Conversation settings could not be saved on this device.');
+    }
+  }
+  retryPending(): string[] {
+    if (!this.pending.size) return [];
+    try {
+      const all = this.read();
+      const changed: string[] = [];
+      for (const [id, patch] of this.pending) { all[id] = { ...all[id], ...patch }; changed.push(id); }
+      this.storage!.setItem(THREAD_METADATA_KEY, JSON.stringify(all));
+      this.pending.clear();
+      return changed;
+    } catch {
+      this.warn('Atelier could not save conversation settings. Retry saving window data before closing to keep the change.');
+      throw new Error('Conversation settings could not be saved on this device.');
+    }
   }
 }

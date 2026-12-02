@@ -10,9 +10,9 @@ use hoh_llm::{
     StreamChunk, ToolSchema, create_user_message,
 };
 use hoh_model_host::{
-    MODEL_API_KEY_REF, ModelHost, ModelHostConfig, ModelHostKey, ModelHostPlugin,
+    ModelHost, ModelHostConfig, ModelHostKey, ModelHostPlugin, ModelSettingsPersistenceKey,
 };
-use hoh_protocol::SECRETARY_PROPOSE_METHOD;
+use hoh_protocol::{ModelSettings, SECRETARY_PROPOSE_METHOD};
 use hoh_sdk_jsonrpc_server::{HohRpcMethodRegistry, HohRpcMethods};
 use serde_json::json;
 use std::{
@@ -322,15 +322,17 @@ async fn key_is_normalized_stored_only_in_credentials_and_provider_errors_are_re
     )
     .await
     .unwrap();
-    assert_eq!(
-        credentials
-            .values
-            .lock()
+    let stored = credentials.values.lock().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored.values().next().unwrap(), "sk-window-secret");
+    assert!(
+        stored
+            .keys()
+            .next()
             .unwrap()
-            .get(MODEL_API_KEY_REF)
-            .unwrap(),
-        "sk-window-secret"
+            .starts_with("model_api_key_v2_")
     );
+    drop(stored);
     let rendered = format!(
         "{host:?} {}",
         serde_json::to_string(&host.settings()).unwrap()
@@ -351,6 +353,29 @@ async fn key_is_normalized_stored_only_in_credentials_and_provider_errors_are_re
 }
 
 #[tokio::test]
+async fn official_deepseek_uses_its_separate_credential_reference() {
+    let (kernel, ctx, credentials) = boot().await;
+    let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
+    host.call(
+        "hoh/model/key/set",
+        json!({
+            "apiKey":"sk-deepseek-fixture",
+            "baseUrl":"https://api.deepseek.com/anthropic"
+        }),
+    )
+    .await
+    .unwrap();
+    let stored = credentials.values.lock().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored.get("ATELIER_DEEPSEEK_API_KEY").unwrap(),
+        "sk-deepseek-fixture"
+    );
+    assert!(!stored.contains_key("model_api_key"));
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn settings_commit_only_valid_model_fields_and_reject_non_model_shim_inputs() {
     let (kernel, ctx, _) = boot().await;
     let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
@@ -361,6 +386,27 @@ async fn settings_commit_only_valid_model_fields_and_reject_non_model_shim_input
         json!({"view":{"theme":"dark","fontSize":18}}),
     ] {
         assert!(host.call("hoh/settings/set", params).await.is_err());
+        assert_eq!(host.settings(), before);
+    }
+    for (address, secret) in [
+        (
+            "https://user:sk-userinfo-fixture@example.test/v1",
+            "sk-userinfo-fixture",
+        ),
+        (
+            "https://example.test/v1?api_key=sk-query-fixture",
+            "sk-query-fixture",
+        ),
+    ] {
+        let error = host
+            .call(
+                "hoh/settings/set",
+                json!({"model":{"baseUrl":address,"model":"m"}}),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("separate key field"));
+        assert!(!error.to_string().contains(secret));
         assert_eq!(host.settings(), before);
     }
     let result = host
@@ -383,6 +429,46 @@ async fn settings_commit_only_valid_model_fields_and_reject_non_model_shim_input
 }
 
 #[tokio::test]
+async fn settings_set_waits_for_durable_write_and_keeps_previous_model_on_failure() {
+    let (kernel, ctx, _) = boot().await;
+    let host = ModelHost::new(ctx.clone(), ModelHostConfig::default()).unwrap();
+    let before = host.settings();
+    ctx.provide::<ModelSettingsPersistenceKey>(Arc::new(|_model: ModelSettings| {
+        Box::pin(async { Err("fixture disk failure".into()) })
+    }))
+    .await
+    .unwrap();
+    let error = host
+        .call(
+            "hoh/settings/set",
+            json!({"model":{"baseUrl":"https://new.example/v1","model":"new"}}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("fixture disk failure"));
+    assert_eq!(host.settings(), before);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn damaged_saved_model_state_is_visible_until_replaced() {
+    let (kernel, ctx, _) = boot().await;
+    let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
+    host.mark_model_recovery_required();
+    let current = host.call("hoh/settings/get", json!({})).await.unwrap();
+    assert_eq!(current["modelRecoveryRequired"], true);
+    let saved = host
+        .call(
+            "hoh/settings/set",
+            json!({"model":{"baseUrl":"http://127.0.0.1:41239/v1","model":"fixture"}}),
+        )
+        .await
+        .unwrap();
+    assert_ne!(saved["modelRecoveryRequired"], true);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
 async fn invalid_probe_is_typed_without_network_and_disposed_host_refuses_calls() {
     let (kernel, ctx, _) = boot().await;
     let host = ModelHost::new(ctx.clone(), ModelHostConfig::default()).unwrap();
@@ -390,10 +476,10 @@ async fn invalid_probe_is_typed_without_network_and_disposed_host_refuses_calls(
         .call("hoh/model/probe", json!({"baseUrl":"bad","model":"m"}))
         .await
         .unwrap();
-    assert_eq!(
-        result,
-        json!({"ok":false,"latencyMs":0,"toolCalls":false,"models":[]})
-    );
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["models"], json!([]));
+    assert!(result["error"]["code"].is_string());
+    assert!(result["error"]["message"].is_string());
     ctx.fiber().dispose().await;
     assert!(host.call("hoh/settings/get", json!({})).await.is_err());
     kernel.shutdown().await;
@@ -413,24 +499,19 @@ async fn unknown_method_and_bad_params_are_errors() {
 }
 
 #[tokio::test]
-async fn probe_reports_models_and_tools_and_sends_the_stored_key() {
+async fn probe_reports_models_and_tools_without_saving_its_temporary_key_or_address() {
     let server = serve(vec![
         ("GET /v1/models", Reply::json(MODELS)),
         ("POST /v1/chat/completions", Reply::json(COMPLETION)),
     ])
     .await;
-    let (kernel, ctx, _) = boot().await;
+    let (kernel, ctx, credentials) = boot().await;
     let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
-    host.call(
-        "hoh/model/key/set",
-        json!({"apiKey":"sk-probe","baseUrl":server.base_url}),
-    )
-    .await
-    .unwrap();
+    let previous = host.settings();
     let result = host
         .call(
             "hoh/model/probe",
-            json!({"baseUrl":server.base_url,"model":"qwen"}),
+            json!({"baseUrl":server.base_url,"model":"qwen","apiKey":"sk-probe"}),
         )
         .await
         .unwrap();
@@ -438,6 +519,9 @@ async fn probe_reports_models_and_tools_and_sends_the_stored_key() {
     assert_eq!(result["ok"], true);
     assert_eq!(result["toolCalls"], true);
     assert_eq!(result["models"], json!(["qwen", "other"]));
+    assert_eq!(result["modelListed"], true);
+    assert_eq!(host.settings(), previous);
+    assert!(credentials.values.lock().unwrap().is_empty());
     assert!(result["latencyMs"].is_u64());
     let lines: Vec<_> = server
         .captured()
@@ -451,6 +535,70 @@ async fn probe_reports_models_and_tools_and_sends_the_stored_key() {
             .captured()
             .iter()
             .all(|r| r.authorization.as_deref() == Some("Bearer sk-probe"))
+    );
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn changing_origin_never_sends_the_previous_origin_key() {
+    let first = serve(vec![("GET /v1/models", Reply::json(MODELS))]).await;
+    let second = serve(vec![
+        ("GET /v1/models", Reply::json(MODELS)),
+        ("POST /v1/chat/completions", Reply::json(COMPLETION)),
+    ])
+    .await;
+    let (kernel, ctx, _) = boot().await;
+    let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
+    host.call(
+        "hoh/model/key/set",
+        json!({"apiKey":"sk-origin-one","baseUrl":first.base_url}),
+    )
+    .await
+    .unwrap();
+    let result = host
+        .call(
+            "hoh/model/probe",
+            json!({"baseUrl":second.base_url,"model":"qwen"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["ok"], true);
+    assert!(
+        second
+            .captured()
+            .iter()
+            .all(|request| request.authorization.is_none())
+    );
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_unscoped_credential_is_never_sent_to_a_model_server() {
+    let server = serve(vec![
+        ("GET /v1/models", Reply::json(MODELS)),
+        ("POST /v1/chat/completions", Reply::json(COMPLETION)),
+    ])
+    .await;
+    let (kernel, ctx, credentials) = boot().await;
+    credentials
+        .values
+        .lock()
+        .unwrap()
+        .insert("model_api_key".into(), "sk-legacy-unbound".into());
+    let host = ModelHost::new(ctx, ModelHostConfig::default()).unwrap();
+    let result = host
+        .call(
+            "hoh/model/probe",
+            json!({"baseUrl":server.base_url,"model":"qwen"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["ok"], true);
+    assert!(
+        server
+            .captured()
+            .iter()
+            .all(|request| request.authorization.is_none())
     );
     kernel.shutdown().await;
 }

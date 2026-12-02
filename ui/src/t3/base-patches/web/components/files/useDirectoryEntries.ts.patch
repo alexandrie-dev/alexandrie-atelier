@@ -1,0 +1,14 @@
+--- a/web/components/files/useDirectoryEntries.ts
++++ b/web/components/files/useDirectoryEntries.ts
+@@ -15,0 +16 @@
++  const [truncatedDirectories, setTruncatedDirectories] = useState<ReadonlySet<string>>(() => new Set());
+@@ -82,0 +84,7 @@
++          setTruncatedDirectories((previous) => {
++            const updated = new Set(previous);
++            if (result.value.truncated) updated.add(directoryPath);
++            else updated.delete(directoryPath);
++            for (const path of removed) updated.delete(path);
++            return updated;
++          });
+@@ -191,0 +200 @@
++    truncated: [...truncatedDirectories].some((path) => reachableDirectories.has(path)),

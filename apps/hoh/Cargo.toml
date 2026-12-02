@@ -77,6 +77,8 @@ hoh-commands = { path = "../../crates/hoh-commands" }
 hoh-compaction-image-offload = { path = "../../crates/hoh-compaction-image-offload" }
 hoh-compaction-tool-result-pruner = { path = "../../crates/hoh-compaction-tool-result-pruner" }
 hoh-goal = { path = "../../crates/hoh-goal" }
+hoh-jobs = { path = "../../crates/hoh-jobs" }
+hoh-jobs-local = { path = "../../crates/hoh-jobs-local" }
 hoh-goal-round-driver = { path = "../../crates/hoh-goal-round-driver" }
 hoh-headless = { path = "../../crates/hoh-headless" }
 hoh-llm-replay = { path = "../../crates/hoh-llm-replay" }

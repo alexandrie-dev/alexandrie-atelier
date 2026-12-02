@@ -13,6 +13,7 @@ import { projectEnvironment } from "~/state/projects";
 
 export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
+  const [truncatedDirectories, setTruncatedDirectories] = useState<ReadonlySet<string>>(() => new Set());
   const [errors, setErrors] = useState(new Map<string, string>());
   const [pending, setPending] = useState(1);
   const [loadingDirectories, setLoadingDirectories] = useState<ReadonlySet<string>>(
@@ -80,6 +81,13 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
           }
           listings.current = next;
           setDirectories(next);
+          setTruncatedDirectories((previous) => {
+            const updated = new Set(previous);
+            if (result.value.truncated) updated.add(directoryPath);
+            else updated.delete(directoryPath);
+            for (const path of removed) updated.delete(path);
+            return updated;
+          });
           if (removed.length > 0)
             setLoadingDirectories((previous) => {
               const remaining = new Set(previous);
@@ -189,6 +197,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     isPending: pending > 0,
     loadingDirectories,
     ready: directories.has(""),
+    truncated: [...truncatedDirectories].some((path) => reachableDirectories.has(path)),
     error: [...errors].find(([path]) => reachableDirectories.has(path))?.[1] ?? null,
   };
 }

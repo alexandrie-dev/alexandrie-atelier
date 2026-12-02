@@ -11,6 +11,9 @@
     },
     "view": {
       "$ref": "#/$defs/ViewSettings"
+    },
+    "modelRecoveryRequired": {
+      "type": "boolean"
     }
   },
   "required": [

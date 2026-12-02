@@ -31,7 +31,9 @@ after(async () => {
 
 /** Runs `body(client, engine)` with a real T3 RPC client connected to a host over `engine`. */
 function withClient(engine, body, onRequest) {
-  const host = new mod.host.HohHost({ engine, throttleMs: 0 });
+  const data = new Map();
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  const host = new mod.host.HohHost({ engine, storage, throttleMs: 0 });
   const server = new mod.wire.WireServer(host.handlers(), { onError: () => {}, onRequest });
   const layerProtocol = Layer.effect(RpcClient.Protocol, RpcClient.makeProtocolSocket({ pingTimeout: '15 seconds', retryTransientErrors: false })).pipe(
     Layer.provide(Layer.mergeAll(
@@ -127,11 +129,52 @@ test('T3 decodes usage while an agent or subagent approval waits, and stop works
     assert(pending.projection.visibleTurnItems.some(entry => entry.item.requestId === id && entry.item.type === 'approval_request'));
     if (n < 3) await run(client['orchestration.dispatchCommand']({ type: 'runtime-request.respond', commandId: `answer-${n}`, threadId: 'waiting-thread', requestId: id, decision: 'accept' }));
   }
-  await run(client['orchestration.dispatchCommand']({ type: 'thread.stop', commandId: 'waiting-stop', threadId: 'waiting-thread' }));
+  const request = engine.request.bind(engine);
+  const cancelGate = Promise.withResolvers();
+  let cancelCalls = 0;
+  engine.request = async (method, params) => {
+    if (method === 'session/cancel') { cancelCalls++; await cancelGate.promise; }
+    return request(method, params);
+  };
+  const stop = commandId => run(client['orchestration.dispatchCommand']({ type: 'thread.stop', commandId, threadId: 'waiting-thread' }));
+  const firstStop = stop('waiting-stop');
+  const repeatedStop = stop('waiting-stop-repeat');
+  const stopping = await stream.until(event => event.kind === 'snapshot'
+    && event.projection.turnItems.some(item => item.type === 'run_interrupt_request'));
+  assert.equal(stopping.projection.runs.at(-1).status, 'waiting');
+  assert.equal(stopping.projection.turnItems.filter(item => item.type === 'run_interrupt_request').length, 1);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(cancelCalls, 1);
+  cancelGate.resolve();
+  await Promise.all([firstStop, repeatedStop]);
+  const acknowledged = await run(client['orchestration.getThreadProjection']({ threadId: 'waiting-thread' }));
+  assert.equal(acknowledged.runs.at(-1).status, 'waiting');
+  assert(acknowledged.turnItems.some(item => item.type === 'run_interrupt_request'));
+  await stop('waiting-stop-after-ack');
+  assert.equal(cancelCalls, 1);
   assert.equal(engine.cancelled, 1);
-  engine.emitEvent('waiting-thread', 'turn/end', { reason: { kind: 'aborted' } });
+  engine.emitEvent('waiting-thread', 'turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } });
   const stopped = await stream.until(event => event.kind === 'snapshot' && event.projection.runs[0].status === 'interrupted');
   assert.equal(stopped.projection.providerTurns[0].status, 'interrupted');
+  await stream.stop();
+}));
+
+test('T3 shows a gapped partial answer during recovery, then decodes one durable replacement', () => withClient(new FakeEngine(), async (client, engine) => {
+  await run(client['orchestration.launchThread']({ commandId: 'gap-launch', threadId: 'gap-thread', projectId: 'hoh-project', title: 'Gap', modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required', interactionMode: 'default', workspaceStrategy: { type: 'root' }, initialMessage: { messageId: 'gap-message', text: 'Answer', attachments: [] } }));
+  const stream = await collect(client['orchestration.subscribeThread']({ threadId: 'gap-thread' }));
+  await stream.until(event => event.kind === 'snapshot');
+  engine.emitFrame('gap-thread', { type: 'start', attemptId: 'gap-stream', revision: 1, turn: 1, step: 1 });
+  engine.emitFrame('gap-thread', { type: 'chunk', attemptId: 'gap-stream', revision: 1, index: 0, chunk: { type: 'text-delta', text: 'Partial' } });
+  engine.emitFrame('gap-thread', { type: 'gap', attemptId: 'gap-stream', revision: 1, index: 1 });
+  const recovery = await stream.until(event => event.kind === 'snapshot'
+    && event.projection.turnItems.some(item => item.type === 'system_notice' && /Recovering the complete response/.test(item.message)));
+  assert(recovery.projection.turnItems.some(item => item.type === 'assistant_message' && item.text === 'Partial'));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  engine.emitEvent('gap-thread', 'assistant/message', { turn: 1, step: 1, message: { id: 'gap-final', content: [{ type: 'text', text: 'Durable final' }] } });
+  const restored = await stream.until(event => event.kind === 'snapshot'
+    && event.projection.turnItems.some(item => item.type === 'assistant_message' && item.text === 'Durable final'));
+  assert.equal(restored.projection.turnItems.filter(item => item.type === 'assistant_message').length, 1);
+  assert(!restored.projection.turnItems.some(item => item.type === 'system_notice' && /Recovering the complete response/.test(item.message)));
   await stream.stop();
 }));
 
@@ -361,8 +404,11 @@ test('T3 client: list, new chat, streamed answer, tool step, permission, questio
 
     const titles = await run(client['orchestration.getThreadTitles']({ threadIds: ['thread-1', 'nope'] }));
     assert.deepEqual({ ...titles }, { 'thread-1': 'Hello' });
-    const force = await run(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
-    assert.equal(force.outcome, 'killed');
+    const cancels = engine.requests.filter(request => request.method === 'session/cancel').length;
+    const force = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
+    assert.equal(force._tag, 'Failure');
+    assert.equal(Cause.squash(force.cause)._tag, 'OrchestrationV2ForceStopThreadError');
+    assert.equal(engine.requests.filter(request => request.method === 'session/cancel').length, cancels);
     await run(client['orchestration.dispatchCommand']({ type: 'thread.runtime-mode.set', commandId: 'c-4', threadId: 'thread-1', runtimeMode: 'full-access' }));
     await run(client['orchestration.dispatchCommand']({ type: 'thread.model-selection.set', commandId: 'c-5', threadId: 'thread-1', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' } }));
     await run(client['orchestration.dispatchCommand']({ type: 'thread.delete', commandId: 'c-6', threadId: 'thread-1' }));
@@ -429,9 +475,8 @@ test('T3 first run: an engine without chats is a fresh workspace, Claude and Cod
   assert.deepEqual([snapshot.projects.length, snapshot.threads.length], [0, 0]);
   assert.equal(isFreshFirstRunWorkspace(workspace), true);
   const agents = await welcomeAgents(config);
-  assert.deepEqual({ ready: agents.readyCount, checking: agents.checking, found: agents.found.map(p => p.instanceId), available: agents.available.length }, { ready: 2, checking: false, found: ['claudeAgent', 'codex'], available: 2 });
-  // Pi and Kimi Code are offered for setup. The managed policy disables the ACP registry and T3 Connect.
-  assert.deepEqual(agents.available.map(provider => provider.instanceId), ['kimi', 'pi']);
+  assert.deepEqual({ ready: agents.readyCount, checking: agents.checking, found: agents.found.map(p => p.instanceId), available: agents.available.length }, { ready: 2, checking: false, found: ['claudeAgent', 'codex', 'kimi', 'pi'], available: 0 });
+  // Pi and Kimi Code expose their setup in the detected provider list.
   assert.equal(isManagedDriverAllowed(config.managedPolicy, 'acpRegistry'), false);
   assert.equal(isManagedDriverAllowed(config.managedPolicy, 'codex'), true);
   assert.deepEqual({ connect: config.managedPolicy.limits.connect, telemetry: config.managedPolicy.limits.telemetry }, { connect: false, telemetry: false });
@@ -479,7 +524,7 @@ test('T3 first run: an engine with a chat opens the app; Claude not found, or no
   await withClient(new FakeEngine({ discovery: { executor: 'claude', installed: false, version: null, auth: 'unknown', models: [] } }), async client => {
     const { config, shell } = await firstRunInput(client);
     const agents = await welcomeAgents(config);
-    assert.deepEqual([agents.readyCount, agents.checking, welcomeAgentState(config.providers[0], config.settings)], [1, false, 'install']);
+    assert.deepEqual([agents.readyCount, agents.checking, welcomeAgentState(config.providers[0], config.settings)], [1, false, 'attention']);
     await shell.stop();
   });
   const unchecked = new FakeEngine({ discovery: {

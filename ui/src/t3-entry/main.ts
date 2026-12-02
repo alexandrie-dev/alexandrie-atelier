@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 // Вход окна HoH на веб-клиенте T3 (HOH-40). Клиент T3 запускается как у них (apps/web/src/bootstrap.ts → main.tsx:
 // startAppServices, AppRoot, router, их index.css, тема и шрифты), но сначала хост HoH ставит свой протокол,
 // поэтому клиент говорит с движком HoH, а не с сервером T3. Файлы T3 не правятся.
@@ -5,6 +6,7 @@ import { installHohHost, tauriEngine } from 'virtual:hoh-host';
 import pluginAuthoringGuide from '../../../docs/plugin-authoring-kit.md?raw';
 import pluginAuthoringSkill from './skills/hoh-plugin-authoring/SKILL.md?raw';
 import type { HohEngineLike } from './host';
+import type { EngineStatus } from '../hoh-host/engine';
 import { HIDDEN_SELECTORS } from './features';
 import { createHohLocalSettings } from './local-settings';
 import { startUpdateChecks } from './desktop-update';
@@ -24,11 +26,28 @@ declare global {
     __HOH_T3_TEST_REQUESTS__?: { method: string; payload: unknown }[];
     __TAURI_INTERNALS__?: unknown;
     __HOH_TRUST_ENGINE__?: HohEngineLike;
+    __HOH_RESTART_ENGINE__?: () => Promise<void>;
+    __HOH_ENGINE_STATUS__?: EngineStatus;
   }
 }
 
 const testEngine = !window.__TAURI_INTERNALS__ ? window.__HOH_T3_TEST_ENGINE__ : undefined;
 const engine = testEngine ?? tauriEngine();
+if (!testEngine && window.__TAURI_INTERNALS__) {
+  void listen('hoh-desktop-closing', () => {
+    if (document.getElementById('atelier-closing')) return;
+    const notice = document.createElement('p');
+    notice.id = 'atelier-closing';
+    notice.setAttribute('role', 'status');
+    notice.textContent = document.documentElement.lang === 'ru' ? 'Atelier завершает работу…' : 'Atelier is closing…';
+    document.body.append(notice);
+  }).catch(() => undefined);
+  window.__HOH_RESTART_ENGINE__ = () => engine.request('app/restart-engine', {}).then(() => undefined);
+  void engine.subscribeStatus?.(status => {
+    window.__HOH_ENGINE_STATUS__ = status;
+    window.dispatchEvent(new CustomEvent('hoh-engine-status', { detail: status }));
+  }).catch(() => undefined);
+}
 const platform = await engine.environmentPlatform?.().catch(() => undefined);
 configureNativeProjectPicker(platform);
 installWhisperClient(engine);

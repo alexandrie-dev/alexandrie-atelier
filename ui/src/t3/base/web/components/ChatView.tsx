@@ -109,6 +109,7 @@ import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
   deriveWorkspaceMutationId,
+  retryEnvironmentThreadSubscription,
   isCompleteTurnItemRow,
   shouldShowLoadEarlierControl,
   type CodexFeedbackSubmission,
@@ -279,6 +280,7 @@ import {
   useThreadLastVisitedAt,
   useQuietThreadVisibleTurnItems,
   useThreadStatus,
+  useThreadError,
   useThreadHistory,
   useQuietThreadShell,
   useThreadCheckpointSummaries,
@@ -341,7 +343,7 @@ import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
-import { resolveThreadSyncPhase } from "../threadSync";
+import { resolveThreadSyncPhase, resolveThreadSyncView } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
@@ -543,10 +545,18 @@ export default function ChatView(props: ChatViewProps) {
     ? deriveReportedModelSelection(serverProjection)
     : null;
   const threadStatus = useThreadStatus(routeThreadDetailRef);
+  const threadSyncError = useThreadError(routeThreadDetailRef);
+  const threadSyncView = resolveThreadSyncView({
+    detailExists: serverProjection !== null,
+    shellExists: serverThread !== null,
+    status: threadStatus,
+    error: threadSyncError,
+  });
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverProjection !== null,
     shellExists: serverThread !== null,
     status: threadStatus,
+    error: threadSyncError,
   });
   const threadDetailLoading = threadSyncPhase === "loading";
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
@@ -567,10 +577,15 @@ export default function ChatView(props: ChatViewProps) {
     }
     return {
       hasMoreHistory: serverThreadHistory.hasMoreHistory,
+      historyCursor: serverThreadHistory.historyCursor,
       loading: serverThreadHistory.loading,
       error: serverThreadHistory.error,
+      windowTarget: serverThreadHistory.windowTarget,
+      windowHasMore: serverThreadHistory.windowHasMore,
+      windowLoading: serverThreadHistory.windowLoading,
+      windowError: serverThreadHistory.windowError,
       onLoadEarlier: (throughEntryId) => {
-        void loadEarlierThreadHistory({
+        return loadEarlierThreadHistory({
           environmentId: routeThreadDetailRef.environmentId,
           input: {
             threadId: routeThreadDetailRef.threadId,
@@ -1886,15 +1901,15 @@ export default function ChatView(props: ChatViewProps) {
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
-  const onInterrupt = async () => {
+  const onInterrupt = async (): Promise<boolean> => {
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
-      return;
+      return false;
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -1902,7 +1917,9 @@ export default function ChatView(props: ChatViewProps) {
         activeThread.id,
         thrownErrorMessage(error, m) ?? gt("Failed to interrupt the current turn."),
       );
+      return false;
     }
+    return result._tag === "Success";
   };
   const onInterruptStable = useStableCallback(onInterrupt);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
@@ -2468,6 +2485,10 @@ export default function ChatView(props: ChatViewProps) {
     closeRightPanelSurface,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const [standaloneCommandProvider, setStandaloneCommandProvider] = useState<{
+    readonly threadKey: string;
+    readonly available: boolean;
+  } | null>(null);
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -2502,6 +2523,11 @@ export default function ChatView(props: ChatViewProps) {
     serverConfig,
     runtimeMode,
     isWorking,
+    isSendBusy,
+    goalCommandProviderAvailable:
+      composerMounted && standaloneCommandProvider?.threadKey === routeThreadKey
+        ? standaloneCommandProvider.available
+        : null,
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
     pendingBackgroundTasks,
@@ -3176,9 +3202,18 @@ export default function ChatView(props: ChatViewProps) {
     workLocallyResendReady,
   ]);
 
-  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
+  const shownThreadSyncError = activeEnvironmentUnavailable || !isServerThread
+    ? null
+    : threadSyncView.error;
+  const shownThreadSyncPhase = shownThreadSyncError || activeEnvironmentUnavailable
+    ? null
+    : delayedThreadSyncPhase;
+  const retryThreadSync = shownThreadSyncError
+    ? () => { retryEnvironmentThreadSubscription(environmentId, threadId); }
+    : null;
   const hasThreadNow =
-    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
+    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null
+    || shownThreadSyncError !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -3224,6 +3259,8 @@ export default function ChatView(props: ChatViewProps) {
           attention={attentionNow}
           work={workNow}
           syncPhase={shownThreadSyncPhase}
+          syncError={shownThreadSyncError}
+          onRetrySync={retryThreadSync}
           goal={goalNow}
         />
         {threadStatusLine}
@@ -3699,6 +3736,9 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
+                                onStandaloneCommandProviderAvailableChange={
+                                  activeThreadShell?.goal ? setStandaloneCommandProvider : undefined
+                                }
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={

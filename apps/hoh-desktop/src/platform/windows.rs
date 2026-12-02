@@ -1,13 +1,19 @@
 use std::{
     ffi::OsStr,
     fs, io,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
 };
 use windows::{
     Win32::{
         Foundation::ERROR_CANCELLED,
-        Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING,
+            MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -52,7 +58,7 @@ pub(crate) fn create_app_data_directory(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+    if metadata.is_dir() && !is_reparse_point(&metadata) {
         return Ok(());
     }
     Err(io::Error::new(
@@ -61,8 +67,57 @@ pub(crate) fn create_app_data_directory(path: &Path) -> io::Result<()> {
     ))
 }
 
-pub(crate) fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
+pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+/// Refuse the link or reparse point on the opened handle, with no check/open race.
+pub(crate) fn open_regular_file(
+    options: &mut fs::OpenOptions,
+    path: &Path,
+) -> io::Result<fs::File> {
+    let file = options
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_file() && !is_reparse_point(&metadata) {
+        return Ok(file);
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
+    let mut buffer: Vec<_> = value.encode_wide().collect();
+    if buffer.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    buffer.push(0);
+    Ok(buffer)
+}
+
+/// Publish a file or directory within the same volume. A target directory is never overwritten.
+pub(crate) fn move_write_through(
+    source: &Path,
+    target: &Path,
+    replace_file: bool,
+) -> io::Result<()> {
+    let source = wide(source.as_os_str())?;
+    let target = wide(target.as_os_str())?;
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace_file {
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    }
+    // SAFETY: both paths are live, NUL-terminated UTF-16 buffers.
+    unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(target.as_ptr()), flags) }
+        .map_err(|error| io::Error::from_raw_os_error((error.code().0 & 0xFFFF) as i32))
+}
+
+pub(crate) fn pick_local_folder(
+    window: &tauri::WebviewWindow,
+    title: &str,
+) -> Result<Option<String>, String> {
     let unavailable = |_| "Выбор папки недоступен".to_owned();
+    let title = wide(OsStr::new(title)).map_err(|_| "Недопустимый заголовок папки")?;
     let owner = window.hwnd().map_err(|_| "Нет родительского окна")?;
     let _apartment = Apartment::enter().map_err(unavailable)?;
     // SAFETY: Tauri calls this on the owning UI thread with a live parent window.
@@ -78,7 +133,7 @@ pub(crate) fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String
             )
             .map_err(unavailable)?;
         dialog
-            .SetTitle(w!("Папка для работы"))
+            .SetTitle(PCWSTR(title.as_ptr()))
             .map_err(unavailable)?;
         match dialog.Show(Some(owner)) {
             Ok(()) => {}
@@ -102,11 +157,7 @@ pub(crate) fn open(argument: &OsStr) -> Result<(), String> {
     let unavailable = || "Не удалось открыть ссылку или файл".to_owned();
     let _apartment = Apartment::enter().map_err(|_| unavailable())?;
     let target = dunce::simplified(Path::new(argument));
-    let mut target: Vec<_> = target.as_os_str().encode_wide().collect();
-    if target.contains(&0) {
-        return Err(unavailable());
-    }
-    target.push(0);
+    let target = wide(target.as_os_str()).map_err(|_| unavailable())?;
     // SAFETY: target is a live null-terminated string. Other arguments are optional.
     let result = unsafe {
         ShellExecuteW(

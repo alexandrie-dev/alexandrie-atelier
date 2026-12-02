@@ -64,7 +64,7 @@ export async function findInThread(
   onProgress?: (result: FindResult) => void,
   signal?: AbortSignal,
 ): Promise<FindResult> {
-  const query = typeof input.query === 'string' ? input.query.trim().slice(0, 200) : '';
+  const query = typeof input.query === 'string' ? input.query.trim() : '';
   if (!query) return { snapshotSequence, totalMatches: 0, activeIndex: 0, match: null, navigation: [] };
   const skills = Array.isArray(input.skills) ? input.skills : [];
   const skillKey = JSON.stringify(skills);
@@ -160,42 +160,125 @@ export function hasMessageSearchTerms(query: string) {
   return messageSearchTokens(query).long.length > 0;
 }
 
+const GLOBAL_SEARCH_MESSAGE_BUDGET = 20_000;
+const GLOBAL_SEARCH_TEXT_BUDGET = 16 * 1024 * 1024;
+interface GlobalSearchCursor { query: string; threadId: string; messageId: string; offset: number }
+function encodeGlobalSearchCursor(cursor: GlobalSearchCursor) { return encodeURIComponent(JSON.stringify(cursor)); }
+function decodeGlobalSearchCursor(value: string | undefined, query: string): GlobalSearchCursor | null {
+  if (!value) return null;
+  if (value.length > 2_048) throw new Error('Invalid search cursor.');
+  try {
+    const parsed = JSON.parse(decodeURIComponent(value));
+    if (parsed?.query !== foldSearchQuery(query) || typeof parsed.threadId !== 'string' ||
+      typeof parsed.messageId !== 'string' || !Number.isSafeInteger(parsed.offset) || parsed.offset < 0) {
+      throw new Error('Invalid search cursor.');
+    }
+    return parsed as GlobalSearchCursor;
+  } catch {
+    throw new Error('Invalid search cursor.');
+  }
+}
+
 /** Match full completed messages as displayed. The input order is newest chats, then newest messages. */
-export async function searchThreadMessages(sources: AsyncIterable<MessageSource>, query: string, limit: number, now: number) {
+export async function searchThreadMessages(
+  sources: AsyncIterable<MessageSource>,
+  query: string,
+  limit: number,
+  now: number,
+  cursorValue?: string,
+  signal?: AbortSignal,
+) {
   const matchMessage = messageMatcher(query);
   const best = new Map<string, MessageHit>();
   const subjects = new Map<string, ThreadSearchSubject>();
-  // Same work ceiling as the upstream scan without an index.
-  let remaining = 20_000;
+  const resume = decodeGlobalSearchCursor(cursorValue, query);
+  let cursorThreadFound = resume === null;
+  let cursorMessageFound = resume === null || resume.messageId === '';
+  let remaining = GLOBAL_SEARCH_MESSAGE_BUDGET;
+  let remainingText = GLOBAL_SEARCH_TEXT_BUDGET;
+  let scannedMessages = 0;
+  let scannedChars = 0;
+  let scannedSources = 0;
+  let nextCursor: string | null = null;
+  let stopped = false;
   let yieldAt = performance.now() + 8;
   for await (const source of sources) {
+    signal?.throwIfAborted();
+    if (!cursorThreadFound) {
+      if (source.threadId !== resume!.threadId) continue;
+      cursorThreadFound = true;
+    }
     subjects.set(source.threadId, source.subject);
+    if (scannedSources >= GLOBAL_SEARCH_MESSAGE_BUDGET) {
+      const first = source.messages[Symbol.iterator]().next().value as SearchableMessage | undefined;
+      nextCursor = encodeGlobalSearchCursor({ query: foldSearchQuery(query), threadId: source.threadId, messageId: first?.id ?? '', offset: 0 });
+      stopped = true;
+      break;
+    }
+    scannedSources++;
+    if (!cursorMessageFound && source.threadId !== resume!.threadId) continue;
     for (const message of source.messages) {
-      if (remaining-- <= 0) break;
+      signal?.throwIfAborted();
+      if (!cursorMessageFound) {
+        if (message.id !== resume!.messageId) continue;
+        cursorMessageFound = true;
+        if (resume!.offset > message.text.length) throw new Error('Invalid search cursor.');
+      }
+      const startOffset = resume && source.threadId === resume.threadId && message.id === resume.messageId ? resume.offset : 0;
+      if (remaining <= 0 || remainingText <= 0) {
+        nextCursor = encodeGlobalSearchCursor({ query: foldSearchQuery(query), threadId: source.threadId, messageId: message.id, offset: startOffset });
+        stopped = true;
+        break;
+      }
       if (performance.now() >= yieldAt) {
         await yieldToWindow();
+        signal?.throwIfAborted();
         yieldAt = performance.now() + 8;
       }
+      remaining--;
+      scannedMessages++;
       if (message.role === 'user' && isAttachmentOnlyBootstrapPrompt(message.text)) continue;
-      const text = assistantCitationsToPlainText(message.text).replace(/!?\[([^\]\n]*)\]\([^\)\s]*\)/g,
+      const boundedMessage = message.text.slice(startOffset, startOffset + remainingText);
+      remainingText -= boundedMessage.length;
+      scannedChars += boundedMessage.length;
+      const text = assistantCitationsToPlainText(boundedMessage).replace(/!?\[([^\]\n]*)\]\([^\)\s]*\)/g,
         (_link, label: string) => label.replace(/\\([*_])/g, '$1'));
       const match = matchMessage(text);
-      if (!match) continue;
-      const previous = best.get(source.threadId);
-      if (previous && previous.quality > match.quality) continue;
-      const hits = previous?.quality === match.quality ? previous.hits + 1 : 1;
-      if (previous?.quality === match.quality && (previous.source === 'user' || message.role === 'assistant')) {
-        previous.hits = hits;
-        continue;
+      if (match) {
+        const previous = best.get(source.threadId);
+        if (!(previous && previous.quality > match.quality)) {
+          const hits = previous?.quality === match.quality ? previous.hits + 1 : 1;
+          if (previous?.quality === match.quality && (previous.source === 'user' || message.role === 'assistant')) {
+            previous.hits = hits;
+          } else {
+            best.set(source.threadId, {
+              threadId: source.threadId, projectId: source.projectId, messageId: message.id,
+              source: message.role, messageCreatedAt: new Date(message.createdAt).toISOString(),
+              snippet: searchSnippet(text, match.offset), quality: match.quality, hits,
+            });
+          }
+        }
       }
-      best.set(source.threadId, {
-        threadId: source.threadId, projectId: source.projectId, messageId: message.id,
-        source: message.role, messageCreatedAt: new Date(message.createdAt).toISOString(),
-        snippet: searchSnippet(text, match.offset), quality: match.quality, hits,
-      });
+      const nextOffset = startOffset + boundedMessage.length;
+      if (nextOffset < message.text.length) {
+        const overlap = Math.min(foldSearchQuery(query).length, 200);
+        nextCursor = encodeGlobalSearchCursor({
+          query: foldSearchQuery(query), threadId: source.threadId, messageId: message.id,
+          offset: Math.max(startOffset, nextOffset - overlap),
+        });
+        stopped = true;
+        break;
+      }
     }
-    if (remaining <= 0) break;
+    if (stopped) break;
   }
-  return rankMessageMatches([...best.values()], hit => subjects.get(hit.threadId), foldSearchQuery(query), now)
-    .slice(0, limit);
+  if (resume && (!cursorThreadFound || !cursorMessageFound)) throw new Error('Search cursor no longer matches this history.');
+  signal?.throwIfAborted();
+  return {
+    matches: rankMessageMatches([...best.values()], hit => subjects.get(hit.threadId), foldSearchQuery(query), now).slice(0, limit),
+    scannedMessages,
+    scannedChars,
+    hasMore: nextCursor !== null,
+    cursor: nextCursor,
+  };
 }

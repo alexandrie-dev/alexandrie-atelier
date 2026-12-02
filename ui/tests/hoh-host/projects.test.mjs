@@ -226,6 +226,35 @@ test('a folder becomes a T3 project; a chat in it runs in that folder; the list 
   assert.equal((await againShell.until(value => value.kind === 'thread.updated' && value.thread.id === 'thread-site')).thread.title, 'Fix the build');
 });
 
+test('changing a project folder updates new chats, preserves existing chat cwd, and refuses while a chat is active', async () => {
+  const engine = new FakeEngine({ folders: [
+    '/home/person/Documents/HoH', '/home/person/Projects/site', '/home/person/Projects/renamed',
+  ] });
+  engine.seed('history', 'Existing chat', [
+    ['working-directory/change', { cwd: '/home/person/Projects/site' }],
+    ['user/message', { id: 'old-user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep this chat binding' }] }],
+  ]);
+  const { host, client } = connect(engine, null);
+  await client.call('projects.mutate', create('p-site', '/home/person/Projects/site'));
+  await client.call('orchestration.getThreadProjection', { threadId: 'history' });
+  assert.equal(host.threads.get('history').projectId, 'p-site');
+
+  engine.emitStatus('history', 'running');
+  const active = await client.request('projects.mutate', {
+    type: 'project.update', commandId: 'move-active', projectId: 'p-site', workspaceRoot: '/home/person/Projects/renamed',
+  });
+  assert.match(failureOf(active).message, /Stop active chats/);
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'history' })).thread.projectId, 'p-site');
+
+  engine.emitStatus('history', 'idle');
+  const moved = await client.call('projects.mutate', {
+    type: 'project.update', commandId: 'move', projectId: 'p-site', workspaceRoot: '/home/person/Projects/renamed',
+  });
+  assert.equal(moved.workspaceRoot, '/home/person/Projects/renamed');
+  assert.equal(host.threads.get('history').cwd, '/home/person/Projects/site');
+  assert(engine.projectFolders.has('/home/person/Projects/renamed'));
+});
+
 test('a chat whose history names a project folder joins that project; refusing the folder fails the start in English', async () => {
   const storage = new MemoryStorage();
   const engine = new FakeEngine();
@@ -260,7 +289,7 @@ test('a chat whose history names a project folder joins that project; refusing t
   assert.equal((await shell.until(value => value.kind === 'project.removed')).projectId, 'p-empty');
 });
 
-test('a failed turn and an unsent message are T3\'s English "error" items, never the host\'s Russian words', async () => {
+test('a failed turn and an unconfirmed send are T3\'s English "error" items, never the host\'s Russian words', async () => {
   const engine = new FakeEngine();
   engine.seed('chat-e', 'E', [
     ['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }], ['turn/start', { turn: 1 }],
@@ -279,8 +308,8 @@ test('a failed turn and an unsent message are T3\'s English "error" items, never
   const request = engine.request.bind(engine);
   engine.request = (method, params) => method === 'session/prompt' ? Promise.reject({ code: 'connecting', message: 'Помощник ещё подключается' }) : request(method, params);
   const sent = await client.request('orchestration.dispatchCommand', { type: 'message.dispatch', commandId: 'c1', threadId: 'chat-e', messageId: 'm-x', text: 'hello', attachments: [], createdBy: 'user', creationSource: 'web', dispatchMode: { type: 'start_immediately' } });
-  assert.equal(failureOf(sent).message, 'HoH is still starting. Try again in a moment.');
+  assert.equal(failureOf(sent).message, 'Atelier is connecting to the assistant.');
   const after = await client.call('orchestration.getThreadProjection', { threadId: 'chat-e' });
   const unsent = after.turnItems.at(-1);
-  assert.deepEqual([unsent.type, unsent.title, unsent.failure.class, unsent.failure.message, unsent.failure.code], ['error', 'Message not sent', 'transport_error', 'HoH is still starting. Try again in a moment.', 'connecting']);
+  assert.deepEqual([unsent.type, unsent.title, unsent.failure.class, unsent.failure.message, unsent.failure.code], ['error', 'Delivery unconfirmed', 'transport_error', 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.', 'connecting']);
 });

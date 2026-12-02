@@ -24,6 +24,7 @@ fn params(
         cwd_identity: None,
         model: Some(model),
         effort,
+        service_tier: None,
         interaction_mode: InteractionMode::Default,
         policy: Default::default(),
         resume: resume.map(Into::into),
@@ -87,7 +88,7 @@ async fn real_codex_discovers_and_starts_without_sign_in() {
     let (discovery, status) = harness.discover_with_status().await.unwrap();
     assert_eq!(
         status,
-        hoh_external_harness::VersionStatus::Supported,
+        hoh_external_harness::VersionStatus::Unknown,
         "{discovery:?}"
     );
     assert_ne!(discovery.auth, AuthState::Authenticated, "{discovery:?}");

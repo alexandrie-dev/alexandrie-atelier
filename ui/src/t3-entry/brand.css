@@ -10,3 +10,17 @@
   scroll-margin-bottom: 10rem;
   padding-bottom: 0.5rem;
 }
+
+#atelier-closing {
+  position: fixed;
+  inset-inline: max(1rem, 12%);
+  inset-block-end: 2rem;
+  z-index: 10000;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+}

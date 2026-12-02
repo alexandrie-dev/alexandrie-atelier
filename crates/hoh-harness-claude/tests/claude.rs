@@ -99,6 +99,7 @@ fn params(dir: &Path, resume: Option<&str>, policy: HarnessPolicy) -> StartParam
         cwd_identity: None,
         model: None,
         effort: None,
+        service_tier: None,
         interaction_mode: hoh_external_harness::InteractionMode::Default,
         policy,
         resume: resume.map(Into::into),
@@ -1025,6 +1026,59 @@ async fn late_parented_assistant_usage_keeps_its_origin_turn() {
     };
     assert_eq!(turn_of("late-known"), Some(Some("t-origin")), "{late:#?}");
     assert_eq!(turn_of("late-unknown"), Some(None), "{late:#?}");
+    session.terminate(Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn stops_only_the_matching_native_task_and_keeps_other_work_alive() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "t-native-stop", "native-stop-tasks");
+    let started = until(&mut events, turn_end).await;
+    for id in ["fixture-alpha", "fixture-beta"] {
+        assert!(started.iter().any(|event| matches!(event,
+            HarnessEvent::Telemetry { record }
+                if matches!(&record.payload, HarnessTelemetry::BackgroundTask { update }
+                    if update.subtype == "task_started" && update.task.task_id == id)
+        )));
+    }
+    assert!(
+        session
+            .stop_native_task("fixture-alpha".into(), "toolu-fixture-beta".into())
+            .await
+            .is_err()
+    );
+    for id in ["fixture-alpha", "fixture-beta"] {
+        session
+            .stop_native_task(id.into(), format!("toolu-{id}"))
+            .await
+            .unwrap();
+        until(&mut events, |event| {
+            matches!(event,
+                HarnessEvent::Telemetry { record }
+                    if matches!(&record.payload, HarnessTelemetry::BackgroundTask { update }
+                        if update.task.task_id == id && update.status.as_deref() == Some("stopped"))
+            )
+        })
+        .await;
+        assert!(
+            session
+                .stop_native_task(id.into(), format!("toolu-{id}"))
+                .await
+                .is_err()
+        );
+    }
+    prompt(&session, "t-parent-still-runs", "hello");
+    assert!(
+        until(&mut events, turn_end)
+            .await
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::TurnCompleted { .. }))
+    );
     session.terminate(Duration::from_millis(500)).await;
 }
 
@@ -3747,7 +3801,12 @@ async fn t3_claude_discovery_keeps_auth_unknown_when_the_account_is_missing() {
     let env = discovery_fixture(&json!({"account":null}));
     let found = env.harness().discover().await.unwrap();
     assert_eq!(found.auth, AuthState::Unknown);
-    assert!(found.detail.is_none());
+    assert!(
+        found
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("не сообщил состояние входа при initialize"))
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,61 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager};
+
+fn startup_notice(error: &str) -> (&'static str, String) {
+    let already_open = error.starts_with("Atelier is already running or an update is in progress.");
+    let title = if already_open {
+        "Atelier is already open"
+    } else {
+        "Atelier could not recover the update"
+    };
+    let message = if already_open {
+        error.to_owned()
+    } else {
+        let error = error.replace("HoH", "Atelier");
+        format!(
+            "Atelier could not finish starting or recover an interrupted update.\n\n{error}\n\nKeep this installation folder unchanged. If Atelier opens, retry safe recovery with hoh-desktop --hoh-recover-update. If this binary will not start and ./hoh-recover-update is present beside the installation, run it from that folder. If the launcher is absent or recovery fails, include this message when asking for help."
+        )
+    };
+    (title, message)
+}
+
+fn show_startup_error(error: &str) {
+    let (title, message) = startup_notice(error);
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        if gtk::init().is_ok() {
+            let dialog = gtk::MessageDialog::new(
+                None::<&gtk::Window>,
+                gtk::DialogFlags::MODAL,
+                gtk::MessageType::Error,
+                gtk::ButtonsType::Close,
+                title,
+            );
+            dialog.set_secondary_text(Some(&message));
+            dialog.run();
+            dialog.close();
+            return;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSAlert;
+        use objc2_foundation::NSString;
+        if let Some(main) = MainThreadMarker::new() {
+            let alert = NSAlert::new(main);
+            alert.setMessageText(&NSString::from_str(title));
+            alert.setInformativeText(&NSString::from_str(&message));
+            alert.addButtonWithTitle(&NSString::from_str("Close"));
+            alert.runModal();
+            return;
+        }
+    }
+    eprintln!("{message}");
+}
 
 fn setup_application(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
@@ -31,6 +86,100 @@ fn defer_exit(app: &tauri::AppHandle, user_quit: bool) -> bool {
     installation.defer_exit()
 }
 
+#[derive(Default)]
+struct DesktopShutdown {
+    started: AtomicBool,
+    finished: AtomicBool,
+}
+
+impl DesktopShutdown {
+    /// Keep close requests deferred while one shutdown worker owns cleanup.
+    fn begin_once(&self, start: impl FnOnce()) -> bool {
+        if self.finished.load(Ordering::Acquire) {
+            return false;
+        }
+        if !self.started.swap(true, Ordering::AcqRel) {
+            start();
+        }
+        true
+    }
+}
+
+fn begin_desktop_shutdown(app: &tauri::AppHandle, exit_code: i32) -> bool {
+    let state = app.state::<DesktopShutdown>();
+    state.begin_once(|| {
+        let _ = app.emit("hoh-desktop-closing", ());
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let stopped = app
+                .try_state::<hoh_desktop::native::Host>()
+                .is_none_or(|host| hoh_desktop::native::shutdown(&app, &host));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if stopped {
+                app.state::<hoh_desktop::auto_update::Installation>()
+                    .acknowledge_shutdown();
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let _ = stopped;
+            app.state::<DesktopShutdown>()
+                .finished
+                .store(true, Ordering::Release);
+            app.exit(exit_code);
+        });
+    })
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::DesktopShutdown;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn repeated_window_close_and_exit_requests_start_one_shutdown() {
+        let state = DesktopShutdown::default();
+        let shutdown_calls = AtomicUsize::new(0);
+
+        // A window X and a platform quit shortcut can both reach these paths.
+        for _source in ["window-close", "quit-shortcut", "exit-request", "repeat-x"] {
+            assert!(state.begin_once(|| {
+                shutdown_calls.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+
+        assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+        state.finished.store(true, Ordering::Release);
+        assert!(!state.begin_once(|| {
+            shutdown_calls.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod startup_notice_tests {
+    use super::startup_notice;
+
+    #[test]
+    fn recovery_startup_notice_names_safe_next_steps() {
+        let (title, message) = startup_notice("synthetic recovery failure");
+        assert_eq!(title, "Atelier could not recover the update");
+        assert!(message.contains("hoh-desktop --hoh-recover-update"));
+        assert!(message.contains("./hoh-recover-update"));
+        assert!(message.contains("Keep this installation folder unchanged"));
+        assert!(message.contains("synthetic recovery failure"));
+    }
+
+    #[test]
+    fn occupied_instance_notice_keeps_the_existing_window_guidance() {
+        let (title, message) = startup_notice(
+            "Atelier is already running or an update is in progress. Switch to its open window.",
+        );
+        assert_eq!(title, "Atelier is already open");
+        assert!(message.contains("Switch to its open window"));
+        assert!(!message.contains("hoh-recover-update"));
+    }
+}
+
 fn main() {
     #[cfg(all(feature = "probe", target_os = "linux"))]
     hoh_desktop::probe::trace("process:start");
@@ -45,14 +194,14 @@ fn main() {
         }
         context
     };
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(DesktopShutdown::default());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let builder =
         match hoh_desktop::auto_update::Installation::startup(&context.package_info().version) {
             Ok(Some(installation)) => builder.manage(installation),
             Ok(None) => return,
             Err(error) => {
-                eprintln!("{error}");
+                show_startup_error(&error);
                 std::process::exit(1);
             }
         };
@@ -79,7 +228,13 @@ fn main() {
             hoh_desktop::native::environment_platform,
             hoh_desktop::native::subscribe_engine_notifications,
             hoh_desktop::native::pick_folder,
+            hoh_desktop::native::select_cli_profile,
+            hoh_desktop::native::scan_cli_profile,
+            hoh_desktop::native::import_cli_sessions,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::native::save_chat_export,
             hoh_desktop::native::browse_folders,
+            hoh_desktop::native::scan_agent_session_projects,
             hoh_desktop::git_workspace::project_git,
             hoh_desktop::native::project_list_entries,
             hoh_desktop::native::project_read_file,
@@ -93,7 +248,12 @@ fn main() {
             hoh_desktop::native::preview_html,
             hoh_desktop::external_ui::list_external_ui_plugins,
             hoh_desktop::external_ui::install_external_ui_plugin,
+            hoh_desktop::external_ui::preview_external_ui_plugin,
+            hoh_desktop::external_ui::confirm_external_ui_replacement,
+            hoh_desktop::external_ui::rollback_external_ui_plugin,
             hoh_desktop::external_ui::install_marketplace_plugin,
+            hoh_desktop::external_ui::remove_external_ui_plugin,
+            hoh_desktop::external_ui::remove_rejected_external_ui_plugin,
             hoh_desktop::external_ui::open_external_ui_plugin,
             hoh_desktop::external_ui::layout_external_ui_workspace,
             hoh_desktop::external_ui::reply_external_ui_secretary,
@@ -104,6 +264,7 @@ fn main() {
             hoh_desktop::native::copy_file_path,
             hoh_desktop::native::open_link,
             hoh_desktop::native::question_answer,
+            hoh_desktop::native::pending_engine_questions,
             hoh_desktop::native::question_secret_answer,
             hoh_desktop::native::store_chat_secret,
             hoh_desktop::native::approval_history,
@@ -119,33 +280,48 @@ fn main() {
                     api.prevent_close();
                     return;
                 }
-                window.app_handle().exit(0);
+                if begin_desktop_shutdown(window.app_handle(), 0) {
+                    api.prevent_close();
+                }
             }
         })
         .setup(setup_application)
         .build(context)
         .expect("build HoH desktop")
         .run(|app, event| {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event
-                && defer_exit(app, code.is_none())
-            {
-                api.prevent_exit();
-                return;
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                if app
+                    .state::<DesktopShutdown>()
+                    .finished
+                    .load(Ordering::Acquire)
+                {
+                    return;
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if defer_exit(app, code.is_none()) {
+                    api.prevent_exit();
+                    return;
+                }
+                if begin_desktop_shutdown(app, code.unwrap_or(0)) {
+                    api.prevent_exit();
+                }
             }
-            let exiting = matches!(
-                event,
-                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
-            );
-            if exiting {
+            if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(all(feature = "probe", target_os = "linux"))]
                 hoh_desktop::probe::trace("process:exit-event");
-                if let Some(host) = app.try_state::<hoh_desktop::native::Host>() {
-                    let engine_stopped = hoh_desktop::native::shutdown(app, &host);
+                // A forced OS exit may bypass ExitRequested. In that case the existing
+                // synchronous cleanup still writes engine state before the process ends.
+                if !app
+                    .state::<DesktopShutdown>()
+                    .started
+                    .load(Ordering::Acquire)
+                    && let Some(host) = app.try_state::<hoh_desktop::native::Host>()
+                {
+                    let stopped = hoh_desktop::native::shutdown(app, &host);
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let _ = engine_stopped;
+                    let _ = stopped;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if engine_stopped && matches!(event, tauri::RunEvent::Exit) {
+                    if stopped {
                         app.state::<hoh_desktop::auto_update::Installation>()
                             .acknowledge_shutdown();
                     }

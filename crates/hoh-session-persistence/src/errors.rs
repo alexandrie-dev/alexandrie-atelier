@@ -101,6 +101,24 @@ pub struct SessionFormatUnsupportedError {
     message: String,
     pub location: Option<Arc<SessionLocation>>,
 }
+
+/// A durable session uses a known encoding that this persistence backend cannot decode.
+/// The source is intentionally retained and the error carries no storage path over the wire.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct SessionCompressionUnsupportedError {
+    message: String,
+}
+impl SessionCompressionUnsupportedError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+    pub fn name(&self) -> &'static str {
+        "SessionCompressionUnsupportedError"
+    }
+}
 impl SessionFormatUnsupportedError {
     pub fn new(message: impl Into<String>, location: Option<Arc<SessionLocation>>) -> Self {
         Self {

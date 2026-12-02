@@ -1,0 +1,34 @@
+--- a/web/components/files/FileBrowserPanel.tsx
++++ b/web/components/files/FileBrowserPanel.tsx
+@@ -104,0 +105 @@
++        data-file-search-input
+@@ -151 +152,2 @@
+-  return { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths };
++  const ignoredDirectoryPaths = directories.filter((entry) => entry.ignored).map(treePath);
++  return { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths, ignoredDirectoryPaths };
+@@ -180,0 +183 @@
++    truncated: directoryListingTruncated,
+@@ -190 +193 @@
+-  const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =
++  const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths, ignoredDirectoryPaths } =
+@@ -601,0 +605,10 @@
++      {directoryListingTruncated ? (
++        <div className="px-3 py-1 text-xs text-warning-foreground" role="status">
++          <T>Folder listings are limited to the first 4,096 entries. Search for a filename or open a narrower folder to find entries beyond this limit.</T>
++        </div>
++      ) : null}
++      {ignoredDirectoryPaths.length > 0 && !hostFolder ? (
++        <div className="px-3 py-1 text-xs text-muted-foreground" role="note">
++          <T>Expand all skips ignored folders such as node_modules because they can contain thousands of files. Open an ignored folder manually to inspect it.</T>
++        </div>
++      ) : null}
+@@ -603,2 +616,2 @@
+-        <div className="px-3 py-1 text-xs text-muted-foreground">
+-          <T>More matches available. Refine your search.</T>
++        <div className="px-3 py-1 text-xs text-warning-foreground" role="status">
++          <T>Search results are limited; this list may not include every matching file. Refine the name or search a narrower folder.</T>
+@@ -624,0 +638,4 @@
++      ) : ready && !isPending && directoryEntries.length === 0 && !query.trim() && !error ? (
++        <div role="status" className="px-3 py-4 text-xs text-muted-foreground">
++          <T>This project folder is empty.</T>
++        </div>

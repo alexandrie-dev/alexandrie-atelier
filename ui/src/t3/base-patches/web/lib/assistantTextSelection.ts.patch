@@ -1,0 +1,13 @@
+--- a/web/lib/assistantTextSelection.ts
++++ b/web/lib/assistantTextSelection.ts
+@@ -173,0 +174,10 @@
++export function selectionSpansAssistantResponses(viewport: HTMLElement, range: Range): boolean {
++  let hasResponse = false;
++  for (const source of viewport.querySelectorAll<HTMLElement>("[data-assistant-citation-source]")) {
++    if (!range.intersectsNode(source) || !selectedTextBoundary(range, source, false)) continue;
++    if (hasResponse) return true;
++    hasResponse = true;
++  }
++  return false;
++}
++

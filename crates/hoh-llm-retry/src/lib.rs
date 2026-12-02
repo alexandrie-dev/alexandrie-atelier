@@ -568,14 +568,9 @@ async fn recover(
     };
     let delay_ms = match event.failure.provider_retry_after_ms {
         Some(provider_delay) if provider_delay.is_finite() && provider_delay > 0.0 => {
-            if provider_delay > backoff_policy.max_delay_ms {
-                if matches!(policy, ResolvedRetryPolicy::Normal { .. }) {
-                    return take_next(&mut next)?.run().await;
-                }
-                local_delay(backoff_policy, retry, random.as_ref())
-            } else {
-                provider_delay
-            }
+            // Honor the provider's window while keeping each wait inside our finite timer bound.
+            // A far-future date must not disable retry or turn into an effectively endless wait.
+            provider_delay.min(backoff_policy.max_delay_ms)
         }
         _ => local_delay(backoff_policy, retry, random.as_ref()),
     };

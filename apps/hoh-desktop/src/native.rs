@@ -11,6 +11,7 @@ use hoh_protocol::{ApprovalOutcome, SecretString};
 use serde_json::{Value, json};
 use std::{
     ffi::{OsStr, OsString},
+    io::Write,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -19,6 +20,173 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ModelRouteUndo {
+    profile: String,
+    route: Option<Vec<u8>>,
+    model: Option<Vec<u8>>,
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    #[cfg(windows)]
+    {
+        let staged = temporary.into_temp_path();
+        crate::platform::windows::move_write_through(&staged, path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        temporary.persist(path)?;
+        std::fs::File::open(parent)?.sync_all()
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_atomic(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            std::fs::File::open(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?.sync_all()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn remove_atomic(path: &std::path::Path) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    if !parent.try_exists()? {
+        return Ok(());
+    }
+    // Remove the durable name before cleaning up its temporary replacement.
+    let removed = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+    match crate::platform::windows::move_write_through(path, &removed, true) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn restore_file(path: &std::path::Path, previous: Option<&[u8]>) -> std::io::Result<()> {
+    match previous {
+        Some(bytes) => write_atomic(path, bytes),
+        None => remove_atomic(path),
+    }
+}
+
+fn lock_model_route(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let path = path.with_extension("route.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(not(windows))]
+    let lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let lock = crate::platform::windows::open_regular_file(&mut options, &path)?;
+    lock.try_lock().map_err(std::io::Error::other)?;
+    Ok(lock)
+}
+
+fn recover_model_route_pair(
+    route_path: &std::path::Path,
+    model_path: &std::path::Path,
+) -> std::io::Result<bool> {
+    let marker = route_path.with_extension("route-undo.json");
+    let Some(bytes) = read_optional_file(&marker)? else {
+        return Ok(false);
+    };
+    let undo: ModelRouteUndo = serde_json::from_slice(&bytes)?;
+    if !matches!(undo.profile.as_str(), "window" | "window-external") {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let profiles = model_path
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let saved_model = profiles.join(undo.profile).join("model-settings.json");
+    restore_file(&saved_model, undo.model.as_deref())?;
+    restore_file(route_path, undo.route.as_deref())?;
+    restore_file(&marker, None)?;
+    Ok(true)
+}
+
+fn persist_model_route_pair(
+    route_path: &std::path::Path,
+    model_path: &std::path::Path,
+    route_bytes: &[u8],
+    model_bytes: &[u8],
+) -> Result<(), String> {
+    persist_model_route_pair_with(
+        route_path,
+        model_path,
+        route_bytes,
+        model_bytes,
+        write_atomic,
+    )
+}
+
+fn persist_model_route_pair_with(
+    route_path: &std::path::Path,
+    model_path: &std::path::Path,
+    route_bytes: &[u8],
+    model_bytes: &[u8],
+    write_route: impl FnOnce(&std::path::Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let _guard =
+        lock_model_route(route_path).map_err(|_| "Could not lock model connection settings.")?;
+    recover_model_route_pair(route_path, model_path)
+        .map_err(|_| "Could not finish recovering the previous connection.")?;
+    let profile = model_path
+        .parent()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .filter(|name| matches!(*name, "window" | "window-external"))
+        .ok_or("This app profile cannot save model connections.")?;
+    let undo = ModelRouteUndo {
+        profile: profile.to_owned(),
+        route: read_optional_file(route_path)
+            .map_err(|_| "Could not read the previous model route.")?,
+        model: read_optional_file(model_path)
+            .map_err(|_| "Could not read the previous model connection.")?,
+    };
+    let marker = route_path.with_extension("route-undo.json");
+    let saved =
+        serde_json::to_vec(&undo).map_err(|_| "Could not stage model connection settings.")?;
+    write_atomic(&marker, &saved).map_err(|_| "Could not stage model connection settings.")?;
+    if write_atomic(model_path, model_bytes)
+        .and_then(|()| write_route(route_path, route_bytes))
+        .is_err()
+    {
+        return Err(if recover_model_route_pair(route_path, model_path).is_ok() {
+            "Could not save model connection. The previous model configuration was restored."
+        } else {
+            "Could not save model connection. Restart Atelier to recover the previous configuration."
+        }.into());
+    }
+    restore_file(&marker, None).map_err(|_| {
+        "Could not confirm the change. Restart Atelier to check model connection settings.".into()
+    })
+}
+
+fn read_optional_file(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 use tauri::{Emitter, Manager, ipc::Channel};
 
 type EngineNotifications = Arc<Mutex<Option<Channel<Value>>>>;
@@ -40,8 +208,14 @@ pub struct Host {
     #[cfg(target_os = "linux")]
     image_snapshots: Arc<crate::image_asset::ImageSnapshots>,
     workspace: Workspace,
+    session_storage: PathBuf,
+    cli_import_source: Mutex<Option<PathBuf>>,
+    engine_config: Mutex<ProcessConfig>,
+    model_settings_path: PathBuf,
+    config_notice: Option<&'static str>,
     ready: Arc<AtomicBool>,
     notifications: EngineNotifications,
+    engine_status: Arc<Mutex<Value>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -146,6 +320,64 @@ fn engine_launch(engine_home: &std::path::Path) -> Result<EngineLaunch, String> 
         std::env::var_os("HOH_WINDOW_PROFILE").as_deref(),
         engine_home,
     )
+}
+
+const CONFIG_READ_WARNING: &str = "Atelier could not read engine.json. The file was preserved and the default settings are active.";
+const CONFIG_FORMAT_WARNING: &str = "Atelier could not parse engine.json. The file was preserved and the default settings are active.";
+
+fn default_process_config(launch: &EngineLaunch, engine_home: &std::path::Path) -> ProcessConfig {
+    ProcessConfig {
+        path: launch.path.clone(),
+        args: Vec::new(),
+        env: Vec::new(),
+        stderr_file: None,
+        cwd: engine_home.to_path_buf(),
+        provider: launch.provider.into(),
+        model: launch.model.into(),
+    }
+}
+
+/// Load user settings without allowing a damaged local file to prevent the window from opening.
+/// The returned notice contains only a fixed explanation, never data from the file or OS error.
+fn load_process_config(
+    path: &std::path::Path,
+    defaults: ProcessConfig,
+) -> (ProcessConfig, Option<&'static str>) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (defaults, None);
+        }
+        Err(_) => return (defaults, Some(CONFIG_READ_WARNING)),
+    };
+    match serde_json::from_slice::<ProcessConfig>(&bytes) {
+        Ok(config) => (config, None),
+        Err(_) => (defaults, Some(CONFIG_FORMAT_WARNING)),
+    }
+}
+
+fn pin_process_config_to_launcher(
+    config: &mut ProcessConfig,
+    launch: &EngineLaunch,
+    engine_home: &std::path::Path,
+) {
+    config.path = launch.path.clone();
+    config.args = launch.args.clone();
+    config.env = launch.env.clone();
+    if launch.provider == "mock"
+        || !matches!(
+            config.provider.as_str(),
+            "openai-compatible" | "deepseek-official"
+        )
+        || config.model.trim().is_empty()
+        || config.model.len() > 512
+        || config.model.chars().any(char::is_control)
+    {
+        config.provider = launch.provider.into();
+        config.model = launch.model.into();
+    }
+    config.cwd = engine_home.to_path_buf();
+    config.stderr_file = None;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -291,26 +523,35 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(target_os = "macos"))]
     let session_folder = workspace::startup_folder(&config_dir, &default_folder)?;
     let path = config_dir.join("engine.json");
-    let mut config = if path.exists() {
-        serde_json::from_slice::<ProcessConfig>(&std::fs::read(path)?)?
-    } else {
-        ProcessConfig {
-            path: launch.path.clone(),
-            args: Vec::new(),
-            env: Vec::new(),
-            stderr_file: None,
-            cwd: engine_home.clone(),
-            provider: launch.provider.into(),
-            model: launch.model.into(),
+    let profile_name = launch
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "--profile")
+        .map_or("window", |pair| pair[1].as_str());
+    let model_settings_path = engine_home
+        .join("profiles")
+        .join(profile_name)
+        .join("model-settings.json");
+    let defaults = default_process_config(&launch, &engine_home);
+    let recovery = lock_model_route(&path)
+        .and_then(|_guard| recover_model_route_pair(&path, &model_settings_path));
+    let (mut config, config_notice) = match recovery {
+        Ok(recovered) => {
+            let (config, notice) = load_process_config(&path, defaults);
+            let notice = notice.or(recovered.then_some(
+                "Atelier restored the previous model connection after setup was interrupted.",
+            ));
+            (config, notice)
         }
+        Err(_) => (
+            defaults,
+            Some(
+                "Atelier could not recover the previous model connection. The saved files were preserved and default engine settings are active.",
+            ),
+        ),
     };
-    // A writable settings file must never redirect the native host to another
-    // executable or change how it is started. Production receives the path from
-    // its build/runtime variable; tests can opt into the replay stub only through
-    // HOH_TEST_ENGINE.
-    config.path = launch.path;
-    config.args = launch.args;
-    config.env = launch.env;
+    // Pin the executable and its arguments to the trusted launcher before starting the engine.
+    pin_process_config_to_launcher(&mut config, &launch, &engine_home);
     #[cfg(target_os = "macos")]
     if launch.provider != "mock" {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
@@ -337,18 +578,17 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .env
             .push(("HOH_CHAT_HTML_PREVIEW".into(), "1".into()));
     }
-    config.stderr_file = None;
-    config.provider = launch.provider.into();
-    config.model = launch.model.into();
     // The engine process lives in its private folder; only the session is rooted in the work folder.
-    config.cwd = engine_home.clone();
     let handle = app.handle().clone();
     let event_approvals = approvals.clone();
     let event_questions = questions.clone();
     let event_ready = ready.clone();
     let notifications = EngineNotifications::default();
     let event_notifications = notifications.clone();
+    let engine_status = Arc::new(Mutex::new(json!({"state": "starting"})));
+    let event_engine_status = engine_status.clone();
     let init = engine_initialize(&session_folder, &config, &key);
+    let saved_engine_config = config.clone();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (connector, ready_handler): (Arc<dyn Connector>, _) =
         if let Some(installation) = handle.try_state::<crate::auto_update::Installation>() {
@@ -363,6 +603,11 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         connector,
         init,
         Arc::new(move |event| {
+            if let HostEvent::Status(status) = &event {
+                *event_engine_status
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = status.clone();
+            }
             handle_event(
                 &handle,
                 &event_approvals,
@@ -386,8 +631,14 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             default: default_folder,
             config_dir,
         },
+        session_storage: engine_home.join("sessions"),
+        cli_import_source: Mutex::new(None),
+        engine_config: Mutex::new(saved_engine_config),
+        model_settings_path,
+        config_notice,
         ready,
         notifications,
+        engine_status,
     });
     #[cfg(not(windows))]
     if in_chat {
@@ -495,9 +746,14 @@ fn handle_event(
         } if method == "user-question/ask" => {
             match questions.begin(generation, id.clone(), params) {
                 Ok(question)
-                    if !in_chat && question.questions.iter().any(crate::questions::is_secret) =>
+                    if !in_chat
+                        && question
+                            .request
+                            .questions
+                            .iter()
+                            .any(crate::questions::is_secret) =>
                 {
-                    questions.cancel(&question.request_id);
+                    questions.cancel(&question.request.request_id);
                     respond_error(
                         handle,
                         generation,
@@ -1097,6 +1353,167 @@ pub async fn engine_request(
     #[cfg(all(feature = "probe", target_os = "linux"))]
     crate::probe::trace(format!("invoke:engine_request:received:{method}"));
     let label = window.label().to_owned();
+    if matches!(
+        method.as_str(),
+        "app/model-route/get" | "app/model-route/save"
+    ) {
+        if label != "main" {
+            return Err(crate::errors::engine_request_error(
+                "Model route settings are available in the main window.".into(),
+                false,
+            ));
+        }
+        if method == "app/model-route/get" {
+            let config = state
+                .engine_config
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            return Ok(json!({"provider": config.provider, "model": config.model}));
+        }
+        let provider = params["provider"].as_str().unwrap_or_default();
+        let model = params["model"].as_str().unwrap_or_default().trim();
+        let base_url = params["baseUrl"].as_str().unwrap_or_default().trim();
+        let valid_address = valid_model_route_address(provider, base_url);
+        if !matches!(provider, "openai-compatible" | "deepseek-official")
+            || model.is_empty()
+            || model.len() > 512
+            || model.chars().any(char::is_control)
+            || !valid_address
+        {
+            return Err(crate::errors::engine_request_error(
+                "Choose a supported provider and enter a model name.".into(),
+                false,
+            ));
+        }
+        let mut current_config = state
+            .engine_config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut config = current_config.clone();
+        config.provider = provider.to_owned();
+        config.model = model.to_owned();
+        let config_path = state.workspace.config_dir.join("engine.json");
+        let encoded = serde_json::to_vec_pretty(&config)
+            .map_err(|error| crate::errors::engine_request_error(error.to_string(), false))?;
+        let model_path = &state.model_settings_path;
+        let model_json =
+            serde_json::to_vec_pretty(&json!({"baseUrl": base_url, "model": model}))
+                .map_err(|error| crate::errors::engine_request_error(error.to_string(), false))?;
+        persist_model_route_pair(&config_path, model_path, &encoded, &model_json)
+            .map_err(|error| crate::errors::engine_request_error(error, false))?;
+        *current_config = config;
+        state.engine.set_model_route(provider, model);
+        state
+            .engine
+            .restart()
+            .map_err(|message| crate::errors::engine_request_error(message, false))?;
+        return Ok(json!({"provider": provider, "model": model, "restarting": true}));
+    }
+    if matches!(method.as_str(), "app/engine-status" | "app/restart-engine") {
+        if label != "main" {
+            return Err(crate::errors::engine_request_error(
+                "The engine status is only available to the main window.".into(),
+                false,
+            ));
+        }
+        if method == "app/restart-engine" {
+            return state
+                .engine
+                .restart()
+                .map(|()| Value::Null)
+                .map_err(|message| crate::errors::engine_request_error(message, false));
+        }
+        return Ok(state
+            .engine_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone());
+    }
+    if matches!(
+        method.as_str(),
+        "app/engine-config-warning" | "app/reveal-engine-config" | "app/reveal-chat-storage"
+    ) {
+        if label != "main" {
+            return Err(crate::errors::engine_request_error(
+                "The settings are available in the main window.".into(),
+                false,
+            ));
+        }
+        if method == "app/reveal-engine-config" && state.config_notice.is_some() {
+            crate::opener::open(state.workspace.config_dir.as_os_str())
+                .map_err(|message| crate::errors::engine_request_error(message, false))?;
+        }
+        if method == "app/reveal-chat-storage" {
+            let data_dir =
+                window.app_handle().path().app_data_dir().map_err(|error| {
+                    crate::errors::engine_request_error(error.to_string(), false)
+                })?;
+            let canonical_data = data_dir.canonicalize().map_err(|error| {
+                crate::errors::engine_request_error(
+                    format!("Could not resolve Atelier's data folder: {error}"),
+                    false,
+                )
+            })?;
+            let engine_home = data_dir.join("engine");
+            let canonical_home = engine_home.canonicalize().map_err(|error| {
+                crate::errors::engine_request_error(
+                    format!("Could not resolve the chat storage folder: {error}"),
+                    false,
+                )
+            })?;
+            if !canonical_home.starts_with(&canonical_data) {
+                return Err(crate::errors::engine_request_error(
+                    "The engine folder points outside Atelier's data folder.".into(),
+                    false,
+                ));
+            }
+            let sessions = engine_home.join("sessions");
+            match std::fs::symlink_metadata(&sessions) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(crate::errors::engine_request_error(
+                        "The chat storage folder cannot be a symbolic link.".into(),
+                        false,
+                    ));
+                }
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(crate::errors::engine_request_error(
+                        "The chat storage path is not a folder.".into(),
+                        false,
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&sessions).map_err(|error| {
+                        crate::errors::engine_request_error(
+                            format!("Could not open the chat storage folder: {error}"),
+                            false,
+                        )
+                    })?;
+                }
+                Err(error) => {
+                    return Err(crate::errors::engine_request_error(
+                        format!("Could not inspect the chat storage folder: {error}"),
+                        false,
+                    ));
+                }
+            }
+            let canonical_sessions = sessions.canonicalize().map_err(|error| {
+                crate::errors::engine_request_error(
+                    format!("Could not resolve the chat storage folder: {error}"),
+                    false,
+                )
+            })?;
+            if !canonical_sessions.starts_with(&canonical_home) {
+                return Err(crate::errors::engine_request_error(
+                    "The chat storage folder points outside Atelier's data folder.".into(),
+                    false,
+                ));
+            }
+            crate::opener::open(canonical_sessions.as_os_str())
+                .map_err(|message| crate::errors::engine_request_error(message, false))?;
+        }
+        return Ok(json!(state.config_notice));
+    }
     let engine = state.engine.clone();
     let approvals = state.approvals.clone();
     let ready = state.ready.clone();
@@ -1203,6 +1620,21 @@ pub async fn engine_request(
     outcome.map_err(|message| crate::errors::engine_request_error(message, kimi_prompt))
 }
 
+fn valid_model_route_address(provider: &str, base_url: &str) -> bool {
+    if provider == "deepseek-official" {
+        return base_url == "https://api.deepseek.com/anthropic";
+    }
+    provider == "openai-compatible"
+        && url::Url::parse(base_url).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+}
+
 /// The window sends a display name or a picked path; the engine and the person's confirmation
 /// must see the real, existing folder.
 fn normalize_rules_folder(params: &mut Value, workspace: &Workspace) -> Result<PathBuf, String> {
@@ -1223,16 +1655,38 @@ pub fn question_answer(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Host>,
     request_id: String,
+    expected_generation: Option<u64>,
     answer: Value,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Ответ доступен только главному окну".into());
     }
-    let (generation, frame) = state.questions.answer(&request_id, &answer)?;
-    state
-        .engine
-        .respond(generation, frame)
-        .map_err(|_| "Помощник недоступен".to_owned())
+    let (generation, frame) =
+        state
+            .questions
+            .answer_at_generation(&request_id, expected_generation, &answer)?;
+    match state.engine.respond(generation, frame) {
+        Ok(()) => {
+            state.questions.finish_answer(&request_id);
+            Ok(())
+        }
+        Err(_) => {
+            state.questions.release_answer(&request_id);
+            Err("Помощник недоступен".to_owned())
+        }
+    }
+}
+
+/// Snapshot open questions after the main window registers its event listener.
+#[tauri::command]
+pub fn pending_engine_questions(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+) -> Result<Vec<crate::questions::QuestionView>, String> {
+    if window.label() != "main" {
+        return Err("Вопросы доступны только главному окну".into());
+    }
+    Ok(state.questions.pending())
 }
 
 /// Handle the trusted window's protected answer. The engine receives only the path or a decline.
@@ -1250,12 +1704,25 @@ pub async fn question_secret_answer(
     let questions = state.questions.clone();
     let store = state.chat_secrets.clone();
     let engine = state.engine.clone();
+    let main_window = window.clone();
+    let notifications = state.notifications.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (generation, frame, path) =
             questions.answer_secret(&store, &session_id, &request_id, secret.as_ref())?;
         engine.respond(generation, frame).map_err(|_| {
             if let Some(path) = path {
                 store.discard(std::path::Path::new(&path));
+            }
+            let frame =
+                json!({"method":"user-question.cancelled","params":{"requestId":request_id}});
+            let channel = notifications
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(channel) = channel {
+                let _ = channel.send(frame);
+            } else {
+                let _ = main_window.emit_to("main", "engine-notification", frame);
             }
             "The harness is unavailable.".to_owned()
         })
@@ -1440,6 +1907,21 @@ pub async fn browse_folders_for(
     })
     .await
     .map_err(|_| "Request interrupted.".to_owned())?
+}
+
+/// Bounded, metadata-only scan for project folders named in Claude Code and Codex session logs.
+#[tauri::command]
+pub async fn scan_agent_session_projects(window: tauri::WebviewWindow) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("Project discovery is available to the main window only.".into());
+    }
+    let home = folder_browser_home(
+        std::env::var_os("HOH_WINDOW_HOME"),
+        std::env::var_os("HOME"),
+    )?;
+    tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::scan(&home))
+        .await
+        .map_err(|_| "Project discovery was interrupted.".to_owned())?
 }
 
 #[tauri::command]
@@ -1884,10 +2366,390 @@ pub async fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>,
     .map_err(|_| "Выбор папки прерван".to_owned())?
 }
 
+fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" || !window.url().is_ok_and(|url| trusted_app_origin(&url)) {
+        return Err("This local chat action is available to the main Atelier window only.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_cli_profile(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+) -> Result<bool, String> {
+    require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::platform::pick_cli_profile(&window));
+    })
+    .map_err(|_| "Could not open the profile folder picker.".to_owned())?;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|_| "Folder selection was interrupted.".to_owned())?
+    })
+    .await
+    .map_err(|_| "Folder selection was interrupted.".to_owned())??;
+    let Some(path) = selected else {
+        return Ok(false);
+    };
+    let path = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "The selected profile folder could not be resolved.".to_owned())?;
+    let mut source = state
+        .cli_import_source
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    *source = Some(path);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn scan_cli_profile(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+) -> Result<Vec<crate::session_import::ImportCandidate>, String> {
+    require_main_window(&window)?;
+    let source = state
+        .cli_import_source
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .ok_or("Choose a CLI profile folder first.")?;
+    let destination = checked_session_storage(&state.session_storage)?;
+    tauri::async_runtime::spawn_blocking(move || crate::session_import::scan(&source, &destination))
+        .await
+        .map_err(|_| "Could not read the selected profile.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn import_cli_sessions(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    ids: Vec<String>,
+) -> Result<Vec<crate::session_import::ImportResult>, String> {
+    require_main_window(&window)?;
+    if ids.is_empty() || ids.len() > 500 {
+        return Err("Choose between 1 and 500 chats to import.".into());
+    }
+    if ids
+        .iter()
+        .any(|id| id.is_empty() || id.len() > 512 || id.chars().any(char::is_control))
+    {
+        return Err("The selected chat list is invalid.".into());
+    }
+    let source = state
+        .cli_import_source
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .ok_or("Choose a CLI profile folder first.")?;
+    let destination = checked_session_storage(&state.session_storage)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::session_import::import(&source, &destination, &ids)
+    })
+    .await
+    .map_err(|_| "The selected chats could not be imported.".to_owned())
+}
+
+fn checked_session_storage(path: &std::path::Path) -> Result<PathBuf, String> {
+    let home = path
+        .parent()
+        .ok_or("Atelier chat storage path is invalid.")?;
+    let canonical_home = home
+        .canonicalize()
+        .map_err(|_| "Atelier engine storage could not be resolved.".to_owned())?;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if crate::session_import::is_regular_directory(&metadata) => {}
+        Ok(_) => return Err("Atelier chat storage must be a regular folder.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(path)
+            .map_err(|_| "Atelier chat storage could not be prepared.".to_owned())?,
+        Err(_) => return Err("Atelier chat storage could not be inspected.".into()),
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Atelier chat storage could not be resolved.".to_owned())?;
+    if !canonical.starts_with(canonical_home) {
+        return Err("Atelier chat storage points outside its engine folder.".into());
+    }
+    Ok(canonical)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_chat_export(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(contents.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JsonExportPurpose {
+    WindowData,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tauri::command]
+pub async fn save_chat_export(
+    window: tauri::WebviewWindow,
+    filename: String,
+    contents: String,
+    purpose: Option<JsonExportPurpose>,
+) -> Result<bool, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    if window.label() != "main" || !window.url().is_ok_and(|url| trusted_app_origin(&url)) {
+        return Err("Export is available to the main window only.".into());
+    }
+    let (title, maximum_bytes) = match purpose {
+        Some(JsonExportPurpose::WindowData) => ("Save Window Data", 8 * 1024 * 1024),
+        None => ("Save Chat", 128 * 1024 * 1024),
+    };
+    if filename.len() > 350
+        || !filename.ends_with(".json")
+        || filename
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return Err("Could not use the suggested export filename.".into());
+    }
+    if contents.len() > maximum_bytes {
+        return Err("The selected data is too large to export.".into());
+    }
+
+    static SAVING: AtomicBool = AtomicBool::new(false);
+    if SAVING.swap(true, Ordering::AcqRel) {
+        return Err("An export dialog is already open.".into());
+    }
+    struct SaveGuard;
+    impl Drop for SaveGuard {
+        fn drop(&mut self) {
+            SAVING.store(false, Ordering::Release);
+        }
+    }
+    let guard = SaveGuard;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app = window.app_handle().clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::platform::pick_json_export(&window, &filename, title));
+    })
+    .map_err(|_| "Could not open the export dialog.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let Some(path) = rx
+            .recv()
+            .map_err(|_| "The export was interrupted.".to_owned())??
+        else {
+            return Ok(false);
+        };
+        write_chat_export(&path, &contents)
+            .map_err(|_| "Could not save the export. Try another location.".to_owned())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "The export was interrupted.".to_owned())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{ffi::OsString, sync::mpsc};
+
+    #[test]
+    fn official_deepseek_route_is_pinned_to_its_messages_endpoint() {
+        assert!(valid_model_route_address(
+            "deepseek-official",
+            "https://api.deepseek.com/anthropic"
+        ));
+        for address in [
+            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com.evil.example/anthropic",
+            "https://deepseek.com/anthropic",
+            "https://api.deepseek.com/anthropic?api_key=secret",
+            "http://api.deepseek.com/anthropic",
+        ] {
+            assert!(!valid_model_route_address("deepseek-official", address));
+        }
+    }
+
+    #[test]
+    fn failed_pair_save_restores_the_previous_route_and_model_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let route = dir.path().join("engine.json");
+        let model = dir.path().join("profiles/window/model-settings.json");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&route, br#"{"provider":"old","model":"old-model"}"#).unwrap();
+        std::fs::write(
+            &model,
+            br#"{"baseUrl":"http://127.0.0.1:8080/v1","model":"old-model"}"#,
+        )
+        .unwrap();
+        let result = persist_model_route_pair_with(
+            &route,
+            &model,
+            br#"{"provider":"new","model":"new-model"}"#,
+            br#"{"baseUrl":"https://new.example/v1","model":"new-model"}"#,
+            |path, bytes| {
+                write_atomic(path, bytes)?;
+                Err(std::io::Error::other("injected route commit failure"))
+            },
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .contains("previous model configuration was restored")
+        );
+        assert_eq!(
+            std::fs::read(route).unwrap(),
+            br#"{"provider":"old","model":"old-model"}"#
+        );
+        assert_eq!(
+            std::fs::read(model).unwrap(),
+            br#"{"baseUrl":"http://127.0.0.1:8080/v1","model":"old-model"}"#
+        );
+    }
+    #[test]
+    fn startup_recovers_an_interrupted_pair_across_profile_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let route = dir.path().join("engine.json");
+        let model = dir.path().join("profiles/window/model-settings.json");
+        let other_profile = dir
+            .path()
+            .join("profiles/window-external/model-settings.json");
+        write_atomic(&route, b"old route").unwrap();
+        write_atomic(&model, b"new settings").unwrap();
+        let undo = ModelRouteUndo {
+            profile: "window".into(),
+            route: Some(b"old route".to_vec()),
+            model: Some(b"old settings".to_vec()),
+        };
+        let marker = route.with_extension("route-undo.json");
+        write_atomic(&marker, &serde_json::to_vec(&undo).unwrap()).unwrap();
+        let _guard = lock_model_route(&route).unwrap();
+        assert!(recover_model_route_pair(&route, &other_profile).unwrap());
+        assert_eq!(std::fs::read(&model).unwrap(), b"old settings");
+        assert_eq!(std::fs::read(&route).unwrap(), b"old route");
+        assert!(!other_profile.exists());
+        assert!(!marker.exists());
+    }
+
+    use std::{ffi::OsString, sync::mpsc, time::SystemTime};
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn chat_export_preserves_the_previous_file_until_a_complete_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transcript.json");
+        std::fs::write(&path, "old").unwrap();
+        write_chat_export(&path, "{\"version\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"version\":1}");
+        assert!(write_chat_export(&root.path().join("missing/new.json"), "retry").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"version\":1}");
+    }
+
+    fn config_test_file(label: &str) -> (PathBuf, PathBuf) {
+        let unique = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("hoh-engine-config-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.join(label), dir)
+    }
+
+    fn test_launch() -> EngineLaunch {
+        EngineLaunch {
+            path: PathBuf::from("/approved/hoh"),
+            args: vec!["--profile".into(), "window".into()],
+            env: vec![("DSH_HOME".into(), "/private/engine".into())],
+            provider: "openai-compatible",
+            model: "local",
+        }
+    }
+
+    #[test]
+    fn missing_engine_config_uses_defaults_without_warning() {
+        let (path, dir) = config_test_file("missing.json");
+        let defaults =
+            default_process_config(&test_launch(), std::path::Path::new("/private/engine"));
+        let (config, notice) = load_process_config(&path, defaults.clone());
+        assert_eq!(notice, None);
+        assert_eq!(config.path, defaults.path);
+        assert_eq!(config.cwd, defaults.cwd);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_engine_config_falls_back_without_changing_original() {
+        let (path, dir) = config_test_file("engine.json");
+        let original = b"{\"path\": \"secret-marker\", \"cwd\":";
+        std::fs::write(&path, original).unwrap();
+        let defaults =
+            default_process_config(&test_launch(), std::path::Path::new("/private/engine"));
+        let (config, notice) = load_process_config(&path, defaults.clone());
+        assert_eq!(notice, Some(CONFIG_FORMAT_WARNING));
+        assert_eq!(config.path, defaults.path);
+        assert_eq!(config.args, defaults.args);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!notice.unwrap().contains("secret-marker"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_engine_config_uses_defaults_with_a_safe_notice() {
+        let (path, dir) = config_test_file("engine.json");
+        std::fs::create_dir(&path).unwrap();
+        let defaults =
+            default_process_config(&test_launch(), std::path::Path::new("/private/engine"));
+        let (config, notice) = load_process_config(&path, defaults.clone());
+        assert_eq!(notice, Some(CONFIG_READ_WARNING));
+        assert_eq!(config.path, defaults.path);
+        assert!(!notice.unwrap().contains(&path.display().to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn valid_engine_config_is_read_but_cannot_redirect_the_launcher() {
+        let (path, dir) = config_test_file("engine.json");
+        let untrusted = ProcessConfig {
+            path: PathBuf::from("/untrusted/engine"),
+            args: vec!["--untrusted".into()],
+            env: vec![("SECRET".into(), "value-from-file".into())],
+            stderr_file: Some(PathBuf::from("/tmp/untrusted.log")),
+            cwd: PathBuf::from("/untrusted/work"),
+            provider: "untrusted-provider".into(),
+            model: "untrusted-model".into(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&untrusted).unwrap()).unwrap();
+        let (mut config, notice) = load_process_config(
+            &path,
+            default_process_config(&test_launch(), std::path::Path::new("/private/engine")),
+        );
+        assert!(notice.is_none());
+        assert_eq!(config.args, untrusted.args);
+        assert_eq!(config.env, untrusted.env);
+        let launch = test_launch();
+        pin_process_config_to_launcher(
+            &mut config,
+            &launch,
+            std::path::Path::new("/private/engine"),
+        );
+        assert_eq!(config.path, launch.path);
+        assert_eq!(config.args, launch.args);
+        assert_eq!(config.env, launch.env);
+        assert_eq!(config.cwd, PathBuf::from("/private/engine"));
+        assert!(config.stderr_file.is_none());
+        assert_eq!(config.provider, "openai-compatible");
+        assert_eq!(config.model, "local");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn begin(broker: &Broker, now: u64) -> (OpenApproval, mpsc::Receiver<bool>) {
         broker

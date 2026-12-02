@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod agent_sessions;
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
 pub mod auto_update;
 pub mod bridge;
@@ -20,6 +21,8 @@ mod platform;
 pub mod probe;
 pub mod project_files;
 pub mod questions;
+#[cfg(feature = "desktop")]
+pub mod session_import;
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
 pub mod remote_image;
 pub mod workspace;

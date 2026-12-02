@@ -19,9 +19,9 @@ const webSourceFiles = NodeFS.readdirSync(repoRoot, {
   .filter((file) => !file.endsWith(".gen.ts"))
   .map((file) => file);
 
-// ChatView is ~9k lines. Compiling it takes ~9s on a fast machine and can pass the
-// 15s project limit on loaded CI runners, so slow files get a 60s limit below.
-const slowFiles = new Set(["components/ChatView.tsx"]);
+// The chat view and composer can exceed the normal test limit when React Compiler
+// optimizes their full render paths on a loaded runner.
+const slowFiles = new Set(["components/ChatView.tsx", "components/chat/ChatComposer.tsx"]);
 
 const compile = async (file: string) => {
   const absolute = NodePath.join(repoRoot, file);

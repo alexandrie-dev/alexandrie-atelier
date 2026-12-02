@@ -3,9 +3,10 @@
 //! The API key lives only in [`hoh_credentials::Credentials`]. This crate keeps the
 //! non-secret model address/name and the first-run rules, and publishes the window RPC handlers.
 
+use futures_util::future::BoxFuture;
 use hoh_credentials::{Credentials, credential_ref};
 use hoh_error::BoxError;
-use hoh_kernel::{Cfg, Context, Inject, Plugin, Service};
+use hoh_kernel::{Cfg, Context, Inject, Plugin, Service, ServiceKey};
 use hoh_llm::{
     GenerateOptions, Llm, LlmAdapter, LlmFuture, LlmModelInfo, LlmProviderInfo,
     LlmResolvedModelInfo, LlmStream, PreparedAdapterCall,
@@ -23,6 +24,7 @@ use hoh_timeout::AbortSignal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fmt,
     sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard},
@@ -31,10 +33,46 @@ use tokio::sync::{Semaphore, watch};
 
 mod secretary;
 
+/// Legacy, unscoped credential name. Kept for callers that inspect old profiles; this host never
+/// resolves or sends it because its original server cannot be proven.
 pub const MODEL_API_KEY_REF: &str = "model_api_key";
+pub const DEEPSEEK_API_KEY_REF: &str = "ATELIER_DEEPSEEK_API_KEY";
+pub const DEEPSEEK_MESSAGES_URL: &str = "https://api.deepseek.com/anthropic";
 pub const DEFAULT_PROVIDER: &str = "openai-compatible";
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 pub const DEFAULT_MODEL: &str = "local";
+
+/// Durable model-settings writer installed by the window profile.
+pub struct ModelSettingsPersistenceKey;
+impl ServiceKey for ModelSettingsPersistenceKey {
+    type Value = dyn Fn(ModelSettings) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync;
+    const NAME: &'static str = "modelSettingsPersistence";
+}
+
+/// New credentials are bound to an HTTP origin. The old unscoped `model_api_key` reference is
+/// intentionally never read: its original server cannot be proven from the credential itself.
+fn credential_ref_for_base_url(base_url: &str) -> Result<String, BoxError> {
+    let normalized = OpenAiConfig::new(base_url)
+        .normalized_base_url()
+        .map_err(|_| boxed("model address is invalid"))?;
+    let url = url::Url::parse(&normalized).map_err(|_| boxed("model address is invalid"))?;
+    let origin = url.origin().ascii_serialization();
+    let digest = Sha256::digest(origin.as_bytes());
+    let mut name = String::from("model_api_key_v2_");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(name, "{byte:02x}");
+    }
+    Ok(name)
+}
+
+fn normalized_model_key(key: &str) -> Result<String, BoxError> {
+    if key.trim().is_empty() || key.len() > 8192 {
+        return Err(boxed("model credential must contain 1..8192 bytes"));
+    }
+    hoh_llm::assert_usable_api_key(key, "hoh-model-host", MODEL_API_KEY_REF)
+        .map_err(|_| boxed("model credential contains characters an HTTP header cannot carry"))
+}
 
 fn default_provider() -> String {
     DEFAULT_PROVIDER.into()
@@ -128,6 +166,7 @@ fn default_settings(model: ModelSettings) -> Settings {
             theme: Theme::System,
             font_size: 16,
         },
+        model_recovery_required: false,
     }
 }
 
@@ -168,7 +207,9 @@ struct Inner {
     ctx: Context,
     config: ModelHostConfig,
     settings: RwLock<Settings>,
+    model_recovery_required: std::sync::atomic::AtomicBool,
     adapter: Mutex<Option<CachedAdapter>>,
+    settings_save: tokio::sync::Mutex<()>,
     changes: watch::Sender<PersistedSettings>,
     secretary_slot: Semaphore,
 }
@@ -184,7 +225,7 @@ impl fmt::Debug for ModelHost {
         f.debug_struct("ModelHost")
             .field("provider", &self.inner.config.provider)
             .field("settings", &self.settings())
-            .field("credential", &MODEL_API_KEY_REF)
+            .field("credential_scope", &"http-origin")
             .finish()
     }
 }
@@ -214,7 +255,9 @@ impl ModelHost {
                 config,
                 changes: watch::channel(persisted_of(&settings)).0,
                 settings: RwLock::new(settings),
+                model_recovery_required: std::sync::atomic::AtomicBool::new(false),
                 adapter: Mutex::new(None),
+                settings_save: tokio::sync::Mutex::new(()),
                 secretary_slot: Semaphore::new(1),
             }),
         })
@@ -236,9 +279,14 @@ impl ModelHost {
             .ok_or_else(|| boxed("model credential service is unavailable"))
     }
 
-    async fn resolve_key(&self) -> Result<Option<String>, BoxError> {
+    async fn resolve_key(&self, base_url: &str) -> Result<Option<String>, BoxError> {
         let credentials = self.credentials()?;
-        let reference = credential_ref(MODEL_API_KEY_REF)?;
+        let name = if is_deepseek_messages_url(base_url) {
+            DEEPSEEK_API_KEY_REF.to_owned()
+        } else {
+            credential_ref_for_base_url(base_url)?
+        };
+        let reference = credential_ref(&name)?;
         let resolved = credentials
             .resolve(&reference)
             .await
@@ -256,8 +304,17 @@ impl ModelHost {
     /// snapshot: a call prepared for one address must not go out with the name saved for another.
     async fn adapter(&self) -> Result<(OpenAiAdapter, String), BoxError> {
         self.inner.ctx.ensure_active()?;
+        if self
+            .inner
+            .model_recovery_required
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(boxed(
+                "saved model settings need repair before model requests can run",
+            ));
+        }
         let ModelSettings { base_url, model } = self.settings().model;
-        let api_key = self.resolve_key().await?;
+        let api_key = self.resolve_key(&base_url).await?;
         self.inner.ctx.ensure_active()?;
         let mut cache = self
             .inner
@@ -291,21 +348,17 @@ impl ModelHost {
         OpenAiConfig::new(&params.base_url)
             .normalized_base_url()
             .map_err(|error| boxed(error.to_string()))?;
-        // The window shows this text: say what is wrong, never echo the key.
-        if params.api_key.expose().trim().is_empty() {
-            return Err(boxed("model credential must contain 1..8192 bytes"));
-        }
-        let normalized = hoh_llm::assert_usable_api_key(
-            params.api_key.expose(),
-            "hoh-model-host",
-            MODEL_API_KEY_REF,
-        )
-        .map_err(|_| boxed("model credential contains characters an HTTP header cannot carry"))?;
-        if normalized.len() > 8192 {
-            return Err(boxed("model credential must contain 1..8192 bytes"));
-        }
+        let normalized = normalized_model_key(params.api_key.expose())?;
         let credentials = self.credentials()?;
-        let reference = credential_ref(MODEL_API_KEY_REF)?;
+        let official_deepseek = is_deepseek_messages_url(&params.base_url);
+        let reference = credential_ref(
+            if official_deepseek {
+                DEEPSEEK_API_KEY_REF.to_owned()
+            } else {
+                credential_ref_for_base_url(&params.base_url)?
+            }
+            .as_str(),
+        )?;
         credentials
             .set(&reference, &normalized)
             .await
@@ -320,13 +373,39 @@ impl ModelHost {
     /// `GET /models` is requested once. Dropping the plugin aborts the requests in flight.
     pub async fn probe(&self, params: ModelProbeParams) -> Result<ModelProbeResult, BoxError> {
         self.inner.ctx.ensure_active()?;
-        let key = self.resolve_key().await?;
+        let ModelProbeParams {
+            base_url,
+            model,
+            api_key,
+        } = params;
+        let key = match api_key {
+            Some(api_key) => Some(normalized_model_key(api_key.expose())?),
+            None if OpenAiConfig::new(&base_url).normalized_base_url().is_ok() => {
+                self.resolve_key(&base_url).await?
+            }
+            None => None,
+        };
+        if is_deepseek_messages_url(&base_url) {
+            let started = std::time::Instant::now();
+            let result = probe_deepseek_messages(&base_url, &model, key.as_deref()).await;
+            self.inner.ctx.ensure_active()?;
+            return Ok(ModelProbeResult {
+                ok: result.is_ok(),
+                latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                tool_calls: false,
+                models: Vec::new(),
+                model_listed: result.as_ref().ok().map(|_| true),
+                error: result
+                    .err()
+                    .map(|(code, message)| hoh_protocol::ModelProbeError { code, message }),
+            });
+        }
         let signal = AbortSignal::from_token(self.inner.ctx.token());
         let options = ProbeOptions::default();
-        let model = params.model.trim();
+        let model = model.trim();
         let result = if model.is_empty() {
             hoh_llm_openai::probe_first_listed(
-                &params.base_url,
+                &base_url,
                 &self.settings().model.model,
                 key.as_deref(),
                 &options,
@@ -334,14 +413,7 @@ impl ModelHost {
             )
             .await
         } else {
-            hoh_llm_openai::probe(
-                &params.base_url,
-                model,
-                key.as_deref(),
-                &options,
-                Some(&signal),
-            )
-            .await
+            hoh_llm_openai::probe(&base_url, model, key.as_deref(), &options, Some(&signal)).await
         };
         self.inner.ctx.ensure_active()?;
         Ok(ModelProbeResult {
@@ -349,6 +421,11 @@ impl ModelHost {
             latency_ms: result.latency_ms,
             tool_calls: result.tool_calls,
             models: result.models,
+            model_listed: result.model_listed,
+            error: result.error.map(|error| hoh_protocol::ModelProbeError {
+                code: error.code,
+                message: error.message,
+            }),
         })
     }
 
@@ -398,7 +475,20 @@ impl ModelHost {
 
     pub fn get_settings(&self) -> Result<Settings, BoxError> {
         self.inner.ctx.ensure_active()?;
-        Ok(self.settings())
+        let mut settings = self.settings();
+        settings.model_recovery_required = self
+            .inner
+            .model_recovery_required
+            .load(std::sync::atomic::Ordering::Acquire);
+        Ok(settings)
+    }
+
+    /// Marks a saved model file that could not be restored. The UI can replace it after an
+    /// explicit successful save; until then the default route is not used for model calls.
+    pub fn mark_model_recovery_required(&self) {
+        self.inner
+            .model_recovery_required
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn set_settings(&self, params: SettingsSetParams) -> Result<Settings, BoxError> {
@@ -409,14 +499,40 @@ impl ModelHost {
             ));
         }
         let Some(model) = params.model else {
-            return Ok(self.settings());
+            return self.get_settings();
         };
         let model = normalize_model_settings(model)?;
         self.inner.ctx.ensure_active()?;
         let mut settings = write(&self.inner.settings);
         settings.model = model;
+        settings.model_recovery_required = false;
+        self.inner
+            .model_recovery_required
+            .store(false, std::sync::atomic::Ordering::Release);
         self.publish(&settings);
         Ok(settings.clone())
+    }
+
+    async fn set_settings_durable(&self, params: SettingsSetParams) -> Result<Settings, BoxError> {
+        if params.security.is_some() || params.view.is_some() {
+            return self.set_settings(params);
+        }
+        let Some(model) = params.model else {
+            return self.get_settings();
+        };
+        let model = normalize_model_settings(model)?;
+        self.inner.ctx.ensure_active()?;
+        // Keep the durable write and the in-memory publication in the same order when two
+        // settings requests arrive concurrently.
+        let _save = self.inner.settings_save.lock().await;
+        if let Some(persist) = self.inner.ctx.get::<ModelSettingsPersistenceKey>() {
+            persist(model.clone()).await?;
+        }
+        self.set_settings(SettingsSetParams {
+            model: Some(model),
+            security: None,
+            view: None,
+        })
     }
 
     /// Run a model-host RPC method. Host approval of the privileged ones
@@ -435,11 +551,136 @@ impl ModelHost {
             }
             METHOD_RULES_SET => serde_json::to_value(self.set_rules(parse(method, params)?)?)?,
             METHOD_SETTINGS_SET => {
-                serde_json::to_value(self.set_settings(parse(method, params)?)?)?
+                serde_json::to_value(self.set_settings_durable(parse(method, params)?).await?)?
             }
             _ => return Err(boxed(format!("model host does not serve {method}"))),
         };
         Ok(value)
+    }
+}
+
+fn is_deepseek_messages_url(base_url: &str) -> bool {
+    OpenAiConfig::new(base_url)
+        .normalized_base_url()
+        .is_ok_and(|normalized| normalized.trim_end_matches('/') == DEEPSEEK_MESSAGES_URL)
+}
+
+async fn probe_deepseek_messages(
+    base_url: &str,
+    model: &str,
+    key: Option<&str>,
+) -> Result<(), (String, String)> {
+    let key = key.ok_or_else(|| {
+        (
+            "MISSING_CREDENTIAL".into(),
+            "Add a DeepSeek API key before checking this model.".into(),
+        )
+    })?;
+    let (client, request) = build_deepseek_messages_request(base_url, model, key)?;
+    let response = client.execute(request).await.map_err(|_| {
+        (
+            "TRANSPORT".into(),
+            "DeepSeek could not be reached. Check the connection and retry.".into(),
+        )
+    })?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    let status = response.status();
+    let code = match status.as_u16() {
+        401 | 403 => "AUTH",
+        400 | 404 | 422 => "UNKNOWN_MODEL",
+        429 => "RATE_LIMIT",
+        500..=599 => "SERVER",
+        _ => "TRANSPORT",
+    };
+    Err((
+        code.into(),
+        format!(
+            "DeepSeek returned HTTP {} during the Messages check.",
+            status.as_u16()
+        ),
+    ))
+}
+
+fn build_deepseek_messages_request(
+    base_url: &str,
+    model: &str,
+    key: &str,
+) -> Result<(reqwest::Client, reqwest::Request), (String, String)> {
+    if model.trim().is_empty() {
+        return Err((
+            "UNKNOWN_MODEL".into(),
+            "Enter a DeepSeek model name.".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| {
+            (
+                "TRANSPORT".into(),
+                "Could not prepare the DeepSeek connection check.".into(),
+            )
+        })?;
+    let request = client
+        .post(format!("{}/v1/messages", base_url.trim_end_matches('/')))
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&serde_json::json!({
+            "model": model,
+            "max_tokens": 1,
+            "stream": true,
+            "messages": [{"role": "user", "content": "Reply with OK."}]
+        }))
+        .build()
+        .map_err(|_| {
+            (
+                "TRANSPORT".into(),
+                "Could not prepare the DeepSeek Messages request.".into(),
+            )
+        })?;
+    Ok((client, request))
+}
+
+#[cfg(test)]
+mod deepseek_probe_tests {
+    use super::*;
+
+    #[test]
+    fn official_messages_probe_builds_sse_request_with_synthetic_key() {
+        let (_, request) = build_deepseek_messages_request(
+            "http://127.0.0.1:49173/anthropic",
+            "deepseek-flash",
+            "sk-synthetic-loopback",
+        )
+        .unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().path(), "/anthropic/v1/messages");
+        assert_eq!(request.headers()["x-api-key"], "sk-synthetic-loopback");
+        assert_eq!(request.headers()["anthropic-version"], "2023-06-01");
+        let body: serde_json::Value = serde_json::from_slice(
+            request
+                .body()
+                .unwrap()
+                .as_bytes()
+                .expect("JSON request body"),
+        )
+        .unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["model"], "deepseek-flash");
+        assert_eq!(body["max_tokens"], 1);
+    }
+
+    #[tokio::test]
+    async fn official_messages_probe_reports_missing_key_before_network() {
+        let error = probe_deepseek_messages(DEEPSEEK_MESSAGES_URL, "deepseek-flash", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, "MISSING_CREDENTIAL");
+        assert!(error.1.contains("Add a DeepSeek API key"));
     }
 }
 

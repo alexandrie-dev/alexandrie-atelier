@@ -1,0 +1,29 @@
+--- a/client-runtime/state/threadSearch.ts
++++ b/client-runtime/state/threadSearch.ts
+@@ -59,0 +60,6 @@
++  readonly coverage: ReadonlyArray<{
++    readonly environmentId: EnvironmentId;
++    readonly scannedMessages: number;
++    readonly scannedChars: number;
++    readonly cursor: string | null;
++  }>;
+@@ -75,0 +82 @@
++  searchCursors: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+@@ -129 +136 @@
+-        return { matches: [], isLoading: false, failed: false, rows: EMPTY_SEARCH_ROWS };
++        return { matches: [], isLoading: false, failed: false, coverage: [], rows: EMPTY_SEARCH_ROWS };
+@@ -137,0 +145 @@
++      const coverage: ThreadSearchResultsState["coverage"][number][] = [];
+@@ -150,0 +159,3 @@
++            ...(scope.searchCursors && Object.hasOwn(scope.searchCursors, environmentId)
++              ? { cursor: scope.searchCursors[environmentId] }
++              : {}),
+@@ -166,0 +178,6 @@
++          coverage.push({
++            environmentId,
++            scannedMessages: value.scannedMessages ?? 0,
++            scannedChars: value.scannedChars ?? 0,
++            cursor: value.hasMore === true && typeof value.cursor === "string" ? value.cursor : null,
++          });
+@@ -179,0 +197 @@
++        coverage,
