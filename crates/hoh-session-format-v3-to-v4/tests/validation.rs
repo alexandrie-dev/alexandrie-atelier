@@ -49,6 +49,7 @@ fn refuses_malformed_headers() {
         ("delegationDepth", json!(-1), "delegationDepth"),
         ("isSeeded", json!(1), "isSeeded must be boolean"),
         ("cwd", json!("work"), "cwd must be absolute"),
+        ("cwd", json!("C:work"), "cwd must be absolute"),
         ("parentSession", json!(3), "parentSession must be a string"),
         ("agentPreset", json!(3), "agentPreset must be a string"),
         ("origin", json!("other"), "origin must be \"subagent\""),

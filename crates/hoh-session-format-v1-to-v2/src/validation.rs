@@ -62,10 +62,12 @@ fn assert_header(header: &SessionFormatHeader) -> Result {
     if !field(header, "isSeeded").is_boolean() {
         return Err(error("format v2 header isSeeded must be boolean"));
     }
+    // V4 also uses this physical framing and can record native Windows paths.
     if let Some(cwd) = header.get("cwd")
-        && !cwd
-            .as_str()
-            .is_some_and(hoh_util_workspace_path::node_path::is_absolute)
+        && !cwd.as_str().is_some_and(|path| {
+            hoh_util_workspace_path::node_path::is_absolute(path)
+                || cfg!(windows) && std::path::Path::new(path).is_absolute()
+        })
     {
         return Err(error("format v2 header cwd must be absolute"));
     }

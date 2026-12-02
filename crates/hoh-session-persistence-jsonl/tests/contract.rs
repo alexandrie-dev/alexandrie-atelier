@@ -317,6 +317,47 @@ async fn round_trips_through_one_write_handle_append_self_read_offset_and_length
 }
 
 #[tokio::test]
+async fn reopens_a_native_project_session_with_its_working_directory_and_harness_binding() {
+    for mode in [JsonlCompression::None, JsonlCompression::Zstd] {
+        let fixture = Fixture::new(mode).await;
+        let project = tempfile::tempdir().unwrap();
+        let selected = project.path().join("selected project");
+        std::fs::create_dir(&selected).unwrap();
+        let original = project.path().canonicalize().unwrap();
+        let selected = selected.canonicalize().unwrap();
+        let mut header = meta("native-project");
+        header.cwd = Some(original.to_str().unwrap().to_owned());
+        let rows = [
+            event(
+                "working-directory/change",
+                0,
+                json!({"cwd": selected, "identity": {"path": selected, "dev": 1, "ino": 2}}),
+            ),
+            json!({
+                "type": "plugin:external-harness/session", "seq": 1, "time": 2,
+                "data": {"harness": "codex", "nativeSessionId": "native-thread"},
+                "ignorable": true
+            }),
+        ];
+        let writer = fixture.backend.create(&header, None).await.unwrap();
+        writer.append(&arcs(&rows), None).await.unwrap();
+        writer.close().await.unwrap();
+
+        let cold = remount(&fixture).await;
+        let stat = cold.stat(&header.id, None).await.unwrap().unwrap();
+        assert_eq!(stat.header.cwd, header.cwd);
+        let reopened = cold
+            .open(&header.id, SessionAccess::Write, None)
+            .await
+            .unwrap();
+        assert_eq!(read(reopened.as_ref()).await, rows);
+        reopened.close().await.unwrap();
+        cold.close().await.unwrap();
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn duplicate_create_rejects_a_live_pending_session_and_allows_the_id_after_erasing_close() {
     run("duplicate_pending").await;
 }
