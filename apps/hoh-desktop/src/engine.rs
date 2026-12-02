@@ -300,7 +300,9 @@ pub(crate) fn process_exited(child: &mut Child) -> bool {
 pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
     // The child is not reaped yet, so its process-group id cannot have been reused.
     #[cfg(unix)]
-    let group_error = if unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } < 0 {
+    let group = -(child.id() as libc::pid_t);
+    #[cfg(unix)]
+    let group_error = if unsafe { libc::kill(group, libc::SIGKILL) } < 0 {
         Some(io::Error::last_os_error()).filter(|error| error.raw_os_error() != Some(libc::ESRCH))
     } else {
         None
@@ -309,6 +311,15 @@ pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
     wait_for_exit(child, Instant::now() + SHUTDOWN_GRACE)?;
     #[cfg(unix)]
     if let Some(error) = group_error {
+        // Darwin can return EPERM when the unreaped child is the only member left.
+        // After reaping, use signal 0 to check for group absence without signalling a reused ID.
+        #[cfg(target_os = "macos")]
+        if error.raw_os_error() == Some(libc::EPERM)
+            && unsafe { libc::kill(group, 0) } < 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return Ok(());
+        }
         return Err(error);
     }
     Ok(())
@@ -706,6 +717,33 @@ fn drain_backoff(rx: &mpsc::Receiver<Message>) -> bool {
         }
     }
     false
+}
+
+#[cfg(all(test, unix))]
+mod process_shutdown_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn confirms_shutdown_after_the_engine_exits_on_its_own() {
+        let mut child = Command::new("/usr/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        kill_and_wait(&mut child).unwrap();
+    }
 }
 
 #[cfg(test)]
