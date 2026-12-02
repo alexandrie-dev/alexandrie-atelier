@@ -181,6 +181,21 @@ html.dark[data-theme-id="hoh.midnight-prism"] [data-mobile="true"][data-sidebar=
   letter-spacing: -0.025em;
 }
 
+.hoh-sidebar-version {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 4px;
+  z-index: 10;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sidebar-muted-foreground);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 .hoh-sidebar-toggle {
   position: relative;
   z-index: 10;
@@ -311,7 +326,7 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
 }
 
 @media (max-height: 500px) {
-  .hoh-sidebar-header { min-height: 60px; padding-block: 8px; }
+  .hoh-sidebar-header { min-height: 68px; padding-block: 8px; }
   .hoh-side { gap: 6px; }
   .hoh-side__tray .hoh-side__action { height: 29px; }
 }

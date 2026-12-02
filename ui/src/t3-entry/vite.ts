@@ -424,7 +424,16 @@ export function sidebarChrome(code: string): string {
     ['className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5"', 'className="hoh-sidebar-identity relative z-10 min-w-0 flex-1"'],
     ['<div className="hidden items-center md:flex">', '<div className="hidden items-center md:flex" data-hoh-hide-in-rail="">'],
     ['<div className="ml-1 flex h-7 items-center">', '<div className="mt-1 flex items-center" data-hoh-hide-in-rail="">'],
-    ['      </div>\n    </div>\n  );\n});\n\nexport function SidebarBrandWidthProbe', '      </div>\n      <HohSidebarToggle />\n    </div>\n  );\n});\n\nexport function SidebarBrandWidthProbe'],
+    ['      </div>\n    </div>\n  );\n});\n\nexport function SidebarBrandWidthProbe', `      </div>
+      <span className="hoh-sidebar-version" data-hoh-rail-label="" title={APP_VERSION}>
+        v{APP_VERSION}
+      </span>
+      <HohSidebarToggle />
+    </div>
+  );
+});
+
+export function SidebarBrandWidthProbe`],
     ['function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {\n  const gt = useGT();', 'function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {\n  const gt = useGT();\n  const { isMobile, setOpenMobile } = useSidebar();'],
     ['"relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex"', '"hoh-sidebar-brand relative z-10 flex min-w-0 items-center outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset"'],
     ['      to="/"\n    >\n      <SidebarBrandMark onBackdrop={onBackdrop} />', `      to="/"
@@ -480,6 +489,7 @@ export function sidebarChrome(code: string): string {
   ], `import { SidebarToggle as HohSidebarToggle } from ${JSON.stringify(SIDEBAR_TOGGLE)};
 import { pages as hohSidebarPages } from ${JSON.stringify(SIDEBAR_PAGES)};
 import { SidebarUpdateButton as HohSidebarUpdateButton } from ${JSON.stringify(update)};
+import { APP_VERSION } from "~/branding";
 `);
 }
 
