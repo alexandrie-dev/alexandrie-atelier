@@ -2481,6 +2481,30 @@ async fn records_cancellation_only_after_producer_settlement() {
 }
 
 #[tokio::test]
+async fn stopping_a_job_requires_its_exact_owner_and_leaves_other_sessions_untouched() {
+    let world = harness(json!({})).await;
+    let owner = live_agent(&world.ctx, "job-owner", None).await;
+    let parent = live_agent(&world.ctx, "parent-chat", None).await;
+    let mut p = producer_with(ProducerOptions {
+        owner: Some(owner.id()),
+        ..killing()
+    });
+    let id = start_ok(&world, p.spec());
+
+    let jobs = world.jobs();
+    assert!(jobs
+        .kill(&id, Some(&parent.id()), Some("wrong session"))
+        .is_err());
+    assert_eq!(jobs.get(&id, Some(&owner.id())).unwrap().status, JobStatus::Running);
+    assert_eq!(jobs
+        .kill(&id, Some(&owner.id()), Some("Stopped from Atelier"))
+        .unwrap(), KillOutcome::Requested);
+    jobs.wait(&id, 1000.0, Some(&owner.id()), None).await.unwrap();
+    assert_eq!(jobs.get(&id, Some(&owner.id())).unwrap().status, JobStatus::Killed);
+    assert!(jobs.get(&id, Some(&parent.id())).is_err());
+}
+
+#[tokio::test]
 async fn records_a_producer_reported_failed_outcome() {
     let world = harness(json!({})).await;
     let owner = live_agent(&world.ctx, "failed-owner", None).await;

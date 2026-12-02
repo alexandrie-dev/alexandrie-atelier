@@ -2,6 +2,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 import type { ThreadFindMatch } from "./threadFind";
 import { useThreadFindHighlights } from "./threadFindHighlights";
+import { isCurrentHistoryNavigation } from "../../../../../t3-entry/history-window.logic.mjs";
 
 const FIND_MATCH_VIEW_MARGIN = 96;
 
@@ -182,6 +183,11 @@ export function useThreadFindNavigation({
   contentInsetEndAdjustment,
   listReady,
   historyControls,
+  onNavigationError,
+  registerNavigationRetry,
+  setNavigationReady,
+  registerReturnToLatest,
+  setHistoryWindowEntryId,
 }: {
   container: HTMLElement | null;
   query: string;
@@ -197,21 +203,22 @@ export function useThreadFindNavigation({
         readonly hasMoreHistory: boolean;
         readonly loading: boolean;
         readonly error: string | null;
-        readonly onLoadEarlier: (throughEntryId?: string) => void;
+        readonly onLoadEarlier: (throughEntryId?: string) => Promise<unknown> | unknown;
       }
     | undefined;
+  onNavigationError?: (message: string | null) => void;
+  registerNavigationRetry?: (retry: (() => void) | null) => void;
+  setNavigationReady?: (ready: boolean) => void;
+  registerReturnToLatest?: (action: (() => void) | null) => void;
+  setHistoryWindowEntryId?: (entryId: string | null) => void;
 }) {
   const matchKey = match ? `${navigationId}:${query}:${match.entryId}:${match.occurrence}` : null;
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;
-  const stateRef = useRef<RevealState>({
-    positioning: null,
-    settledMatch: null,
-    activeRange: null,
-    pagingPosition: null,
-    revealedMatch: null,
-    positionedEntries: null,
-  });
+  const reportNavigationError = useEffectEvent((message: string | null) => onNavigationError?.(message));
+  const registerRetry = useEffectEvent((retry: (() => void) | null) => registerNavigationRetry?.(retry));
+  const setRangeReady = useEffectEvent((ready: boolean) => setNavigationReady?.(ready));
+  const registerReturn = useEffectEvent((action: (() => void) | null) => registerReturnToLatest?.(action));
   const readInputs = useEffectEvent((): RevealInputs => ({
     matchKey,
     rowIndex,
@@ -222,6 +229,36 @@ export function useThreadFindNavigation({
     contentInsetEndAdjustment,
     container,
   }));
+  const loadAddressedMatch = useEffectEvent((requestKey: string, entryId: string) => {
+    if (!match || !historyControls || matchKey !== requestKey || match.entryId !== entryId) return;
+    reportNavigationError(null);
+    void Promise.resolve(historyControls.onLoadEarlier(entryId)).then(
+      (response) => {
+        if (!isCurrentHistoryNavigation(readInputs().matchKey, requestKey)) return;
+        const result = (response as { value?: unknown } | null)?.value ?? response;
+        const tag = (result as { _tag?: string } | null)?._tag;
+        if (tag === "error") {
+          reportNavigationError(String((result as { message?: string }).message ?? "Could not load this result."));
+        } else if (tag === "noop") {
+          reportNavigationError("This result is no longer available.");
+        } else {
+          reportNavigationError(null);
+        }
+      },
+      (error: unknown) => {
+        if (isCurrentHistoryNavigation(readInputs().matchKey, requestKey))
+          reportNavigationError(error instanceof Error ? error.message : "Could not load this result.");
+      },
+    );
+  });
+  const stateRef = useRef<RevealState>({
+    positioning: null,
+    settledMatch: null,
+    activeRange: null,
+    pagingPosition: null,
+    revealedMatch: null,
+    positionedEntries: null,
+  });
   // H/Z: stays an effect. The listener compares against the entries rendered at
   // scroll time; the viewport ref callback in MessagesTimeline cannot read
   // them without a latest-ref mirror, and capturing them would re-attach the
@@ -251,6 +288,18 @@ export function useThreadFindNavigation({
     key: null,
     pages: new Set(),
   });
+  const returnedWindowMatchRef = useRef<string | null>(null);
+  // A new query or match is a different navigation attempt; never leave the old
+  // failure or retry action attached to the new selection.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears per-match navigation feedback when the selected result changes
+  useEffect(() => {
+    reportNavigationError(null);
+    registerRetry(null);
+    setRangeReady(false);
+    registerReturn(null);
+    setHistoryWindowEntryId?.(null);
+    returnedWindowMatchRef.current = null;
+  }, [matchKey]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history pages until the active match's entry is loaded
   useEffect(() => {
     if (requestedPagesRef.current.key !== matchKey)
@@ -268,8 +317,25 @@ export function useThreadFindNavigation({
     if (requestedPagesRef.current.pages.has(cursor)) return;
     requestedPagesRef.current.pages.add(cursor);
 
-    historyControls.onLoadEarlier(match.entryId);
-  }, [entries, historyControls, listReady, match, matchKey, rowIndex]);
+    const requestKey = matchKey;
+    const entryId = match.entryId;
+    if (requestKey === null) return;
+    if (returnedWindowMatchRef.current !== requestKey) setHistoryWindowEntryId?.(entryId);
+    loadAddressedMatch(requestKey, entryId);
+    registerRetry(() => loadAddressedMatch(requestKey, entryId));
+  }, [entries, historyControls, listReady, match, matchKey, rowIndex, setHistoryWindowEntryId]);
+  // The target has arrived outside the live window. Keep its explicit location
+  // discoverable and let the reader return to the newest messages in one action.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the return action once the requested row enters the timeline
+  useEffect(() => {
+    if (!match || rowIndex < 0 || requestedPagesRef.current.key !== matchKey || requestedPagesRef.current.pages.size === 0 || returnedWindowMatchRef.current === matchKey) return;
+    setRangeReady(true);
+    setHistoryWindowEntryId?.(match.entryId);
+    registerReturn(() => {
+      returnedWindowMatchRef.current = matchKey;
+      listRef.current?.scrollToEnd({ animated: true });
+    });
+  }, [match, matchKey, rowIndex, listRef, setHistoryWindowEntryId]);
   const reveal = useEffectEvent((range: Range | null, inputs: RevealInputs) =>
     revealThreadFindMatch(range, inputs, { state: stateRef.current, listRef, readInputs }),
   );

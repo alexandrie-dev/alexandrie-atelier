@@ -515,6 +515,7 @@ fn start_params(temp: &TempDir, resume: Option<String>) -> StartParams {
         cwd_identity: None,
         model: Some("gpt-stub".into()),
         effort: Some("high".into()),
+        service_tier: None,
         interaction_mode: InteractionMode::Default,
         policy: HarnessPolicy::default(),
         resume: resume.map(Into::into),
@@ -1225,6 +1226,46 @@ async fn event(events: &mut tokio::sync::mpsc::Receiver<HarnessEvent>) -> Harnes
         .unwrap()
 }
 
+#[tokio::test]
+async fn malformed_text_and_file_change_notifications_end_with_local_diagnostics() {
+    for (scenario, diagnostic) in [
+        ("malformed-agent-delta", "incomplete answer update"),
+        ("malformed-file-change", "incomplete file-change list"),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let (harness, _) = harness(&temp, scenario);
+        let mut started = harness
+            .start_or_resume(start_params(&temp, None))
+            .await
+            .unwrap();
+        started
+            .session
+            .prompt(PromptParams {
+                turn_id: "protocol-diagnostic".into(),
+                text: "Continue with the fixture.".into(),
+                ..PromptParams::default()
+            })
+            .await
+            .unwrap();
+        loop {
+            match event(&mut started.events).await {
+                HarnessEvent::SessionEnded {
+                    message: Some(message),
+                    ..
+                } => {
+                    assert!(message.contains(diagnostic), "{message}");
+                    assert!(message.to_ascii_lowercase().contains("retry"), "{message}");
+                    break;
+                }
+                HarnessEvent::SessionEnded { message: None, .. } => {
+                    panic!("missing local diagnostic")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 async fn turn_aborted(events: &mut tokio::sync::mpsc::Receiver<HarnessEvent>, expected: &str) {
     loop {
         match event(events).await {
@@ -1280,7 +1321,7 @@ async fn discovery_uses_app_server_models_and_account() {
     let temp = TempDir::new().unwrap();
     let (harness, _) = harness(&temp, "discover");
     let (found, status) = harness.discover_with_status().await.unwrap();
-    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(found.auth, AuthState::Authenticated);
     assert_eq!(found.models.len(), 1);
     assert_eq!(found.models[0].id, "gpt-stub");
@@ -1294,7 +1335,7 @@ async fn initialize_drains_large_stderr_before_discovery_can_continue() {
     let (harness, log) = harness(&temp, "initialize-stderr-pressure");
     let (found, status) = harness.discover_with_status().await.unwrap();
 
-    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(found.auth, AuthState::Authenticated);
     assert_eq!(found.models[0].id, "gpt-stub");
     let wire = lines(&log);
@@ -1331,6 +1372,20 @@ async fn initialize_reports_stderr_and_exit_status_before_thread_start() {
         .filter_map(|entry| entry["method"].as_str())
         .collect();
     assert_eq!(methods, ["initialize"]);
+}
+
+#[tokio::test]
+async fn discovery_marks_a_missing_required_app_server_method_incompatible() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "probe-method-missing");
+    let (found, status) = harness.discover_with_status().await.unwrap();
+    assert_eq!(status, VersionStatus::Unsupported);
+    assert!(
+        found
+            .detail
+            .as_deref()
+            .is_some_and(|text| text.contains("required discovery method"))
+    );
 }
 
 #[tokio::test]
@@ -1629,6 +1684,7 @@ async fn a_future_model_effort_is_forwarded_without_a_hard_coded_allowlist() {
     let (harness, log) = harness(&temp, "future-effort");
     let mut params = start_params(&temp, None);
     params.effort = Some("super-high".into());
+    params.service_tier = Some("fast".into());
     let mut started = harness
         .start_with_access(params, AccessMode::Confirm)
         .await
@@ -1660,6 +1716,10 @@ async fn a_future_model_effort_is_forwarded_without_a_hard_coded_allowlist() {
     assert_eq!(
         turn.pointer("/params/effort").and_then(Value::as_str),
         Some("super-high")
+    );
+    assert_eq!(
+        turn.pointer("/params/serviceTier").and_then(Value::as_str),
+        Some("fast")
     );
 }
 
@@ -2951,7 +3011,7 @@ async fn late_interrupt_error_does_not_close_replacement_turn() {
 }
 
 #[tokio::test]
-async fn compatible_app_servers_start_regardless_of_version_metadata() {
+async fn app_server_version_metadata_is_not_mistaken_for_a_checked_compatibility_range() {
     for (banner, expected) in [
         ("codex-cli 0.110.0", Some("0.110.0")),
         ("codex-cli 0.172.0", Some("0.172.0")),
@@ -2965,7 +3025,7 @@ async fn compatible_app_servers_start_regardless_of_version_metadata() {
             ..CodexConfig::default()
         });
         let (discovery, status) = harness.discover_with_status().await.unwrap();
-        assert_eq!(status, VersionStatus::Supported);
+        assert_eq!(status, VersionStatus::Unknown);
         assert_eq!(discovery.version.as_deref(), expected);
         let started = harness
             .start_with_access(start_params(&temp, None), AccessMode::Confirm)
@@ -3328,13 +3388,65 @@ async fn unsupported_coding_goals_report_an_actionable_error() {
             .unwrap()
             .await
             .unwrap();
-        let HarnessEvent::TurnFailed { error, .. } = event(&mut started.events).await else {
-            panic!("goal command should report a compatibility error");
-        };
-        assert_eq!(error.code, hoh_external_harness::code::POLICY_UNAVAILABLE);
-        assert!(error.message.contains("Update Codex"));
+        let mut diagnostic = false;
+        loop {
+            match event(&mut started.events).await {
+                HarnessEvent::TextFinal { text, .. } => {
+                    diagnostic = true;
+                    assert!(text.contains("goal controls are unavailable"));
+                    assert!(text.contains("update Codex"));
+                }
+                HarnessEvent::TurnCompleted { turn_id } => {
+                    assert_eq!(turn_id, "unsupported");
+                    break;
+                }
+                HarnessEvent::TurnFailed { error, .. } => panic!("goal API lost the turn: {error}"),
+                other => assert!(
+                    !matches!(other, HarnessEvent::SessionEnded { .. }),
+                    "{other:?}"
+                ),
+            }
+        }
+        assert!(diagnostic);
         started.session.terminate(Duration::ZERO).await;
     }
+}
+
+#[tokio::test]
+async fn unsupported_goal_api_does_not_block_chat_resume_or_the_next_turn() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "resume-goal-api-unsupported");
+    let mut started = harness
+        .start_or_resume(start_params(&temp, Some("thread-stub".into())))
+        .await
+        .expect("the conversation should resume when goal metadata is unsupported");
+    started
+        .session
+        .prompt(goal_test_prompt(
+            "after-resume",
+            "Continue the conversation.",
+        ))
+        .await
+        .unwrap();
+    let mut diagnostic = false;
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::Status { text } => {
+                diagnostic = true;
+                assert!(text.contains("goal controls are unavailable"));
+                assert!(text.contains("turn will continue"));
+            }
+            HarnessEvent::TurnCompleted { turn_id } if turn_id == "after-resume" => {
+                break;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("resumed prompt failed: {error}"),
+            other => assert!(
+                !matches!(other, HarnessEvent::SessionEnded { .. }),
+                "{other:?}"
+            ),
+        }
+    }
+    assert!(diagnostic);
 }
 
 #[tokio::test]
@@ -3430,6 +3542,18 @@ async fn cold_resume_requires_explicit_reactivation_after_a_failed_launch() {
     assert_eq!(requests.last().unwrap()["params"]["excludeTurns"], true);
     fs::write(log.with_extension("release"), "").unwrap();
     let mut started = harness.start_or_resume(params()).await.unwrap();
+    match event(&mut started.events).await {
+        HarnessEvent::GoalChanged { goal: Some(goal) } => {
+            assert_eq!(goal.status, HarnessGoalStatus::Paused);
+            assert_eq!(
+                goal.pause_reason.as_deref(),
+                Some(
+                    "This goal is paused. Atelier cannot verify why the previous session stopped; review the current Codex state before continuing. Prior access settings remain in force."
+                )
+            );
+        }
+        other => panic!("expected a reasoned paused-goal snapshot, got {other:?}"),
+    }
     started
         .session
         .prompt(goal_test_prompt("follow-up", "Ordinary follow-up"))
@@ -4428,7 +4552,15 @@ async fn check_discovery_account(requires: bool, expected: AuthState) {
     let found = harness.discover().await.unwrap();
     assert!(found.installed);
     assert_eq!(found.auth, expected);
-    assert_eq!(found.detail.is_some(), requires);
+    let detail = found.detail.as_deref().unwrap();
+    if requires {
+        assert!(detail.contains("codex login"));
+    } else {
+        assert_eq!(
+            detail,
+            "Codex reported no available models. Retry discovery."
+        );
+    }
     let account = lines(&log)
         .into_iter()
         .find(|line| line["method"] == "account/read")
@@ -4468,7 +4600,7 @@ async fn t3_codex_discovery_follows_model_pages_without_rewriting_reported_ids()
         Duration::from_secs(3),
     );
     let (found, status) = harness.discover_with_status().await.unwrap();
-    assert_eq!(status, VersionStatus::Supported);
+    assert_eq!(status, VersionStatus::Unknown);
     assert_eq!(found.auth, AuthState::Authenticated);
     let ids: Vec<_> = found.models.iter().map(|model| model.id.as_str()).collect();
     assert_eq!(ids, ["provider/gpt-a", "fallback-id"]);
@@ -4868,4 +5000,82 @@ async fn a_non_executable_configured_codex_path_does_not_probe_a_healthy_sibling
             .iter()
             .any(|e| e["method"] == "account/read")
     );
+}
+
+#[tokio::test]
+async fn accepted_turn_start_without_started_notification_fails_once_and_clears_the_turn() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "turn-start-no-start");
+    let mut started = harness
+        .start_or_resume(start_params(&temp, None))
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "turn-no-start".into(),
+            text: "synthetic prompt".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Some(event) = started.events.recv().await else {
+                panic!("Codex app-server ended before reporting the failed start");
+            };
+            if let HarnessEvent::TurnFailed { turn_id, error } = event {
+                assert_eq!(turn_id, "turn-no-start");
+                assert_eq!(error.code, hoh_external_harness::code::PROTOCOL);
+                assert!(error.message.contains("did not report turn/started"));
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the accepted start must settle after the bounded turn/started wait");
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|request| request["method"] == "turn/start")
+            .count(),
+        1,
+        "the accepted prompt must not be replayed automatically"
+    );
+    started.session.terminate(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn unknown_terminal_status_fails_instead_of_completing_the_turn() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "unknown-terminal-status");
+    let mut started = harness
+        .start_or_resume(start_params(&temp, None))
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "turn-unknown-status".into(),
+            text: "synthetic prompt".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::TurnFailed { turn_id, error } => {
+                assert_eq!(turn_id, "turn-unknown-status");
+                assert!(error.message.contains("budgetExceededV2"));
+                break;
+            }
+            HarnessEvent::TurnCompleted { .. } => {
+                panic!("unknown terminal status was reported as success")
+            }
+            _ => {}
+        }
+    }
+    started.session.terminate(Duration::ZERO).await;
 }

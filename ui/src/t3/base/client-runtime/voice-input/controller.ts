@@ -284,7 +284,10 @@ function transcriptionFailure(error: unknown, resolve: MFunctionType): VoiceInpu
     };
   }
   return isVoiceTranscriptionError(error)
-    ? { message: errorDisplayMessage(error, resolve) ?? error.message }
+    ? {
+        message: errorDisplayMessage(error, resolve) ?? error.message,
+        ...(error.code === "transcription-failed" ? { code: "transcription-failed" as const } : {}),
+      }
     : {
         message: resolve(msg("Could not transcribe this recording.")),
         code: "transcription-failed",
@@ -309,7 +312,7 @@ export class VoiceInputController {
   private recordingConfigured = false;
   private finishing = false;
   private retryRecording: {
-    uri: string;
+    uri: string | null;
     ownerKey: string;
     transcription: PreparedVoiceTranscription;
   } | null = null;
@@ -613,8 +616,7 @@ export class VoiceInputController {
           if (
             this.dependencies.retryFailedRecording &&
             !this.liveTranscription &&
-            !transcription.streaming &&
-            recordingUri
+            (transcription.streaming || recordingUri)
           ) {
             this.retryRecording = {
               uri: recordingUri,
@@ -748,7 +750,7 @@ export class VoiceInputController {
       } catch {}
     }
     this.ownedRecordingUris.clear();
-    if (this.retryRecording) this.ownedRecordingUris.add(this.retryRecording.uri);
+    if (this.retryRecording?.uri) this.ownedRecordingUris.add(this.retryRecording.uri);
   }
 
   private rememberRecordingUri(uri: string | null): void {

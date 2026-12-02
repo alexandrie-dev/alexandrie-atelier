@@ -171,6 +171,16 @@ export function captureAssistantTextSelection(
   return selector === null ? null : { source, selector, range };
 }
 
+export function selectionSpansAssistantResponses(viewport: HTMLElement, range: Range): boolean {
+  let hasResponse = false;
+  for (const source of viewport.querySelectorAll<HTMLElement>("[data-assistant-citation-source]")) {
+    if (!range.intersectsNode(source) || !selectedTextBoundary(range, source, false)) continue;
+    if (hasResponse) return true;
+    hasResponse = true;
+  }
+  return false;
+}
+
 /** How much of a response a reply carries: enough to recognise it, not to resend it. */
 const RESPONSE_OPENING_LENGTH = 300;
 

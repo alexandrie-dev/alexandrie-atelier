@@ -19,6 +19,7 @@ import { stackedThreadToast, toastManager } from '~/components/ui/toast';
 import { openCommandPalette } from '~/commandPaletteBus';
 import { isConfirmDialogActive } from '~/confirmDialog';
 import { useClientSettings } from '~/hooks/useSettings';
+import { useLocale } from 'gt-react';
 import { useThreadActions } from '~/hooks/useThreadActions';
 import { ensureLocalApi } from '~/localApi';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
@@ -27,6 +28,8 @@ import type { HomeAgent as Agent, HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
 import { HomeReviewCarousel } from './HomeReviewCarousel';
 import { openQuickView, QuickViewDialog } from './QuickViewDialog';
+import { actionErrorMessage, createActionFlight } from './home-action-flight';
+import { reconcileDoneArchiveSelection } from './bulk-archive.logic.mjs';
 import { useExternalUiCatalog } from './external-ui-sdk';
 import { homeReviewEntries } from './home-review-queue';
 import {
@@ -37,10 +40,12 @@ import {
   updateProjectDisclosure,
 } from './grouping';
 import './home.css';
+import { localized, localizedHomeError } from './locale';
 
 type Entry = HomeEntry & { runner: HohExecutor };
 interface Home {
   version(): number; subscribe(listener: () => void): () => void; entries(): HomeEntry[]; projectEntries(): HomeEntry[]; projectTitle(id: string): string; projectKey(id: string): string;
+  retrySave(): boolean;
   answer(threadId: string, requestId: string, decision: 'accept' | 'decline'): Promise<void>;
   complete(threadId: string, turnOrdinal: number): Promise<boolean>;
 }
@@ -57,8 +62,11 @@ export function projectLabel(projectId: string, title: string): string | null {
 const dateLabel = (date: Date) => date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 /** Title of the home without projects (NoProjectsHero.tsx, vite.ts): greeting and the date. */
 export function Greeting() {
+  const locale = useLocale();
   const date = new Date();
-  return <span className="hoh-home__greeting">{greeting(date.getHours())}<span className="mt-1 block text-sm font-normal text-muted-foreground">{dateLabel(date)}</span></span>;
+  const hour = date.getHours();
+  const greetingText = localized(locale, greeting(hour), hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер');
+  return <span className="hoh-home__greeting">{greetingText}<span className="mt-1 block text-sm font-normal text-muted-foreground">{date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}</span></span>;
 }
 export function sameDay(a: number, b: number): boolean { return new Date(a).toDateString() === new Date(b).toDateString(); }
 export function elapsed(from: number, to: number): string {
@@ -105,46 +113,96 @@ function PartnershipMark({ entry }: { entry: Entry }) {
 }
 
 function Steps({ entry }: { entry: Entry }) {
+  const locale = useLocale();
   if (entry.steps.total === 0 || entry.canComplete) return null;
+  const progress = localized(locale, `${entry.steps.done} of ${entry.steps.total} steps`, `${entry.steps.done} из ${entry.steps.total} шагов`);
   return (
-    <span className="hoh-steps" data-waiting={entry.state === 'waiting' || undefined} title={`${entry.steps.done} of ${entry.steps.total} steps`}>
-      {Array.from({ length: Math.min(entry.steps.total, 12) }, (_, index) => (
-        <i key={index} data-done={index < entry.steps.done || undefined} data-open={index >= entry.steps.done || undefined} />
-      ))}
+    <span className="hoh-steps" data-waiting={entry.state === 'waiting' || undefined}>
+      <span className="hoh-steps__bars" aria-hidden="true">
+        {Array.from({ length: Math.min(entry.steps.total, 12) }, (_, index) => (
+          <i key={index} data-done={index < entry.steps.done || undefined} data-open={index >= entry.steps.done || undefined} />
+        ))}
+      </span>
+      <span className="hoh-steps__label">{progress}</span>
     </span>
   );
 }
 function StateDot({ state }: { state: Agent['state'] }) {
-  return state === 'working' ? <span className="hoh-orbit" aria-hidden /> : state === 'done' ? <CheckIcon className="hoh-tick" aria-hidden /> : <XIcon className="hoh-tick" data-failed="" aria-hidden />;
+  return state === 'working' ? <span className="hoh-orbit" aria-hidden /> : state === 'done' ? <CheckIcon className="hoh-tick" aria-hidden /> : state === 'waiting' || state === 'interrupted' ? <span className="hoh-sub__state" aria-hidden>{state === 'waiting' ? '…' : 'Ⅱ'}</span> : <XIcon className="hoh-tick" data-failed="" aria-hidden />;
 }
 function Sub({ agent, now }: { agent: Agent; now: number }) {
+  const locale = useLocale();
+  const labels = {
+    working: ['Working', 'Работает'],
+    waiting: ['Waiting', 'Ожидает'],
+    done: ['Done', 'Завершён'],
+    failed: ['Failed', 'Ошибка'],
+    interrupted: ['Interrupted', 'Прерван'],
+  } as const;
+  const [english, russian] = labels[agent.state];
+  const status = localized(locale, english, russian);
+  const report = agent.result?.trim() || null;
+  const preview = report ? report.replace(/\s+/g, ' ').slice(0, 180) : null;
   return (
     <div className="hoh-sub" data-state={agent.state} title={[`${agent.kind}: ${agent.name}`, agent.currentStep].filter(Boolean).join('\n')}>
       <StateDot state={agent.state} />
       <span className="hoh-sub__copy">
         <span className="hoh-sub__name">{agent.name}</span>
         {agent.currentStep ? <span className="hoh-sub__step">{agent.currentStep}</span> : null}
+        {report ? <details className="hoh-sub__report">
+          <summary aria-label={`Read full report from ${agent.name}`}>{preview}{report.length > 180 ? '…' : ''} <span>Full report</span></summary>
+          <pre tabIndex={0} aria-label={`Full report from ${agent.name}`}>{report}</pre>
+        </details> : null}
       </span>
       <small>{agent.kind}</small>
+      <small className="hoh-sub__status" role="status">{status}</small>
       <time>{elapsed(agent.startedAt, agent.doneAt ?? now)}</time>
     </div>
   );
 }
 /** What Claude asks, as T3 shows its request: the kind, the command or file itself, the chat's own Approve / Decline. */
 function Ask({ entry, view }: { entry: Entry; view: View }) {
+  const locale = useLocale();
   const request = entry.request!;
   const detailId = useId();
+  const contextId = useId();
   const [expanded, setExpanded] = useState(false);
+  const [sending, setSending] = useState<'accept' | 'decline' | null>(null);
+  const [failure, setFailure] = useState<{ decision: 'accept' | 'decline'; message: string } | null>(null);
+  const flight = useRef(createActionFlight());
+  const sendDecision = async (decision: 'accept' | 'decline') => {
+    if (!expanded || flight.current.active) return;
+    setFailure(null);
+    setSending(decision);
+    try {
+      const result = await flight.current.run(() => {
+        if (!view.host) throw new Error('The chat host is not available. Try again.');
+        return view.host.answer(entry.id, request.id, decision);
+      });
+      if (!result.started) return;
+    } catch (error) {
+      setFailure({
+        decision,
+        message: actionErrorMessage(error, 'The answer was not confirmed. Try again.'),
+      });
+    } finally {
+      setSending(null);
+    }
+  };
+  const requestName = request.kind === 'question' ? localized(locale, 'Question', 'Вопрос') : localized(locale, requestLabel(request), request.requestKind === 'file-change' ? 'Подтверждение изменения файла' : request.requestKind === 'file-read' ? 'Подтверждение чтения файла' : request.requestKind === 'permission' ? 'Разрешение приложения' : request.requestKind === 'mcp-elicitation' ? 'Доступ приложения' : 'Подтверждение команды');
+  const decisionLabel = requestName.toLowerCase();
   return (
     <div className="hoh-ask__item">
-      <div className="hoh-ask__kind">{requestLabel(request)}</div>
+      {entry.parentTitle ? <div className="hoh-ask__kind">{localized(locale, `Side chat of ${entry.parentTitle}`, `Боковой чат: ${entry.parentTitle}`)}</div> : null}
+      <div className="hoh-ask__kind">{requestName}</div>
       <button
         type="button"
         className="hoh-ask__detail"
         aria-controls={detailId}
         aria-expanded={expanded}
-        aria-label={expanded ? 'Collapse request details' : 'Expand request details'}
-        title={expanded ? 'Collapse request details' : 'Expand request details'}
+        aria-describedby={detailId}
+        aria-label={`${expanded ? localized(locale, 'Hide', 'Скрыть') : localized(locale, 'Show full', 'Показать полностью')} ${decisionLabel} ${localized(locale, 'details for', 'для')} ${entry.title}`}
+        title={`${expanded ? localized(locale, 'Hide', 'Скрыть') : localized(locale, 'Show full', 'Показать полностью')} ${localized(locale, 'request details', 'сведения о запросе')}`}
         onClick={() => setExpanded((value) => !value)}
       >
         <code id={detailId} className="hoh-ask__text" data-approval-detail="complete" data-expanded={expanded || undefined}>
@@ -152,12 +210,25 @@ function Ask({ entry, view }: { entry: Entry; view: View }) {
         </code>
       </button>
       {request.kind === 'approval' ? (
-        <div className="hoh-ask__actions">
-          <Button variant="outline" size="sm" onClick={() => void view.host?.answer(entry.id, request.id, 'decline')}>Decline</Button>
-          <Button size="sm" onClick={() => void view.host?.answer(entry.id, request.id, 'accept')}>Approve</Button>
+        <div className="hoh-ask__actions" aria-busy={sending !== null || undefined}>
+          <span id={contextId} className="sr-only">Decision for {entry.title}: {requestLabel(request)}. Review the full request details before choosing.</span>
+          <Button variant="outline" size="sm" aria-describedby={`${detailId} ${contextId}`} disabled={!expanded || sending !== null}
+            onClick={() => void sendDecision('decline')}>
+            {sending === 'decline' ? localized(locale, 'Declining…', 'Отклоняем…') : localized(locale, 'Decline', 'Отклонить')}
+          </Button>
+          <Button size="sm" aria-describedby={`${detailId} ${contextId}`} disabled={!expanded || sending !== null}
+            onClick={() => void sendDecision('accept')}>
+            {sending === 'accept' ? localized(locale, 'Allowing once…', 'Разрешаем один раз…') : localized(locale, 'Allow once', 'Разрешить один раз')}
+          </Button>
+          {sending ? <span className="hoh-ask__sending" role="status">{localized(locale, sending === 'accept' ? 'Sending your approval…' : 'Sending your decision to decline…', sending === 'accept' ? 'Отправляем подтверждение…' : 'Отправляем отказ…')}</span> : null}
+          {failure ? <div className="hoh-ask__failure" role="alert">
+            <span>{failure.message}</span>
+            <Button type="button" variant="outline" size="sm" disabled={!expanded || sending !== null}
+              onClick={() => void sendDecision(failure.decision)}>{localized(locale, `Retry ${failure.decision === 'accept' ? 'approval' : 'decline'}`, failure.decision === 'accept' ? 'Повторить подтверждение' : 'Повторить отказ')}</Button>
+          </div> : null}
         </div>
       ) : (
-        <div className="hoh-ask__actions"><Button variant="outline" size="sm" onClick={() => view.open(entry.id)}>Answer in the thread</Button></div>
+        <div className="hoh-ask__actions"><Button variant="outline" size="sm" onClick={() => view.open(entry.id)}>{localized(locale, 'Answer in the thread', 'Ответить в чате')}</Button></div>
       )}
     </div>
   );
@@ -168,24 +239,35 @@ export function waitingLabel(entry: Pick<Entry, 'stopped' | 'interrupted' | 'can
 type Complete = (entry: Entry, event: MouseEvent<HTMLButtonElement>) => void;
 const CREATOR_STATES = { working: 'Working', ended: 'Inactive' };
 
-function EntryCard({ entry, view, complete, grouped, archive, archiving }: {
+function EntryCard({ entry, view, complete, grouped, archive, archiving, completionError }: {
   entry: Entry; view: View; complete: Complete; grouped: boolean;
   archive?(entries: Entry[], event: MouseEvent<HTMLButtonElement>): void; archiving?: boolean;
+  completionError?: string;
 }) {
+  const locale = useLocale();
   const waiting = entry.state === 'waiting';
   const project = waiting && !grouped && !entry.pluginCreator ? projectLabel(entry.projectId, view.where(entry)) : null;
-  const label = waiting ? waitingLabel(entry) : entry.pluginCreator && entry.state !== 'done' && CREATOR_STATES[entry.state];
+  const label = waiting
+    ? localized(locale, waitingLabel(entry), entry.stopped ? 'Остановлен' : entry.interrupted ? 'Прерван' : entry.canComplete ? 'Готов к проверке' : 'Ожидает вашего ответа')
+    : entry.failed ? localized(locale, 'Failed', 'Ошибка')
+      : entry.pluginCreator && entry.state !== 'done' ? localized(locale, CREATOR_STATES[entry.state], entry.state === 'working' ? 'Работает' : 'Неактивен') : null;
   return (
     <article className={entry.pluginCreator ? 'hoh-card hoh-card--plugin-creator' : 'hoh-card'} data-state={entry.state} data-thread-id={entry.id}>
       <button type="button" className="hoh-card__open" aria-label={`Open ${entry.title}`} title={waiting ? undefined : entry.title} onClick={() => view.open(entry.id)} />
       {entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
       <span className="hoh-card__title">{entry.title}</span>
       {project ? <span className="hoh-card__where">{project}</span> : null}
-      {waiting && entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null}
+      {entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null}
       {label ? (
         <span className="hoh-card__state">
           <b>{label}</b>
-          {entry.canComplete ? <Button className="hoh-card__complete" variant="ghost-muted" size="micro" onClick={(event) => complete(entry, event)}><CheckIcon aria-hidden />Mark done</Button> : null}
+          {entry.canComplete ? <>
+            <Button className="hoh-card__complete" variant="ghost-muted" size="micro" onClick={(event) => complete(entry, event)}><CheckIcon aria-hidden />{localized(locale, 'Mark done', 'Завершить')}</Button>
+            {completionError ? <span className="hoh-card__complete-error" role="alert">
+              {localizedHomeError(locale, completionError)}
+              <Button type="button" variant="outline" size="sm" onClick={(event) => complete(entry, event)}>{localized(locale, 'Retry Mark done', 'Повторить завершение')}</Button>
+            </span> : null}
+          </> : null}
           {waiting || entry.state === 'working' ? <span className="hoh-card__elapsed">{elapsed(entry.startedAt, view.now)}</span> : null}
         </span>
       ) : null}
@@ -214,19 +296,21 @@ interface Completion {
 function AgentClusters({ entries, view, projectId = null, pluginCreator = false }: {
   entries: Entry[]; view: View; projectId?: string | null; pluginCreator?: boolean;
 }) {
+  const locale = useLocale();
   const root = useRef<HTMLDivElement>(null);
   const flights = useRef<HTMLDivElement>(null);
   const doneToggle = useRef<HTMLButtonElement>(null);
   const pending = useRef(new Map<string, Completion>());
+  const [completionErrors, setCompletionErrors] = useState<Map<string, string>>(() => new Map());
   const doneId = useId();
   const [archiving, setArchiving] = useState(false);
   const expanded = pluginCreator || !view.collapsedDone.has(projectId);
   const done = entries.filter((entry) => entry.state === 'done').sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
   const sections = [
-    { state: 'waiting', label: 'Waiting for you', items: entries.filter((entry) => entry.state === 'waiting') },
-    { state: 'working', label: 'Working', items: entries.filter((entry) => entry.state === 'working') },
-    { state: 'ended', label: 'Inactive', items: entries.filter((entry) => entry.state === 'ended') },
-    { state: 'done', label: 'Done', items: done },
+    { state: 'waiting', label: localized(locale, 'Waiting for you', 'Ожидают вас'), items: entries.filter((entry) => entry.state === 'waiting') },
+    { state: 'working', label: localized(locale, 'Working', 'В работе'), items: entries.filter((entry) => entry.state === 'working') },
+    { state: 'ended', label: localized(locale, 'Inactive', 'Неактивны'), items: entries.filter((entry) => entry.state === 'ended') },
+    { state: 'done', label: localized(locale, 'Done', 'Завершены'), items: done },
   ];
 
   const archive = async (selected: Entry[], event: MouseEvent<HTMLButtonElement>) => {
@@ -262,15 +346,25 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
       preview: animate ? card.cloneNode(true) as HTMLElement : null,
     };
     pending.current.set(entry.id, completion);
+    setCompletionErrors((previous) => {
+      if (!previous.has(entry.id)) return previous;
+      const next = new Map(previous);
+      next.delete(entry.id);
+      return next;
+    });
     void view.host.complete(entry.id, entry.turnOrdinal).then((marked) => {
       // A stale click can be ignored by the host while the thread is loading.
-      if (!marked && pending.current.get(entry.id) === completion) pending.current.delete(entry.id);
+      if (!marked && pending.current.get(entry.id) === completion) {
+        pending.current.delete(entry.id);
+        setCompletionErrors((previous) => new Map(previous).set(entry.id, 'Home could not confirm that this chat is ready to mark done. Review the chat and retry.'));
+      }
       if (marked && homeRoot && (document.activeElement === document.body || document.activeElement === source)) {
         homeRoot.focus({ preventScroll: true });
       }
     }, (error: unknown) => {
       if (pending.current.get(entry.id) === completion) pending.current.delete(entry.id);
-      console.error('Could not mark the chat done', error);
+      setCompletionErrors((previous) => new Map(previous).set(entry.id,
+        `Could not mark ${entry.title} done: ${actionErrorMessage(error, 'the host did not confirm the action')}`));
     });
   };
 
@@ -332,7 +426,8 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
     <div ref={root} className="hoh-agent-clusters" role={pluginCreator ? 'region' : undefined} aria-label={pluginCreator ? 'Plugin Creator' : undefined}>
       {pluginCreator ? (
         <div className="hoh-home__creator-cards">
-          {entries.map((entry) => <EntryCard key={entry.id} entry={entry} view={view} complete={complete} grouped={false} />)}
+          {entries.map((entry) => <EntryCard key={entry.id} entry={entry} view={view} complete={complete} grouped={false}
+            completionError={completionErrors.get(entry.id)} />)}
         </div>
       ) : sections.filter(({ items }) => items.length > 0).map(({ state, label, items }) => (
         <section key={state} className="hoh-agent-cluster" data-cluster={state}>
@@ -346,8 +441,8 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
             </h2>
             {state === 'done' ? (
               <Button variant="ghost-muted" size="compact" aria-disabled={archiving || undefined}
-                title="Archive all chats in this Done section" onClick={(event) => void archive(items, event)}>
-                <ArchiveIcon aria-hidden />Archive all
+                title={localized(locale, 'Archive all chats in this Done section', 'Архивировать все завершённые чаты')} onClick={(event) => void archive(items, event)}>
+                <ArchiveIcon aria-hidden />{localized(locale, 'Archive all', 'Архивировать все')}
               </Button>
             ) : null}
           </header>
@@ -358,7 +453,8 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
           >
             {items.map((entry) => (
               <EntryCard key={entry.id} entry={entry} view={view} complete={complete} grouped={projectId !== null}
-                archive={state === 'done' ? archive : undefined} archiving={archiving} />
+                archive={state === 'done' ? archive : undefined} archiving={archiving}
+                completionError={completionErrors.get(entry.id)} />
             ))}
           </div>
         </section>
@@ -370,6 +466,7 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
 
 /** Cards: an agent is a card, its subagents are lines inside it; the request that waits for the person stands above them. */
 function Cards({ entries, asking, creators, featured, view }: Lists) {
+  const locale = useLocale();
   return (
     <div className="hoh-home__inner">
       <div className="hoh-home__main">
@@ -381,7 +478,7 @@ function Cards({ entries, asking, creators, featured, view }: Lists) {
       {asking.length > 0 ? (
         <aside className="hoh-home__side">
           <div className="hoh-ask">
-            <div className="hoh-ask__head"><span>Needs your answer</span><span className="hoh-ask__count">{asking.length}</span></div>
+            <div className="hoh-ask__head"><span>{localized(locale, 'Needs your answer', 'Требуется ваш ответ')}</span><span className="hoh-ask__count">{asking.length}</span></div>
             {asking.map((entry) => (
               <div key={entry.request!.id} className="hoh-ask__block">
                 <div className="hoh-ask__where"><span><Mark entry={entry} />{entry.title}</span><span>{elapsed(entry.startedAt, view.now)}</span></div>
@@ -456,11 +553,33 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
   onLeave(): void;
   onToggle(): void;
 }) {
+  const locale = useLocale();
+  const detailsId = useId();
   const panelId = `hoh-project-agents-${group.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   const style = { '--hoh-project-color': `var(--hoh-project-color-${group.color})` } as CSSProperties;
   const count = group.totalChats ?? group.entries.length;
   const agentLabel = `${count} agent${count === 1 ? '' : 's'}`;
   const waitingCount = group.entries.filter((entry) => entry.state === 'waiting').length;
+  const stateDetails = [
+    [group.states.working, localized(locale, 'working', 'работают')],
+    [group.states.waiting, localized(locale, 'waiting', 'ждут ответа')],
+    [group.states.ready, localized(locale, 'ready for review', 'готовы к проверке')],
+    [group.states.interrupted, localized(locale, 'interrupted', 'прерваны')],
+    [group.states.stopped, localized(locale, 'stopped', 'остановлены')],
+    [group.states.done, localized(locale, 'done', 'завершены')],
+    [group.states.inactive, localized(locale, 'inactive', 'неактивны')],
+  ].map(([value, label]) => `${value} ${label}`).join(', ');
+  const runnerDetails = group.runners.map((runner) => runnerName[runner]).join(', ') || localized(locale, 'none', 'нет');
+  const prompts = group.entries.flatMap((entry) => entry.projectStats ? [entry.projectStats.prompts] : []);
+  const contexts = group.entries.flatMap((entry) => entry.projectStats?.peakContextTokens === undefined ? [] : [entry.projectStats.peakContextTokens]);
+  const costs = group.entries.flatMap((entry) => entry.projectStats?.reportedCostUsd === undefined ? [] : [entry.projectStats.reportedCostUsd]);
+  const costTotal = costs.reduce((sum, value) => sum + value, 0);
+  const costLabel = costTotal > 0 && costTotal < 0.01 ? '<$0.01' : formatUsd(costTotal);
+  const statDescription = [
+    `${localized(locale, 'All Tasks', 'Все задачи')}: ${prompts.length ? formatTokens(prompts.reduce((sum, value) => sum + value, 0)) : '—'}. ${localized(locale, 'Requests sent to agents.', 'Запросы, отправленные исполнителям.')} ${localized(locale, `Recorded for ${formatCount(prompts.length)} of ${formatCount(group.entries.length)} chats shown in this project`, `Есть данные для ${formatCount(prompts.length)} из ${formatCount(group.entries.length)} показанных чатов проекта`)}.`,
+    `${localized(locale, 'Summary Context', 'Контекст')}: ${contexts.length ? `${formatTokens(Math.max(...contexts))} ${localized(locale, 'peak', 'максимум')}` : '—'}. ${contexts.length ? localized(locale, `Peak context: ${formatCount(Math.max(...contexts))} tokens.`, `Максимальный размер контекста: ${formatCount(Math.max(...contexts))} токенов.`) : localized(locale, 'No context measurements recorded.', 'Измерения контекста не записаны.')} ${localized(locale, `Recorded for ${formatCount(contexts.length)} of ${formatCount(group.entries.length)} chats shown in this project`, `Есть данные для ${formatCount(contexts.length)} из ${formatCount(group.entries.length)} показанных чатов проекта`)}.`,
+    `${localized(locale, 'Reported cost', 'Заявленная стоимость')}: ${costs.length ? costLabel : '—'}. ${costs.length ? localized(locale, 'Provider-reported usage cost.', 'Стоимость использования по данным сервиса.') : localized(locale, 'No cost reported by the providers.', 'Сервисы не сообщили стоимость.')} ${localized(locale, `Recorded for ${formatCount(costs.length)} of ${formatCount(group.entries.length)} chats shown in this project`, `Есть данные для ${formatCount(costs.length)} из ${formatCount(group.entries.length)} показанных чатов проекта`)}.`,
+  ].join(' ');
   return (
     <button
       ref={setButton}
@@ -470,8 +589,10 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
       data-waiting={group.waiting > 0 || undefined}
       data-working={(group.waiting === 0 && group.states.working > 0) || undefined}
       data-expanded={expanded || undefined}
+      aria-label={`${group.title}, ${agentLabel}, ${waitingCount} ${localized(locale, 'waiting', 'ждут ответа')}`}
       aria-expanded={expanded}
       aria-controls={panelId}
+      aria-describedby={detailsId}
       onClick={onToggle}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
@@ -479,7 +600,7 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
     >
       <span className="hoh-project__top">
         <span className="hoh-project__icon" aria-hidden><i /><b /><em /></span>
-        <FolderStats entries={group.entries} />
+        <span aria-hidden="true"><FolderStats entries={group.entries} /></span>
       </span>
       <span className="hoh-project__heading">
         <span className="hoh-project__counts"><span>{agentLabel}</span><i /><span>{waitingCount} waiting</span></span>
@@ -492,7 +613,7 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
       <span className="hoh-project__footer">
         <span className="hoh-project__metric">
           <small>Agents</small>
-          <span className="hoh-project__segments" aria-label={`${group.states.working} working, ${group.states.waiting} waiting, ${group.states.ready} ready for review, ${group.states.interrupted} interrupted, ${group.states.stopped} stopped, ${group.states.done} done, ${group.states.inactive} inactive`}>
+          <span className="hoh-project__segments" aria-hidden="true">
             {group.states.working > 0 ? <i data-state="working" style={{ flexGrow: group.states.working }} /> : null}
             {group.states.waiting > 0 ? <i data-state="waiting" style={{ flexGrow: group.states.waiting }} /> : null}
             {group.states.ready > 0 ? <i data-state="ready" style={{ flexGrow: group.states.ready }} /> : null}
@@ -502,7 +623,10 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
             {group.states.inactive > 0 ? <i data-state="inactive" style={{ flexGrow: group.states.inactive }} /> : null}
           </span>
         </span>
-        <span className="hoh-project__metric hoh-project__metric--runners"><small>Runners</small><Runners runners={group.runners} /></span>
+        <span className="hoh-project__metric hoh-project__metric--runners"><small>Runners</small><span aria-hidden="true"><Runners runners={group.runners} /></span></span>
+      </span>
+      <span id={detailsId} className="sr-only">
+        {localized(locale, 'Project statistics.', 'Статистика проекта.')} {statDescription} {localized(locale, 'Agent status distribution:', 'Распределение состояний исполнителей:')} {stateDetails}. {localized(locale, 'Runners:', 'Исполнители:')} {runnerDetails}.
       </span>
     </button>
   );
@@ -555,8 +679,9 @@ function ProjectFolders({ groups, view }: { groups: ProjectGroup<Entry>[]; view:
       if (!disclosurePanel || !scroller) return;
       const panelRect = disclosurePanel.getBoundingClientRect();
       const scrollerRect = scroller.getBoundingClientRect();
-      if (panelRect.bottom > scrollerRect.bottom) scroller.scrollTo({ top: scroller.scrollTop + panelRect.bottom - scrollerRect.bottom + 8, behavior: 'smooth' });
-      else if (panelRect.top < scrollerRect.top) scroller.scrollTo({ top: scroller.scrollTop - (scrollerRect.top - panelRect.top) - 8, behavior: 'smooth' });
+      const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+      if (panelRect.bottom > scrollerRect.bottom) scroller.scrollTo({ top: scroller.scrollTop + panelRect.bottom - scrollerRect.bottom + 8, behavior });
+      else if (panelRect.top < scrollerRect.top) scroller.scrollTo({ top: scroller.scrollTop - (scrollerRect.top - panelRect.top) - 8, behavior });
     });
     return () => cancelAnimationFrame(frame);
   }, [openGroupId, panelAfter]);
@@ -619,6 +744,7 @@ function ProjectFolders({ groups, view }: { groups: ProjectGroup<Entry>[]; view:
 }
 
 function GroupedCards({ entries, asking, creators, featured, view, projectEntries }: Lists) {
+  const locale = useLocale();
   const groups = groupEntriesByProject(
     projectEntries,
     (projectId) => view.host?.projectTitle(projectId) ?? 'No project',
@@ -632,7 +758,7 @@ function GroupedCards({ entries, asking, creators, featured, view, projectEntrie
         {creators.length > 0 ? <AgentClusters entries={creators} view={view} pluginCreator /> : null}
         {groups.length > 0 ? (
           <section>
-            <h2 className="hoh-home__label">Projects <span className="hoh-home__count">{groups.length}</span></h2>
+            <h2 className="hoh-home__label">{localized(locale, 'Projects', 'Проекты')} <span className="hoh-home__count">{groups.length}</span></h2>
             <ProjectFolders groups={groups} view={view} />
           </section>
         ) : null}
@@ -640,7 +766,7 @@ function GroupedCards({ entries, asking, creators, featured, view, projectEntrie
       {asking.length > 0 ? (
         <aside className="hoh-home__side">
           <div className="hoh-ask">
-            <div className="hoh-ask__head"><span>Needs your answer</span><span className="hoh-ask__count">{asking.length}</span></div>
+            <div className="hoh-ask__head"><span>{localized(locale, 'Needs your answer', 'Требуется ваш ответ')}</span><span className="hoh-ask__count">{asking.length}</span></div>
             {asking.map((entry) => (
               <div key={entry.request!.id} className="hoh-ask__block">
                 <div className="hoh-ask__where"><span><Mark entry={entry} />{entry.title}</span><span>{elapsed(entry.startedAt, view.now)}</span></div>
@@ -656,13 +782,15 @@ function GroupedCards({ entries, asking, creators, featured, view, projectEntrie
 
 interface Lists { entries: Entry[]; asking: Entry[]; creators: Entry[]; projectEntries: Entry[]; view: View; featured?: ReactNode }
 function Head({ now, busy, hasFeaturedReview }: { now: number; busy: boolean; hasFeaturedReview: boolean }) {
+  const locale = useLocale();
   const date = new Date(now);
+  const hour = date.getHours();
   return (
     <div className="hoh-home__head">
-      <h1>{greeting(date.getHours())}</h1>
-      <div className="hoh-home__date">{dateLabel(date)}</div>
+      <h1>{localized(locale, greeting(hour), hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер')}</h1>
+      <div className="hoh-home__date">{date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}</div>
       {busy ? <Button size="sm" variant="outline" className="hoh-home__add-project" onClick={() => openCommandPalette({ open: 'add-project' })}>
-        {hasFeaturedReview ? <PlusIcon aria-hidden /> : null}Add project
+        {hasFeaturedReview ? <PlusIcon aria-hidden /> : null}{localized(locale, 'Add project', 'Добавить проект')}
       </Button> : null}
     </div>
   );
@@ -686,13 +814,14 @@ export function HomeBody() {
     runner: runnerFor(entry.providerInstanceId),
   });
   const entries = (host?.entries() ?? []).map(withRunner);
-  const projectEntries = grouped || carousel ? (host?.projectEntries() ?? []).map(withRunner) : [];
+  const projectEntries = (grouped || carousel ? (host?.projectEntries() ?? []).map(withRunner) : [])
+    .filter(entry => carousel !== undefined || entry.parentTitle === undefined);
   const review = carousel ? homeReviewEntries(projectEntries) : [];
   const pinned = carousel ? projectEntries.filter(entry => entry.pinnedAt != null)
     .sort((left, right) => (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || left.id.localeCompare(right.id)) : [];
   const featuredIds = new Set([...review, ...pinned].map(entry => entry.id));
   const visible = entries.filter((entry) =>
-    !featuredIds.has(entry.id) && (entry.state === 'working' || entry.state === 'waiting' ||
+    !featuredIds.has(entry.id) && (entry.state === 'working' || entry.state === 'waiting' || entry.failed ||
     (entry.state === 'done' && entry.doneAt !== null && sameDay(entry.doneAt, now))),
   ).sort((a, b) => b.startedAt - a.startedAt);
   const asking = entries.filter(entry => entry.request && !featuredIds.has(entry.id));
@@ -710,22 +839,42 @@ export function HomeBody() {
         if (!(await ensureLocalApi().dialogs.confirm(prompt))) return;
       }
       const currentDone = new Map(host.entries().filter((entry) => entry.state === 'done').map((entry) => [entry.id, entry]));
-      const eligible = selected.filter((entry) => {
-        const current = currentDone.get(entry.id);
-        return current?.turnOrdinal === entry.turnOrdinal && current.projectId === entry.projectId;
-      });
-      if (eligible.length === 0) return;
+      const { unchanged: eligible, changed } = reconcileDoneArchiveSelection(selected, [...currentDone.values()]);
       beforeArchive(eligible.length);
-      await Promise.all(eligible.map(async (entry) => {
-        const result = await archiveThread(scopeThreadRef(HOH_ENVIRONMENT_ID, entry.id));
-        if (result._tag === 'Failure' && !isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(stackedThreadToast({
-            type: 'error', title: `Could not archive ${entry.title}`,
-            description: error instanceof Error ? error.message : undefined,
-          }));
+      const outcomes = await Promise.all(eligible.map(async (entry) => {
+        try {
+          const result = await archiveThread(scopeThreadRef(HOH_ENVIRONMENT_ID, entry.id));
+          if (result._tag === 'Failure') {
+            const error = isAtomCommandInterrupted(result) ? undefined : squashAtomCommandFailure(result);
+            return { ok: false as const, title: entry.title, message: error instanceof Error ? error.message : undefined };
+          }
+          return { ok: true as const, title: entry.title };
+        } catch (error) {
+          return { ok: false as const, title: entry.title, message: error instanceof Error ? error.message : undefined };
         }
       }));
+      const archived = outcomes.filter((outcome) => outcome.ok).length;
+      const failed = outcomes.length - archived;
+      const skipped = changed + failed;
+      if (skipped > 0) {
+        const failures = outcomes.filter((outcome) => !outcome.ok);
+        toastManager.add(stackedThreadToast({
+          type: failed > 0 ? 'error' : 'info',
+          title: localized(locale, `Archived ${archived} of ${selected.length} chats`, `Архивировано ${archived} из ${selected.length} чатов`),
+          description: [
+            localized(locale,
+              `${changed} skipped because their Done state changed${failed ? `; ${failed} archive${failed === 1 ? '' : 's'} failed` : ''}.`,
+              `${changed} пропущено: состояние «Завершено» изменилось${failed ? `; не удалось архивировать: ${failed}` : ''}.`),
+            ...failures.slice(0, 3).map((outcome) => `${outcome.title}: ${outcome.message ?? 'Could not archive chat.'}`),
+          ].join(' '),
+        }));
+      } else {
+        toastManager.add({
+          type: 'success',
+          title: localized(locale, `Archived ${archived} of ${selected.length} chats`, `Архивировано ${archived} из ${selected.length} чатов`),
+          description: localized(locale, '0 skipped.', 'Пропущено: 0.'),
+        });
+      }
     },
     toggleDone: (projectId) => setCollapsedDone((previous) => {
       const next = new Set(previous);
@@ -746,17 +895,12 @@ export function HomeBody() {
         mark={(entry, featured) => entry.pluginCreator || featured ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
         label={entry => entry.state === 'waiting'
           ? entry.request?.kind === 'approval' ? 'Waiting for approval' : waitingLabel(entry)
-          : { working: 'Working', done: 'Done', ended: 'Inactive' }[entry.state]}
+          : entry.failed ? 'Failed' : { working: 'Working', done: 'Done', ended: 'Inactive' }[entry.state]}
         elapsed={from => elapsed(from, now)} complete={host.complete}
         pin={async (entry, pinned) => {
-          try {
-            const target = scopeThreadRef(HOH_ENVIRONMENT_ID, entry.id);
-            const result = await (pinned ? pinThread(target) : confirmAndUnpinThread(target));
-            if (result._tag !== 'Failure' || isAtomCommandInterrupted(result)) return;
-          } catch {
-            // Display the same failure for a rejected command and a synchronous transport error.
-          }
-          toastManager.add(stackedThreadToast({ type: 'error', title: pinned ? 'Could not pin chat' : 'Could not unpin chat' }));
+          const target = scopeThreadRef(HOH_ENVIRONMENT_ID, entry.id);
+          const result = await (pinned ? pinThread(target) : confirmAndUnpinThread(target));
+          if (result._tag === 'Failure' && !isAtomCommandInterrupted(result)) throw squashAtomCommandFailure(result);
         }} />
     ) : undefined,
   };

@@ -1,7 +1,7 @@
 //! packages/sdk/server/src/server.ts. One SDK owner over an existing harness runtime.
 use crate::{
     HohRpcMethods,
-    error::{ForeignErrorValue, SdkServerError, error, type_error},
+    error::{ForeignErrorValue, SdkServerError, SessionNotDurable, error, type_error},
     lock,
     query_activity::{QUERY_INVOCATION, QueryActivity},
     query_content::{query_command_images, query_content},
@@ -40,9 +40,10 @@ use hoh_protocol::{
     SessionAssistantStreamNotification, SessionAssistantStreamOutcome, SessionPromptParams,
     SessionPromptResult, SessionQueryParams, SessionQueryResult, SessionResumeParams,
     SessionWaitParams, SessionWorkingDirectoryParams, SessionWorkingDirectoryRebindParams,
-    SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams, WorkingDirectoryRootIdentity,
+    SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams, StopGeneration,
+    WorkingDirectoryRootIdentity,
 };
-use hoh_session::{SessionCreated, SessionEventEmitted, SessionId, SessionLogOffset};
+use hoh_session::{SessionCreated, SessionEventEmitted, SessionId, SessionLogOffset, Sessions};
 use hoh_session_persistence::{
     SessionAlreadyOwnedError, SessionPersistenceRevision, SessionPersistenceService,
 };
@@ -217,6 +218,11 @@ struct SessionRecord {
 struct PromptCancellation {
     generation: u64,
     stops: HashMap<String, u64>,
+    active_run_id: Option<String>,
+    active_message_run_id: Option<String>,
+    admitted_prompts: HashMap<MessageId, u64>,
+    stop_generation: u64,
+    stop_source: Option<String>,
 }
 
 impl PromptCancellation {
@@ -226,6 +232,18 @@ impl PromptCancellation {
                 .get(&stop.source)
                 .is_none_or(|latest| stop.generation >= *latest)
         })
+    }
+
+    fn admits_stop(&self, stop: Option<&StopGeneration>) -> bool {
+        stop.is_none_or(|stop| {
+            self.stop_source.as_deref() != Some(&stop.source)
+                || stop.generation >= self.stop_generation
+        })
+    }
+
+    fn stop_targets_active_run(&self, stop: &StopGeneration) -> bool {
+        self.active_run_id.as_deref() == Some(&stop.run_id)
+            || self.active_message_run_id.as_deref() == Some(&stop.run_id)
     }
 }
 
@@ -598,7 +616,9 @@ impl HarnessSdkJsonRpcServer {
             let fiber = self
                 .inner
                 .ctx
-                .plugin::<hoh_llm_deepseek_api_key::DeepSeekApiKey>(json!({}))?;
+                .plugin::<hoh_llm_deepseek_api_key::DeepSeekApiKey>(
+                    json!({"apiKeyEnv":"ATELIER_DEEPSEEK_API_KEY"}),
+                )?;
             fiber.settled().await?;
             lock(&self.inner.state).llm_fiber = Some(fiber);
         }
@@ -609,19 +629,24 @@ impl HarnessSdkJsonRpcServer {
             .ok_or_else(|| error("llm service is unavailable"))?;
         let reasoning_effort = params.reasoning_effort.map(ReasoningEffortId::from);
         let max_tokens = params.max_tokens.map(|n| n.get());
-        llm.resolve_call_config(
-            LlmCallConfig {
-                provider: params.provider.clone(),
-                model: params.model.clone(),
-                controls: LlmCallControls {
-                    reasoning_effort: reasoning_effort.clone(),
-                    max_tokens,
-                    ..LlmCallControls::default()
+        // Desktop must still initialize when official DeepSeek is not ready yet: the native
+        // Model Connections screen has to remain available for credential and catalog repair.
+        // DeepSeek validates its key/catalog/model in `prepare_call` before a task is dispatched.
+        if params.provider != "deepseek-official" {
+            llm.resolve_call_config(
+                LlmCallConfig {
+                    provider: params.provider.clone(),
+                    model: params.model.clone(),
+                    controls: LlmCallControls {
+                        reasoning_effort: reasoning_effort.clone(),
+                        max_tokens,
+                        ..LlmCallControls::default()
+                    },
                 },
-            },
-            None,
-        )
-        .await?;
+                None,
+            )
+            .await?;
+        }
         // Last fallible step: a failed initialize must leave no key behind for a retry.
         if let (Some(host), Some(approval)) = (&host, &approval) {
             approval.install_host_mode(
@@ -677,6 +702,7 @@ impl HarnessSdkJsonRpcServer {
             blocks,
             Some(&listener_params),
             None,
+            None,
         )
         .await
     }
@@ -687,16 +713,29 @@ impl HarnessSdkJsonRpcServer {
         blocks: Vec<Value>,
         params: Option<&Value>,
         stop: Option<KimiStopGeneration>,
+        hoh_stop: Option<StopGeneration>,
     ) -> Result<SessionPromptResult, BoxError> {
         self.assert_initialized()?;
-        let message_id: MessageId = hoh_util_crypto::random_uuid().as_str().into();
+        let requested_id = params.and_then(|params| params["messageId"].as_str());
+        if requested_id.is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+        }) {
+            return Err(type_error("Invalid session/prompt messageId"));
+        }
+        let message_id: MessageId = match requested_id {
+            Some(id) => id.into(),
+            None => hoh_util_crypto::random_uuid().as_str().into(),
+        };
         let has_model = params
             .and_then(|params| params["executorModel"].as_str())
-            .is_some();
+            .is_some()
+            || hoh_stop.is_some();
         let admitted_generation = if has_model {
             if let Some(rec) = self.live_session(&session_id) {
                 let cancellation = lock(&rec.prompt_cancellation);
-                if !cancellation.admits(stop.as_ref()) {
+                if !cancellation.admits(stop.as_ref())
+                    || !cancellation.admits_stop(hoh_stop.as_ref())
+                {
                     return Err(error(PROMPT_CANCELLED));
                 }
                 Some(cancellation.generation)
@@ -721,20 +760,55 @@ impl HarnessSdkJsonRpcServer {
         let content = durable_prompt_content(&self.inner.ctx, blocks).await?;
         self.inner.lifetime.signal().throw_if_aborted()?;
         self.assert_live_agent(&rec, &session_id)?;
+        let mut cancellation = lock(&rec.prompt_cancellation);
+        let fingerprint = if requested_id.is_some() {
+            use std::hash::{DefaultHasher, Hash, Hasher as _};
+            let mut digest = DefaultHasher::new();
+            let content_value = serde_json::to_value(&content)?;
+            content_value.to_string().hash(&mut digest);
+            let fingerprint = digest.finish();
+            let existing = rec.handle.agent.session().own_events();
+            let journal_entry = existing.iter().rev().find(|event| {
+                event.event_type() == "user/message"
+                    && event.data()["source"]["kind"] == "user"
+                    && event.data()["id"] == message_id.as_ref()
+            });
+            let matches = if let Some(event) = journal_entry {
+                Some(event.data()["content"] == content_value)
+            } else {
+                cancellation
+                    .admitted_prompts
+                    .get(&message_id)
+                    .map(|admitted| *admitted == fingerprint)
+            };
+            match matches {
+                Some(true) => {
+                    return Ok(SessionPromptResult {
+                        message_id: message_id.to_string(),
+                    });
+                }
+                Some(false) => {
+                    return Err(error(
+                        "This message ID was already accepted with different content. Refresh the chat before retrying.",
+                    ));
+                }
+                None => Some(fingerprint),
+            }
+        } else {
+            None
+        };
         let message = UserMessage {
             content,
             source: MessageSource::new("user"),
             id: message_id.clone(),
         };
-        let cancellation = if let Some(generation) = admitted_generation {
-            let cancellation = lock(&rec.prompt_cancellation);
-            if cancellation.generation != generation || !cancellation.admits(stop.as_ref()) {
-                return Err(error(PROMPT_CANCELLED));
-            }
-            Some(cancellation)
-        } else {
-            None
-        };
+        if admitted_generation.is_some_and(|generation| {
+            (cancellation.generation != generation && (hoh_stop.is_none() || stop.is_some()))
+                || !cancellation.admits(stop.as_ref())
+                || !cancellation.admits_stop(hoh_stop.as_ref())
+        }) {
+            return Err(error(PROMPT_CANCELLED));
+        }
         {
             let mut state = lock(&self.inner.state);
             if state.deleting.contains(&session_id)
@@ -752,6 +826,15 @@ impl HarnessSdkJsonRpcServer {
         }
         // followup emits synchronous events that themselves need the server lock.
         let sent = rec.handle.agent.followup(message);
+        if sent.is_ok() {
+            if let Some(fingerprint) = fingerprint {
+                cancellation
+                    .admitted_prompts
+                    .insert(message_id.clone(), fingerprint);
+            }
+            cancellation.active_run_id = hoh_stop.map(|stop| stop.run_id);
+            cancellation.active_message_run_id = Some(format!("run-{message_id}"));
+        }
         drop(cancellation);
         {
             let mut state = lock(&self.inner.state);
@@ -889,7 +972,9 @@ impl HarnessSdkJsonRpcServer {
                 });
             }
         }
-        let receipt = self.prompt_blocks(session_id, blocks, None, None).await?;
+        let receipt = self
+            .prompt_blocks(session_id, blocks, None, None, None)
+            .await?;
         Ok(SessionQueryResult::Prompt {
             message_id: receipt.message_id,
         })
@@ -956,6 +1041,29 @@ impl HarnessSdkJsonRpcServer {
             self.assert_live_agent(&rec, &id)?;
             if !children && agent.status() == AgentStatus::Idle && agent.session().seq() == idle_seq
             {
+                if let Some(sessions) = self.inner.ctx.get::<Sessions>() {
+                    sessions.flush(agent.session()).await.map_err(|failure| {
+                        if let Some(tail) = self
+                            .inner
+                            .ctx
+                            .get::<SessionPersistenceService>()
+                            .and_then(|persistence| persistence.unsaved_tail(&id))
+                        {
+                            return SessionNotDurable {
+                                from_seq: tail.from_seq,
+                                through_seq: tail.through_seq,
+                            }
+                            .into();
+                        }
+                        failure
+                    })?;
+                }
+                // A flush may have taken long enough for a replacement agent or new event to
+                // arrive. Only settle the wait for the same agent and idle sequence it flushed.
+                self.assert_live_agent(&rec, &id)?;
+                if agent.status() != AgentStatus::Idle || agent.session().seq() != idle_seq {
+                    continue;
+                }
                 if let Some((e, _)) = lock(&rec.failure).as_ref() {
                     return Err(e.clone().into());
                 }
@@ -1457,6 +1565,7 @@ impl HarnessSdkJsonRpcServer {
                     return Err(type_error("executorModel must be a non-empty model ID"));
                 }
                 let stop = KimiStopGeneration::from_params(&params).map_err(type_error)?;
+                let hoh_stop = StopGeneration::from_params(&params).map_err(type_error)?;
                 if stop.is_some() && params.get("executorModel").is_none() {
                     return Err(type_error("kimiStopGeneration requires executorModel"));
                 }
@@ -1465,6 +1574,7 @@ impl HarnessSdkJsonRpcServer {
                     object.remove("effort");
                     object.remove("executorModel");
                     object.remove(KimiStopGeneration::FIELD);
+                    object.remove(StopGeneration::FIELD);
                 }
                 let typed: SessionPromptParams =
                     serde_json::from_value(typed).map_err(|error| type_error(error.to_string()))?;
@@ -1479,6 +1589,7 @@ impl HarnessSdkJsonRpcServer {
                         blocks,
                         Some(&params),
                         stop,
+                        hoh_stop,
                     )
                     .await?,
                 )
@@ -1608,11 +1719,16 @@ impl HarnessSdkJsonRpcServer {
             }
             "session/delete" => self.session_delete(params).await,
             "session/list" => self.session_list(params).await,
+            "session/trash/list" => self.session_trash_list(params).await,
+            "session/trash/restore" => self.session_trash_restore(params).await,
+            "session/quarantine" => self.session_quarantine(params).await,
+            "session/recovery/restore" => self.session_recovery_restore(params).await,
             "session/events" => self.session_events(params).await,
             "session/fork-for-edit" => self.session_fork_for_edit(params).await,
             "session/fork-side-chat" => self.session_fork_side_chat(params).await,
             "session/chat-title/set" => self.session_chat_title_set(params).await,
             "session/cancel" => self.session_cancel(params),
+            "hoh/queued-message/cancel" => self.cancel_queued_message(params),
             "shutdown" => self.shutdown().await,
             method if method.starts_with("hoh/") => self.hoh_method(method, params).await,
             _ => Err(error(format!(
@@ -1746,5 +1862,39 @@ mod assistant_stream_ownership_tests {
             &replacement
         ));
         assert!(!is_current_owned_agent(None, Some(&old), &old));
+    }
+}
+
+#[cfg(test)]
+mod stop_generation_tests {
+    use super::*;
+
+    #[test]
+    fn a_late_stop_fences_old_prompt_admission_without_targeting_the_new_run() {
+        let mut cancellation = PromptCancellation::default();
+        cancellation.generation = 1;
+        cancellation.stop_source = Some("window".into());
+        cancellation.stop_generation = 1;
+        cancellation.active_run_id = Some("run-next".into());
+        let old_stop = StopGeneration {
+            source: "window".into(),
+            generation: 1,
+            run_id: "run-old".into(),
+        };
+        let next_prompt = StopGeneration {
+            source: "window".into(),
+            generation: 1,
+            run_id: "run-next".into(),
+        };
+        let old_prompt = StopGeneration {
+            generation: 0,
+            ..next_prompt.clone()
+        };
+
+        assert!(!cancellation.stop_targets_active_run(&old_stop));
+        assert!(cancellation.stop_targets_active_run(&next_prompt));
+        assert!(!cancellation.admits_stop(Some(&old_prompt)));
+        assert!(cancellation.admits_stop(Some(&next_prompt)));
+        assert_eq!(cancellation.active_run_id.as_deref(), Some("run-next"));
     }
 }

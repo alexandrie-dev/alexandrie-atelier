@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { T } from 'gt-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import './html-document.css';
 
@@ -7,19 +8,32 @@ interface Props {
   path: string;
   title: string;
   autoOpen: boolean;
-  file: (open: () => void) => ReactNode;
+  openSource?: (() => void) | undefined;
+  file: (openPreview: () => void, openSource: () => void) => ReactNode;
 }
 
-export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) {
+export function HtmlDocument({ sessionId, path, title, autoOpen, openSource, file }: Props) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const card = useRef<HTMLSpanElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
   const request = useRef(0);
   const openAutomatically = useRef(true);
+  const sizeLimit = error !== null && /larger than 2 MiB|preview limit/i.test(error);
 
   useEffect(() => () => { request.current++; }, []);
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source === frame.current?.contentWindow && event.data === 'hoh-preview-unavailable') {
+        setExpired(true);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
   useLayoutEffect(() => {
     if (expanded) card.current?.showPopover();
   }, [expanded]);
@@ -28,6 +42,7 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) 
     const current = ++request.current;
     setBusy(true);
     setError(null);
+    setExpired(false);
     try {
       const next = await invoke<string>('preview_html', { sessionId, path });
       if (!/^hoh-preview:\/\/localhost\/[0-9a-f]{48}$/.test(next)) throw new Error('Invalid preview address.');
@@ -53,7 +68,7 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) 
 
   return (
     <span className="hoh-html-document">
-      {file(open)}
+      {file(open, openSource ?? open)}
       {!url && busy && <span className="hoh-html-loading" role="status">Loading HTML…</span>}
       {url && (
         <span
@@ -66,7 +81,7 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) 
         >
           <span className="hoh-html-bar">
             <span className="hoh-html-title" title={title}>{title}</span>
-            <button type="button" className="hoh-html-action" disabled={busy} onClick={() => void load()}>Reload</button>
+            <button type="button" className="hoh-html-action" disabled={busy} onClick={() => void load()}>Reload preview</button>
             {typeof HTMLElement.prototype.showPopover === 'function' && (
               <button type="button" className="hoh-html-action" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
                 {expanded ? 'Shrink' : 'Expand'}
@@ -81,7 +96,21 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) 
               setExpanded(false);
             }}>Close</button>
           </span>
+          <span className="hoh-html-guidance" role="note">
+            <T>Only embedded resources load in this preview. Ask your agent to embed any missing images, styles, or fonts.</T>
+          </span>
+          {error && (
+            <span className="hoh-html-error" role="alert">
+              {error}{' '}<T>Previous version remains visible.</T>
+            </span>
+          )}
+          {expired && (
+            <span className="hoh-html-error" role="alert">
+              <T>This HTML preview expired. Reload it to open the current file.</T>
+            </span>
+          )}
           <iframe
+            ref={frame}
             title={`HTML preview: ${title}`}
             src={url}
             sandbox="allow-scripts"
@@ -90,7 +119,11 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, file }: Props) 
           />
         </span>
       )}
-      {error && <span className="hoh-html-error" role="status">{error}</span>}
+      {!url && error && (
+        <span className="hoh-html-error" role="alert">
+          {sizeLimit ? <><T>HTML preview is limited to 2 MiB.</T>{' '}{error}{' '}<button type="button" className="hoh-html-action" onClick={openSource ?? open}>Open source in Files</button></> : <>{error}{' '}<button type="button" className="hoh-html-action" disabled={busy} onClick={() => void load()}>Reload preview</button></>}
+        </span>
+      )}
     </span>
   );
 }

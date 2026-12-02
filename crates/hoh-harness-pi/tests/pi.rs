@@ -19,6 +19,7 @@ fn params(cwd: &Path) -> StartParams {
         cwd_identity: None,
         model: Some("mock/model".into()),
         effort: Some("high".into()),
+        service_tier: None,
         interaction_mode: Default::default(),
         policy: HarnessPolicy {
             sandbox: SandboxMode::FullAccess,
@@ -33,8 +34,10 @@ fn stub(dir: &Path) -> PiHarness {
     let path = dir.join("pi");
     std::fs::write(&path, r#"#!/usr/bin/env python3
 import json
+import os
 import pathlib
 import sys
+import time
 
 def emit(record):
     print(json.dumps(record), flush=True)
@@ -60,6 +63,7 @@ if "--no-session" in args:
     saved = None
 else:
     saved = pathlib.Path(args[args.index("--session-dir") + 1]) / "history"
+    (pathlib.Path(__file__).parent / "native-session-started").touch()
     if resume:
         assert args[args.index("--session-id") + 1] == session_id
 endpoint = root / "endpoint"
@@ -79,9 +83,14 @@ for line in sys.stdin:
             del data["messageCount"]
         if (root / "unknown-active-model").exists():
             del data["model"]
+        if not resume and saved is not None:
+            saved.touch()
     elif method == "get_available_models":
         (root / "model-list-called").touch()
-        data = {"models": [model]}
+        models = [model]
+        if (root / "offer-nested").exists():
+            models.extend({"provider":provider,"id":"nested/model","name":"Nested Model"} for provider in ("mock", "another"))
+        data = {"models": models}
         fixture = root / "machine-models"
         if fixture.exists():
             assert saved is None and "--no-skills" in args and "--no-prompt-templates" in args
@@ -108,7 +117,7 @@ for line in sys.stdin:
         if (root / "reject-thinking").exists():
             emit({"id":request["id"], "type":"response", "command":method, "success":False, "error":"Unknown command"})
             continue
-        data = {"levels": ["off", "high"]}
+        data = {"levels": ["off", "low"] if model["id"] == "nested/model" else ["off", "high"]}
     elif method == "get_commands":
         assert saved is None and "--no-tools" in args
         assert pathlib.Path("workspace-marker").is_file()
@@ -155,20 +164,23 @@ for line in sys.stdin:
         model.update(provider=request["provider"], id=request["modelId"])
         data = model
     elif method == "set_thinking_level":
-        assert request["level"] == "high"
+        assert request["level"] == ("low" if model["id"] == "nested/model" else "high")
     elif method == "abort":
-        assert active_tool or pending_prompt is not None
-        emit({"id":request["id"], "type":"response", "command":method, "success":True})
-        if active_tool:
-            active_tool = False
-            emit({"type":"tool_execution_end","toolCallId":"held-tool","result":{"content":[{"type":"text","text":"cancelled"}]},"isError":True})
-        else:
-            emit({"id":pending_prompt, "type":"response", "command":"prompt", "success":True, "data":{"disposition":"started"}})
-            pending_prompt = None
-        emit({"type":"agent_settled", "aborted":True})
-        continue
+        if active_tool or pending_prompt is not None:
+            emit({"id":request["id"], "type":"response", "command":method, "success":True})
+            if active_tool:
+                active_tool = False
+                emit({"type":"tool_execution_end","toolCallId":"held-tool","result":{"content":[{"type":"text","text":"cancelled"}]},"isError":True})
+            else:
+                emit({"id":pending_prompt, "type":"response", "command":"prompt", "success":True, "data":{"disposition":"started"}})
+                pending_prompt = None
+            emit({"type":"agent_settled", "aborted":True})
+            continue
+        data = {}
     elif method == "prompt":
-        assert request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
+        assert not request["images"] or request["images"] == [{"type":"image", "mimeType":"image/png", "data":"aW1n"}]
+        if (root / "exit-during-prompt").exists():
+            sys.exit(0)
         if (root / "trace-prompt").exists():
             (root / "prompt.json").write_text(json.dumps(request))
         if request["message"] == "hold-prompt-ack":
@@ -186,8 +198,26 @@ for line in sys.stdin:
                   "success":"yes" if request["message"] == "bad-success" else True, "data":{}})
             continue
         data = {"disposition": "handled" if request["message"] == "/handled" else "started"}
-    emit({"id": request["id"], "type": "response", "command": method, "success": True, "data": data})
-    if method == "prompt" and data["disposition"] == "started":
+    rejected = method == "prompt" and request["message"] == "rpc-fail"
+    if method == "set_model" and (root / "reject-first-selection").exists() and not (root / "set-model-failed").exists():
+        (root / "set-model-failed").touch()
+        rejected = True
+    emit({"id": request["id"], "type": "response", "command": method,
+          "success": not rejected, "data": data,
+          "error": ("synthetic prompt rejection" if method == "prompt" else "synthetic command rejection") if rejected else None})
+    if method == "abort":
+        if not (root / "never-settle-after-abort").exists():
+            time.sleep(0.25)
+            emit({"type":"agent_settled","aborted":True})
+    if method == "set_thinking_level" and (root / "break-stdin").exists():
+        os.close(0)
+        (root / "stdin-closed").touch()
+        time.sleep(20)
+        sys.exit(0)
+    if method == "prompt" and not rejected and data["disposition"] == "started":
+        if request["message"] == "hold":
+            emit({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"still working"}})
+            continue
         saved.touch()
         if request["message"] == "hold-active-tool":
             active_tool = True
@@ -291,6 +321,38 @@ async fn workspace_get_commands_uses_no_session_or_extensions() {
 }
 
 #[tokio::test]
+async fn a_failed_prompt_write_emits_failure_without_starting_a_turn() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("break-stdin"), "").unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !dir.path().join("stdin-closed").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fake Pi must close stdin before the prompt is written");
+    let result = started
+        .session
+        .prompt(PromptParams {
+            turn_id: "write-failed".into(),
+            text: "Synthetic prompt".into(),
+            ..Default::default()
+        })
+        .await;
+    assert!(result.is_err());
+    let event = tokio::time::timeout(Duration::from_secs(3), started.events.recv())
+        .await
+        .unwrap();
+    assert!(
+        matches!(event, Some(HarnessEvent::TurnFailed { turn_id, .. }) if turn_id == "write-failed")
+    );
+}
+
+#[tokio::test]
 async fn title_generation_is_unavailable_on_a_native_pi_session() {
     let dir = TempDir::new().unwrap();
     let started = stub(dir.path())
@@ -319,6 +381,7 @@ async fn discovers_streams_and_resumes_only_an_existing_native_history() {
     assert!(found.installed);
     assert_eq!(found.models[0].id, "mock/model");
     assert_eq!(found.models[0].default_effort.as_deref(), Some("high"));
+    assert_eq!(found.supported_access_modes, Some(vec![AccessMode::Full]));
 
     let mut params = params(dir.path());
     let mut started = pi
@@ -336,8 +399,9 @@ async fn discovers_streams_and_resumes_only_an_existing_native_history() {
         }],
         ..Default::default()
     };
-    for text in ["hello", "/handled", "fail"] {
-        started.session.prompt(events_for(text)).await.unwrap();
+    for text in ["hello", "/handled", "fail", "rpc-fail", "after-rpc-fail"] {
+        let result = started.session.prompt(events_for(text)).await;
+        assert_eq!(result.is_err(), text == "rpc-fail");
         // Read until actual settlement, including any work after agent_end.
         let mut events = Vec::new();
         loop {
@@ -377,6 +441,10 @@ async fn discovers_streams_and_resumes_only_an_existing_native_history() {
             assert!(
                 matches!(events.last(), Some(HarnessEvent::TurnFailed { error, .. }) if error.message == "provider error")
             );
+        } else if text == "rpc-fail" {
+            assert!(
+                matches!(events.last(), Some(HarnessEvent::TurnFailed { turn_id, error }) if turn_id == text && error.message == "synthetic prompt rejection")
+            );
         } else {
             assert!(
                 matches!(events.last(), Some(HarnessEvent::TurnCompleted { turn_id }) if turn_id == text)
@@ -408,6 +476,198 @@ async fn discovers_streams_and_resumes_only_an_existing_native_history() {
         .err()
         .unwrap();
     assert_eq!(error.code, code::SESSION_NOT_FOUND);
+}
+
+#[tokio::test]
+async fn reuses_a_partially_configured_session_and_drops_incompatible_effort() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("offer-nested"), "").unwrap();
+    std::fs::write(dir.path().join("reject-first-selection"), "").unwrap();
+    let pi = stub(dir.path());
+    let mut params = params(dir.path());
+    params.model = Some("another/nested/model".into());
+    let error = pi
+        .start_with_access(params.clone(), AccessMode::Full)
+        .await
+        .err()
+        .expect("the first model selection is rejected after session creation");
+    assert!(error.message.contains("synthetic command rejection"));
+    assert!(dir.path().join("sessions/history").exists());
+
+    let started = pi
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .expect("retry should reuse the native conversation");
+    assert!(started.result.resumed);
+    assert_eq!(started.result.native_session_id.as_str(), ID);
+    started.session.terminate(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn rejects_an_invalid_model_before_starting_a_native_pi_session() {
+    let dir = TempDir::new().unwrap();
+    let pi = stub(dir.path());
+    let mut params = params(dir.path());
+    params.model = Some("missing/model".into());
+    let failure = pi
+        .start_with_access(params, AccessMode::Full)
+        .await
+        .err()
+        .expect("an unavailable model must fail in the catalog preflight");
+    assert!(failure.message.contains("choose an available replacement"));
+    assert!(!dir.path().join("native-session-started").exists());
+}
+
+#[tokio::test]
+async fn a_second_pi_prompt_is_explicitly_rejected_while_the_first_turn_runs() {
+    let dir = TempDir::new().unwrap();
+    let started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    let first = PromptParams {
+        turn_id: "first".into(),
+        text: "hold".into(),
+        ..Default::default()
+    };
+    let second = PromptParams {
+        turn_id: "second".into(),
+        text: "keep this draft".into(),
+        ..Default::default()
+    };
+    let (first_result, second_result) = tokio::join!(
+        started.session.prompt(first),
+        started.session.prompt(second),
+    );
+    first_result.expect("the first prompt is admitted");
+    let failure = second_result.expect_err("the concurrent prompt must not start another Pi turn");
+    assert!(failure.message.contains("This message was not sent"));
+    assert!(failure.message.contains("retry the saved message"));
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn abort_rpc_ack_does_not_settle_pi_until_agent_settled_arrives() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            turn_id: "stopping".into(),
+            text: "hold".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TurnStarted { .. })
+    ));
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TextDelta { .. })
+    ));
+    started.session.interrupt().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), started.events.recv())
+            .await
+            .is_err(),
+        "abort RPC success acknowledges only the request"
+    );
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(2), started.events.recv()).await.unwrap(),
+        Some(HarnessEvent::TurnAborted { turn_id }) if turn_id == "stopping")
+    );
+    started.session.terminate(Duration::from_millis(100)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_without_agent_settled_fails_and_ends_the_session_at_a_bound() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            turn_id: "stopping".into(),
+            text: "hold".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TurnStarted { .. })
+    ));
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TextDelta { .. })
+    ));
+    std::fs::write(dir.path().join("never-settle-after-abort"), "").unwrap();
+
+    started.session.interrupt().await.unwrap();
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), started.events.recv())
+            .await
+            .is_err(),
+        "abort RPC success is not an agent_settled event"
+    );
+    tokio::time::advance(Duration::from_secs(31)).await;
+
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), started.events.recv())
+            .await
+            .unwrap(),
+        Some(HarnessEvent::TurnFailed { turn_id, error })
+            if turn_id == "stopping" && error.message.contains("did not confirm the Stop request")
+                && error.message.contains("will not resend it automatically")
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), started.events.recv())
+            .await
+            .unwrap(),
+        Some(HarnessEvent::SessionEnded { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_pi_process_exit_during_a_prompt_reports_uncertain_failure_not_success() {
+    let dir = TempDir::new().unwrap();
+    let mut started = stub(dir.path())
+        .start_with_access(params(dir.path()), AccessMode::Full)
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("exit-during-prompt"), "").unwrap();
+    let result = started
+        .session
+        .prompt(PromptParams {
+            turn_id: "crashed-run".into(),
+            text: "preserve this request".into(),
+            ..Default::default()
+        })
+        .await;
+    assert!(result.is_err(), "Pi never confirmed prompt receipt");
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TurnStarted { turn_id }) if turn_id == "crashed-run"
+    ));
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::TurnFailed { turn_id, error })
+            if turn_id == "crashed-run"
+                && error.message.contains("before the outcome of this message was confirmed")
+                && error.message.contains("will not resend the message automatically")
+    ));
+    assert!(matches!(
+        started.events.recv().await,
+        Some(HarnessEvent::SessionEnded { .. })
+    ));
 }
 
 #[tokio::test]
@@ -453,6 +713,7 @@ async fn t3_model_selection_keeps_nested_model_ids_intact_on_the_native_wire() {
         ),
     ] {
         let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("offer-nested"), "").unwrap();
         let pi = stub(dir.path());
         let mut options = params(dir.path());
         options.model = Some(model.into());
@@ -638,6 +899,12 @@ async fn t3_rejected_prompt_responses_do_not_poison_the_next_turn() {
             .unwrap()
             .unwrap();
         assert!(matches!(event, HarnessEvent::TurnStarted {turn_id} if turn_id == turn));
+        assert!(matches!(
+            pi_event(&mut started.events).await,
+            HarnessEvent::TurnFailed { turn_id, error }
+                if turn_id == turn && error.message.contains(visible)
+                    && !error.message.contains("SECRETSECRETSECRETSECRET1234567890")
+        ));
     }
     started.session.prompt(input("recovered")).await.unwrap();
     let mut events = Vec::new();
@@ -695,6 +962,11 @@ async fn t3_invalid_pi_responses_retire_the_process_and_allow_a_fresh_start() {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(5), started.events.recv()).await.unwrap().unwrap(), HarnessEvent::TurnStarted {turn_id} if turn_id == malformed)
         );
+        assert!(matches!(
+            pi_event(&mut started.events).await,
+            HarnessEvent::TurnFailed { turn_id, error }
+                if turn_id == malformed && error.message.contains("outcome of this message")
+        ));
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), started.events.recv())
                 .await
@@ -1004,6 +1276,11 @@ async fn t3_native_exit_before_prompt_ack_releases_the_waiter_and_retires_the_se
         HarnessEvent::TurnStarted { turn_id } if turn_id == "exit-before-ack"
     ));
     assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == "exit-before-ack" && error.message.contains("outcome of this message")
+    ));
+    assert!(matches!(
         tokio::time::timeout(Duration::from_secs(5), started.events.recv())
             .await
             .unwrap()
@@ -1103,6 +1380,11 @@ async fn assert_process_exit_interrupts_active_tool(prompt: &str) {
     assert!(matches!(
         pi_event(&mut started.events).await,
         HarnessEvent::ItemOutput { item_id, text, .. } if item_id == "active-tool" && text == "working"
+    ));
+    assert!(matches!(
+        pi_event(&mut started.events).await,
+        HarnessEvent::TurnFailed { turn_id, error }
+            if turn_id == prompt && error.message.contains("outcome of this message")
     ));
     assert!(matches!(
         pi_event(&mut started.events).await,
@@ -1433,7 +1715,9 @@ async fn machine_workspace_and_chat_routes_keep_their_own_pi_arguments() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(records.len(), 6);
+    assert_eq!(records.len(), 7);
+    // Launch preflight reuses the isolated machine catalog route.
+    assert_eq!(records[1], records[5]);
     let common = [
         "--mode",
         "rpc",
@@ -1454,7 +1738,7 @@ async fn machine_workspace_and_chat_routes_keep_their_own_pi_arguments() {
         ),
         (&records[3], &["--no-session", "--no-tools"][..]),
         (
-            &records[5],
+            &records[6],
             &["--session-dir", root.join("sessions").to_str().unwrap()][..],
         ),
     ] {
@@ -1470,7 +1754,7 @@ async fn machine_workspace_and_chat_routes_keep_their_own_pi_arguments() {
         assert_eq!(records[index]["args"], serde_json::json!(["--version"]));
     }
     assert_eq!(records[3]["cwd"], root.to_str().unwrap());
-    assert_eq!(records[5]["cwd"], root.to_str().unwrap());
+    assert_eq!(records[6]["cwd"], root.to_str().unwrap());
 }
 
 #[tokio::test]

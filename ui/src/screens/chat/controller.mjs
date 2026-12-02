@@ -76,10 +76,17 @@ export class ChatController {
     for (;;) {
       const page = await transport.request('session/events', { sessionId: this.sessionId, limit: 1000, ...(afterSeq === undefined ? {} : { afterSeq }) });
       if (!current()) return false;
+      if (!Array.isArray(page?.events) || (page.hasMore !== undefined && typeof page.hasMore !== 'boolean')) throw new Error('Invalid conversation history');
+      let nextSeq = afterSeq ?? -1;
+      for (const event of page.events) {
+        if (!Number.isSafeInteger(event?.seq) || event.seq <= nextSeq) throw new Error('History did not advance');
+        nextSeq = event.seq;
+      }
+      if (page.nextSeq !== nextSeq) throw new Error('Invalid conversation history cursor');
+      if (page.hasMore === true && page.events.length === 0) throw new Error('History did not advance');
       for (const event of page.events) projection.event(event);
-      if (page.events.length === 1000 && afterSeq !== undefined && page.nextSeq <= afterSeq) throw new Error('History did not advance');
       commitPage?.(page.nextSeq);
-      if (page.events.length < 1000) return page.nextSeq;
+      if (page.hasMore === false || (page.hasMore === undefined && page.events.length < 1000)) return page.nextSeq;
       afterSeq = page.nextSeq;
     }
   }

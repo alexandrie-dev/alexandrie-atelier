@@ -46,8 +46,11 @@ for (const executor of ['claude', 'codex']) {
     const [{ text }] = prompts[0].params.contentBlocks;
     assert(text.startsWith('# Author an external HoH plugin\n'));
     assert.match(text, /Do not require Git, a HoH checkout, or a build of the app/);
-    assert.match(text, /ask exactly one design question per turn/);
-    assert.match(text, /Wait for approval before scaffolding/);
+    assert.match(text, /If the request already explains the intended behavior, start implementing it/);
+    assert.doesNotMatch(text, /The first reply must ask a question/);
+    assert.match(text, /Wait for the user's explicit approval before writing or activating a permission change/);
+    assert.match(text, /Never infer permission approval/);
+    assert.match(text, /hoh plugin pack/);
     assert.match(text, /SKILL\.md and hoh-package\.json/);
     assert.match(text, /dist\/ui\.js/);
     assert.match(text, /export a synchronous mount\(root\) function/);

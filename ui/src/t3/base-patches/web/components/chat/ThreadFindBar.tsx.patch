@@ -1,10 +1,28 @@
 --- a/web/components/chat/ThreadFindBar.tsx
-+++ b/web/components/chat/ThreadFindBar.tsx
-@@ -91 +91 @@
--        aria-label={gt("Find in thread")}
-+        aria-label={gt("Find in chat")}
-@@ -100,2 +100,2 @@
--          aria-label={gt("Find in thread")}
--          placeholder={gt("Find in thread")}
-+          aria-label={gt("Find in chat")}
-+          placeholder={gt("Find in chat")}
+++ b/web/components/chat/ThreadFindBar.tsx
+@@ -20,0 +21,2 @@ interface ThreadFindBarProps {
++  readonly navigationError?: string | null;
++  readonly onRetryNavigation?: () => void;
+@@ -33,1 +35,1 @@
+-export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
++export const THREAD_FIND_BAR_RESERVED_HEIGHT = 52 + THREAD_DETAILS_CARD_GAP;
+@@ -42,2 +44,2 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
+-    inputRef.current?.focus();
+-    inputRef.current?.select();
++    inputRef.current?.focus?.();
++    inputRef.current?.select?.();
+@@ -120,0 +123,10 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
++          {props.navigationError ? (
++            <>
++              <span role="status" className="max-w-40 truncate text-xs text-destructive">
++                {props.navigationError}
++              </span>
++              <Button size="xs" variant="ghost" onClick={props.onRetryNavigation}>
++                <T>Retry</T>
++              </Button>
++            </>
++          ) : null}
+@@ -153,0 +165,3 @@
++      <p className="px-2 pt-1 text-[10px] leading-3 text-muted-foreground">
++        <T>Searches messages and plans; tool output is not included.</T>
++      </p>

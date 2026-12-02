@@ -50,6 +50,20 @@ export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 
 const ServerConfigIssues = ForwardCompatibleArray(ServerConfigIssue);
 
+const StoredSessionRecoveryCandidate = Schema.Struct({
+  copyNumber: Schema.Number,
+  version: TrimmedNonEmptyString,
+  createdAt: Schema.Number,
+  formatVersion: Schema.Number,
+  sizeBytes: Schema.Number,
+});
+
+const StoredSessionDiagnostic = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  state: TrimmedNonEmptyString,
+  recoveryCandidates: Schema.optionalKey(Schema.Array(StoredSessionRecoveryCandidate)),
+});
+
 export const ServerProviderState = Schema.Literals(["ready", "warning", "error", "disabled"]);
 export type ServerProviderState = typeof ServerProviderState.Type;
 
@@ -709,6 +723,8 @@ export const ServerConfig = Schema.Struct({
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
   issues: ServerConfigIssues,
+  /** Safe inventory findings from the local session store; older engines omit this field. */
+  sessionDiagnostics: Schema.optionalKey(Schema.Array(StoredSessionDiagnostic)),
   providers: ServerProviders,
   availableEditors: ForwardCompatibleArray(EditorId),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),

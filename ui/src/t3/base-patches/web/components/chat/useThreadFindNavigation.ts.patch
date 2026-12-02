@@ -1,0 +1,98 @@
+--- a/web/components/chat/useThreadFindNavigation.ts
++++ b/web/components/chat/useThreadFindNavigation.ts
+@@ -4,0 +5 @@
++import { isCurrentHistoryNavigation } from "../../../../../t3-entry/history-window.logic.mjs";
+@@ -184,0 +186,5 @@
++  onNavigationError,
++  registerNavigationRetry,
++  setNavigationReady,
++  registerReturnToLatest,
++  setHistoryWindowEntryId,
+@@ -200 +206 @@
+-        readonly onLoadEarlier: (throughEntryId?: string) => void;
++        readonly onLoadEarlier: (throughEntryId?: string) => Promise<unknown> | unknown;
+@@ -202,0 +209,5 @@
++  onNavigationError?: (message: string | null) => void;
++  registerNavigationRetry?: (retry: (() => void) | null) => void;
++  setNavigationReady?: (ready: boolean) => void;
++  registerReturnToLatest?: (action: (() => void) | null) => void;
++  setHistoryWindowEntryId?: (entryId: string | null) => void;
+@@ -207,8 +218,4 @@
+-  const stateRef = useRef<RevealState>({
+-    positioning: null,
+-    settledMatch: null,
+-    activeRange: null,
+-    pagingPosition: null,
+-    revealedMatch: null,
+-    positionedEntries: null,
+-  });
++  const reportNavigationError = useEffectEvent((message: string | null) => onNavigationError?.(message));
++  const registerRetry = useEffectEvent((retry: (() => void) | null) => registerNavigationRetry?.(retry));
++  const setRangeReady = useEffectEvent((ready: boolean) => setNavigationReady?.(ready));
++  const registerReturn = useEffectEvent((action: (() => void) | null) => registerReturnToLatest?.(action));
+@@ -224,0 +232,30 @@
++  const loadAddressedMatch = useEffectEvent((requestKey: string, entryId: string) => {
++    if (!match || !historyControls || matchKey !== requestKey || match.entryId !== entryId) return;
++    reportNavigationError(null);
++    void Promise.resolve(historyControls.onLoadEarlier(entryId)).then(
++      (response) => {
++        if (!isCurrentHistoryNavigation(readInputs().matchKey, requestKey)) return;
++        const result = (response as { value?: unknown } | null)?.value ?? response;
++        const tag = (result as { _tag?: string } | null)?._tag;
++        if (tag === "error") {
++          reportNavigationError(String((result as { message?: string }).message ?? "Could not load this result."));
++        } else if (tag === "noop") {
++          reportNavigationError("This result is no longer available.");
++        } else {
++          reportNavigationError(null);
++        }
++      },
++      (error: unknown) => {
++        if (isCurrentHistoryNavigation(readInputs().matchKey, requestKey))
++          reportNavigationError(error instanceof Error ? error.message : "Could not load this result.");
++      },
++    );
++  });
++  const stateRef = useRef<RevealState>({
++    positioning: null,
++    settledMatch: null,
++    activeRange: null,
++    pagingPosition: null,
++    revealedMatch: null,
++    positionedEntries: null,
++  });
+@@ -253,0 +291,12 @@
++  const returnedWindowMatchRef = useRef<string | null>(null);
++  // A new query or match is a different navigation attempt; never leave the old
++  // failure or retry action attached to the new selection.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears per-match navigation feedback when the selected result changes
++  useEffect(() => {
++    reportNavigationError(null);
++    registerRetry(null);
++    setRangeReady(false);
++    registerReturn(null);
++    setHistoryWindowEntryId?.(null);
++    returnedWindowMatchRef.current = null;
++  }, [matchKey]);
+@@ -271,2 +320,19 @@
+-    historyControls.onLoadEarlier(match.entryId);
+-  }, [entries, historyControls, listReady, match, matchKey, rowIndex]);
++    const requestKey = matchKey;
++    const entryId = match.entryId;
++    if (requestKey === null) return;
++    if (returnedWindowMatchRef.current !== requestKey) setHistoryWindowEntryId?.(entryId);
++    loadAddressedMatch(requestKey, entryId);
++    registerRetry(() => loadAddressedMatch(requestKey, entryId));
++  }, [entries, historyControls, listReady, match, matchKey, rowIndex, setHistoryWindowEntryId]);
++  // The target has arrived outside the live window. Keep its explicit location
++  // discoverable and let the reader return to the newest messages in one action.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the return action once the requested row enters the timeline
++  useEffect(() => {
++    if (!match || rowIndex < 0 || requestedPagesRef.current.key !== matchKey || requestedPagesRef.current.pages.size === 0 || returnedWindowMatchRef.current === matchKey) return;
++    setRangeReady(true);
++    setHistoryWindowEntryId?.(match.entryId);
++    registerReturn(() => {
++      returnedWindowMatchRef.current = matchKey;
++      listRef.current?.scrollToEnd({ animated: true });
++    });
++  }, [match, matchKey, rowIndex, listRef, setHistoryWindowEntryId]);

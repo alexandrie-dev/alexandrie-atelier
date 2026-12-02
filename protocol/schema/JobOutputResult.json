@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JobOutputResult",
+  "type": "object",
+  "properties": {
+    "chunks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobOutputChunk"
+      }
+    },
+    "next": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "lossy": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "chunks",
+    "next",
+    "lossy"
+  ],
+  "$defs": {
+    "JobOutputChunk": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "stdout",
+            "stderr",
+            "log"
+          ]
+        },
+        "gapBefore": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "at",
+        "text"
+      ]
+    }
+  },
+  "x-method": "hoh/jobs/output"
+}

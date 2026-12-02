@@ -67,7 +67,17 @@ export class FakeEngine {
       }
       case 'session/prompt': {
         const session = this.sessions.get(params.sessionId); if (!session) throw new Error('unknown SDK session');
-        const text = params.contentBlocks.map(b => b.text ?? '').join(''); const messageId = `m-${++this.counter}`;
+        session.promptReceipts ??= new Map();
+        const content = JSON.stringify(params.contentBlocks);
+        if (typeof params.messageId === 'string') {
+          const prior = session.promptReceipts.get(params.messageId);
+          if (prior !== undefined) {
+            if (prior !== content) throw new Error('This message ID was already accepted with different content.');
+            return { messageId: params.messageId };
+          }
+          session.promptReceipts.set(params.messageId, content);
+        }
+        const text = params.contentBlocks.map(b => b.text ?? '').join(''); const messageId = params.messageId ?? `m-${++this.counter}`;
         this.pending.add(new Promise(resolve => setTimeout(() => { this.answer(session, messageId, text); resolve(); }, 20)));
         (this.promptExecutors ??= []).push(this.bindings.get(params.sessionId)?.executor ?? this.selectedNow()?.executor ?? null);
         this.bind(params.sessionId);

@@ -28,3 +28,54 @@
            <Var>{mismatch.currentBranch}</Var>.
          </T>
        </TooltipPopup>
+
+diff --git a/web/components/chat/ThreadActivityBanners.tsx b/web/components/chat/ThreadActivityBanners.tsx
+index 43aa54b8c..1b9b3f550 100644
+--- a/web/components/chat/ThreadActivityBanners.tsx
++++ b/web/components/chat/ThreadActivityBanners.tsx
+@@ -98,6 +98,8 @@ export function goalNowItem(
+     readonly threadId: ThreadId;
+     readonly goal: OrchestrationV2ProviderGoal;
+     readonly isWorking: boolean;
++    readonly actionDisabled?: boolean;
++    readonly blockedReason?: string | null;
+     readonly onSendCommand: (text: string, failureMessage: string) => Promise<void>;
+   },
+   resolve: MessageResolver = m,
+@@ -123,13 +125,14 @@ export function goalNowItem(
+         </PopoverPopup>
+       </Popover>
+     ),
+-    description: presentation.objective,
++    description: presentation.pauseReason ? <>{presentation.objective}<span className="mt-1 block text-warning-foreground">{presentation.pauseReason}</span></> : presentation.objective,
+     // Clear stops goal work; Resume would stop unrelated work, so it waits.
+     actions: (
+       <>
+         {input.goal.status === "active" ? (
+           <>
+             <InlineButton
++              disabled={input.actionDisabled}
+               onClick={() =>
+                 void onSendCommand("/goal pause", resolve(msg("Failed to pause goal.")))
+               }
+@@ -142,6 +145,7 @@ export function goalNowItem(
+         {presentation.canResume && !isWorking ? (
+           <>
+             <InlineButton
++              disabled={input.actionDisabled}
+               onClick={() =>
+                 void onSendCommand("/goal resume", resolve(msg("Failed to resume goal.")))
+               }
+@@ -153,10 +157,12 @@ export function goalNowItem(
+         ) : null}
+         <InlineButton
+           tone="muted"
++          disabled={input.actionDisabled}
+           onClick={() => void onSendCommand("/goal clear", resolve(msg("Failed to clear goal.")))}
+         >
+           <T context="verb, clears the goal">Clear</T>
+         </InlineButton>
++        {input.blockedReason ? <span role="status" className="text-xs text-muted-foreground">{input.blockedReason}</span> : null}
+       </>
+     ),
+   };

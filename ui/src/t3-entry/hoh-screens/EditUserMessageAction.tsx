@@ -99,6 +99,13 @@ export function EditUserMessageAction({ threadId, messageId, text, disabled, onO
                 <Button type="submit" disabled={!canSend}>
                   {sending ? (ru ? 'Отправка…' : 'Sending…') : (ru ? 'Отправить в ветку' : 'Send in branch')}
                 </Button>
+                {disabled && !sending && (
+                  <p role="status" className="basis-full text-sm text-muted-foreground">
+                    {ru
+                      ? 'Дождитесь окончания хода или остановите его, чтобы отправить сообщение в ветку.'
+                      : 'Wait for the current turn to finish or stop it before sending this message in a branch.'}
+                  </p>
+                )}
               </AlertDialogFooter>
             </form>
           </AlertDialogPopup>

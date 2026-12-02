@@ -7,6 +7,23 @@ server-initiated approval requests, and `turn/interrupt`.
 The four access rows intentionally match T3 exactly. Authentication is never loaded by HoH;
 the installed `codex` child inherits and owns its normal authentication environment.
 
+## Turn settings and lifecycle
+
+The host captures Codex's `reasoningEffort` and `serviceTier` with the accepted prompt. The adapter
+forwards the effort unchanged and forwards `serviceTier` only when it is `fast`; `default` and
+unrecognized tiers are omitted. These are camel-case `turn/start` fields, matching this app-server
+adapter's request contract.
+
+An accepted `turn/start` is not considered open until `turn/started`. If that notification does not
+arrive within the request timeout, the adapter clears the pending turn and emits one `TurnFailed`
+event without replaying the submitted prompt. Terminal statuses are limited to `completed`,
+`failed`, `interrupted`, and `cancelled`; other or missing statuses become protocol failures.
+
+Discovery exercises its read-only app-server methods. Because the adapter has no checked CLI
+version range and discovery does not start a chat, a successful probe reports `Unknown` compatibility
+rather than claiming a verified version. A missing required discovery method reports `Unsupported`;
+timeouts and other probe failures remain `Unknown` with a retryable diagnostic.
+
 ## Managed permissions
 
 Discovery uses `configRequirements/read` to publish the permitted Atelier modes. Each app-server

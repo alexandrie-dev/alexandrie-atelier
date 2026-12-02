@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-agent-session-projects"
+description = "Enables the scan_agent_session_projects command without any pre-configured scope."
+commands.allow = ["scan_agent_session_projects"]
+
+[[permission]]
+identifier = "deny-scan-agent-session-projects"
+description = "Denies the scan_agent_session_projects command without any pre-configured scope."
+commands.deny = ["scan_agent_session_projects"]

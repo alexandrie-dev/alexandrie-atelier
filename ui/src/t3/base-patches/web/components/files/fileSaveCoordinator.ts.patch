@@ -1,0 +1,37 @@
+--- a/web/components/files/fileSaveCoordinator.ts
++++ b/web/components/files/fileSaveCoordinator.ts
+@@ -7,0 +8 @@
++  readonly onFailure?: (error: unknown) => void;
+@@ -14,0 +16 @@
++  private readonly options: FileSaveCoordinatorOptions<A, E>;
+@@ -24 +26,3 @@
+-  constructor(private readonly options: FileSaveCoordinatorOptions<A, E>) {}
++  constructor(options: FileSaveCoordinatorOptions<A, E>) {
++    this.options = options;
++  }
+@@ -77 +81,19 @@
+-    const result = await this.options.persist(contents);
++    let result: AtomCommandResult<A, E>;
++    try {
++      result = await this.options.persist(contents);
++    } catch (error) {
++      this.saving = false;
++      if (revision === this.latestRevision) {
++        this.options.onPendingChange(true);
++        this.options.onFailure?.(error);
++        this.settle();
++        return;
++      }
++      const remainingDebounce = Math.max(
++        0,
++        this.options.debounceMs - (Date.now() - this.lastChangeAt),
++      );
++      if (this.disposed || this.flushing) void this.persistLatest();
++      else this.schedule(remainingDebounce);
++      return;
++    }
+@@ -87,0 +110,4 @@
++      else if (!succeeded) {
++        this.options.onPendingChange(true);
++        this.options.onFailure?.(result);
++      }

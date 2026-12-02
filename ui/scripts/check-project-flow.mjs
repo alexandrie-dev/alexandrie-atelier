@@ -1,25 +1,23 @@
 // The built T3 window with the real HoH web host and a per-session fake engine.
 // Exercises the project controls the person sees, including an empty project and a page restart.
+// Run against a packaged UI with HOH_PROJECT_FLOW_DIST set to its distribution.
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { FakeEngine } from '../tests/hoh-host/fake-engine.mjs';
+import { DEFAULT_FOLDER, FakeEngine } from '../tests/hoh-host/fake-engine.mjs';
 
 const UI = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'http://hoh-project.test';
 const ROOT = '/home/person/Projects/site';
 const OTHER_ROOT = '/home/person/Projects/tools';
 const EXISTING_ROOT = '/home/person/Projects/older-project';
+const DIST = process.env.HOH_PROJECT_FLOW_DIST ?? join(UI, 'dist');
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 const engine = new FakeEngine();
 engine.clock = Date.now();
-engine.seed('existing-chat', 'Existing conversation', [
-  ['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Existing conversation' }] }],
-  ['turn/start', { turn: 1 }], ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
-]).cwd = EXISTING_ROOT;
 const home = await mkdtemp(join(tmpdir(), 'hoh-project-flow-'));
 let browser;
 try {
@@ -33,7 +31,7 @@ try {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) return route.abort();
     const file = extname(url.pathname) ? url.pathname : '/index.html';
-    try { return await route.fulfill({ body: await readFile(join(UI, 'dist', file)), contentType: TYPES[extname(file)] ?? 'application/octet-stream' }); }
+    try { return await route.fulfill({ body: await readFile(join(DIST, file)), contentType: TYPES[extname(file)] ?? 'application/octet-stream' }); }
     catch { return route.fulfill({ status: 404, body: '' }); }
   });
   await page.exposeBinding('__projectRequest', (_, method, params) => engine.request(method, params));
@@ -51,14 +49,29 @@ try {
   });
   const off = await engine.subscribe(notification => { page.evaluate(value => window.__projectNotify?.(value), notification).catch(() => {}); });
   await page.goto(ORIGIN + '/');
-  await page.locator('.hoh-card').first().waitFor();
+  await page.getByRole('button', { name: 'Start', exact: true }).click();
   const projectButton = page.locator('[data-hoh-chat-project]');
   const projectMenu = page.locator('[data-hoh-chat-project-menu]');
+  const personalFolder = page.locator('[data-hoh-personal-working-folder]');
+  await personalFolder.waitFor();
+  assert((await personalFolder.innerText()).includes(DEFAULT_FOLDER),
+    'the configured folder is visible before the first prompt');
+  await projectButton.getByText('Personal chat', { exact: true }).waitFor();
+  const personalComposer = page.getByRole('textbox', { name: /message|ask/i }).last();
+  await personalComposer.fill('Say exactly: personal chat synthetic request acknowledged.');
+  await personalComposer.press('Enter');
+  await page.exposeFunction('__personalPromptAccepted', () => engine.requests.some(request => request.method === 'session/prompt'));
+  await page.waitForFunction(() => window.__personalPromptAccepted());
+  const personalPrompt = engine.requests.find(r => r.method === 'session/prompt' && r.params.contentBlocks?.some(block => block.text?.includes('personal chat synthetic request acknowledged.')));
+  assert(personalPrompt, 'the synthetic first message starts one personal chat');
+  assert.equal(engine.starts.find(start => start.sessionId === personalPrompt.params.sessionId)?.cwd, DEFAULT_FOLDER);
+  await projectButton.getByText('Personal chat', { exact: true }).waitFor();
+  console.log('passed: Personal chat has a stable name and displays its exact folder before the first send; the prompt uses that folder.');
   const addProject = async (path, name) => {
     await projectButton.click();
     await projectMenu.getByRole('menuitem', { name: 'Add project', exact: true }).click();
-    await page.getByText('Local folder', { exact: true }).click();
-    const input = page.getByRole('combobox').last();
+    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    const input = palette.locator('input').first();
     await input.fill(path);
     await input.press('Control+Enter');
     await projectButton.getByText(name, { exact: true }).waitFor();
@@ -66,7 +79,7 @@ try {
   await addProject(ROOT, 'site');
   const folder = page.getByTestId('sidebar-project-folder').filter({ hasText: 'site' });
   await folder.waitFor();
-  assert.equal(engine.requests.filter(r => r.method === 'session/prompt').length, 0, 'empty project appears before any conversation');
+  assert.equal(engine.requests.filter(r => r.method === 'session/prompt').length, 1, 'adding a project does not send another message');
   await addProject(OTHER_ROOT, 'tools');
   const composer = page.getByRole('textbox', { name: /message|ask/i }).last();
   await composer.fill('Work in this project');
@@ -96,12 +109,17 @@ try {
   assert.equal(engine.store.get(change.params.sessionId).cwd, ROOT);
   assert.deepEqual(engine.starts.find(start => start.sessionId === change.params.sessionId), { sessionId: change.params.sessionId, executor: 'claude', cwd: ROOT });
   assert(engine.requests.indexOf(change) < engine.requests.indexOf(prompt));
+  assert.equal(engine.sessionAccess.get(change.params.sessionId) ?? engine.access.mode, 'confirm', 'the project chat keeps confirmation permissions');
   await page.waitForURL(`${ORIGIN}/hoh-local/${change.params.sessionId}`);
   await projectButton.click();
   await projectMenu.getByRole('menuitem', { name: /^tools\b/ }).click();
   await projectButton.getByText('tools', { exact: true }).waitFor();
   assert.match(page.url(), /\/draft\//, 'switching from a started chat opens a separate draft');
   assert.equal(engine.store.get(change.params.sessionId).cwd, ROOT, 'the started chat stays in its folder');
+  engine.seed('existing-chat', 'Existing conversation', [
+    ['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Existing conversation' }] }],
+    ['turn/start', { turn: 1 }], ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]).cwd = EXISTING_ROOT;
   await page.goto(`${ORIGIN}/hoh-local/existing-chat`);
   await projectButton.getByText('older-project', { exact: true }).waitFor();
   await projectButton.click();
@@ -113,7 +131,7 @@ try {
   await page.getByRole('navigation', { name: 'Chat breadcrumb' }).getByText('site', { exact: true }).waitFor();
   off();
   await context.close();
-  console.log('project flow: header folder, keyboard navigation, add project, draft selection, started chat and restart passed');
+  console.log('personal chat first prompt and folder, project permissions, header folder, keyboard navigation, project draft and restart passed');
 } finally {
   await browser?.close();
   await rm(home, { recursive: true, force: true });

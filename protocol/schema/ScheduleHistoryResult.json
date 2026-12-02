@@ -1,11 +1,123 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Array_of_ScheduleRun",
-  "type": "array",
-  "items": {
-    "$ref": "#/$defs/ScheduleRun"
-  },
+  "title": "ScheduleDeliveryResult",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ScheduleDeliveryPage"
+    },
+    {
+      "$ref": "#/$defs/ScheduleServiceFailure"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScheduleRun"
+      }
+    }
+  ],
   "$defs": {
+    "ScheduleDeliveryPage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScheduleDeliveryRecord"
+          }
+        },
+        "earlierRecordsUnavailable": {
+          "type": "boolean"
+        },
+        "earlierRecordsPruned": {
+          "type": "boolean"
+        },
+        "retention": {
+          "$ref": "#/$defs/ScheduleDeliveryRetention"
+        },
+        "nextBefore": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "records",
+        "earlierRecordsUnavailable",
+        "earlierRecordsPruned",
+        "retention"
+      ]
+    },
+    "ScheduleDeliveryRecord": {
+      "type": "object",
+      "properties": {
+        "scheduledAt": {
+          "type": "string"
+        },
+        "deliveredAt": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "targetSessionId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledAt",
+        "deliveredAt",
+        "messageId",
+        "targetSessionId"
+      ]
+    },
+    "ScheduleDeliveryRetention": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "records": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "days",
+        "records"
+      ]
+    },
+    "ScheduleServiceFailure": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "code": {
+          "$ref": "#/$defs/ScheduleResultCode"
+        }
+      },
+      "required": [
+        "id",
+        "code"
+      ]
+    },
+    "ScheduleResultCode": {
+      "type": "string",
+      "enum": [
+        "schedule_not_found",
+        "delivery_cursor_not_found",
+        "schedule_conflict",
+        "schedule_execution_pending"
+      ]
+    },
     "ScheduleRun": {
       "type": "object",
       "properties": {

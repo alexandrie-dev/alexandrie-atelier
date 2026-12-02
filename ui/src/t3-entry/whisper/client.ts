@@ -4,38 +4,74 @@ import type { WhisperDictationFailure, WhisperDictationParams, WhisperDictationR
 
 const METHOD = 'hoh/voice/whisper';
 
-// undefined means the candidate is unavailable, null means it has no saved address.
-let serverUrl: string | null | undefined;
+type WhisperSettingsState = {
+  serverUrl: string | null | undefined;
+  status: 'loading' | 'ready' | 'unavailable' | 'error';
+  error?: WhisperDictationFailure;
+};
+
+// undefined means the plugin has not answered yet, null means no saved address.
+let state: WhisperSettingsState = { serverUrl: undefined, status: 'loading' };
 let change = 0;
 let engine: Pick<HohEngine, 'request' | 'subscribeStatus'>;
 const listeners = new Set<() => void>();
 
-function publish(url: typeof serverUrl) {
-  if (serverUrl === url) return;
-  serverUrl = url;
+function publish(next: WhisperSettingsState) {
+  if (state.serverUrl === next.serverUrl && state.status === next.status && state.error?.code === next.error?.code) return;
+  state = next;
   listeners.forEach(listener => listener());
 }
 
 export function installWhisperClient(host: typeof engine) {
   engine = host;
-  async function refresh() {
+  async function refreshWhisperSettings() {
     const request = ++change;
+    publish({ ...state, status: 'loading', error: undefined });
     try {
       const result: WhisperDictationResult = await host.request(METHOD, { action: 'getSettings' });
-      if (request === change && result?.kind === 'settings') publish(result.serverUrl ?? null);
+      if (request !== change) return;
+      if (result?.kind === 'settings') publish({ serverUrl: result.serverUrl ?? null, status: 'ready' });
+      else if (result?.kind === 'error') publish({ serverUrl: undefined, status: 'error', error: result.failure });
+      else publish({ serverUrl: undefined, status: 'error' });
     } catch (error) {
-      if (request === change && typeof error === 'object' && error !== null &&
-          'code' in error && error.code === 'unavailable') publish(undefined);
+      if (request !== change) return;
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'unavailable') {
+        publish({ serverUrl: undefined, status: 'unavailable' });
+      } else {
+        publish({ serverUrl: undefined, status: 'error' });
+      }
     }
   }
+  refresh = refreshWhisperSettings;
   // Subscribe before probing so a slow engine startup also refreshes the setting.
   if (host.subscribeStatus) {
     void host.subscribeStatus(status => {
-      if (status.state === 'ready') void refresh();
-    }).then(refresh, refresh);
+      if (status.state === 'ready') void refreshWhisperSettings();
+      else publish({ ...state, status: 'loading', error: undefined });
+    }).then(refreshWhisperSettings, refreshWhisperSettings);
   } else {
-    void refresh();
+    void refreshWhisperSettings();
   }
+}
+
+let refresh: (() => Promise<void>) | undefined;
+
+export function retryWhisperSettings() {
+  return refresh?.() ?? Promise.resolve();
+}
+
+export function useWhisperSettings() {
+  return useSyncExternalStore(
+    listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    getWhisperSettingsSnapshot,
+  );
+}
+
+export function getWhisperSettingsSnapshot() {
+  return state;
 }
 
 export function useWhisperServer() {
@@ -44,7 +80,7 @@ export function useWhisperServer() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    () => serverUrl,
+    () => state.serverUrl,
   );
 }
 
@@ -57,13 +93,19 @@ export async function saveWhisperServer(url: string) {
   const result = await request({ action: 'setSettings', serverUrl: url });
   if (result.kind === 'settings') {
     change++;
-    publish(result.serverUrl ?? null);
+    publish({ serverUrl: result.serverUrl ?? null, status: 'ready' });
+  } else if (result.kind === 'error') {
+    publish({ serverUrl: undefined, status: 'error', error: result.failure });
   }
   return result;
 }
 
 export function transcribeWhisperRecording(url: string, wavBase64: string) {
   return request({ action: 'transcribe', serverUrl: url, wavBase64 });
+}
+
+export function checkWhisperServer(url: string) {
+  return request({ action: 'checkServer', serverUrl: url });
 }
 
 export function whisperFailureMessage(failure: WhisperDictationFailure, russian: boolean) {

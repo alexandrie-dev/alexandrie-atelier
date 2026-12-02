@@ -1,0 +1,12 @@
+--- a/web/components/onboarding/FirstRunGate.tsx
++++ b/web/components/onboarding/FirstRunGate.tsx
+@@ -71,0 +72 @@
++  pendingContent = null,
+@@ -75,0 +77 @@
++  readonly pendingContent?: React.ReactNode;
+@@ -179 +181 @@
+-    return stalled ? <FirstRunRecovery reason="connection" /> : null;
++    return stalled ? <FirstRunRecovery reason="connection" /> : pendingContent;
+@@ -202 +204 @@
+-            : gt("T3 Code could not confirm this workspace.")}
++            : gt("Atelier is waiting for the workspace to finish loading.")}

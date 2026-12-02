@@ -18,6 +18,15 @@ use serde_json::Value;
 /// Ordered arbitrary plugin-owned JSON; this is not an untyped method payload.
 pub type JsonObject = serde_json::Map<String, Value>;
 
+/// JSON-RPC server error for a turn whose recent events remain buffered after a failed flush.
+pub const SESSION_NOT_DURABLE_ERROR: i32 = -32022;
+/// Permanent session read failures are stable across the SDK and desktop bridge.
+pub const SESSION_FORMAT_UNSUPPORTED_ERROR: i32 = -32031;
+pub const SESSION_DATA_CORRUPT_ERROR: i32 = -32032;
+pub const SESSION_COMPRESSION_UNSUPPORTED_ERROR: i32 = -32033;
+/// The backing store may recover; callers may retry this read.
+pub const SESSION_TEMPORARY_ERROR: i32 = -32034;
+
 macro_rules! object {
     ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

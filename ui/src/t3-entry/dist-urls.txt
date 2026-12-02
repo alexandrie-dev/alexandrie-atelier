@@ -18,6 +18,7 @@
 //localhost:${t.port}${s}
 grokbot://app/v1/prompt?text=${NJ(e
 http://127.0.0.1:4096
+http://127.0.0.1:8080/v1
 http://example.com
 http://hoh.local
 http://localhost
@@ -74,6 +75,7 @@ https://github.com/${e.owner}/${e.name}/pull/${e.number}
 https://github.com/${owt}
 https://github.com/alexandrie-dev/ah-plugins
 https://github.com/apps/t3-code-for-github/installations/new
+https://github.com/ggml-org/whisper.cpp/tree/master/examples/server
 https://github.com/ionide/ionide-fsgrammar/issues/155
 https://github.com/jj-vcs/jj
 https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md#can-i-add-a-bunch-of-accounts-for-one-provider
@@ -131,3 +133,5 @@ https://a@b
 https://x
 https://github.com/zloirock/core-js
 https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE
+
+https://api.deepseek.com/anthropic

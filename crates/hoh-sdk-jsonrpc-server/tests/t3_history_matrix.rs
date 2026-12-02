@@ -12,6 +12,7 @@ async fn check_pages(h: &Env, id: &str) {
         .unwrap();
     let expected = full["events"].as_array().unwrap();
     assert!(expected.len() > 5);
+    assert_eq!(full["hasMore"], false);
     for limit in [1, 2, 3, 5, 1000] {
         let mut collected = Vec::<Value>::new();
         let mut cursor = -1;
@@ -25,6 +26,10 @@ async fn check_pages(h: &Env, id: &str) {
                 .await
                 .unwrap();
             let events = page["events"].as_array().unwrap();
+            assert_eq!(
+                page["hasMore"],
+                collected.len() + events.len() < expected.len()
+            );
             if events.is_empty() {
                 assert_eq!(page["nextSeq"], cursor);
                 break;
@@ -51,6 +56,7 @@ async fn check_pages(h: &Env, id: &str) {
             json!(&expected[expected.len().saturating_sub(limit)..])
         );
         assert_eq!(tail["nextSeq"], full["nextSeq"]);
+        assert!(tail.get("hasMore").is_none());
     }
     for index in [0, expected.len() / 2, expected.len() - 1] {
         let cursor = expected[index]["seq"].as_i64().unwrap();
@@ -63,6 +69,7 @@ async fn check_pages(h: &Env, id: &str) {
             .await
             .unwrap();
         assert_eq!(page["events"], json!(&expected[index + 1..]));
+        assert_eq!(page["hasMore"], false);
     }
     let beyond = full["nextSeq"].as_i64().unwrap() + 10;
     assert_eq!(
@@ -73,7 +80,7 @@ async fn check_pages(h: &Env, id: &str) {
             )
             .await
             .unwrap(),
-        json!({"events":[],"nextSeq":beyond})
+        json!({"events":[],"nextSeq":beyond,"hasMore":false})
     );
 }
 

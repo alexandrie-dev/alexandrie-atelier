@@ -192,7 +192,7 @@ pub enum UpdateOutcome {
     UnsupportedInstall,
     NoRelease,
     UpToDate,
-    RolledBack,
+    RolledBack(Version),
     NoCompatiblePackage(Version),
     Available(Version),
     ManualUpdateAvailable(Version),
@@ -201,10 +201,16 @@ pub enum UpdateOutcome {
 }
 
 #[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind", content = "version")]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum UpdateProgress {
-    Downloading(Version),
-    Installing(Version),
+    Downloading {
+        version: Version,
+        received_bytes: u64,
+        total_bytes: u64,
+    },
+    Installing {
+        version: Version,
+    },
 }
 
 fn available_version(release: &Release, installed: &Version) -> Result<Option<Version>, String> {
@@ -309,6 +315,15 @@ enum Response {
     PluginFile(u64),
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct ResumeManifest {
+    origin: String,
+    asset: String,
+    digest: String,
+    size: u64,
+}
+
+#[derive(Debug)]
 enum StagingError {
     Failed(String),
     ShutdownUnconfirmed(String),
@@ -343,22 +358,130 @@ fn retain_if_shutdown_unconfirmed<T>(
     }
 }
 
+fn resume_archive_path(
+    installed: &Path,
+    url: &str,
+    asset: &Asset,
+    package: Package,
+) -> Result<(PathBuf, bool), String> {
+    if !(url.starts_with("https://api.github.com/") || url.starts_with("https://github.com/")) {
+        return Err("The update archive origin is not trusted.".into());
+    }
+    let manifest = ResumeManifest {
+        origin: url.to_owned(),
+        asset: package.asset_name(),
+        digest: asset.checksum()?.to_ascii_lowercase(),
+        size: asset.size,
+    };
+    let directory = recovery::sibling_path(installed, "-download")
+        .map_err(|error| format!("Could not prepare update recovery ({error})."))?;
+    match directory.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => {
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("Could not secure the update download ({error})."))?;
+        }
+        Ok(_) => return Err("The update download location is not a directory.".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)
+                .map_err(|error| format!("Could not prepare the update download ({error})."))?;
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("Could not secure the update download ({error})."))?;
+        }
+        Err(error) => return Err(format!("Could not inspect update recovery ({error}).")),
+    }
+    let part = directory.join("archive.part");
+    let manifest_path = directory.join("manifest.json");
+    let stored = open_regular_file(&manifest_path).ok().and_then(|file| {
+        let mut bytes = Vec::new();
+        file.take(16 * 1024).read_to_end(&mut bytes).ok()?;
+        serde_json::from_slice::<ResumeManifest>(&bytes).ok()
+    });
+    let matching = stored.as_ref() == Some(&manifest);
+    if !matching {
+        match part.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => fs::remove_file(&part),
+            Ok(_) => return Err("The saved update archive is not a regular file.".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| format!("Could not discard an outdated update archive ({error})."))?;
+        match manifest_path.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => fs::remove_file(&manifest_path),
+            Ok(_) => return Err("The saved update manifest is not a regular file.".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| format!("Could not replace the update manifest ({error})."))?;
+        let bytes = serde_json::to_vec(&manifest)
+            .map_err(|error| format!("Could not record update recovery ({error})."))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&manifest_path)
+            .map_err(|error| format!("Could not record update recovery ({error})."))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("Could not save update recovery ({error})."))?;
+        File::open(&directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("Could not sync update recovery ({error})."))?;
+    }
+    let offset = match part.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= asset.size => metadata.len(),
+        Ok(metadata) if metadata.is_file() => {
+            fs::remove_file(&part)
+                .map_err(|error| format!("Could not restart the update download ({error})."))?;
+            0
+        }
+        Ok(_) => return Err("The saved update archive is not a regular file.".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect the saved update archive ({error})."
+            ));
+        }
+    };
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&part)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("Could not prepare the update archive ({error})."))?;
+    Ok((part, offset > 0))
+}
+
 fn fetch(
     url: &str,
     destination: &Path,
     token: Option<&str>,
     response: Response,
+    resume: bool,
+    progress: Option<&dyn Fn(u64)>,
     cancelled: impl Fn() -> bool,
 ) -> Result<u16, StagingError> {
     if cancelled() {
         return Err("The update check was cancelled.".into());
     }
     let mut command = Command::new("/usr/bin/curl");
+    #[cfg(test)]
+    let loopback_http =
+        url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
+    #[cfg(not(test))]
+    let loopback_http = false;
+    let protocol = if loopback_http {
+        "=http,https"
+    } else {
+        "=https"
+    };
     let (accept, timeout, limit) = match response {
-        Response::Metadata => ("application/vnd.github+json", 20, 2 * 1024 * 1024),
-        Response::Archive(size) => ("application/octet-stream", 300, size),
+        Response::Metadata => ("application/vnd.github+json", Some(20), 2 * 1024 * 1024),
+        Response::Archive(size) => ("application/octet-stream", None, size),
         #[cfg(target_os = "linux")]
-        Response::PluginFile(size) => ("application/vnd.github.raw+json", 20, size),
+        Response::PluginFile(size) => ("application/vnd.github.raw+json", Some(20), size),
     };
     if !matches!(response, Response::Metadata) {
         unsafe {
@@ -394,13 +517,11 @@ fn fetch(
         .args([
             "--silent",
             "--proto",
-            "=https",
+            protocol,
             "--proto-redir",
-            "=https",
+            protocol,
             "--connect-timeout",
             "10",
-            "--max-time",
-            &timeout.to_string(),
             "--max-filesize",
             &limit.to_string(),
             "--user-agent",
@@ -410,10 +531,20 @@ fn fetch(
             "--output",
         ])
         .arg(destination)
-        .args(["--write-out", "%{http_code}", "--", url])
+        .args(["--write-out", "%{http_code}"]);
+    if let Some(timeout) = timeout {
+        command.args(["--max-time", &timeout.to_string()]);
+    } else {
+        command.args(["--speed-limit", "1", "--speed-time", "45"]);
+    }
+    if resume {
+        command.args(["--continue-at", "-"]);
+    }
+    command
+        .args(["--", url])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let deadline = timeout.map(|timeout| Instant::now() + Duration::from_secs(timeout));
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not start curl for the update ({error})."))?;
@@ -423,19 +554,25 @@ fn fetch(
             "Authorization: Bearer {token}"
         )
     });
-    let status =
-        install::wait_for_child_group(&mut child, || cancelled() || Instant::now() >= deadline)
-            .map_err(|error| match error {
-                install::ChildWaitError::Interrupted if cancelled() => {
-                    "The update check was cancelled.".into()
-                }
-                install::ChildWaitError::Interrupted => "The GitHub download took too long.".into(),
-                install::ChildWaitError::ShutdownUnconfirmed(error) => {
-                    StagingError::ShutdownUnconfirmed(format!(
-                        "Could not confirm that curl stopped ({error})."
-                    ))
-                }
-            })?;
+    let status = install::wait_for_child_group(&mut child, || {
+        if let Some(progress) = progress {
+            let received = destination
+                .metadata()
+                .map(|metadata| metadata.len())
+                .unwrap_or_default();
+            progress(received);
+        }
+        cancelled() || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    })
+    .map_err(|error| match error {
+        install::ChildWaitError::Interrupted if cancelled() => {
+            "The update check was cancelled.".into()
+        }
+        install::ChildWaitError::Interrupted => "The GitHub download took too long.".into(),
+        install::ChildWaitError::ShutdownUnconfirmed(error) => StagingError::ShutdownUnconfirmed(
+            format!("Could not confirm that curl stopped ({error})."),
+        ),
+    })?;
     if !status.success() || header.is_some_and(|result| result.is_err()) {
         return Err("Could not download from GitHub. Check your connection and try again.".into());
     }
@@ -508,6 +645,8 @@ pub(crate) fn download_github_plugin_file(
         &destination,
         token.as_deref(),
         Response::PluginFile(limit),
+        false,
+        None,
         || false,
     );
     if token.is_none() && matches!(result, Ok(401 | 403 | 404)) {
@@ -518,6 +657,8 @@ pub(crate) fn download_github_plugin_file(
                 &destination,
                 Some(token),
                 Response::PluginFile(limit),
+                false,
+                None,
                 || false,
             );
         }
@@ -560,8 +701,26 @@ fn latest_release(
 ) -> Result<(Option<Release>, Option<String>), StagingError> {
     let url = format!("{api}/releases/latest");
     let mut token = None;
-    let mut status = fetch(&url, destination, None, Response::Metadata, cancelled)?;
-    if status == 404 && fetch(api, destination, None, Response::Metadata, cancelled)? == 200 {
+    let mut status = fetch(
+        &url,
+        destination,
+        None,
+        Response::Metadata,
+        false,
+        None,
+        cancelled,
+    )?;
+    if status == 404
+        && fetch(
+            api,
+            destination,
+            None,
+            Response::Metadata,
+            false,
+            None,
+            cancelled,
+        )? == 200
+    {
         return Ok((None, None));
     }
     if matches!(status, 401 | 403 | 404) {
@@ -575,6 +734,8 @@ fn latest_release(
                 destination,
                 Some(token),
                 Response::Metadata,
+                false,
+                None,
                 cancelled,
             )?;
         }
@@ -586,6 +747,8 @@ fn latest_release(
             destination,
             token.as_deref(),
             Response::Metadata,
+            false,
+            None,
             cancelled,
         )? == 200
     {
@@ -607,21 +770,91 @@ fn read_latest_release_response(status: u16, destination: &Path) -> Result<Relea
     serde_json::from_slice(&json).map_err(|_| "GitHub returned unreadable release metadata.".into())
 }
 
+fn release_for_version(
+    api: &str,
+    destination: &Path,
+    expected: &Version,
+    cancelled: impl Fn() -> bool + Copy,
+) -> Result<(Option<Release>, Option<String>), StagingError> {
+    let url = format!("{api}/releases/tags/v{expected}");
+    let mut token = None;
+    let mut status = fetch(
+        &url,
+        destination,
+        None,
+        Response::Metadata,
+        false,
+        None,
+        cancelled,
+    )?;
+    if matches!(status, 401 | 403) {
+        token = github_token(cancelled);
+        if cancelled() {
+            return Err("The update check was cancelled.".into());
+        }
+        if let Some(token) = token.as_deref() {
+            status = fetch(
+                &url,
+                destination,
+                Some(token),
+                Response::Metadata,
+                false,
+                None,
+                cancelled,
+            )?;
+        }
+    }
+    if status == 404 {
+        return Ok((None, token));
+    }
+    if status != 200 {
+        return Err(format!("GitHub could not load Atelier {expected} (HTTP {status}).").into());
+    }
+    let json = fs::read(destination)
+        .map_err(|error| format!("Could not read the selected Atelier release ({error})."))?;
+    let release = serde_json::from_slice(&json)
+        .map_err(|_| "GitHub returned unreadable metadata for the selected Atelier release.")?;
+    Ok((Some(release), token))
+}
+
 fn fetch_macos_previews(
     api: &str,
     destination: &Path,
     token: Option<&str>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Release>, StagingError> {
-    let url = format!("{api}/releases?per_page=30");
-    let status = fetch(&url, destination, token, Response::Metadata, cancelled)?;
-    if status != 200 {
-        return Err(format!("GitHub could not check for macOS Previews (HTTP {status}).").into());
+    const PAGE_SIZE: usize = 30;
+    let mut page = 1u32;
+    let mut releases = Vec::new();
+    loop {
+        let url = format!("{api}/releases?per_page={PAGE_SIZE}&page={page}");
+        let status = fetch(
+            &url,
+            destination,
+            token,
+            Response::Metadata,
+            false,
+            None,
+            &cancelled,
+        )?;
+        if status != 200 {
+            return Err(
+                format!("GitHub could not check for macOS Previews (HTTP {status}).").into(),
+            );
+        }
+        let json = fs::read(destination)
+            .map_err(|error| format!("Could not read macOS Preview page {page} ({error})."))?;
+        let mut batch: Vec<Release> = serde_json::from_slice(&json)
+            .map_err(|_| "GitHub returned unreadable macOS Preview metadata.".to_string())?;
+        let end_reached = batch.len() < PAGE_SIZE;
+        releases.append(&mut batch);
+        if end_reached {
+            return Ok(releases);
+        }
+        page = page
+            .checked_add(1)
+            .ok_or("GitHub returned too many macOS Preview pages.")?;
     }
-    let json = fs::read(destination)
-        .map_err(|error| format!("Could not read the macOS Previews ({error})."))?;
-    serde_json::from_slice(&json)
-        .map_err(|_| "GitHub returned unreadable macOS Preview metadata.".into())
 }
 
 impl Asset {
@@ -821,24 +1054,54 @@ fn update(
         .map_err(|error| format!("Could not prepare the update check ({error})."))?;
     let repo = release_repository()?;
     let api = format!("https://api.github.com/repos/{repo}");
-    let release = latest_release(&api, &metadata.path().join("release.json"), cancelled);
+    let selected_version = progress.as_ref().map(|(version, _)| version.clone());
+    let release_result = match selected_version.as_ref() {
+        Some(version) => release_for_version(
+            &api,
+            &metadata.path().join("release.json"),
+            version,
+            cancelled,
+        ),
+        None => latest_release(&api, &metadata.path().join("release.json"), cancelled),
+    };
+    let release = release_result;
     let ((release, token), metadata) = retain_if_shutdown_unconfirmed(release, metadata)?;
-    let selection = select_update(
-        release,
-        package,
-        installed_version,
-        preview.as_ref(),
-        || {
-            let previews = fetch_macos_previews(
-                &api,
-                &metadata.path().join("previews.json"),
-                token.as_deref(),
-                cancelled,
-            );
-            let (previews, _) = retain_if_shutdown_unconfirmed(previews, metadata)?;
-            Ok(previews)
-        },
-    )?;
+    let selection = if let Some(expected) = selected_version {
+        let release = release.ok_or_else(|| {
+            format!("The selected Atelier {expected} release is no longer available.")
+        })?;
+        let actual = Version::parse(
+            release
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&release.tag_name),
+        )
+        .map_err(|_| "The selected Atelier release has an invalid version tag.")?;
+        if actual != expected {
+            return Err("GitHub returned a different version than the one selected.".into());
+        }
+        if release.asset(package).is_none() {
+            return Err(format!("Atelier {expected} has no package for this system.").into());
+        }
+        UpdateSelection::Installable(release, expected)
+    } else {
+        select_update(
+            release,
+            package,
+            installed_version,
+            preview.as_ref(),
+            || {
+                let previews = fetch_macos_previews(
+                    &api,
+                    &metadata.path().join("previews.json"),
+                    token.as_deref(),
+                    cancelled,
+                );
+                let (previews, _) = retain_if_shutdown_unconfirmed(previews, metadata)?;
+                Ok(previews)
+            },
+        )?
+    };
     let (release, version) = match selection {
         UpdateSelection::Installable(release, version) => (release, version),
         UpdateSelection::Status(status) => return Ok(status),
@@ -865,17 +1128,21 @@ fn update(
     if expected != version {
         return Ok(UpdateOutcome::Available(version));
     }
+    extract::check_update_dependencies()?;
 
     let parent = installed
         .parent()
         .ok_or("Could not locate the HoH installation.")?;
+    if recovery::Recovery::check_exchange_permissions(installed, parent).is_err()
+        || install::publish_recovery_launcher(installed, package).is_err()
+    {
+        return Ok(UpdateOutcome::ManualUpdateAvailable(version));
+    }
     let staging = tempfile::Builder::new()
         .prefix(".hoh-update-")
         .tempdir_in(parent)
         .map_err(|error| format!("Could not prepare the HoH installation folder ({error})."))?;
-    extract::check_download_space(staging.path(), asset.size)?;
     let name = package.asset_name();
-    progress(UpdateProgress::Downloading(version.clone()));
     let url = if token.is_some() {
         format!("{api}/releases/assets/{}", asset.id)
     } else {
@@ -884,23 +1151,76 @@ fn update(
             release.tag_name
         )
     };
-    let archive = staging.path().join(name);
-    let download = fetch(
-        &url,
-        &archive,
-        token.as_deref(),
-        Response::Archive(asset.size),
-        cancelled,
-    );
-    let (status, staging) = retain_if_shutdown_unconfirmed(download, staging)?;
-    if status != 200 {
+    let (partial, resume) = resume_archive_path(installed, &url, asset, package)?;
+    let received_bytes = partial
+        .metadata()
+        .map(|metadata| metadata.len())
+        .unwrap_or_default()
+        .min(asset.size);
+    extract::check_download_space(
+        staging.path(),
+        extract::required_download_bytes(asset.size, received_bytes),
+    )?;
+    progress(UpdateProgress::Downloading {
+        version: version.clone(),
+        received_bytes,
+        total_bytes: asset.size,
+    });
+    // Keep the verified archive in the private recovery cache until extraction
+    // and package validation complete. If the disk-space check fails, the next
+    // attempt can verify and reuse these bytes instead of downloading them again.
+    let archive = partial.clone();
+    let (status, staging) = if partial
+        .metadata()
+        .map(|metadata| metadata.len())
+        .unwrap_or_default()
+        == asset.size
+    {
+        (206, staging)
+    } else {
+        let report_progress = |received_bytes: u64| {
+            progress(UpdateProgress::Downloading {
+                version: version.clone(),
+                received_bytes: received_bytes.min(asset.size),
+                total_bytes: asset.size,
+            });
+        };
+        let download = fetch(
+            &url,
+            &partial,
+            token.as_deref(),
+            Response::Archive(asset.size),
+            resume,
+            Some(&report_progress),
+            cancelled,
+        );
+        retain_if_shutdown_unconfirmed(download, staging)?
+    };
+    if status != (if resume { 206 } else { 200 }) {
+        if resume {
+            OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&partial)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| format!("Could not restart the update download ({error})."))?;
+        }
         return Err(format!(
             "GitHub could not serve the update package (HTTP {status})."
         ));
     }
-    asset.verify(&archive, cancelled)?;
-
-    progress(UpdateProgress::Installing(version.clone()));
+    if let Err(error) = asset.verify(&partial, cancelled) {
+        if error != "The update was cancelled." {
+            let _ = fs::remove_file(&partial);
+            let _ = fs::remove_file(partial.parent().unwrap().join("manifest.json"));
+            let _ = fs::remove_dir(partial.parent().unwrap());
+        }
+        return Err(error);
+    }
+    progress(UpdateProgress::Installing {
+        version: version.clone(),
+    });
     let unpacked = staging.path().join("unpacked");
     fs::create_dir(&unpacked)
         .map_err(|error| format!("Could not prepare the package extractor ({error})."))?;
@@ -909,6 +1229,15 @@ fn update(
     let bundle = package.staged_in(&unpacked).map_err(|_| INVALID_PACKAGE)?;
     let validated = validate_bundle(&bundle, package, &version, cancelled);
     let ((), staging) = retain_if_shutdown_unconfirmed(validated, staging)?;
+    let download_cache = partial
+        .parent()
+        .ok_or("Could not locate update recovery.")?;
+    fs::remove_file(download_cache.join("manifest.json"))
+        .map_err(|error| format!("Could not finish update recovery ({error})."))?;
+    fs::remove_file(&partial)
+        .map_err(|error| format!("Could not finish update recovery ({error})."))?;
+    fs::remove_dir(download_cache)
+        .map_err(|error| format!("Could not finish update recovery ({error})."))?;
     #[cfg(target_os = "linux")]
     extract::preserve_access_modes(installed, &bundle).map_err(|error| {
         format!("Could not preserve permissions for the HoH installation ({error}).")
@@ -935,10 +1264,10 @@ async fn run_update(
     let app = window.app_handle();
     let installation = app.state::<Installation>();
     let installing = request.is_some();
-    if !installing && installation.take_recovered() {
-        return Ok(UpdateOutcome::RolledBack);
-    }
     let installed_version = app.package_info().version.clone();
+    if !installing && installation.take_recovered() {
+        return Ok(UpdateOutcome::RolledBack(installed_version));
+    }
     let executable =
         std::env::current_exe().map_err(|error| format!("Could not locate HoH ({error})."))?;
     installation.begin()?;
@@ -976,17 +1305,22 @@ pub fn desktop_ui_ready(window: tauri::WebviewWindow, legacy: bool, view: u32, r
 pub fn open_update_releases(
     window: tauri::WebviewWindow,
     macos_preview: Option<Version>,
+    version: Option<Version>,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Releases are available in the main window.".into());
     }
     let repo = release_repository()?;
-    let url = match macos_preview {
-        Some(version) if is_macos_preview(&version) => {
+    let url = match (macos_preview, version) {
+        (Some(version), None) if is_macos_preview(&version) => {
             format!("https://github.com/{repo}/releases/tag/v{version}")
         }
-        Some(_) => return Err("Invalid macOS Preview version.".into()),
-        None => format!("https://github.com/{repo}/releases"),
+        (Some(_), _) => return Err("Invalid macOS Preview version.".into()),
+        (None, Some(version)) if version.build.is_empty() => {
+            format!("https://github.com/{repo}/releases/tag/v{version}")
+        }
+        (None, Some(_)) => return Err("Invalid release version.".into()),
+        (None, None) => format!("https://github.com/{repo}/releases"),
     };
     crate::opener::open(OsStr::new(&url))
 }
@@ -1008,6 +1342,198 @@ pub async fn auto_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_download_resumes_a_partial_loopback_response() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let payload = b"synthetic release archive with a stable tail".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected = payload.clone();
+        let server = thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request);
+                if attempt == 0 {
+                    assert!(!request.lines().any(|line| line.starts_with("Range:")));
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        expected.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&expected[..expected.len() / 2]).unwrap();
+                } else {
+                    let offset = request
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("Range: bytes=")?
+                                .trim()
+                                .strip_suffix('-')?
+                                .parse::<usize>()
+                                .ok()
+                        })
+                        .expect("resume request includes a byte range");
+                    assert_eq!(offset, expected.len() / 2);
+                    write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n", expected.len() - offset, offset, expected.len() - 1, expected.len()).unwrap();
+                    stream.write_all(&expected[offset..]).unwrap();
+                }
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("archive.part");
+        let url = format!("http://{address}/release.tar.zst");
+        assert!(
+            fetch(
+                &url,
+                &archive,
+                None,
+                Response::Archive(payload.len() as u64),
+                false,
+                None,
+                || false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::metadata(&archive).unwrap().len(),
+            (payload.len() / 2) as u64
+        );
+        let status = fetch(
+            &url,
+            &archive,
+            None,
+            Response::Archive(payload.len() as u64),
+            true,
+            None,
+            || false,
+        )
+        .unwrap_or_else(|_| panic!("the resumed loopback transfer succeeds"));
+        assert_eq!(status, 206);
+        server.join().unwrap();
+        assert_eq!(fs::read(archive).unwrap(), payload);
+    }
+
+    #[test]
+    fn macos_preview_search_reads_a_release_beyond_the_first_page() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for page in 1..=2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request);
+                let expected_page = format!("page={page}");
+                assert!(
+                    request
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .contains(expected_page.as_str())
+                );
+                let releases = if page == 1 {
+                    (0..30)
+                        .map(|index| {
+                            serde_json::json!({
+                                "tag_name": format!("v0.1.8-macos-preview.{index}"),
+                                "draft": false,
+                                "prerelease": true,
+                                "assets": [],
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![serde_json::json!({
+                        "tag_name": "v0.1.9-macos-preview.1",
+                        "draft": false,
+                        "prerelease": true,
+                        "assets": [],
+                    })]
+                };
+                let body = serde_json::to_vec(&releases).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let releases = fetch_macos_previews(
+            &format!("http://{address}"),
+            &root.path().join("previews.json"),
+            None,
+            || false,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(releases.len(), 31);
+        assert_eq!(releases.last().unwrap().tag_name, "v0.1.9-macos-preview.1");
+    }
+
+    #[test]
+    fn archive_resume_is_bound_to_release_origin_digest_and_length() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("app");
+        fs::create_dir(&installed).unwrap();
+        let asset = Asset {
+            id: 7,
+            name: "HoH-linux-x86_64.tar.zst".into(),
+            state: "uploaded".into(),
+            size: 12,
+            digest: Some(format!("sha256:{}", "a".repeat(64))),
+        };
+        let package = package_for("linux", "x86_64").unwrap();
+        let url = "https://github.com/alexandrie-dev/alexandrie-atelier/releases/download/v1/HoH-linux-x86_64.tar.zst";
+        let (part, resume) = resume_archive_path(&installed, url, &asset, package).unwrap();
+        assert!(!resume);
+        fs::write(&part, b"verifieddata").unwrap();
+        let (_, resume) = resume_archive_path(&installed, url, &asset, package).unwrap();
+        assert!(resume);
+        assert_eq!(fs::read(&part).unwrap(), b"verifieddata");
+
+        let changed_url =
+            "https://github.com/elsewhere/project/releases/download/v1/HoH-linux-x86_64.tar.zst";
+        let (part, resume) = resume_archive_path(&installed, changed_url, &asset, package).unwrap();
+        assert!(!resume);
+        assert_eq!(fs::metadata(part).unwrap().len(), 0);
+        assert!(
+            resume_archive_path(&installed, "http://example.test/archive", &asset, package)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn completed_cached_archive_requires_no_additional_download_space() {
+        assert_eq!(extract::required_download_bytes(128, 0), 128);
+        assert_eq!(extract::required_download_bytes(128, 64), 64);
+        assert_eq!(extract::required_download_bytes(128, 128), 0);
+        assert_eq!(extract::required_download_bytes(128, 256), 0);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

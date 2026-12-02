@@ -1,0 +1,5 @@
+--- a/web/components/chat/TraitsPicker.tsx
++++ b/web/components/chat/TraitsPicker.tsx
+@@ -332 +332 @@
+-      persistence.onModelOptionsChange(nextOptions);
++      persistence.onModelOptionsChange?.(nextOptions);

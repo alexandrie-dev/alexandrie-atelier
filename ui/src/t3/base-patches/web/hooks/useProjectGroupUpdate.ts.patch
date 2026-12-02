@@ -1,0 +1,4 @@
+--- a/web/hooks/useProjectGroupUpdate.ts
++++ b/web/hooks/useProjectGroupUpdate.ts
+@@ -23,0 +24 @@
++  workspaceRoot: string;

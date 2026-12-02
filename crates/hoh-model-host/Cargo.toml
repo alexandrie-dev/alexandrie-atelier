@@ -19,10 +19,13 @@ hoh-llm-openai = { path = "../hoh-llm-openai" }
 hoh-protocol = { path = "../hoh-protocol" }
 hoh-sdk-jsonrpc-server = { path = "../hoh-sdk-jsonrpc-server" }
 hoh-timeout = { path = "../hoh-timeout" }
+reqwest = { workspace = true, features = ["json"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }

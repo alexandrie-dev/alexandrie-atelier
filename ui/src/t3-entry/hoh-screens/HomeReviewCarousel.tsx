@@ -1,5 +1,5 @@
 import { ChevronLeftIcon, ChevronRightIcon, PinIcon, PinOffIcon, PlayIcon } from 'lucide-react';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from '~/components/ui/dialog';
@@ -7,8 +7,9 @@ import { supportsHarnessTitle } from '../../hoh-host/chat-title';
 import type { HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
 import { MarkReviewDone, openQuickView } from './QuickViewDialog';
-import { reviewStartedAt } from './home-review-queue';
+import { reviewSelection, reviewStartedAt } from './home-review-queue';
 import { startReviewSequence } from './review-sequence';
+import { actionErrorMessage } from './home-action-flight';
 
 interface Props<T extends HomeEntry> {
   title: string;
@@ -26,11 +27,23 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
   const pinnedHeading = useId();
   const seeAllTrigger = useRef<HTMLButtonElement>(null);
   const [selected, select] = useState<string>();
+  const selectedPosition = useRef(0);
   const [showAll, setShowAll] = useState(false);
   const [pinning, setPinning] = useState<string>();
-  const index = Math.max(0, waiting.findIndex(entry => entry.id === selected));
+  const [pinErrors, setPinErrors] = useState<Map<string, { pinned: boolean; message: string }>>(() => new Map());
+  const selection = reviewSelection(waiting, selected, selectedPosition.current);
+  const index = selection.index;
   const count = waiting.length;
   const active = waiting[index];
+  useEffect(() => {
+    if (active) {
+      selectedPosition.current = index;
+      if (selected !== selection.selectedId) select(selection.selectedId);
+    } else {
+      selectedPosition.current = 0;
+      if (selected !== undefined) select(undefined);
+    }
+  }, [active?.id, index, selected, selection.selectedId]);
   const step = (offset: number) => waiting[(index + count + offset) % count];
   const openReview = (trigger: HTMLButtonElement | null, threadId?: string) => {
     const home = trigger?.closest<HTMLElement>('[data-hoh-home-body]');
@@ -38,7 +51,14 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
   };
   const togglePin = async (entry: T, pinned: boolean) => {
     setPinning(entry.id);
-    try { await pin(entry, pinned); } finally { setPinning(undefined); }
+    setPinErrors(previous => { const next = new Map(previous); next.delete(entry.id); return next; });
+    try { await pin(entry, pinned); }
+    catch (error) {
+      setPinErrors(previous => new Map(previous).set(entry.id, {
+        pinned,
+        message: actionErrorMessage(error, 'Atelier did not confirm the change. The chat stayed in its previous state.'),
+      }));
+    } finally { setPinning(undefined); }
   };
 
   const renderCard = (entry: T, position: 'previous' | 'active' | 'next') => {
@@ -51,6 +71,7 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
         <span className="hoh-review__mark">{mark(entry, selected)}</span>
         <div className="hoh-review__intro">
           <h3>{entry.title}</h3>
+          {entry.parentTitle ? <span className="hoh-review__status">Side chat of {entry.parentTitle}</span> : null}
           <span className="hoh-review__status">{label(entry)}</span>
         </div>
         <span className="hoh-review__elapsed">{elapsed(reviewStartedAt(entry))}</span>
@@ -61,6 +82,10 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
               <Button variant="ghost" size="icon-xs" aria-label={`Pin ${entry.title}`}
                 disabled={pinning !== undefined} onClick={() => void togglePin(entry, true)}><PinIcon aria-hidden /></Button>
             </div>
+            {pinErrors.has(entry.id) ? <p className="col-span-full text-xs text-destructive" role="alert">
+              {pinErrors.get(entry.id)!.message} <Button size="sm" variant="outline" disabled={pinning !== undefined}
+                onClick={() => void togglePin(entry, pinErrors.get(entry.id)!.pinned)}>Retry {pinErrors.get(entry.id)!.pinned ? 'pin' : 'unpin'}</Button>
+            </p> : null}
             {entry.canComplete && !entry.request ? (
               <MarkReviewDone key={`${entry.id}:${entry.turnOrdinal}`} entry={entry} complete={complete} className="hoh-review__done" />
             ) : null}
@@ -125,6 +150,10 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
               </button>
               <Button variant="ghost" size="icon-xs" aria-label={`Unpin ${entry.title}`}
                 disabled={pinning !== undefined} onClick={() => void togglePin(entry, false)}><PinOffIcon aria-hidden /></Button>
+              {pinErrors.has(entry.id) ? <p className="col-span-full text-xs text-destructive" role="alert">
+                {pinErrors.get(entry.id)!.message} <Button size="sm" variant="outline" disabled={pinning !== undefined}
+                  onClick={() => void togglePin(entry, pinErrors.get(entry.id)!.pinned)}>Retry unpin</Button>
+              </p> : null}
             </article>)}
           </div>
         </section>

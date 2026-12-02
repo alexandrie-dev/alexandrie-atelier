@@ -1,0 +1,41 @@
+--- a/client-runtime/state/terminal.ts
++++ b/client-runtime/state/terminal.ts
+@@ -293,0 +294,7 @@
++  let resizeRetryTimer: ReturnType<typeof setTimeout> | null = null;
++  let resizeRetryAttempt = 0;
++
++  const clearResizeRetry = () => {
++    if (resizeRetryTimer !== null) clearTimeout(resizeRetryTimer);
++    resizeRetryTimer = null;
++  };
+@@ -297,0 +305,2 @@
++    clearResizeRetry();
++    if (!retry) resizeRetryAttempt = 0;
+@@ -304,2 +313,2 @@
+-      // Only a new grid or generation sends again, so retry a failure once, unless a newer
+-      // resize already replaced this one.
++      // The initial input depends on this resize. Keep retrying this same grid after transient
++      // failures; a later size report is not required for recovery.
+@@ -307 +315,0 @@
+-        !retry &&
+@@ -309,0 +318 @@
++        (initialInputPending || !retry) &&
+@@ -312 +321,6 @@
+-        sendResize(true);
++        const delay = Math.min(250 * 2 ** resizeRetryAttempt, 2_000);
++        resizeRetryAttempt += 1;
++        resizeRetryTimer = setTimeout(() => {
++          resizeRetryTimer = null;
++          if (resized === shellResized) sendResize(true);
++        }, delay);
+@@ -314,0 +329,4 @@
++      if (result._tag === "Success" && resized === shellResized) {
++        resizeRetryAttempt = 0;
++        clearResizeRetry();
++      }
+@@ -415,0 +434,2 @@
++      clearResizeRetry();
++      resizeRetryAttempt = 0;
+@@ -442,0 +463,2 @@
++        clearResizeRetry();
++        resizeRetryAttempt = 0;

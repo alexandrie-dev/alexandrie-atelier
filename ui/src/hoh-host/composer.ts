@@ -9,6 +9,9 @@ import type { HohExecutor } from './config.ts';
 export const MAX_ATTACHMENTS = 100;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
+/** Host-wide memory guard for uploads held across independent chat drafts. */
+export const MAX_KEPT_ATTACHMENTS = 200;
+export const MAX_KEPT_IMAGE_BYTES = 256 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_CHARS = 14_000_000;
 /** The picture types Claude takes (`PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`); the engine's store takes the same four. */
 export const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
@@ -67,7 +70,7 @@ export interface UploadSlot { readonly name: string; readonly mimeType: string; 
 
 /**
  * The picture T3 wants to upload (`attachments.createUploadUrl`), as T3's server takes it: an image of a type Claude
- * takes, 1 byte to 10 MiB, and the host keeps at most 100 pictures and 80 MiB not yet sent (`kept`: count and bytes).
+ * takes. Per-message limits are checked when the message is submitted; `kept` is a separate host-wide memory guard.
  * The answer is the slot, or T3's words for the refusal.
  */
 export function uploadSlot(input: any, kept: { count: number; bytes: number }, expiresAt: number): { slot: UploadSlot } | { error: string } {
@@ -78,8 +81,8 @@ export function uploadSlot(input: any, kept: { count: number; bytes: number }, e
   if (!IMAGE_TYPES.has(mimeType)) return { error: `'${name}' is not a supported image type. Attach GIF, JPEG, PNG, or WebP images.` };
   if (typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 1) return { error: `Attachment ${name} has an invalid image payload.` };
   if (sizeBytes > MAX_IMAGE_BYTES) return { error: `'${name}' is too large to attach: a picture can be up to 10 MiB.` };
-  if (kept.count >= MAX_ATTACHMENTS) return { error: `You can attach up to ${MAX_ATTACHMENTS} files per message or question response.` };
-  if (kept.bytes + sizeBytes > MAX_TOTAL_IMAGE_BYTES) return { error: 'Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.' };
+  if (kept.count >= MAX_KEPT_ATTACHMENTS) return { error: 'The window is holding too many unsent pictures. Send or remove some pictures before adding more.' };
+  if (kept.bytes + sizeBytes > MAX_KEPT_IMAGE_BYTES) return { error: 'The window is holding too many unsent picture data. Send or remove some pictures before adding more.' };
   return { slot: { name, mimeType, sizeBytes, expiresAt } };
 }
 
@@ -105,6 +108,7 @@ export function workspaceSnapshot(cwd: string, checkedAt: string, found: any) {
       name: skill.name.trim(), path: `hoh-skill:${skill.name.trim()}`, enabled: true,
       ...(typeof skill.description === 'string' && skill.description.trim() ? { description: skill.description.trim() } : {}),
     })),
+    ...(typeof found?.skillsError === 'string' && found.skillsError.trim() ? { skillsError: found.skillsError.trim() } : {}),
   };
 }
 

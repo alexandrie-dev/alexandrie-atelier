@@ -59,6 +59,29 @@ test('probe selects the first returned model; manual override stays inside close
   assert.equal(saves[1][1], 'manual'); assert.equal(probes[1][1], 'manual'); h.unmount();
 });
 
+test('slow first-run probe can be stopped and its late response is ignored', async () => {
+  let finishProbe;
+  const saves = [];
+  const h = firstRun({
+    probeModel: () => new Promise(resolve => { finishProbe = resolve; }),
+    saveModel: async (...args) => saves.push(args),
+  });
+  await h.settle();
+  const next = h.button('Дальше').props.onClick();
+  await h.settle();
+  assert(h.button('Остановить ожидание'));
+  await h.click('Остановить ожидание');
+  assert.match(h.text(), /Ожидание проверки остановлено/);
+  assert.equal(h.byId('fr-address').disabled, false);
+  assert.equal(h.button('Дальше').disabled, false);
+  finishProbe({ ok: true, latencyMs: 120_000, toolCalls: true, models: ['stale'] });
+  await next;
+  assert.equal(h.nodes().find(node => node.props['data-step'])?.props['data-step'], 1);
+  assert.deepEqual(saves, []);
+  assert.match(h.text(), /Ожидание проверки остановлено/);
+  h.unmount();
+});
+
 test('an old probe response without models asks for Advanced when no saved model exists', async () => {
   const saves = [];
   const h = firstRun({ loadModelSettings: async () => null, probeModel: async () => ({ ok: true, latencyMs: 1, toolCalls: true }), saveModel: async (...args) => saves.push(args) });

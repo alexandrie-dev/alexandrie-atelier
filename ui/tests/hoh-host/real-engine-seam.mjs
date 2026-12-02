@@ -207,7 +207,7 @@ try {
     const item = cardFor(parallel, id);
     assert(item && item.parentItemId === null);
     assert.match(item.prompt, /^Claude asks to create file /);
-    assert.deepEqual(item.options.map(option => option.label), ['Decline', 'Approve']);
+    assert.deepEqual(item.options.map(option => option.label), ['Decline', 'Allow once']);
   }
   // The live regression denied after approximately three seconds. Delay longer than that.
   await pause(3_500);

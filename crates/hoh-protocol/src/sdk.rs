@@ -59,6 +59,14 @@ choices!(SessionInteractionMode { Default => "default", Plan => "plan" });
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionPromptParams {
     pub session_id: String,
+    /// Stable caller id used to safely retry an uncertain accepted prompt.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub message_id: Option<String>,
     pub content_blocks: Vec<SdkPromptContentBlock>,
     /// T3's per-turn interaction mode. Missing is the ordinary chat mode.
     #[serde(

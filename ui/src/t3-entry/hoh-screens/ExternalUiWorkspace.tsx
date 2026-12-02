@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { ArrowLeftIcon } from 'lucide-react';
+import { Button } from '~/components/ui/button';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { externalUiError, type PagePlugin } from './external-ui-sdk';
 import { pages } from './pages';
@@ -31,7 +32,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
   const surface = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const { id, digest, name, version, workspaceLabel, secretaryChat } = item;
+  const { id, workspaceLabel, secretaryChat } = item;
   const secretary = useWorkspaceSecretaryChat();
   const secretaryRef = useRef(secretary);
   useLayoutEffect(() => { secretaryRef.current = secretary; }, [secretary]);
@@ -42,6 +43,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
     let active = true;
     let frame = 0;
     let previous = '';
+    let mountFailed = false;
     const transparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
     setError('');
 
@@ -56,7 +58,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       const y = Math.max(0, rect.top);
       const width = Math.min(window.innerWidth, rect.right) - x;
       const height = Math.min(window.innerHeight, rect.bottom) - y;
-      const bounds = width > 0 && height > 0 && !coveredByPopup(rect) ? { x, y, width, height } : null;
+      const bounds = !mountFailed && width > 0 && height > 0 && !coveredByPopup(rect) ? { x, y, width, height } : null;
       const backdrop = bounds ? readWorkspaceBackdrop(target, transparency.matches) : undefined;
       const key = JSON.stringify([bounds, window.devicePixelRatio, backdrop]);
       if (key === previous) return;
@@ -70,10 +72,17 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
     };
     const resize = new ResizeObserver(schedule);
     const mutation = new MutationObserver(schedule);
-    const workspaceId = secretaryChat ? ++workspaceSequence : undefined;
-    const channel = workspaceId ? new Channel<SecretaryChatEvent>() : undefined;
-    if (channel) channel.onmessage = event => {
-      if (!active || event.type !== 'secretaryChat') return;
+    const workspaceId = ++workspaceSequence;
+    const channel = new Channel<SecretaryChatEvent>();
+    channel.onmessage = event => {
+      if (!active) return;
+      if (event.type === 'mountFailed') {
+        mountFailed = true;
+        setError(event.message || 'The plugin page failed while starting.');
+        schedule();
+        return;
+      }
+      if (event.type !== 'secretaryChat' || !event.requestId || !event.action) return;
       const chat = secretaryRef.current;
       const reply = (result: { value: string | null } | { error: string }) => {
         if (active) return invoke('reply_external_ui_secretary', {
@@ -98,7 +107,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
 
     void updateWorkspace(() => {
       if (active) return invoke('open_external_ui_plugin', {
-        package: { id, digest, name, version, workspaceLabel, ...(secretaryChat ? { secretaryChat } : {}) },
+        package: item,
         ...(channel ? { workspaceId, onEvent: channel } : {}),
       });
     }).then(() => {
@@ -126,7 +135,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       transparency.removeEventListener('change', schedule);
       void updateWorkspace(() => invoke('layout_external_ui_workspace', { id, bounds: null })).catch(console.error);
     };
-  }, [id, digest, name, version, workspaceLabel, secretaryChat, attempt]);
+  }, [item, id, secretaryChat, attempt]);
 
   return (
     <section className="hoh-page hoh-workspace-page" aria-label={workspaceLabel}>
@@ -139,7 +148,10 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       <div ref={surface} className="hoh-workspace-page__surface">
         {error && <div role="alert" className="hoh-workspace-page__error">
           <p>{error}</p>
-          <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" size="sm" onClick={() => setAttempt(value => value + 1)}>Retry</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => pages.close()}>Close plugin page</Button>
+          </div>
         </div>}
       </div>
     </section>

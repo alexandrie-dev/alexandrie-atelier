@@ -65,8 +65,8 @@ it("ignores invalid search keys", () => {
     const state = registry.get(searchAtom(makeThreadSearchKey([envA], "a".repeat(201))));
     const malformedState = registry.get(searchAtom("not json{{"));
 
-    expect(state).toEqual({ matches: [], isLoading: false, failed: false, rows: [] });
-    expect(malformedState).toEqual({ matches: [], isLoading: false, failed: false, rows: [] });
+    expect(state).toEqual({ matches: [], isLoading: false, failed: false, coverage: [], rows: [] });
+    expect(malformedState).toEqual({ matches: [], isLoading: false, failed: false, coverage: [], rows: [] });
     expect(searchCount).toBe(0);
   } finally {
     registry.dispose();
@@ -75,6 +75,10 @@ it("ignores invalid search keys", () => {
 
 it("merges successful environments, and reports a failure only when none answered", () => {
   const result: OrchestrationSearchThreadsResult = {
+    scannedMessages: 18,
+    scannedChars: 720,
+    hasMore: true,
+    cursor: "continue-env-a",
     matches: [
       {
         threadId: ThreadId.make("thread-a"),
@@ -103,6 +107,7 @@ it("merges successful environments, and reports a failure only when none answere
     matches: [{ ...result.matches[0], environmentId: envA }],
     isLoading: false,
     failed: false,
+    coverage: [{ environmentId: envA, scannedMessages: 18, scannedChars: 720, cursor: "continue-env-a" }],
     rows: [],
   });
   expect(threadSearchMatchKey(state.matches[0]!)).toBe('["env-a","thread-a"]');
@@ -111,6 +116,7 @@ it("merges successful environments, and reports a failure only when none answere
     matches: [],
     isLoading: false,
     failed: true,
+    coverage: [],
     rows: [],
   });
 

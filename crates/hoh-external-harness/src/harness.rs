@@ -269,6 +269,19 @@ pub trait HarnessSession: Send + Sync + 'static {
     /// The native interrupt of the running turn; the turn then ends with
     /// [`HarnessEvent::TurnAborted`].
     fn interrupt(&self) -> BoxFuture<'static, HarnessResult<()>>;
+    /// Stop one independently addressable provider task in this exact session. Implementations
+    /// without a provider-native child-stop primitive must leave this unsupported; callers must
+    /// never substitute `interrupt` or `terminate`.
+    fn stop_native_task(
+        &self,
+        _task_id: String,
+        _tool_use_id: String,
+    ) -> BoxFuture<'static, HarnessResult<()>> {
+        Box::pin(std::future::ready(Err(HarnessFailure::new(
+            code::POLICY_UNAVAILABLE,
+            "This native session cannot stop a child task independently.",
+        ))))
+    }
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, HarnessResult<()>>;
     /// End the session for good: a graceful stop, then for a process SIGTERM to its group and,
     /// after `grace`, killing the group. Idempotent.

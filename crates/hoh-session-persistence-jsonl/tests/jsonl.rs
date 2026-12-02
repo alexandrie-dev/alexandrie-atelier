@@ -971,6 +971,416 @@ async fn list_discovers_sessions_across_multiple_project_directories() {
     assert_eq!(ids, vec!["a", "b", "c"]);
     f.finish().await;
 }
+
+#[tokio::test]
+async fn opens_and_appends_sessions_with_either_saved_compression() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let (healthy_path, healthy_original) = f.store(&meta("healthy"), &log()).await;
+    let foreign = generation_log_path(
+        &f.root.path().to_string_lossy(),
+        None,
+        &"foreign".into(),
+        4,
+        JsonlCompression::Zstd,
+    )
+    .unwrap();
+    tokio::fs::create_dir_all(std::path::Path::new(&foreign).parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(
+        &foreign,
+        hoh_session_persistence_jsonl::zstd::compress_zstd_frame(header("foreign"))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let original = tokio::fs::read(&foreign).await.unwrap();
+
+    let listed = f.backend.list(None).await.unwrap();
+    assert_eq!(listed.len(), 2);
+
+    let read_handle = f
+        .backend
+        .open(&"foreign".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert!(read(read_handle.as_ref()).await.is_empty());
+    read_handle.close().await.unwrap();
+
+    let writer = f
+        .backend
+        .open(&"foreign".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    writer
+        .append(&arcs(&[event("turn/start", 0, json!({"turn":1}))]), None)
+        .await
+        .unwrap();
+    writer.close().await.unwrap();
+    let after_append = tokio::fs::read(&foreign).await.unwrap();
+    assert!(
+        after_append.starts_with(&original),
+        "append preserves original bytes"
+    );
+    let frames =
+        hoh_session_persistence_jsonl::zstd::scan_zstd_frames(&after_append, None).unwrap();
+    assert_eq!(
+        frames.frames.len(),
+        2,
+        "append stays in the saved zstd codec"
+    );
+    let reopened = f
+        .backend
+        .open(&"foreign".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(reopened.as_ref()).await.len(), 1);
+    reopened.close().await.unwrap();
+
+    let healthy = f
+        .backend
+        .open(&"healthy".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    healthy
+        .append(&arcs(&[event("turn/start", 6, json!({"turn":2}))]), None)
+        .await
+        .unwrap();
+    healthy.close().await.unwrap();
+    let healthy_after_append = tokio::fs::read(&healthy_path).await.unwrap();
+    assert!(healthy_after_append.starts_with(&healthy_original));
+    assert!(!healthy_after_append.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]));
+    let healthy = f
+        .backend
+        .open(&"healthy".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(healthy.as_ref()).await.len(), 7);
+    healthy.close().await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn refuses_a_session_directory_with_both_compression_generations() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    f.store(&meta("ambiguous"), &log()).await;
+    let zstd_path = generation_log_path(
+        &f.root.path().to_string_lossy(),
+        None,
+        &"ambiguous".into(),
+        4,
+        JsonlCompression::Zstd,
+    )
+    .unwrap();
+    tokio::fs::write(&zstd_path, header("ambiguous"))
+        .await
+        .unwrap();
+
+    let report = f.backend.list_tolerant(None).await.unwrap();
+    assert!(report.sessions.is_empty());
+    assert!(report.issues.iter().any(|issue| {
+        issue
+            .id
+            .as_ref()
+            .is_some_and(|id| id.as_str() == "ambiguous")
+            && issue.state == "ambiguous-generation"
+    }));
+    fail(
+        f.backend
+            .open(&"ambiguous".into(), SessionAccess::Read, None)
+            .await,
+        "conflicting JSONL compression",
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn tolerant_list_reports_unsupported_header_and_keeps_neighbor() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    f.store(&meta("healthy"), &log()).await;
+    let mut future = serde_json::to_value(meta("future")).unwrap();
+    future["version"] = 99.into();
+    f.store_raw(&future, &[]).await;
+    let mut future_zstd = serde_json::to_value(meta("future-zstd")).unwrap();
+    future_zstd["version"] = 99.into();
+    future_zstd["type"] = "session".into();
+    future_zstd["delegationDepth"] = 0.into();
+    let future_zstd_path = generation_log_path(
+        &f.root.path().to_string_lossy(),
+        None,
+        &"future-zstd".into(),
+        99,
+        JsonlCompression::Zstd,
+    )
+    .unwrap();
+    tokio::fs::create_dir_all(std::path::Path::new(&future_zstd_path).parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(
+        &future_zstd_path,
+        hoh_session_persistence_jsonl::zstd::compress_zstd_frame(line(&future_zstd))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    f.store_raw(&json!({"id":"damaged","version":4}), &[]).await;
+
+    let report = f.backend.list_tolerant(None).await.unwrap();
+    assert!(
+        report
+            .sessions
+            .iter()
+            .any(|s| s.header.id.as_str() == "healthy")
+    );
+    assert!(report.issues.iter().any(|issue| {
+        issue.id.as_ref().is_some_and(|id| id.as_str() == "future")
+            && issue.state == "unsupported-format"
+    }));
+    assert!(report.issues.iter().any(|issue| {
+        issue
+            .id
+            .as_ref()
+            .is_some_and(|id| id.as_str() == "future-zstd")
+            && issue.state == "unsupported-format"
+    }));
+    assert!(report.issues.iter().any(|issue| {
+        issue.id.as_ref().is_some_and(|id| id.as_str() == "damaged")
+            && issue.state == "corrupt-header"
+    }));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn tolerant_list_omits_every_copy_of_duplicate_id_and_preserves_strict_failure() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    for (id, cwd) in [
+        ("duplicate", "/project-a"),
+        ("duplicate", "/project-b"),
+        ("healthy", "/project-c"),
+    ] {
+        let mut header = meta(id);
+        header.cwd = Some(cwd.into());
+        f.store(&header, &log()).await;
+    }
+    fail(f.backend.list(None).await, "duplicate JSONL session id");
+    let report = f.backend.list_tolerant(None).await.unwrap();
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].header.id.as_str(), "healthy");
+    assert!(report.issues.iter().any(|issue| {
+        issue
+            .id
+            .as_ref()
+            .is_some_and(|id| id.as_str() == "duplicate")
+            && issue.state == "duplicate-id"
+    }));
+    fail(
+        f.backend
+            .open(&"duplicate".into(), SessionAccess::Read, None)
+            .await,
+        "duplicate JSONL session id",
+    );
+    let handle = f
+        .backend
+        .open(&"healthy".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(handle.as_ref()).await, log());
+    handle.close().await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn restores_one_versioned_duplicate_copy_under_a_new_id_idempotently() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let mut first = meta("duplicate");
+    first.cwd = Some("/project-a".into());
+    let mut second = meta("duplicate");
+    second.cwd = Some("/project-b".into());
+    let mut source_events = log();
+    source_events.push(json!({"type":"plugin:hoh-window/chat-title","seq":6,"time":7,"data":{"kind":"manual","title":"Chosen title","sessionId":"duplicate"},"ignorable":true}));
+    let (first_path, first_bytes) = f.store(&first, &source_events).await;
+    let (second_path, second_bytes) = f.store(&second, &source_events).await;
+    let mut healthy = meta("healthy-neighbor");
+    healthy.cwd = Some("/project-c".into());
+    f.store(&healthy, &log()).await;
+
+    let candidates = f
+        .backend
+        .recovery_candidates(&"duplicate".into())
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.version.starts_with("sha256:"))
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.format_version == 4)
+    );
+    fail(
+        f.backend
+            .restore_copy(&"duplicate".into(), "sha256:missing")
+            .await,
+        "invalid session recovery version",
+    );
+
+    let selected = &candidates[0];
+    let restored_id = f
+        .backend
+        .restore_copy(&"duplicate".into(), &selected.version)
+        .await
+        .unwrap();
+    assert_ne!(restored_id.as_str(), "duplicate");
+    assert_eq!(
+        f.backend
+            .restore_copy(&"duplicate".into(), &selected.version)
+            .await
+            .unwrap(),
+        restored_id
+    );
+    assert_eq!(tokio::fs::read(first_path).await.unwrap(), first_bytes);
+    assert_eq!(tokio::fs::read(second_path).await.unwrap(), second_bytes);
+
+    let restored = f
+        .backend
+        .open(&restored_id, SessionAccess::Read, None)
+        .await
+        .unwrap();
+    let mut expected = source_events.clone();
+    expected[6]["data"]["sessionId"] = restored_id.to_string().into();
+    assert_eq!(read(restored.as_ref()).await, expected);
+    assert!(
+        !restored
+            .header()
+            .extra
+            .contains_key("hohStorageRecoverySourceVersion")
+    );
+    restored.close().await.unwrap();
+    let neighbor = f
+        .backend
+        .open(&"healthy-neighbor".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(neighbor.as_ref()).await, log());
+    neighbor.close().await.unwrap();
+    let visible = f.backend.list_tolerant(None).await.unwrap();
+    assert!(
+        visible
+            .sessions
+            .iter()
+            .any(|entry| entry.header.id == restored_id)
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn retries_a_fully_written_copy_when_completion_publication_was_interrupted() {
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_once = failed.clone();
+    let hook: IoHook = Arc::new(move |request| {
+        let fail_once = fail_once.clone();
+        Box::pin(async move {
+            if request.operation == IoOperation::Open
+                && request.path.contains("recovered-")
+                && request.path.ends_with(".hoh-recovery-complete")
+                && !fail_once.swap(true, Ordering::SeqCst)
+            {
+                return Err(std::io::Error::other("injected completion marker failure").into());
+            }
+            Ok(())
+        })
+    });
+    let f = Fixture::with_hook(JsonlCompression::None, Some(hook)).await;
+    for cwd in ["/project-a", "/project-b"] {
+        let mut header = meta("duplicate");
+        header.cwd = Some(cwd.into());
+        f.store(&header, &log()).await;
+    }
+    let candidates = f
+        .backend
+        .recovery_candidates(&"duplicate".into())
+        .await
+        .unwrap();
+    let version = &candidates[0].version;
+    fail(
+        f.backend.restore_copy(&"duplicate".into(), version).await,
+        "injected completion marker failure",
+    );
+    let hidden = f.backend.list_tolerant(None).await.unwrap();
+    assert!(
+        !hidden
+            .sessions
+            .iter()
+            .any(|entry| entry.header.id.as_str().starts_with("recovered-"))
+    );
+    assert!(
+        hidden
+            .issues
+            .iter()
+            .any(|issue| issue.state == "recovery-incomplete")
+    );
+
+    let restored_id = f
+        .backend
+        .restore_copy(&"duplicate".into(), version)
+        .await
+        .unwrap();
+    let restored = f
+        .backend
+        .open(&restored_id, SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(read(restored.as_ref()).await, log());
+    restored.close().await.unwrap();
+    assert!(
+        f.backend
+            .list_tolerant(None)
+            .await
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|entry| entry.header.id == restored_id)
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn refuses_to_snapshot_a_copy_while_its_writer_is_open() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let mut first = meta("duplicate");
+    first.cwd = Some("/project-a".into());
+    let (first_path, first_bytes) = f.store(&first, &log()).await;
+    let writer = f
+        .backend
+        .open(&"duplicate".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    let mut second = meta("duplicate");
+    second.cwd = Some("/project-b".into());
+    let (second_path, second_bytes) = f.store(&second, &log()).await;
+    let candidates = f
+        .backend
+        .recovery_candidates(&"duplicate".into())
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    fail(
+        f.backend
+            .restore_copy(&"duplicate".into(), &candidates[0].version)
+            .await,
+        "owned",
+    );
+    writer.close().await.unwrap();
+    assert_eq!(tokio::fs::read(first_path).await.unwrap(), first_bytes);
+    assert_eq!(tokio::fs::read(second_path).await.unwrap(), second_bytes);
+    f.finish().await;
+}
+
 #[tokio::test]
 async fn groups_sessions_whose_cwd_paths_normalize_to_the_same_project_directory() {
     let f = Fixture::new(JsonlCompression::None).await;
@@ -1940,7 +2350,7 @@ async fn reports_the_selected_compressed_artifact_path_in_stat_and_list_metadata
     f.finish().await;
 }
 #[tokio::test]
-async fn selects_the_highest_opposite_encoding_generation_for_its_refusal() {
+async fn malformed_opposite_encoding_is_reported_as_corruption() {
     let f = Fixture::new(JsonlCompression::None).await;
     let mut highest = String::new();
     for version in [2, 4] {
@@ -1958,8 +2368,22 @@ async fn selects_the_highest_opposite_encoding_generation_for_its_refusal() {
         tokio::fs::write(&path, b"other").await.unwrap();
         highest = path;
     }
-    let e = fail(f.backend.list(None).await, "configured for compression");
-    assert!(e.to_string().contains(&highest));
+    assert!(f.backend.list(None).await.unwrap().is_empty());
+    let report = f.backend.list_tolerant(None).await.unwrap();
+    assert!(report.issues.iter().any(|issue| {
+        issue
+            .id
+            .as_ref()
+            .is_some_and(|id| id.as_str() == "opposite")
+            && issue.state == "corrupt-header"
+    }));
+    let failure = fail(
+        f.backend
+            .open(&"opposite".into(), SessionAccess::Read, None)
+            .await,
+        "corrupt",
+    );
+    assert!(failure.to_string().contains(&highest));
     f.finish().await;
 }
 #[tokio::test]
@@ -2390,6 +2814,53 @@ async fn trash_moves_complete_directory_and_excludes_it_from_list() {
     );
     assert!(entries.next_entry().await.unwrap().is_none());
     f.backend.trash(&id).await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn quarantine_preserves_corrupt_journal_bytes_and_restores_the_same_session() {
+    let f = Fixture::new(JsonlCompression::None).await;
+    let id = SessionId::from("quarantine-byte-proof");
+    let (path, _) = f.store(&meta("quarantine-byte-proof"), &close_turn()).await;
+    let mut file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .await
+        .unwrap();
+    use tokio::io::AsyncWriteExt;
+    file.write_all(b"{broken-tail").await.unwrap();
+    file.sync_all().await.unwrap();
+    drop(file);
+    let expected = tokio::fs::read(&path).await.unwrap();
+    assert!(
+        f.backend.trash(&id).await.is_err(),
+        "ordinary trash still rejects a corrupt event log"
+    );
+    f.backend.quarantine(&id).await.unwrap();
+    assert!(
+        f.backend
+            .list(None)
+            .await
+            .unwrap()
+            .iter()
+            .all(|entry| entry.header.id != id)
+    );
+    let entries = f.backend.list_trash().await.unwrap();
+    let entry = entries.iter().find(|entry| entry.header.id == id).unwrap();
+    assert_eq!(f.backend.restore_trash(&entry.entry_id).await.unwrap(), id);
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        expected,
+        "quarantine and restore preserve every source byte"
+    );
+    assert!(
+        f.backend
+            .list(None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.header.id == id)
+    );
     f.finish().await;
 }
 

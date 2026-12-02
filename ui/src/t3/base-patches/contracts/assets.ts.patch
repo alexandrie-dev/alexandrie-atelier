@@ -1,24 +1,16 @@
 --- a/contracts/assets.ts
 +++ b/contracts/assets.ts
-@@ -95,7 +95,11 @@
- export const AssetCreateUrlResult = Schema.Struct({
+@@ -37,0 +38,2 @@
++    // HoH local Files preview: skip the recent image cache for this one explicit refresh.
++    manualRefreshToken: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+@@ -92,0 +95,2 @@
 +  // HoH (ui/T3-MAP.md): attachment bytes live in the window, so the host may mint a
 +  // process-local Blob URL. CSP admits blob: images but no additional network origin.
-   relativeUrl: TrimmedNonEmptyString.check(
-     Schema.isMaxLength(4096),
+@@ -95 +99,3 @@
 -    Schema.isPattern(/^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+$/u),
 +    Schema.isPattern(
 +      /^(?:\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+|blob:[^\s]+)$/u,
 +    ),
-   ),
-   expiresAt: Schema.Number,
-   sourcePath: Schema.optional(
-@@ -238,6 +242,8 @@ export class AssetWorkspaceAssetNotFoundError extends Schema.TaggedError<AssetWo
-     resource: AssetResource,
-     // Absolute path after home/workspace resolution; absent on older servers.
-     checkedPath: Schema.optionalKey(Schema.String),
+@@ -240,0 +247,2 @@
 +    // HoH (ui/T3-MAP.md): a bounded, non-sensitive reason from the native image policy.
 +    detail: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
-   },
- ) {
-   override get message(): string {

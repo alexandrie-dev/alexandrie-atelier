@@ -35,6 +35,8 @@ export const AssetResource = Schema.Union([
     threadId: ThreadId,
     path: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
     disposition: Schema.optionalKey(Schema.Literal("attachment")),
+    // HoH local Files preview: skip the recent image cache for this one explicit refresh.
+    manualRefreshToken: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
     // Written relative to the thread's workspace, so only that host's file is meant.
     hostOnly: Schema.optionalKey(Schema.Literal(true)),
   }),

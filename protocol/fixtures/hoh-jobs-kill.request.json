@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/jobs/kill","method":"hoh/jobs/kill","params":{"id":"fixture-job","sessionId":"fixture-session-only"}}

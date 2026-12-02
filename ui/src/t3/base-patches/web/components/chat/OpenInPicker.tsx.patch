@@ -1,0 +1,39 @@
+--- a/web/components/chat/OpenInPicker.tsx
++++ b/web/components/chat/OpenInPicker.tsx
+@@ -226,0 +227 @@
++  primaryText,
+@@ -237,0 +239 @@
++  primaryText?: string;
+@@ -298,2 +300,6 @@
+-  const primaryOption = options.find(({ value }) => value === preferredEditor) ?? null;
+-  const primaryLabel = isPanel
++  const primaryOption =
++    options.find(({ value }) => value === preferredEditor && (!primaryText || value !== "file-manager")) ??
++    (primaryText ? options.find(({ value }) => value !== "file-manager") : undefined) ??
++    null;
++  const primaryEditor = primaryText ? primaryOption?.value : preferredEditor;
++  const primaryLabel = primaryText ?? (isPanel
+@@ -303 +309 @@
+-    : gt("Open", { $context: "verb, opens the project in the preferred editor" });
++    : gt("Open", { $context: "verb, opens the project in the preferred editor" }));
+@@ -370 +376 @@
+-            onClick={() => openInEditor(preferredEditor)}
++            onClick={() => openInEditor(primaryOption.value)}
+@@ -396 +402 @@
+-  const primaryControlLabel = compact ? gt("Open file in preferred editor") : primaryLabel;
++  const primaryControlLabel = compact && !primaryText ? gt("Open file in preferred editor") : primaryLabel;
+@@ -406 +412 @@
+-      disabled={!preferredEditor || !openInCwd || !canOpenEditor}
++      disabled={!primaryEditor || !openInCwd || !canOpenEditor}
+@@ -409,3 +415,3 @@
+-        if (!preferredEditor) return;
+-        const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+-        void openInEditor(preferredEditor).then((opened) => {
++        if (!primaryEditor) return;
++        const label = editorLabelForPlatform(primaryEditor, navigator.platform);
++        void openInEditor(primaryEditor).then((opened) => {
+@@ -429 +435,3 @@
+-          compact
++          primaryText
++            ? "ml-0.5"
++            : compact

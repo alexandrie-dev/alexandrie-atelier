@@ -391,3 +391,15 @@
            }}
            className="h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-muted accent-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary"
          />
+
+--- a/web/components/settings/MicrophoneTest.tsx
++++ b/web/components/settings/MicrophoneTest.tsx
+@@ -213,7 +213,7 @@
+     <SettingsRow
+       {...searchableSetting("microphone-test")}
+       title={gt("Test microphone")}
+-      description={gt("Record ten seconds and play it back. The audio stays on this device.")}
++      description={gt("Test your microphone with a ten-second local recording. This asks for microphone access, then refreshes device names. Audio stays on this device.")}
+       control={control}
+     >
+       {panel ? (

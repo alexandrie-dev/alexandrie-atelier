@@ -24,6 +24,7 @@ impl CodexConfig {
             if self.executable.is_absolute() {
                 self.executable = launch_path(&self, &self.executable)
                     .await
+                    ?
                     .ok_or_else(missing_host)?;
             }
             return Ok(self);
@@ -48,7 +49,7 @@ impl CodexConfig {
             {
                 continue;
             }
-            if let Some(program) = launch_path(&self, &launcher).await {
+            if let Some(program) = launch_path(&self, &launcher).await? {
                 self.executable = program;
                 return Ok(self);
             }
@@ -81,13 +82,24 @@ fn missing_host() -> HarnessFailure {
     )
 }
 
-async fn launch_path(config: &CodexConfig, launcher: &Path) -> Option<PathBuf> {
+async fn launch_path(
+    config: &CodexConfig,
+    launcher: &Path,
+) -> Result<Option<PathBuf>, HarnessFailure> {
     let launcher = launcher.to_owned();
     let (program, needs_host_probe) =
         tokio::task::spawn_blocking(move || resolve_launcher(launcher))
             .await
-            .ok()?;
-    (!needs_host_probe || !requires_code_mode_host(config, &program).await).then_some(program)
+            .map_err(|_| {
+                HarnessFailure::new(code::PROTOCOL, "Could not inspect the Codex installation.")
+            })?;
+    if !needs_host_probe {
+        return Ok(Some(program));
+    }
+    match requires_code_mode_host(config, &program).await? {
+        true => Ok(None),
+        false => Ok(Some(program)),
+    }
 }
 
 fn resolve_launcher(launcher: PathBuf) -> (PathBuf, bool) {
@@ -224,7 +236,10 @@ fn open_regular_file(path: &Path) -> Option<(File, Metadata)> {
     metadata.is_file().then_some((file, metadata))
 }
 
-async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
+async fn requires_code_mode_host(
+    config: &CodexConfig,
+    program: &Path,
+) -> Result<bool, HarnessFailure> {
     let mut command = tokio::process::Command::new(program);
     command
         .args(["features", "list"])
@@ -244,15 +259,31 @@ async fn requires_code_mode_host(config: &CodexConfig, program: &Path) -> bool {
             command.env_remove(name);
         }
     }
-    let Ok(Ok(output)) = tokio::time::timeout(config.version_timeout, command.output()).await
-    else {
-        return false;
+    let output = match tokio::time::timeout(config.version_timeout, command.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Ok(Ok(_)) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` failed. Retry discovery.",
+            ));
+        }
+        Ok(Err(_)) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` could not run. Retry discovery.",
+            ));
+        }
+        Err(_) => {
+            return Err(HarnessFailure::new(
+                code::PROTOCOL,
+                "Could not verify Codex Code Mode compatibility: `codex features list` timed out. Retry discovery.",
+            ));
+        }
     };
-    output.status.success()
-        && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| {
             let mut columns = line.split_whitespace();
             columns.next() == Some("code_mode_host") && columns.last() == Some("true")
-        })
+        }))
 }
 
 fn is_executable(path: &Path) -> bool {

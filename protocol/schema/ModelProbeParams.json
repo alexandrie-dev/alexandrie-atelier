@@ -8,6 +8,12 @@
     },
     "model": {
       "type": "string"
+    },
+    "apiKey": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

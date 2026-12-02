@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolve } from 'node:path';
-import { componentHarness } from './component-harness.mjs';
+import { componentHarness, deferred } from './component-harness.mjs';
 
 test('rebind confirmation preserves the exact signed folder text', async () => {
   const text = 'The folder for this chat has changed: «/work/исполнитель«»‹›». Rebind this chat to this folder?';
@@ -96,6 +96,91 @@ test('FolderTrust does not send a tilde fallback after cwd lookup fails and retr
   h.unmount();
 });
 
+test('FolderTrust reports a failed status read and retries from the visible action', async () => {
+  let fail = true;
+  const h = componentHarness(resolve(ui, 'src/t3-entry/hoh-screens/FolderTrust.tsx'), 'FolderTrust', {}, { threadId: 'saved', fallbackCwd: '/work/project', isServerThread: true });
+  h.window.__HOH_TRUST_ENGINE__ = { request: async (method, params) => {
+    if (method === 'session/working-directory/status') return { changed: false };
+    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
+    if (method === 'session/working-directory/get') return { cwd: '/work/project' };
+    if (method === 'hoh/executor/trust/get') { if (fail) throw Error('synthetic status failure'); return { cwd: params.cwd, executor: 'claude', trusted: false, changed: false }; }
+    throw Error(method);
+  } };
+  await h.event('focus');
+  assert.match(h.text(), /Folder trust status is unknown/);
+  assert(h.button('Retry'));
+  fail = false;
+  await h.click('Retry');
+  assert.match(h.text(), /inactive/);
+  h.unmount();
+});
+
+test('FolderTrust shows a checking status while the initial trust response is pending', async () => {
+  const pending = deferred();
+  const engine = { request: async (method) => {
+    if (method === 'session/working-directory/status') return { changed: false };
+    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
+    if (method === 'session/working-directory/get') return { cwd: '/work/project' };
+    if (method === 'hoh/executor/trust/get') return pending.promise;
+    throw Error(method);
+  } };
+  const h = componentHarness(resolve(ui, 'src/t3-entry/hoh-screens/FolderTrust.tsx'), 'FolderTrust', {},
+    { threadId: 'saved', fallbackCwd: '/work/project', isServerThread: true }, { __HOH_TRUST_ENGINE__: engine });
+  await h.settle();
+  assert.match(h.text(), /Checking folder trust/);
+  pending.resolve({ cwd: '/work/project', executor: 'claude', trusted: false, changed: false });
+  await h.settle();
+  assert.match(h.text(), /inactive/);
+  h.unmount();
+});
+
+test('FolderTrust follows the selected Russian locale without translating the filesystem path', async () => {
+  const calls = [];
+  const h = componentHarness(resolve(ui, 'src/t3-entry/hoh-screens/FolderTrust.tsx'), 'FolderTrust', {
+    'gt-react': { useLocale: () => 'ru' },
+  }, { threadId: 'saved', fallbackCwd: '/work/project', isServerThread: true });
+  h.window.__HOH_TRUST_ENGINE__ = { request: async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'session/working-directory/status') return { cwd: '/work/project', rootIdentity: { device: '1', inode: '2' }, changed: false };
+    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
+    if (method === 'hoh/executor/trust/get') return { cwd: params.cwd, executor: 'claude', trusted: false, changed: false };
+    throw Error(method);
+  } };
+  await h.event('focus');
+  await h.settle();
+  assert.match(h.text(), /Настройки проекта в этой папке/);
+  assert.deepEqual(calls.find(call => call.method === 'hoh/executor/trust/get')?.params.cwd, '/work/project');
+  h.unmount();
+});
+
+const grantTrustLabel = 'Trust project settings in this folder (Claude and Codex)';
+const revokeTrustLabel = 'Revoke trust for project settings in this folder';
+const trustAction = (h, label) => h.nodes().find(node => node.type === 'button' && node.props['aria-label'] === label);
+
+async function clickTrustAction(h, label) {
+  const action = trustAction(h, label);
+  assert(action && !action.disabled);
+  await action.props.onClick();
+  await h.settle();
+}
+
+test('FolderTrust shows a generic trust change rejection and leaves the action available', async () => {
+  const h = componentHarness(resolve(ui, 'src/t3-entry/hoh-screens/FolderTrust.tsx'), 'FolderTrust', {}, { threadId: 'saved', fallbackCwd: '/work/project', isServerThread: true });
+  h.window.__HOH_TRUST_ENGINE__ = { request: async (method, params) => {
+    if (method === 'session/working-directory/status') return { changed: false };
+    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
+    if (method === 'session/working-directory/get') return { cwd: '/work/project' };
+    if (method === 'hoh/executor/trust/get') return { cwd: params.cwd, executor: 'claude', trusted: false, changed: false };
+    if (method === 'hoh/executor/trust/set') throw Error('synthetic refusal');
+    throw Error(method);
+  } };
+  await h.event('focus');
+  await clickTrustAction(h, grantTrustLabel);
+  assert.match(h.text(), /Could not update folder trust/);
+  assert(trustAction(h, grantTrustLabel));
+  h.unmount();
+});
+
 for (const executor of ['claude', 'codex']) {
   test(`FolderTrust asks the host to revoke ${executor} project trust`, async () => {
     const calls = [];
@@ -111,7 +196,7 @@ for (const executor of ['claude', 'codex']) {
     } };
     await h.event('focus');
     await h.settle();
-    await h.click('Revoke trust…');
+    await clickTrustAction(h, revokeTrustLabel);
     assert.deepEqual({ ...calls.find(call => call.method === 'hoh/executor/trust/set')?.params }, { executor, cwd: '/work/project', trust: false });
     h.unmount();
   });
@@ -121,15 +206,14 @@ test('a busy conversation explains why trust cannot yet be revoked', async () =>
   const h = componentHarness(resolve(ui, 'src/t3-entry/hoh-screens/FolderTrust.tsx'), 'FolderTrust', {}, { threadId: 'saved', fallbackCwd: '/work/project', isServerThread: true });
   h.window.__HOH_TRUST_ENGINE__ = { request: async (method, params) => {
     if (method === 'session/working-directory/status') return { changed: false };
-    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
+    if (method === 'hoh/executor/access/get') return { session: { executor: 'claude', running: true }, effective: { flags: [] } };
     if (method === 'session/working-directory/get') return { cwd: '/work/project' };
     if (method === 'hoh/executor/trust/get') return { cwd: params.cwd, executor: 'claude', trusted: true, changed: false };
-    if (method === 'hoh/executor/trust/set') throw { code: 'trust-revoke-busy' };
     throw Error(method);
   } };
   await h.event('focus'); await h.settle();
-  await h.click('Revoke trust…');
-  assert.match(h.text(), /wait for.*finish/i);
+  assert.match(h.text(), /revoke after this conversation finishes/i);
+  assert.equal(trustAction(h, revokeTrustLabel)?.props.disabled, true);
   h.unmount();
 });
 
@@ -140,7 +224,7 @@ test('changed chat folder requires an explicit rebind of the inspected identity'
   h.window.__HOH_TRUST_ENGINE__ = { request: async (method, params) => {
     calls.push({ method, params });
     if (method === 'session/working-directory/status') return { cwd: '/work/project', rootIdentity: identity, changed };
-    if (method === 'session/working-directory/rebind') { if (reject) throw Error('declined'); changed = false; return {}; }
+    if (method === 'session/working-directory/rebind') { if (reject) throw { code: 'rejected' }; changed = false; return {}; }
     if (method === 'hoh/executor/access/get') return { session: { executor: 'claude' }, effective: { flags: [] } };
     if (method === 'session/working-directory/get') return { cwd: '/work/project' };
     if (method === 'hoh/executor/trust/get') return { cwd: params.cwd, executor: 'claude', trusted: false, changed: false };
@@ -149,11 +233,12 @@ test('changed chat folder requires an explicit rebind of the inspected identity'
   await h.event('focus');
   assert.match(h.text(), /folder for this chat has changed/i);
   assert.equal(calls.some(call => call.method === 'session/working-directory/rebind'), false);
-  await h.click('Rebind…');
-  assert.match(h.text(), /not confirmed/i);
+  assert.match(h.text(), /separate confirmation will open before rebinding/i);
+  await h.click('Request rebind…');
+  assert.match(h.text(), /You declined the folder change. Retry to open a new confirmation./i);
   assert.match(h.text(), /folder for this chat has changed/i);
   reject = false;
-  await h.click('Rebind…');
+  await h.click('Retry rebind…');
   const request = calls.filter(call => call.method === 'session/working-directory/rebind').at(-1).params;
   assert.equal(request.sessionId, 'saved');
   assert.equal(request.path, '/work/project');

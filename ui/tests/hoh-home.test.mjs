@@ -50,6 +50,24 @@ test('the Home review queue keeps pinned chats separate and orders by the actual
   assert.deepEqual(homeReviewEntries([{ ...pending, id: 'returned', pinnedAt: null }]).map(entry => entry.id), ['returned']);
 });
 
+test('a removed carousel selection keeps its queue slot and chooses the adjacent task', async () => {
+  const source = await readFile(new URL('../src/t3-entry/hoh-screens/home-review-queue.ts', import.meta.url), 'utf8');
+  const { reviewSelection } = loadModule(source, 'home-review-queue.ts');
+  const entries = [{ id: 'a' }, { id: 'c' }, { id: 'd' }];
+  assert.deepEqual(reviewSelection(entries, 'b', 1), { index: 1, selectedId: 'c' });
+  assert.deepEqual(reviewSelection(entries, 'd', 2), { index: 2, selectedId: 'd' });
+  assert.deepEqual(reviewSelection(entries.slice(0, 2), 'd', 2), { index: 1, selectedId: 'c' });
+  assert.deepEqual(reviewSelection([], 'd', 2), { index: 0, selectedId: undefined });
+});
+
+test('carousel pin failures retain the reason and expose an explicit retry', async () => {
+  const source = await readFile(new URL('../src/t3-entry/hoh-screens/HomeReviewCarousel.tsx', import.meta.url), 'utf8');
+  assert.match(source, /catch \(error\)\s*\{[\s\S]{0,180}message: actionErrorMessage\(error/);
+  assert.match(source, /Retry \{pinErrors\.get\(entry\.id\)!\.pinned \? 'pin' : 'unpin'\}/);
+  assert.match(source, /reviewSelection\(waiting, selected, selectedPosition\.current\)/);
+  assert.match(source, /selectedPosition\.current = index/);
+});
+
 test('a named project stays a project when its folder is also the engine default', async () => {
   const source = await readFile(new URL('../src/t3/base/client-runtime/state/projects.ts', import.meta.url), 'utf8');
   const tree = ts.createSourceFile('projects.ts', source, ts.ScriptTarget.Latest, true);
@@ -80,6 +98,14 @@ test('agent cards hide only the scratch project label', () => {
   assert.equal(projectLabel('p-alexandrie', '  Alexandrie  '), 'Alexandrie');
   assert.equal(projectLabel('p-named-no-project', 'No project'), 'No project');
   assert.match(homeSource, /project \? <span className="hoh-card__where">\{project\}<\/span> : null/);
+});
+
+test('Home keeps all native agent states visible and offers a keyboard-readable full report', () => {
+  assert.match(homeSource, /entry\.agents\.length > 0 \? <span className="hoh-subs">/);
+  assert.match(homeSource, /state === 'waiting' \|\| state === 'interrupted'/);
+  assert.match(homeSource, /<details className="hoh-sub__report">[\s\S]*?<pre tabIndex=\{0\} aria-label=\{`Full report from/);
+  assert.match(homeSource, /report\.length > 180 \? '…' : ''/);
+  assert.match(homeSource, /Read full report from/);
 });
 
 test('project grouping derives counts, warning priority, runners and rename-stable colors from the path', () => {
@@ -211,11 +237,42 @@ test('request detail is an accessible two-line disclosure', async () => {
   assert.match(css, /\.hoh-ask__text\[data-expanded\][^}]*-webkit-line-clamp: initial/);
 });
 
+test('Home approval actions lock fast clicks, surface a rejected answer and allow retry', async () => {
+  const source = await readFile(new URL('../src/t3-entry/hoh-screens/home-action-flight.ts', import.meta.url), 'utf8');
+  const { createActionFlight } = loadModule(source, 'home-action-flight.ts');
+  const flight = createActionFlight();
+  let release;
+  let sends = 0;
+  const operation = () => {
+    sends += 1;
+    return new Promise(resolve => { release = resolve; });
+  };
+  const first = flight.run(operation);
+  const switchedDecision = await flight.run(operation);
+  assert.equal(switchedDecision.started, false, 'a click switching from Approve to Decline while pending is dropped');
+  assert.equal(sends, 1, 'two rapid clicks send one host operation');
+  release();
+  assert.deepEqual(await first, { started: true, value: undefined });
+  assert.equal(flight.active, false);
+
+  await assert.rejects(flight.run(async () => { throw new Error('host rejected approval'); }), /host rejected approval/);
+  assert.equal(flight.active, false, 'a rejected host call releases the guard');
+  const retry = await flight.run(async () => 'confirmed');
+  assert.deepEqual(retry, { started: true, value: 'confirmed' }, 'the failed decision can be retried');
+  assert.match(homeSource, /disabled=\{!expanded \|\| sending !== null\}/);
+  assert.match(homeSource, /role="alert"/);
+  assert.match(homeSource, /localized\(locale, `Retry \$\{failure\.decision/);
+  assert.match(homeSource, /aria-describedby=\{`\$\{detailId\} \$\{contextId\}`\}/);
+});
+
 test('agent cards have a separate accessible open target and an explicit human completion action', async () => {
   const css = await readFile(new URL('../src/t3-entry/hoh-screens/home.css', import.meta.url), 'utf8');
   assert.match(homeSource, /className="hoh-card__open" aria-label=\{`Open \$\{entry\.title\}`\}/);
   assert.match(homeSource, /className="hoh-card__complete"[^>]*onClick=\{\(event\) => complete\(entry, event\)\}/);
-  assert.match(homeSource, />Mark done<\/Button>/);
+  assert.match(homeSource, /localized\(locale, 'Mark done', 'Завершить'\)/);
+  assert.match(homeSource, /const progress = localized\(locale, `\$\{entry\.steps\.done\} of \$\{entry\.steps\.total\} steps`, `\$\{entry\.steps\.done\} из \$\{entry\.steps\.total\} шагов`\)/);
+  assert.match(homeSource, /<span className="hoh-steps__label">\{progress\}<\/span>/);
+  assert.match(homeSource, /<small className="hoh-sub__status" role="status">\{status\}<\/small>/);
   assert.equal(waitingLabel({}), 'Waiting for your answer');
   assert.equal(waitingLabel({ canComplete: true }), 'Ready for review');
   assert.equal(waitingLabel({ canComplete: true, stopped: true }), 'Stopped');

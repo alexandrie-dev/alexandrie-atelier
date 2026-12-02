@@ -196,3 +196,20 @@ fn sdk_optionality_and_received_order_survive() {
         assert!(serde_json::from_value::<SdkPromptContentBlock>(block).is_ok());
     }
 }
+
+#[test]
+fn session_events_has_more_is_optional_but_not_nullable() {
+    let legacy = json!({"events": [], "nextSeq": -1});
+    let decoded: SessionEventsResult = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+
+    let page = json!({"events": [], "nextSeq": -1, "hasMore": false});
+    let decoded: SessionEventsResult = serde_json::from_value(page.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), page);
+    assert!(
+        serde_json::from_value::<SessionEventsResult>(json!({
+            "events": [], "nextSeq": -1, "hasMore": null
+        }))
+        .is_err()
+    );
+}

@@ -19,6 +19,27 @@
       config:
         root: !!js dshHomePath('sessions')
 
+    # Schedules persist in the same profile home and need the JSON-backed domain stack.
+    - id: storage
+      name: '@deepseek-ai/dsh-storage'
+
+    - id: storage-json
+      name: '@deepseek-ai/dsh-storage-json'
+      config:
+        root: !!js dshHomePath('storages')
+
+    - id: storage-domain
+      name: '@deepseek-ai/dsh-storage-domain'
+      config:
+        backend: json
+
+    # Durable reminders resolve and deliver only configured schedule records through the SDK.
+    - id: schedule
+      name: '@deepseek-ai/dsh-schedule'
+
+    - id: schedule-rpc
+      name: 'hoh:schedule-rpc'
+
     # Pictures the person attaches (HOH-41): the window sends their bytes with session/prompt,
     # the store keeps its own copy under the window's data folder, and the Claude executor reads
     # that copy back. Limits as T3's send-turn contract: 10 MiB a picture, 80 MiB of pictures

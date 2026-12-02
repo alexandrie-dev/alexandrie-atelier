@@ -1,5 +1,15 @@
 --- a/web/components/Sidebar.tsx
 +++ b/web/components/Sidebar.tsx
+@@ -2 +2 @@
+-import { msg, T, useGT, useMessages } from "gt-react";
++import { msg, T, Var, useGT, useMessages } from "gt-react";
+@@ -5 +5 @@
+-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
++import { ThreadId, type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+@@ -64 +63,0 @@
+-  type ThreadId,
+@@ -77,0 +77 @@
++  TriangleAlertIcon,
 @@ -134 +134,2 @@
 -import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 +import { useProjectPin, useProjectGroupUpdate } from "../hooks/useProjectGroupUpdate";
@@ -8,124 +18,237 @@
 +            totalThreads: partition.visibleThreads.filter((thread) =>
 +              folder.group.memberProjects.some((project) => project.environmentId === thread.environmentId && project.id === thread.projectId),
 +            ).length,
-@@ -883,2 +887,2 @@
+@@ -855,0 +860,112 @@
++type StorageRecoveryCandidate = { readonly copyNumber: number; readonly version: string; readonly createdAt: number; readonly formatVersion: number; readonly sizeBytes: number };
++type StorageDiagnostic = { readonly id?: string; readonly state: string; readonly recoveryCandidates?: readonly StorageRecoveryCandidate[] };
++
++function StorageDiagnosticsNotice({ diagnostics, onOpenRestored }: {
++  diagnostics: readonly StorageDiagnostic[];
++  onOpenRestored(id: string): Promise<void>;
++}) {
++  const gt = useGT();
++  const restoreInFlight = useRef(false);
++  const [restoring, setRestoring] = useState<string | null>(null);
++  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
++  const [unopenedChat, setUnopenedChat] = useState<string | null>(null);
++  if (diagnostics.length === 0) return null;
++  const safeId = (id: string | undefined) =>
++    id !== undefined && /^[A-Za-z0-9._:-]{1,80}$/u.test(id) ? id : null;
++  const detail = (state: string) => {
++    switch (state) {
++      case "compression-mismatch":
++        return gt("This chat uses a compression format Atelier cannot read. Keep Atelier updated and back up your profile before attempting conversion.");
++      case "duplicate-id":
++        return gt("Two stored copies have the same chat ID. Both copies are preserved. Back up your Atelier profile before asking support to help choose a copy.");
++      case "unsupported-format":
++        return gt("This chat was saved by a newer or unsupported format. Keep the original and update Atelier before trying to open it.");
++      case "corrupt-header":
++      case "corrupt-generation":
++      case "corrupt-log":
++        return gt("Atelier found damaged chat data and left it in place. Back up your Atelier profile before seeking help.");
++      case "unreadable-session":
++      case "unreadable-generation":
++      case "ambiguous-generation":
++        return gt("Atelier could not safely read this chat and left its stored data in place. Back up your profile before seeking help.");
++      default:
++        return gt("Atelier needs attention to this stored chat and has left its data in place. Back up your profile before seeking help.");
++    }
++  };
++  return (
++    <details
++      className="mx-2 mb-2 rounded-md border border-border bg-muted/50 p-3 text-sm text-foreground"
++      data-testid="storage-diagnostics-notice"
++    >
++      <summary className="flex cursor-pointer items-center gap-2 font-medium">
++        <TriangleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden />
++        <T>Some saved chats need attention.</T>
++      </summary>
++      <ul className="mt-2 max-h-40 list-disc space-y-2 overflow-y-auto pl-5 text-muted-foreground">
++        {diagnostics.map((diagnostic, index) => {
++          const id = safeId(diagnostic.id);
++          const candidates = diagnostic.state === "duplicate-id" ? diagnostic.recoveryCandidates ?? [] : [];
++          return (
++            <li key={`${diagnostic.state}:${diagnostic.id ?? "unknown"}:${index}`}>
++              {id ? <span className="font-medium text-foreground"><T>Chat <Var>{id}</Var>: </T></span> : null}
++              {candidates.length > 1
++                ? gt("This chat has multiple saved copies. Choose the copy you want to restore.")
++                : detail(diagnostic.state)}
++              {id && candidates.length > 1 ? (
++                <ol className="mt-2 list-decimal space-y-2 pl-5">
++                  {candidates.map((candidate) => {
++                    const key = `${id}:${candidate.version}`;
++                    const date = Number.isSafeInteger(candidate.createdAt) ? new Date(candidate.createdAt).toLocaleString() : gt("Unknown date");
++                    const size = candidate.sizeBytes < 1024 * 1024
++                      ? `${Math.max(1, Math.round(candidate.sizeBytes / 1024))} KB`
++                      : `${(candidate.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
++                    return (
++                      <li key={candidate.version} className="rounded border border-border p-2">
++                        <div className="text-foreground"><T>Copy <Var>{candidate.copyNumber}</Var> · saved {date} · format v<Var>{candidate.formatVersion}</Var> · <Var>{size}</Var></T></div>
++                        <button
++                          type="button"
++                          className="mt-1 rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-60"
++                          disabled={restoring !== null}
++                          onClick={async () => {
++                            if (restoreInFlight.current) return;
++                            const bridge = (globalThis as any).__HOH_SESSION_RECOVERY__;
++                            if (typeof bridge?.restore !== "function") {
++                              setRestoreMessage(gt("Chat recovery is unavailable in this window."));
++                              return;
++                            }
++                            restoreInFlight.current = true;
++                            setRestoring(key);
++                            setRestoreMessage(null);
++                            setUnopenedChat(null);
++                            try {
++                              const restoredId = await bridge.restore(id, candidate.version);
++                              setRestoreMessage(gt("Restored as a new chat."));
++                              await onOpenRestored(restoredId).catch(() => setUnopenedChat(restoredId));
++                            } catch {
++                              setRestoreMessage(gt("Atelier could not finish restoring this copy. The original copies are preserved. Retry from diagnostics."));
++                            }
++                            restoreInFlight.current = false;
++                            setRestoring(null);
++                          }}
++                        >
++                          {restoring === key ? <T>Restoring…</T> : <T>Restore this copy as a new chat</T>}
++                        </button>
++                      </li>
++                    );
++                  })}
++                </ol>
++              ) : null}
++            </li>
++          );
++        })}
++      </ul>
++      {restoreMessage ? <p className="mt-2" role="status">{restoreMessage}</p> : null}
++      {unopenedChat ? <button type="button" className="mt-1 underline" onClick={() => {
++        void onOpenRestored(unopenedChat).then(() => setUnopenedChat(null), () => {
++          setRestoreMessage(gt("The restored chat is saved. Try opening it again."));
++        });
++      }}><T>Open restored chat</T></button> : null}
++    </details>
++  );
++}
++
+@@ -883,2 +999,2 @@
 -    title: m(msg("Thread action unavailable")),
 -    description: m(msg("This connection cannot change one or more selected threads.")),
 +    title: m(msg("Chat action unavailable")),
 +    description: m(msg("This connection cannot change one or more selected chats.")),
-@@ -911,0 +916,3 @@
+@@ -911,0 +1028,3 @@
 +  const [renameProject, setRenameProject] = useState<SidebarProjectSnapshot | null>(null);
 +  const [renameProjectTitle, setRenameProjectTitle] = useState("");
 +  const { updateProjectGroup } = useProjectGroupUpdate();
-@@ -985 +992 @@
+@@ -985 +1104 @@
 -          title: gt("Failed to copy thread ID"),
 +          title: gt("Failed to copy chat ID"),
-@@ -1261 +1268,5 @@
+@@ -1261 +1380,5 @@
 -    void handleNewThread(scopeProjectRef(group.environmentId, group.id));
 +    void handleNewThread(scopeProjectRef(group.environmentId, group.id)).then((opened) => {
 +      if (!opened) return;
 +      try { sessionStorage.setItem("hoh-project-new-chat", opened.draftId); } catch { /* Storage is optional. */ }
 +      window.dispatchEvent(new CustomEvent("hoh-project-new-chat", { detail: opened.draftId }));
 +    });
-@@ -1275 +1286,2 @@
+@@ -1275 +1398,2 @@
 -              { id: "new-thread", label: gt("New thread") },
 +              { id: "new-thread", label: gt("New chat") },
 +              ...(!group.isScratch ? [{ id: "rename-project", label: gt("Rename project") }] : []),
-@@ -1294,0 +1307,4 @@
+@@ -1294,0 +1419,4 @@
 +          case "rename-project":
 +            setRenameProject(group);
 +            setRenameProjectTitle(group.displayName);
 +            return;
-@@ -1555 +1571 @@
+@@ -1555 +1683 @@
 -        toastManager.add({ type: "warning", title: gt("Thread title cannot be empty") });
 +        toastManager.add({ type: "warning", title: gt("Chat title cannot be empty") });
-@@ -1568 +1584 @@
+@@ -1568 +1696 @@
 -            title: gt("Failed to rename thread"),
 +            title: gt("Failed to rename chat"),
-@@ -1640 +1656 @@
+@@ -1640 +1768 @@
 -              title: gt("Failed to settle thread"),
 +              title: gt("Failed to settle chat"),
-@@ -1678 +1694 @@
+@@ -1678 +1806 @@
 -            title: gt("Failed to un-settle thread"),
 +            title: gt("Failed to un-settle chat"),
-@@ -1693 +1709 @@
+@@ -1693 +1821 @@
 -            title: gt("Failed to wake thread"),
 +            title: gt("Failed to wake chat"),
-@@ -1793 +1809 @@
+@@ -1793 +1921 @@
 -    const title = (threadRef && readThreadShell(threadRef)?.title.trim()) || gt("Thread");
 +    const title = (threadRef && readThreadShell(threadRef)?.title.trim()) || gt("Chat");
-@@ -1896 +1912 @@
+@@ -1896 +2024 @@
 -            title: gt("Failed to pin thread"),
 +            title: gt("Failed to pin chat"),
-@@ -1911 +1927 @@
+@@ -1911 +2039 @@
 -            title: gt("Failed to unpin thread"),
 +            title: gt("Failed to unpin chat"),
-@@ -2190 +2206 @@
+@@ -2190 +2318 @@
 -          const settled = await run(settleThread(threadRef), gt("Failed to settle thread")).finally(
 +          const settled = await run(settleThread(threadRef), gt("Failed to settle chat")).finally(
-@@ -2207 +2223 @@
+@@ -2207 +2335 @@
 -          if (plan.unpin && !(await run(unpinThread(threadRef), gt("Failed to unpin thread"))))
 +          if (plan.unpin && !(await run(unpinThread(threadRef), gt("Failed to unpin chat"))))
-@@ -2211 +2227 @@
+@@ -2211 +2339 @@
 -            !(await run(unsettleThread(threadRef), gt("Failed to un-settle thread")))
 +            !(await run(unsettleThread(threadRef), gt("Failed to un-settle chat")))
-@@ -2214 +2230 @@
+@@ -2214 +2342 @@
 -          if (plan.unsnooze && !(await run(unsnoozeThread(threadRef), gt("Failed to wake thread"))))
 +          if (plan.unsnooze && !(await run(unsnoozeThread(threadRef), gt("Failed to wake chat"))))
-@@ -2221 +2237 @@
+@@ -2221 +2349 @@
 -              gt("Failed to pin thread"),
 +              gt("Failed to pin chat"),
-@@ -2240,2 +2256,2 @@
+@@ -2240,2 +2368,2 @@
 -              ? gt("Failed to reorder active threads")
 -              : gt("Failed to reorder pinned threads"),
 +              ? gt("Failed to reorder active chats")
 +              : gt("Failed to reorder pinned chats"),
-@@ -2291 +2307 @@
+@@ -2291 +2419 @@
 -              title: gt("Failed to snooze thread"),
 +              title: gt("Failed to snooze chat"),
-@@ -2391 +2406,0 @@
+@@ -2391 +2518,0 @@
 -            { id: "mark-unread", label: gt("Mark unread ({count})", { count }) },
-@@ -2398 +2413 @@
+@@ -2398 +2525 @@
 -          ],
 +          ].filter((item) => !["settle", "snooze", "regenerate-title", "delete"].includes(item.id)),
-@@ -2454 +2469 @@
+@@ -2454 +2581 @@
 -                        "{count, plural, one {Failed to snooze {count} thread} other {Failed to snooze {count} threads}}",
 +                        "{count, plural, one {Failed to snooze {count} chat} other {Failed to snooze {count} chats}}",
-@@ -2457 +2472 @@
+@@ -2457 +2584 @@
 -                    : gt("Failed to snooze threads"),
 +                    : gt("Failed to snooze chats"),
-@@ -2509 +2524 @@
+@@ -2509 +2636 @@
 -              gt("{count, plural, one {Delete {count} thread?} other {Delete {count} threads?}}", {
 +              gt("{count, plural, one {Delete {count} chat?} other {Delete {count} chats?}}", {
-@@ -2512 +2527 @@
+@@ -2512 +2639 @@
 -              gt("This permanently clears conversation history for these threads."),
 +              gt("This moves these chats to the trash."),
-@@ -2543 +2558 @@
+@@ -2543 +2670 @@
 -            title: gt("Failed to delete threads"),
 +            title: gt("Failed to delete chats"),
-@@ -2654,0 +2670,4 @@
+@@ -2654,0 +2782,4 @@
 +              hasProject: threadProjectGroup !== null && !isScratchProject(
 +                threadProjectGroup,
 +                serverConfigs.get(thread.environmentId)?.scratchWorkspaceRoot,
 +              ),
-@@ -2733 +2752 @@
+@@ -2733 +2864 @@
 -                  title: gt("Could not create thread"),
 +                  title: gt("Could not create chat"),
-@@ -2768 +2787 @@
+@@ -2768 +2899 @@
 -                  title: gt("Could not turn thread into a project"),
 +                  title: gt("Could not turn chat into a project"),
-@@ -2819 +2838 @@
+@@ -2819 +2950 @@
 -                  description: gt("This thread does not have a workspace path to copy."),
 +                  description: gt("This chat does not have a workspace path to copy."),
-@@ -2842 +2861 @@
+@@ -2842 +2973 @@
 -                api.dialogs.confirm(gt('Archive thread "{title}"?', { title: thread.title })),
 +                api.dialogs.confirm(gt('Archive chat "{title}"?', { title: thread.title })),
-@@ -2858,2 +2877,2 @@
+@@ -2858,2 +2989,2 @@
 -                    ? gt("Thread archived, but navigation failed")
 -                    : gt("Failed to archive thread"),
 +                    ? gt("Chat archived, but navigation failed")
 +                    : gt("Failed to archive chat"),
-@@ -2869,9 +2888,4 @@
+@@ -2869,9 +3000,4 @@
 -              const confirmed = await settlePromise(() =>
 -                api.dialogs.confirm(
 -                  [
@@ -139,7 +262,7 @@
 +                [gt('Delete chat "{title}"?', { title: thread.title }), gt("This moves the chat to the trash.")].join("\n"),
 +                { variant: "destructive" },
 +              ));
-@@ -2882,9 +2896,2 @@
+@@ -2882,9 +3008,2 @@
 -              const error = squashAtomCommandFailure(result);
 -              toastManager.add(
 -                stackedThreadToast({
@@ -151,7 +274,7 @@
 -              return;
 +              toastManager.add(stackedThreadToast({ type: "error", title: gt("Failed to delete chat"),
 +                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred.") }));
-@@ -2948,20 +2955 @@
+@@ -2948,20 +3067 @@
 -  const handleNewThreadClick = (event?: ReactMouseEvent) => {
 -    if (
 -      shouldCreateNewThreadInCurrentProject(
@@ -173,7 +296,7 @@
 -      return;
 -    }
 +  const handleNewThreadClick = (_event?: ReactMouseEvent) => {
-@@ -2969 +2957,16 @@
+@@ -2969 +3069,16 @@
 -    openCommandPalette({ open: "new-thread-in" });
 +    // Use the same project resolution on Home and inside a conversation.
 +    void startNewThreadFromContext({
@@ -191,45 +314,54 @@
 +    }).then((started) => {
 +      if (!started) openCommandPalette({ open: "new-thread-in" });
 +    });
-@@ -3030 +3033 @@
+@@ -2977,0 +3093,2 @@
++  const primaryConfig = primaryEnvironmentId ? serverConfigs.get(primaryEnvironmentId) : undefined;
++  const storageDiagnostics = primaryConfig?.sessionDiagnostics ?? [];
+@@ -3030 +3147 @@
 -                            ? gt("Filter threads by project: {projects}", {
 +                            ? gt("Filter chats by project: {projects}", {
-@@ -3035 +3038 @@
+@@ -3035 +3152 @@
 -                            : gt("Filter threads by project")
 +                            : gt("Filter chats by project")
-@@ -3244 +3247 @@
+@@ -3223,0 +3341,5 @@
++        <StorageDiagnosticsNotice diagnostics={storageDiagnostics} onOpenRestored={(id) => (
++          primaryEnvironmentId
++            ? navigateToThread(scopeThreadRef(primaryEnvironmentId, ThreadId.make(id)))
++            : Promise.reject(new Error("The local environment is not connected."))
++        )} />
+@@ -3244 +3366 @@
 -                    aria-label={gt("Thread search results")}
 +                    aria-label={gt("Chat search results")}
-@@ -3300 +3303 @@
+@@ -3300 +3422 @@
 -                  ? gt("Searching thread messages…")
 +                  ? gt("Searching chat messages…")
-@@ -3302,2 +3305,2 @@
+@@ -3302,2 +3424,2 @@
 -                    ? gt("Couldn't search thread messages")
 -                    : gt("No threads found")}
 +                    ? gt("Couldn't search chat messages")
 +                    : gt("No chats found")}
-@@ -3308 +3311 @@
+@@ -3308 +3430 @@
 -          {!isSearchingThreads &&
 +          {allProjectSnapshotsReady && !isSearchingThreads &&
-@@ -3337,2 +3340,2 @@
+@@ -3337,2 +3459,2 @@
 -                        ? gt("No active threads in these projects")
 -                        : gt("No active threads in {project}", {
 +                        ? gt("No active chats in these projects")
 +                        : gt("No active chats in {project}", {
-@@ -3342,2 +3345,2 @@
+@@ -3342,2 +3464,2 @@
 -                        ? gt("No threads in these projects yet")
 -                        : gt("No threads in {project} yet", {
 +                        ? gt("No chats in these projects yet")
 +                        : gt("No chats in {project} yet", {
-@@ -3356 +3359 @@
+@@ -3356 +3478 @@
 -                <T>No threads yet</T>
 +                <T>No chats yet</T>
-@@ -3540,0 +3544 @@
+@@ -3540,0 +3663 @@
 +                                totalThreads={folder.totalThreads}
-@@ -3689 +3693 @@
+@@ -3689 +3812 @@
 -                              ? gt("Could not load older threads. Retry")
 +                              ? gt("Could not load older chats. Retry")
-@@ -3706,0 +3711,20 @@
+@@ -3706,0 +3830,20 @@
 +      <Dialog open={renameProject !== null} onOpenChange={(open) => { if (!open) setRenameProject(null); }}>
 +        <DialogPopup className="max-w-md">
 +          <DialogTitle>{gt("Rename project")}</DialogTitle>

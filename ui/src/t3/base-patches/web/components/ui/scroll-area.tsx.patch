@@ -1,0 +1,8 @@
+--- a/web/components/ui/scroll-area.tsx
++++ b/web/components/ui/scroll-area.tsx
+@@ -31,0 +32 @@
++  viewportLabel,
+@@ -40,0 +42 @@
++  viewportLabel?: string;
+@@ -52,0 +55 @@
++        {...(viewportLabel ? { role: "region", "aria-label": viewportLabel } : {})}

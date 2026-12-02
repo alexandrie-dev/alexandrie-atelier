@@ -14,7 +14,7 @@ before(async () => {
     'composer-context': 'src/t3/base/shared/composerContextReferences.ts',
     'composer-stop': 'src/t3-entry/composer-stop.ts',
   });
-  mod = { host: await built.load('host'), wire: await built.load('wire'), socket: await built.load('socket'), context: await built.load('composer-context'), threads: await built.load('threads') };
+  mod = { host: await built.load('host'), wire: await built.load('wire'), socket: await built.load('socket'), context: await built.load('composer-context'), threads: await built.load('threads'), composer: await built.load('composer') };
 });
 after(async () => { await rm(built.dir, { recursive: true, force: true }); });
 
@@ -60,6 +60,8 @@ test('Codex offers /goal before a workspace command lookup succeeds', async () =
   const { client } = connect(engine);
   const { providers } = await client.call('server.refreshProviders', { instanceId: 'codex', cwd: SITE });
   assert.equal(providers[0].slashCommands[0].name, 'goal');
+  assert.match(providers[0].slashCommands[0].description, /separate from its first request/);
+  assert.match(providers[0].slashCommands[0].input.hint, /view.*edit <objective>.*pause.*resume.*clear/);
   assert.equal(providers[0].workspaceSnapshots[0].slashCommands[0].name, 'goal');
 });
 
@@ -269,7 +271,7 @@ test('a picture too big, of another type, or not what it says is refused with T3
   assert.equal(sent(engine, 'session/prompt').length, 0);
 });
 
-test('@ lists a folder project\'s files by relative path from the engine; "No project" and a folder the engine refuses give T3\'s empty menu', async () => {
+test('@ lists a folder project\'s files; "No project" is empty and an engine refusal stays visible as an error', async () => {
   const engine = new FakeEngine();
   engine.files = [
     { path: 'src', kind: 'directory' },
@@ -286,11 +288,13 @@ test('@ lists a folder project\'s files by relative path from the engine; "No pr
   // No project: nothing is asked of the engine.
   assert.deepEqual(await client.call('projects.searchEntries', { cwd: DEFAULT_FOLDER, query: '', limit: 80 }), { entries: [], truncated: false });
   assert.equal(sent(engine, 'hoh/workspace/entries').length, 0);
-  // A folder the engine does not know (a project added before it learned project folders): the menu is empty, not an error.
+  // A folder the engine does not know (a project added before it learned project folders) is a real search failure.
   engine.folders.add('/home/person/Projects/old');
   await client.call('projects.mutate', { type: 'project.create', commandId: 'co', projectId: 'p-old', title: 'old', workspaceRoot: '/home/person/Projects/old', createWorkspaceRootIfMissing: false, defaultModelSelection: null });
   engine.projectFolders.delete('/home/person/Projects/old');
-  assert.deepEqual(await client.call('projects.searchEntries', { cwd: '/home/person/Projects/old', query: 'src', limit: 80 }), { entries: [], truncated: false });
+  const refused = await client.request('projects.searchEntries', { cwd: '/home/person/Projects/old', query: 'src', limit: 80 });
+  assert.equal(failureOf(refused)._tag, 'ProjectSearchEntriesError');
+  assert.match(failureOf(refused).message, /not a folder this engine knows/);
   // "Add project" tells the engine the folder: `@` answers before the project's first chat.
   await siteProject(client);
   assert.deepEqual(sent(engine, 'hoh/workspace/add').at(-1).params, { cwd: SITE });
@@ -302,10 +306,38 @@ test('@ lists a folder project\'s files by relative path from the engine; "No pr
   assert.deepEqual((await client.call('projects.searchEntries', { cwd: SITE, query: '', limit: 80 })).entries, [
     { path: 'src', kind: 'directory' }, { path: 'src/main.ts', kind: 'file' }, { path: 'logo.png', kind: 'file' },
   ]);
+  // A successful engine response with no matches is still a normal empty result.
+  assert.deepEqual(await client.call('projects.searchEntries', { cwd: SITE, query: 'missing-name', limit: 80 }), { entries: [], truncated: false });
   // A folder that is not a project is not passed on.
   const before = sent(engine, 'hoh/workspace/entries').length;
   assert.deepEqual(await client.call('projects.searchEntries', { cwd: '/home/person/.config', query: '', limit: 80 }), { entries: [], truncated: false });
   assert.equal(sent(engine, 'hoh/workspace/entries').length, before);
+});
+
+test('@ search errors stay distinct from empty results and a retry can return files', async () => {
+  const engine = new FakeEngine();
+  engine.files = [{ path: 'src/main.ts', kind: 'file' }];
+  const request = engine.request.bind(engine);
+  let failOnce = true;
+  engine.request = (method, params) => {
+    if (method === 'hoh/workspace/entries' && failOnce) {
+      failOnce = false;
+      return Promise.reject(new Error('Workspace permission was denied'));
+    }
+    return request(method, params);
+  };
+  const { client } = connect(engine);
+  await siteProject(client);
+  const input = { cwd: SITE, query: 'src', limit: 80 };
+
+  const first = await client.request('projects.searchEntries', input);
+  assert.equal(failureOf(first)._tag, 'ProjectSearchEntriesError');
+  assert.match(failureOf(first).message, /Workspace permission was denied/);
+
+  // This is the same request the menu's single Retry search action issues.
+  assert.deepEqual(await client.call('projects.searchEntries', input), {
+    entries: [{ path: 'src/main.ts', kind: 'file' }], truncated: false,
+  });
 });
 
 test('/ and $ before the first turn: the folder\'s snapshot is what Claude declared; $skill goes as /skill', async () => {
@@ -519,6 +551,15 @@ test('a picture T3 uploads: an address for it, its bytes there, the message carr
   assert.equal(Buffer.from(await (await fetch(reminted.relativeUrl)).arrayBuffer()).toString('base64'), PNG);
   host.stop();
   await assert.rejects(fetch(reminted.relativeUrl));
+});
+
+test('message limits are independent from the host-wide memory guard for other drafts', () => {
+  const { uploadSlot, MAX_TOTAL_IMAGE_BYTES, MAX_ATTACHMENTS, MAX_KEPT_IMAGE_BYTES, MAX_KEPT_ATTACHMENTS } = mod.composer;
+  const input = { name: 'red.png', mimeType: 'image/png', sizeBytes: PNG_BYTES };
+  assert(uploadSlot(input, { count: MAX_ATTACHMENTS, bytes: MAX_TOTAL_IMAGE_BYTES }, 1).slot,
+    'one draft at its shared message limit must not consume another draft\'s budget');
+  assert.match(uploadSlot(input, { count: MAX_KEPT_ATTACHMENTS, bytes: 0 }, 1).error, /too many unsent pictures/);
+  assert.match(uploadSlot(input, { count: 0, bytes: MAX_KEPT_IMAGE_BYTES }, 1).error, /too many unsent picture data/);
 });
 
 test('an external image snapshot requires confirmation and is confined to its chat and exact path', async () => {
@@ -794,9 +835,12 @@ test('draft image context lookups deduplicate identical paths and bound distinct
   const duplicate = request('shots/one.png');
   const second = request('shots/two.png');
   const third = request('shots/three.png');
-  await new Promise(resolve => setImmediate(resolve));
+  const deadline = Date.now() + 1_000;
+  while (host.localImageContextWaiters.get(threadId)?.size !== 3 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   assert.equal(host.localImageContextInflight.size, 3);
-  assert.equal(host.localImageContextWaiters.get(threadId).size, 3);
+  assert.equal(host.localImageContextWaiters.get(threadId)?.size, 3);
   const overflow = await request('shots/four.png');
   assert.equal(failureOf(overflow)._tag, 'AssetWorkspaceAssetNotFoundError');
   assert.match(failureOf(overflow).detail, /too many project images are waiting/i);
@@ -904,6 +948,42 @@ test('a local reply image is minted only for its conversation and native failure
   assert.equal(reads.length, 4, 'a native failure is cached negatively');
   host.stop();
   await assert.rejects(fetch(first.relativeUrl));
+});
+
+test('an explicit Files image refresh bypasses the recent cache once per token', async () => {
+  const engine = new FakeEngine();
+  let reads = 0;
+  engine.readImageAsset = async ({ path }) => ({
+    dataBase64: PNG,
+    mimeType: 'image/png',
+    sizeBytes: PNG_BYTES,
+    sourcePath: `${DEFAULT_FOLDER}/${path}`,
+    fileRevision: `revision-${++reads}`,
+  });
+  const { host, client } = connect(engine);
+  await newThread(client, 'chat-files-refresh');
+  const resource = {
+    _tag: 'media-file',
+    threadId: 'chat-files-refresh',
+    path: `${DEFAULT_FOLDER}/notes/photo.png`,
+  };
+  const first = await client.call('assets.createUrl', { resource });
+  const cached = await client.call('assets.createUrl', { resource });
+  assert.equal(cached.relativeUrl, first.relativeUrl);
+  assert.equal(reads, 1, 'ordinary remints retain the recent-read cache');
+
+  const refreshedResource = { ...resource, manualRefreshToken: 'files-refresh-1' };
+  const refreshed = await client.call('assets.createUrl', { resource: refreshedResource });
+  assert.match(refreshed.relativeUrl, /^blob:/);
+  assert.notEqual(refreshed.relativeUrl, first.relativeUrl);
+  assert.equal(refreshed.fileRevision, 'revision-2');
+  assert.equal(reads, 2, 'the explicit refresh reads new native bytes');
+
+  const repeatedToken = await client.call('assets.createUrl', { resource: refreshedResource });
+  assert.equal(repeatedToken.relativeUrl, refreshed.relativeUrl);
+  assert.equal(reads, 2, 'replaying the same token does not read again');
+  assert.equal(host.localImageAttempts.get('chat-files-refresh').length, 2);
+  host.stop();
 });
 
 test('repeated previews reuse an image without spending the budget for new files', async () => {

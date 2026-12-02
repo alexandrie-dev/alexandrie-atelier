@@ -329,7 +329,7 @@ export function useTraitsSelection({
   const resolve = useMessages();
   const updateModelOptions = (nextOptions: ProviderOptions | undefined) => {
     if ("onModelOptionsChange" in persistence) {
-      persistence.onModelOptionsChange(nextOptions);
+      persistence.onModelOptionsChange?.(nextOptions);
       return;
     }
     const threadTarget = persistence.threadRef ?? persistence.draftId;

@@ -10,6 +10,7 @@ import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
+  selectionSpansAssistantResponses,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import {
@@ -31,18 +32,20 @@ export function AssistantSelectionToolbar({
   onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
 }) {
   const [selection, setSelection] = useState<{
+    kind: "cite";
     citation: AssistantCitation;
     position: SelectionActionPoint;
     sourceAnchor: AssistantCitationSourceAnchor;
-  } | null>(null);
+  } | { kind: "cross-response"; position: SelectionActionPoint } | null>(null);
   const toolbarRef = useRef<HTMLButtonElement>(null);
+  const selectionHintRef = useRef<HTMLSpanElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and clamps its position inside the window before paint
   useLayoutEffect(() => {
-    const toolbar = toolbarRef.current;
+    const toolbar = toolbarRef.current ?? selectionHintRef.current;
     if (!toolbar || !selection) return;
     const rect = toolbar.getBoundingClientRect();
     toolbar.style.left = `${Math.max(8, Math.min(selection.position.x, window.innerWidth - rect.width - 8))}px`;
@@ -58,6 +61,23 @@ export function AssistantSelectionToolbar({
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
       if (!captured || !messageId) {
+        if (nativeSelection && !nativeSelection.isCollapsed && nativeSelection.rangeCount === 1) {
+          const range = nativeSelection.getRangeAt(0);
+          if (selectionSpansAssistantResponses(viewport, range)) {
+            const rect = range.getBoundingClientRect();
+            const bounds = viewport.getBoundingClientRect();
+            setSelection({
+              kind: "cross-response",
+              position: resolveSelectionActionPosition({
+                bounds,
+                selectionRect: rect,
+                pointer,
+                viewport: { width: window.innerWidth, height: window.innerHeight },
+              }),
+            });
+            return;
+          }
+        }
         clear();
         return;
       }
@@ -124,6 +144,7 @@ export function AssistantSelectionToolbar({
             pointer.y <= line.bottom + 8,
         );
       setSelection({
+        kind: "cite",
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
@@ -179,6 +200,19 @@ export function AssistantSelectionToolbar({
   }, [backgroundThread, threadRef, viewport]);
 
   if (!selection) return null;
+  if (selection.kind === "cross-response") {
+    return createPortal(
+      <span
+        ref={selectionHintRef}
+        role="status"
+        className="pointer-events-none fixed z-50 max-w-[calc(100vw-1rem)] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
+        style={{ left: selection.position.x, top: selection.position.y }}
+      >
+        {gt("Select text within one response to cite. You can still copy this selection.")}
+      </span>,
+      document.body,
+    );
+  }
   const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const dismiss = () => {
     actionsRef.current?.cancel();

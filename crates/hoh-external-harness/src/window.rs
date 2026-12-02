@@ -36,8 +36,9 @@ use hoh_protocol::{
     ExecutorRuntimeMode, ExecutorSelectParams, ExecutorSessionAccess, ExecutorTitleCancelParams,
     ExecutorTitleCancelResult, ExecutorTitleGenerateParams, ExecutorTitleGenerateResult,
     ExecutorTrustGetParams, ExecutorTrustResult, ExecutorTrustSetParams, SessionInteractionMode,
-    WorkingDirectoryRootIdentity, WorkspaceAddParams, WorkspaceAddResult, WorkspaceEntriesParams,
-    WorkspaceEntriesResult, WorkspaceResolveParams, WorkspaceResolveResult,
+    SubagentStopParams, SubagentStopResult, WorkingDirectoryRootIdentity, WorkspaceAddParams,
+    WorkspaceAddResult, WorkspaceEntriesParams, WorkspaceEntriesResult, WorkspaceResolveParams,
+    WorkspaceResolveResult,
 };
 use hoh_sdk_jsonrpc_server::HohRpcMethods;
 use hoh_session::{Session, SessionEvent, SessionId};
@@ -221,6 +222,7 @@ impl Plugin for ExternalHarnessWindowPlugin {
                 .ok(),
             None => None,
         };
+        let harness_service = deps.harnesses.clone();
         let window = Arc::new(Window {
             ctx: ctx.clone(),
             harnesses: deps.harnesses,
@@ -241,6 +243,22 @@ impl Plugin for ExternalHarnessWindowPlugin {
                 async move { window.call(method, params).await }
             })?;
         }
+        let harnesses = harness_service;
+        deps.methods
+            .register(&ctx, "hoh/subagent/stop", move |params| {
+                let harnesses = harnesses.clone();
+                async move {
+                    let request: SubagentStopParams = serde_json::from_value(params)?;
+                    harnesses
+                        .stop_subagent_task(
+                            &request.session_id,
+                            request.task_id,
+                            request.tool_use_id,
+                        )
+                        .await?;
+                    Ok(serde_json::to_value(SubagentStopResult { stopped: true })?)
+                }
+            })?;
         // Bind model, effort, interaction and access to this message before it can be dequeued.
         let choices = window.service().choices().clone();
         let log = ctx.logger();
@@ -260,7 +278,12 @@ impl Plugin for ExternalHarnessWindowPlugin {
                     .get("executorModel")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                choices.note_prompt(session, message, effort, model);
+                let service_tier = params
+                    .get("serviceTier")
+                    .and_then(Value::as_str)
+                    .filter(|tier| *tier == "fast")
+                    .map(str::to_owned);
+                choices.note_prompt(session, message, effort, model, service_tier);
                 let interaction = match params.get("interactionMode") {
                     None | Some(Value::Null) => Some(InteractionMode::Default),
                     Some(value) => {
@@ -847,6 +870,7 @@ impl Window {
             cwd,
             commands: wire(found.commands),
             skills: wire(found.skills),
+            skills_error: found.skills_error.as_deref().map(redact),
         })
     }
 

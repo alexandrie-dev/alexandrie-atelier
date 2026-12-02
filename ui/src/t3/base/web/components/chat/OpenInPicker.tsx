@@ -224,6 +224,7 @@ export const OpenInPicker = memo(function OpenInPicker({
   enableShortcut = true,
   displayMode = "toolbar",
   revealFileManager = false,
+  primaryText,
 }: {
   environmentId: EnvironmentId;
   keybindings: ResolvedKeybindingsConfig;
@@ -235,6 +236,7 @@ export const OpenInPicker = memo(function OpenInPicker({
   enableShortcut?: boolean;
   displayMode?: "toolbar" | "panel";
   revealFileManager?: boolean;
+  primaryText?: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -295,12 +297,16 @@ export const OpenInPicker = memo(function OpenInPicker({
 
   const backgroundThread = use(BackgroundThreadContext);
   const options = resolveOpenInOptions(navigator.platform, effectiveEditors, messages);
-  const primaryOption = options.find(({ value }) => value === preferredEditor) ?? null;
-  const primaryLabel = isPanel
+  const primaryOption =
+    options.find(({ value }) => value === preferredEditor && (!primaryText || value !== "file-manager")) ??
+    (primaryText ? options.find(({ value }) => value !== "file-manager") : undefined) ??
+    null;
+  const primaryEditor = primaryText ? primaryOption?.value : preferredEditor;
+  const primaryLabel = primaryText ?? (isPanel
     ? primaryOption
       ? gt("Open in {editor}", { editor: primaryOption.label })
       : gt("Open in editor")
-    : gt("Open", { $context: "verb, opens the project in the preferred editor" });
+    : gt("Open", { $context: "verb, opens the project in the preferred editor" }));
 
   const unavailableReason =
     remote.mode === "remote-unavailable"
@@ -367,7 +373,7 @@ export const OpenInPicker = memo(function OpenInPicker({
             density={presentation === "menu" ? "touch" : "default"}
 
             disabled={!openInCwd || !canOpenEditor}
-            onClick={() => openInEditor(preferredEditor)}
+            onClick={() => openInEditor(primaryOption.value)}
           >
             <primaryOption.Icon className={cn("size-4", getOpenInIconClass(primaryOption.kind))} />
             <MenuItemLabel>
@@ -393,7 +399,7 @@ export const OpenInPicker = memo(function OpenInPicker({
     );
   }
 
-  const primaryControlLabel = compact ? gt("Open file in preferred editor") : primaryLabel;
+  const primaryControlLabel = compact && !primaryText ? gt("Open file in preferred editor") : primaryLabel;
   const primaryControl = (
     <ThreadDetailsControl
       aria-label={primaryControlLabel}
@@ -403,12 +409,12 @@ export const OpenInPicker = memo(function OpenInPicker({
       variant={isPanel ? "ghost" : "outline"}
       part="primary"
       panel={isPanel}
-      disabled={!preferredEditor || !openInCwd || !canOpenEditor}
+      disabled={!primaryEditor || !openInCwd || !canOpenEditor}
       {...(enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {})}
       onClick={() => {
-        if (!preferredEditor) return;
-        const label = editorLabelForPlatform(preferredEditor, navigator.platform);
-        void openInEditor(preferredEditor).then((opened) => {
+        if (!primaryEditor) return;
+        const label = editorLabelForPlatform(primaryEditor, navigator.platform);
+        void openInEditor(primaryEditor).then((opened) => {
           if (opened) announce(gt("Opened in {editor}", { editor: label }));
         });
       }}
@@ -426,7 +432,9 @@ export const OpenInPicker = memo(function OpenInPicker({
       ) : null}
       <span
         className={cn(
-          compact
+          primaryText
+            ? "ml-0.5"
+            : compact
             ? "sr-only"
             : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5",
           isPanel && cn("not-sr-only ml-0 min-w-0 truncate", THREAD_DETAILS_PANEL_LABEL_CLASS),

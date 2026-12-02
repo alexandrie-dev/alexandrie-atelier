@@ -104,9 +104,16 @@ export class WorkspaceGit {
       try {
         await this.refresh(input);
       } catch (error) {
-        if (current.observers.has(observer) && observer.last === undefined) {
-          stop();
-          sink.fail(error);
+        // A later poll can fail after earlier snapshots were delivered. End every
+        // observer with the failure so the UI cannot keep presenting that snapshot
+        // as current. A fresh subscription is the explicit retry.
+        if (this.polls.get(cwd) === current) {
+          for (const active of [...current.observers]) {
+            current.observers.delete(active);
+            active.sink.fail(error);
+          }
+          if (current.timer !== undefined) clearTimeout(current.timer);
+          this.polls.delete(cwd);
         }
       }
     };

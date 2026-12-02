@@ -47,6 +47,7 @@
   letter-spacing: -.03em;
   font-weight: 600;
 }
+.hoh-plugin-creator .hoh-plugin-creator__intro h1:focus { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 2px; }
 
 .hoh-plugin-creator .hoh-plugin-creator__intro p { max-width: 40ch; margin: 8px auto 0; }
 .hoh-plugin-creator__starters {
@@ -85,7 +86,12 @@
   background: var(--card);
 }
 
-.hoh-plugin-creator__composer:focus-within { border-color: color-mix(in srgb, var(--foreground) 24%, var(--border)); }
+.hoh-plugin-creator__composer:focus-within { border-color: var(--ring); }
+.hoh-plugin-creator__composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ring) 24%, transparent);
+}
 .hoh-plugin-creator__composer textarea {
   min-width: 0;
   width: 100%;
@@ -108,6 +114,7 @@
 .hoh-plugin-creator__options { flex-wrap: wrap; }
 .hoh-plugin-creator__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
@@ -115,6 +122,26 @@
 .hoh-plugin-creator__actions [data-slot="voice-input-pill"] { flex: 0 0 auto; }
 .hoh-plugin-creator__picker { min-width: 0; max-width: min(12rem, 40vw); }
 .hoh-plugin-creator__picker-list { max-width: min(20rem, calc(100vw - 32px)); }
+.hoh-plugin-creator__folder-filter { display: grid; gap: 3px; min-width: min(13rem, 45vw); color: var(--muted-foreground); font-size: .75rem; line-height: 1rem; }
+.hoh-plugin-creator__folder-filter input {
+  min-width: 0;
+  height: 2rem;
+  padding: 0 .5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  outline: none;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: .875rem;
+}
+.hoh-plugin-creator__folder-filter input:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent); }
+.hoh-plugin-creator__folder-selection { display: grid; min-width: 0; text-align: start; }
+.hoh-plugin-creator__folder-selection-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hoh-plugin-creator__folder-selection-path, .hoh-plugin-creator__folder-path { overflow-wrap: anywhere; color: var(--muted-foreground); font-size: .75rem; line-height: 1rem; }
+.hoh-plugin-creator__folder-option { display: grid; min-width: 0; }
+.hoh-plugin-creator__folder-name { overflow-wrap: anywhere; }
+.hoh-plugin-creator__folder-empty { padding: .5rem; color: var(--muted-foreground); font-size: .875rem; }
 :is(.hoh-plugin-creator__picker, .hoh-plugin-creator__picker-list) .provider-mark {
   --color-provider-claude: #d97757;
   display: flex;
@@ -134,5 +161,26 @@
   background: var(--foreground);
   color: var(--background);
 }
+.hoh-plugin-creator__setup {
+  flex: 0 0 auto;
+  min-height: 36px;
+  border-radius: 10px;
+  padding: 0 12px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .hoh-plugin-creator__composer p { margin: 0 4px 2px; font-size: .8125rem; }
 .hoh-plugin-creator [role="alert"] { color: var(--destructive); }
+
+@media (max-width: 24rem) {
+  .hoh-plugin-creator__toolbar { align-items: stretch; flex-wrap: wrap; }
+  .hoh-plugin-creator__options { flex: 1 1 100%; width: 100%; }
+  .hoh-plugin-creator__actions { flex: 1 1 100%; width: 100%; min-width: 0; justify-content: flex-start; }
+  .hoh-plugin-creator__picker { flex: 0 1 auto; max-width: min(100%, calc(100vw - 64px)); }
+  .hoh-plugin-creator__folder-filter { min-width: 0; max-width: 100%; flex: 1 1 100%; }
+  .hoh-plugin-creator__add { min-width: 0; max-width: 100%; white-space: normal; text-align: start; }
+  .hoh-plugin-creator__actions [data-slot="voice-input-pill"] { max-width: 100%; }
+}

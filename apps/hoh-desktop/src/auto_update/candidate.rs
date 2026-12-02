@@ -8,14 +8,6 @@ use crate::{
 };
 use hoh_protocol::{framing, transport::Incoming};
 use serde_json::json;
-#[cfg(target_os = "linux")]
-use std::{
-    ffi::{CStr, CString},
-    os::{
-        fd::{FromRawFd, OwnedFd},
-        unix::fs::MetadataExt,
-    },
-};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -34,6 +26,14 @@ use std::{
     process::{Child, Command},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
+};
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::{CStr, CString},
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::fs::MetadataExt,
+    },
 };
 
 #[cfg(target_os = "macos")]

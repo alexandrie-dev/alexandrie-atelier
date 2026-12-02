@@ -6,6 +6,10 @@
     "sessionId": {
       "type": "string"
     },
+    "messageId": {
+      "description": "Stable caller id used to safely retry an uncertain accepted prompt.",
+      "type": "string"
+    },
     "contentBlocks": {
       "type": "array",
       "items": {

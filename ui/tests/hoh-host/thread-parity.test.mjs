@@ -46,6 +46,8 @@ test('Find uses rendered Markdown and can select and page to an older result', a
     ...turn(0, 'Introduction', 'A **copper** plate and a [copper plate](https://example.com/hidden-address).'),
     ...Array.from({ length: 90 }, (_, i) => turn(i + 1, 'Continue', 'Reply continues.')).flat(),
     ...turn(91, 'Another copper plate', 'Finished.'),
+    ...turn(92, `${'x'.repeat(200)}RIGHT END`, 'Long query match.'),
+    ...turn(93, `${'x'.repeat(200)}WRONG END`, 'Different long query.'),
   ]);
   const { client, host, close } = connect(engine);
   try {
@@ -64,18 +66,21 @@ test('Find uses rendered Markdown and can select and page to an older result', a
       { ...first.match, occurrence: 1 });
     assert.equal((await find({ offset: -1 })).match.entryId, 'msg-question-91');
     assert.equal((await find({ query: 'hidden-address' })).totalMatches, 0);
-
     // A rename advances the projection without changing the transcript's matches.
     await command(client, 'thread.metadata.update', { title: 'Renamed during search' });
     const stream = await client.stream('orchestration.searchThreadStream', { threadId: 'chat', query: 'copper plate' });
     const progress = await stream.until(result => result.complete === false);
     assert.equal(progress.match.entryId, first.match.entryId);
     assert(progress.snapshotSequence > first.snapshotSequence);
-    assert.deepEqual(await stream.until(result => result.totalMatches === 3), {
-      ...first, snapshotSequence: progress.snapshotSequence,
-    });
+    const final = await stream.until(result => result.totalMatches === 3);
+    assert(final.snapshotSequence >= progress.snapshotSequence);
+    assert.deepEqual(final, { ...first, snapshotSequence: final.snapshotSequence });
     for (let i = 0; i < 20 && !stream.exit; i++) await tick(5);
     assert.equal(stream.exit?._tag, 'Success');
+
+    const longQuery = await find({ query: `${'x'.repeat(200)}RIGHT END` });
+    assert.equal(longQuery.totalMatches, 1);
+    assert.equal(longQuery.match.entryId, 'msg-question-92');
 
     let cursor = initial.historyCursor;
     let foundOld = false;
@@ -85,6 +90,32 @@ test('Find uses rendered Markdown and can select and page to an older result', a
       cursor = earlier.nextCursor;
     }
     assert(foundOld);
+  } finally { close(); }
+});
+
+test('background job lifecycle remains a separate timeline item after its originating turn settles', async () => {
+  const engine = new FakeEngine();
+  engine.seed('chat', 'Synthetic background job', [
+    ['turn/start', { turn: 1 }],
+    user('question-job', 'Run the local fixture task.'),
+    ['job/registered', {
+      jobId: 'fixture-job-17-24', owner: 'chat', kind: 'command', label: 'Synthetic fixture work', startedAt: 1_700_000_000_001,
+    }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ['job/settled', {
+      jobId: 'fixture-job-17-24', owner: 'chat', kind: 'command', label: 'Synthetic fixture work',
+      startedAt: 1_700_000_000_001, finishedAt: 1_700_000_000_002,
+      status: 'failed', cause: 'producer', producerReported: true, detail: 'Synthetic fixture failure.',
+    }],
+  ]);
+  const { host, close } = connect(engine);
+  try {
+    const timeline = await host.readTimeline('chat');
+    const job = timeline.projection.visibleTurnItems.map(row => row.item).find(item => item.jobId === 'fixture-job-17-24');
+    assert.ok(job, 'job has its own row after the conversation turn completed');
+    assert.equal(job.title, 'Synthetic fixture work');
+    assert.equal(job.status, 'failed');
+    assert.equal(job.output, 'Synthetic fixture failure.');
   } finally { close(); }
 });
 
@@ -99,16 +130,157 @@ test('the global search uses cold completed messages, ranks a real message ID an
   try {
     await command(client, 'thread.archive', { threadId: 'archive' });
     const search = input => client.call('orchestration.searchThreads', { query: 'cafe blueprint', ...input });
-    const { matches } = await search({});
+    const { matches, hasMore, scannedMessages } = await search({});
     assert.equal(matches.length, 1);
     assert.deepEqual([matches[0].threadId, matches[0].messageId, matches[0].source],
       ['chat', 'msg-a-reply-1', 'assistant']);
     assert.match(matches[0].snippet, /Café blueprint/);
     assert(matches[0].snippet.length <= 240);
     assert.equal(engine.requests.some(request => request.method === 'session/resume'), false);
+    assert.equal(hasMore, false);
+    assert.equal(scannedMessages > 0, true);
     assert.deepEqual(await search({ titlesOnly: true }), { matches: [] });
-    assert.deepEqual(await search({ projectIds: ['another-project'] }), { matches: [] });
+    const emptyScope = await search({ projectIds: ['another-project'] });
+    assert.equal(emptyScope.matches.length, 0);
+    assert.equal(emptyScope.hasMore, false);
   } finally { close(); }
+});
+
+test('global chat search continues the same phrase in bounded pages and reaches an older message', async () => {
+  const { searchThreadMessages } = await build.load('thread-search');
+  const messages = Array.from({ length: 20_005 }, (_, index) => ({
+    id: `message-${index}`,
+    role: 'assistant',
+    text: index === 20_004 ? 'The ancient amethyst register is here.' : 'Recent routine update.',
+    createdAt: 1_700_000_000_000 + index,
+  }));
+  const sources = async function* () {
+    yield {
+      threadId: 'old-chat',
+      projectId: 'project',
+      subject: { title: 'Old conversation', activityAt: 1_700_000_000_000, opens: 0 },
+      messages,
+    };
+  };
+  const first = await searchThreadMessages(sources(), 'ancient amethyst', 50, Date.now());
+  assert.equal(first.matches.length, 0);
+  assert.equal(first.scannedMessages, 20_000);
+  assert.equal(first.scannedChars < 16 * 1024 * 1024, true);
+  assert.equal(first.hasMore, true);
+  assert.equal(typeof first.cursor, 'string');
+
+  const second = await searchThreadMessages(sources(), 'ancient amethyst', 50, Date.now(), first.cursor);
+  assert.equal(second.matches[0]?.threadId, 'old-chat');
+  assert.equal(second.matches[0]?.messageId, 'message-20004');
+  assert.equal(second.hasMore, false);
+  await assert.rejects(
+    searchThreadMessages(sources(), 'different phrase', 50, Date.now(), first.cursor),
+    /Invalid search cursor/,
+  );
+
+  const controller = new AbortController();
+  const slowSources = async function* () {
+    yield {
+      threadId: 'cancelled-chat', projectId: 'project',
+      subject: { title: 'Cancelled conversation', activityAt: 1_700_000_000_000 },
+      messages: Array.from({ length: 10_000 }, (_, index) => ({
+        id: `cancel-${index}`, role: 'assistant', text: 'x'.repeat(2_000), createdAt: index,
+      })),
+    };
+  };
+  const cancelled = searchThreadMessages(slowSources(), 'missing phrase', 50, Date.now(), undefined, controller.signal);
+  setTimeout(() => controller.abort(), 0);
+  await assert.rejects(
+    cancelled,
+    { name: 'AbortError' },
+  );
+});
+
+test('the chat search RPC carries its same-phrase cursor through to the older chat result', async () => {
+  const engine = new FakeEngine();
+  engine.seed('old-chat', 'Old conversation', turn(1, 'Routine', 'Ready.'));
+  const { host, client, close } = connect(engine);
+  const messages = Array.from({ length: 20_005 }, (_, index) => ({
+    id: `rpc-message-${index}`,
+    role: 'assistant',
+    text: index === 20_004 ? 'The ancient garnet notebook.' : 'Recent routine update.',
+    createdAt: 1_700_000_000_000 + index,
+  }));
+  host.searchSources = async function* () {
+    yield {
+      threadId: 'old-chat', projectId: 'hoh-project',
+      subject: { title: 'Old conversation', activityAt: 1_700_000_000_000 },
+      messages,
+    };
+  };
+  try {
+    const first = await client.call('orchestration.searchThreads', { query: 'ancient garnet' });
+    assert.equal(first.hasMore, true);
+    assert.equal(first.scannedMessages, 20_000);
+    const second = await client.call('orchestration.searchThreads', { query: 'ancient garnet', cursor: first.cursor });
+    assert.equal(second.matches[0]?.threadId, 'old-chat');
+    assert.equal(second.matches[0]?.messageId, 'rpc-message-20004');
+    assert.equal(second.hasMore, false);
+  } finally { close(); }
+});
+
+test('global chat search resumes inside a message after its 16 MiB text budget', async () => {
+  const { searchThreadMessages } = await build.load('thread-search');
+  const text = 'z'.repeat(16 * 1024 * 1024) + '\nAncient citrine ledger.';
+  const sources = async function* () {
+    yield {
+      threadId: 'old-chat', projectId: 'project',
+      subject: { title: 'Old conversation', activityAt: 1_700_000_000_000 },
+      messages: [{ id: 'large-old-message', role: 'assistant', text, createdAt: 1_700_000_000_000 }],
+    };
+  };
+  const first = await searchThreadMessages(sources(), 'citrine ledger', 50, Date.now());
+  assert.equal(first.scannedMessages, 1);
+  assert.equal(first.scannedChars, 16 * 1024 * 1024);
+  assert.equal(first.hasMore, true);
+  const second = await searchThreadMessages(sources(), 'citrine ledger', 50, Date.now(), first.cursor);
+  assert.equal(second.matches[0]?.messageId, 'large-old-message');
+  assert.equal(second.hasMore, false);
+});
+
+test('global chat search finds a cold chat older than the initially loaded settled shelf', async () => {
+  const engine = new FakeEngine();
+  engine.seed('oldest-chat', 'Old archive', turn(1, 'Routine note', 'Sapphire docket is filed.'));
+  for (let index = 0; index < 96; index++) {
+    engine.seed(`recent-${index}`, `Recent ${index}`, turn(1, 'Routine note', 'Nothing to search here.'));
+  }
+  const { client, close } = connect(engine);
+  try {
+    const result = await client.call('orchestration.searchThreads', { query: 'sapphire docket', limit: 10 });
+    assert.deepEqual(result.matches.map(match => [match.threadId, match.messageId]), [
+      ['oldest-chat', 'msg-a-reply-1'],
+    ]);
+    assert.equal(engine.requests.some(request => request.method === 'session/resume'), false);
+  } finally { close(); }
+});
+
+test('Interrupt cancels an in-flight unary history search without sending its late result', async () => {
+  let observedSignal;
+  let release;
+  const server = new WireServer({ unary: {
+    'orchestration.searchThreads': (_payload, signal) => {
+      observedSignal = signal;
+      return new Promise(resolve => { release = resolve; });
+    },
+  }, stream: {} });
+  const client = new WireClient(HohWebSocket, server);
+  try {
+    await client.opened;
+    const pending = client.request('orchestration.searchThreads', { query: 'legacy chat' });
+    await tick();
+    assert.ok(observedSignal instanceof AbortSignal);
+    client.send({ _tag: 'Interrupt', requestId: '1', interruptors: [] });
+    assert.equal(observedSignal.aborted, true);
+    release({ matches: [{ threadId: 'stale-result' }] });
+    await tick();
+    assert.equal(client.frames.some(frame => frame._tag === 'Exit'), false);
+    void pending; // The interrupted Effect RPC deliberately receives no terminal frame.
+  } finally { client.close(); }
 });
 
 test('visit, unread, snooze, settlement, tags and ordering survive reopening the host', async () => {
@@ -220,6 +392,73 @@ test('a folded tool row loads its retained output on demand, scoped to the chat'
   } finally { close(); }
 });
 
+test('long step details and file search outcomes remain distinct in a completed turn', async () => {
+  const engine = new FakeEngine();
+  const longOutput = 'BEGIN\n' + 'x'.repeat(300_000) + '\nFINAL: completed with warning';
+  const dynamicOutput = 'DYNAMIC BEGIN\n' + 'd'.repeat(300_000) + '\nDYNAMIC FINAL';
+  engine.seed('chat', 'Long step and searches', [
+    ['turn/start', { turn: 1 }],
+    user('question-1', 'Run a long step and search files'),
+    ['tool/call', { turn: 1, callId: 'long', name: 'Bash', arguments: { command: 'synthetic-long-step' } }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'long', content: [{ type: 'text', text: longOutput }] } }],
+    ['tool/call', { turn: 1, callId: 'dynamic', name: 'SyntheticTool', arguments: { value: 'synthetic' } }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'dynamic', content: [{ type: 'text', text: dynamicOutput }] } }],
+    ['tool/call', { turn: 1, callId: 'found', name: 'Grep', arguments: { pattern: 'needle' } }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'found', content: [{ type: 'text', text: 'src/answer.ts:7: needle is here' }] } }],
+    ['tool/call', { turn: 1, callId: 'empty', name: 'Glob', arguments: { pattern: '**/*.missing' } }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'empty', content: [{ type: 'text', text: 'No matches found' }] } }],
+    ['tool/call', { turn: 1, callId: 'failed', name: 'Grep', arguments: { pattern: 'denied' } }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'failed', isError: true, content: [{ type: 'text', text: 'Workspace permission denied' }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  const { client, close } = connect(engine);
+  try {
+    const snapshot = await project(client);
+    const items = snapshot.visibleTurnItems.map(entry => entry.item);
+    const long = items.find(item => item.type === 'command_execution');
+    const dynamic = items.find(item => item.type === 'dynamic_tool');
+    assert.equal(long.status, 'completed');
+    assert.equal(long.output, undefined);
+    assert.equal(long.outputOmitted, true);
+    assert.equal(long.outputTruncatedChars > 0, true);
+    assert.equal(dynamic.output, undefined);
+    assert.equal(dynamic.outputOmitted, true);
+    const { item: detail } = await client.call('orchestration.getTurnItem', { threadId: 'chat', itemId: long.id });
+    assert.equal(detail.output.length, 131_072);
+    assert.match(detail.output, /^BEGIN/);
+    assert.match(detail.output, /FINAL: completed with warning$/);
+    assert.equal(detail.outputTruncatedChars, long.outputTruncatedChars);
+    assert.match(detail.output, /\n\n…\n\n/);
+    assert.equal(detail.outputTruncatedChars, longOutput.length - detail.output.replace('\n\n…\n\n', '').length);
+
+    const pageSize = 16_384;
+    for (const [item, fullText] of [[long, longOutput], [dynamic, dynamicOutput]]) {
+      const lastOffset = Math.floor((fullText.length - 1) / pageSize) * pageSize;
+      for (const offset of [0, Math.floor((lastOffset / 2) / pageSize) * pageSize, lastOffset]) {
+        const { item: page } = await client.call('orchestration.getTurnItem', {
+          threadId: 'chat', itemId: item.id, revision: `full-output:${offset}`,
+        });
+        assert.equal(page.output, fullText.slice(offset, offset + pageSize));
+      }
+      const { item: lastPage } = await client.call('orchestration.getTurnItem', {
+        threadId: 'chat', itemId: item.id, revision: `full-output:${lastOffset}`,
+      });
+      assert.equal(lastPage.output.endsWith(fullText.split('\n').at(-1)), true);
+    }
+    assert.deepEqual(await client.call('orchestration.getTurnItem', {
+      threadId: 'other', itemId: long.id, revision: 'full-output:0',
+    }), { item: null });
+
+    const searches = items.filter(item => item.type === 'file_search');
+    const found = searches.find(item => item.status === 'completed' && item.results?.length);
+    assert.deepEqual(found.results, [{ fileName: 'src/answer.ts', line: 7, preview: 'needle is here' }]);
+    const empty = searches.find(item => item.status === 'completed' && !item.results?.length);
+    assert.equal(empty.output, 'No matches found');
+    const failed = searches.find(item => item.status === 'failed');
+    assert.equal(failed.output, 'Workspace permission denied');
+  } finally { close(); }
+});
+
 test('a side chat leaves its running parent alone and uses a separate durable conversation', async () => {
   const engine = new FakeEngine();
   engine.seed('chat', 'Primary', [
@@ -249,7 +488,8 @@ test('a side chat leaves its running parent alone and uses a separate durable co
     assert((await project(connection.client)).runs.some(run => run.status === 'running'));
     assert.deepEqual((await connection.client.call('orchestration.getThreadFamily', { threadId: 'chat' })).threads.map(thread => thread.id), ['chat', 'side']);
     assert(!engine.requests.some(request => request.method === 'session/cancel'));
-    assert.deepEqual(await connection.client.call('orchestration.searchThreads', { query: 'Side-only question' }), { matches: [] });
+    const sideSearch = await connection.client.call('orchestration.searchThreads', { query: 'Side-only question' });
+    assert.equal(sideSearch.matches.length, 0);
     await assert.rejects(ask(connection.client, 'side', 'nested'));
     connection.close();
 

@@ -55,7 +55,7 @@ impl OpenAiAdapter {
         Ok(Self {
             inner: Arc::new(Inner {
                 base_url: config.normalized_base_url()?,
-                client: client(config.connect_timeout_ms)?,
+                client: client(config.connect_timeout_ms, &config.base_url)?,
                 user_agent: user_agent(),
                 api_key,
                 attachments: None,

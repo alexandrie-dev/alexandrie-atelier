@@ -86,7 +86,12 @@ dsh (`LlmAdapter`), отдаёт `StreamChunk`.
 `LlamaCpp`/`Ollama`/`Sglang`/`OpenAi`), `reasoning_format`, `tool_choice`, `strict_tool_arguments`,
 `model` (`context_window`, `default_max_tokens`, `image_input`), `connect_timeout_ms` (10 с),
 `stream_idle_timeout_ms` (300 с: локальная модель может долго обрабатывать промпт до первого токена).
-Неверная конфигурация отклоняется в `OpenAiAdapter::new`. Системный прокси не используется.
+Неверная конфигурация отклоняется в `OpenAiAdapter::new`.
+
+Адрес с userinfo или секретными query-параметрами (`key`, `token`, `secret`, `password`, `auth`, `sig` и похожие
+имена) отклоняется с просьбой ввести ключ отдельно; диагностика не печатает исходный URL. Loopback (`localhost`,
+IPv4/IPv6 loopback) всегда подключается напрямую. Для других адресов клиент уважает HTTP(S) proxy из окружения.
+`Retry-After` разбирается как секунды или HTTP-date, а ожидание ограничено `maxDelayMs` retry-политики.
 
 ## Что не проверено
 

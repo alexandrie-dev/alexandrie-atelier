@@ -15,15 +15,24 @@ use hoh_protocol::{
     KimiStopGeneration, SessionChatTitle, SessionChatTitleKind, SessionChatTitleSetParams,
     SessionChatTitleSetResult, SessionEventsParams, SessionEventsResult, SessionForkForEditParams,
     SessionForkForEditResult, SessionForkSideChatParams, SessionForkSideChatResult,
-    SessionListParams, SessionListResult, SessionSideChat, SessionSummary, SessionWaitParams,
+    SessionIdResult, SessionListDiagnostic, SessionListParams, SessionListResult,
+    SessionRecoveryCandidate, SessionRecoveryRestoreParams, SessionRecoveryRestoreResult,
+    SessionSideChat, SessionSummary, SessionTrashEntry, SessionTrashListResult,
+    SessionTrashRestoreParams, SessionWaitParams, StopGeneration,
 };
 use hoh_session::{
     AgentCancelCause, MAX_SAFE_INTEGER, SessionEvent, SessionId, SessionLogOffset, SessionSeq,
     Sessions, append_plugin_record, build_fork_seed,
 };
-use hoh_session_persistence::{SessionAccess, SessionAlreadyOwnedError, SessionPersistenceService};
+use hoh_session_persistence::{
+    SessionAccess, SessionAlreadyOwnedError, SessionPersistenceNotFoundError,
+    SessionPersistenceService,
+};
 use hoh_working_directory::{WORKING_DIRECTORY_CHANGE, WorkingDirectoryKey};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SESSION_LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 use std::{
     collections::HashSet,
     sync::Arc,
@@ -31,6 +40,9 @@ use std::{
 };
 
 const MAX_EVENTS_PER_PAGE: u32 = 1000;
+// Leave most of the transport's 4 MiB output budget available to JSON-RPC
+// framing and concurrent control frames.
+const MAX_SESSION_EVENTS_PAGE_BYTES: usize = 1024 * 1024;
 const DEFAULT_EMPLOYEE_ID: &str = "default";
 const TITLE_CHARS: usize = 80;
 const SIDE_CHAT_RECORD: &str = "plugin:hoh-window/side-chat";
@@ -42,6 +54,72 @@ fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Res
 
 fn is_subagent(header: &Value) -> bool {
     header["origin"] == "subagent"
+}
+
+fn session_event_page_item(
+    event: &hoh_session::SessionEvent,
+) -> Result<(hoh_protocol::SessionEvent, usize), BoxError> {
+    let value = serde_json::to_value(event)?;
+    let encoded_len = serde_json::to_vec(&value)?.len();
+    let event = serde_json::from_value(value)?;
+    Ok((event, encoded_len))
+}
+
+fn bounded_session_events_page(
+    log: &[Arc<hoh_session::SessionEvent>],
+    start: usize,
+    limit: usize,
+    tail: bool,
+) -> Result<(Vec<hoh_protocol::SessionEvent>, bool), BoxError> {
+    let mut events = Vec::new();
+    let mut event_bytes = 0usize;
+    let mut has_more = false;
+    if tail {
+        // Return the largest fitting continuous suffix. Tail is a single
+        // bounded answer and intentionally does not advertise pagination.
+        for event in log[start..].iter().rev().take(limit) {
+            let (event, bytes) = session_event_page_item(event)?;
+            let added = bytes + usize::from(!events.is_empty());
+            if event_bytes + added > MAX_SESSION_EVENTS_PAGE_BYTES {
+                if events.is_empty() {
+                    return Err(error(format!(
+                        "A single session event exceeds the {} KiB history page limit.",
+                        MAX_SESSION_EVENTS_PAGE_BYTES / 1024
+                    )));
+                }
+                break;
+            }
+            event_bytes += added;
+            events.push(event);
+        }
+        events.reverse();
+    } else {
+        let candidates = &log[start..];
+        for (index, event) in candidates.iter().enumerate() {
+            if index == limit {
+                has_more = true;
+                break;
+            }
+            let (event, bytes) = session_event_page_item(event)?;
+            let added = bytes + usize::from(!events.is_empty());
+            if event_bytes + added > MAX_SESSION_EVENTS_PAGE_BYTES {
+                if events.is_empty() {
+                    return Err(error(format!(
+                        "A single session event exceeds the {} KiB history page limit.",
+                        MAX_SESSION_EVENTS_PAGE_BYTES / 1024
+                    )));
+                }
+                has_more = true;
+                break;
+            }
+            event_bytes += added;
+            events.push(event);
+        }
+        if !has_more && events.len() < candidates.len() {
+            has_more = true;
+        }
+    }
+    Ok((events, has_more))
 }
 
 /// Title for the session list: the logged title, else a header title, else the first
@@ -155,6 +233,9 @@ fn summary_of(
             .unwrap_or(DEFAULT_EMPLOYEE_ID)
             .to_owned(),
         updated_at: u64::try_from(updated_at).unwrap_or_default(),
+        created_at: header["createdAt"]
+            .as_i64()
+            .and_then(|value| u64::try_from(value).ok()),
         side_chat,
         chat_title,
         chat_title_seq,
@@ -585,7 +666,9 @@ impl HarnessSdkJsonRpcServer {
             };
             let handle = persistence.open(&id, SessionAccess::Read, None).await?;
             let read = handle
-                .read(offset, (!tail).then_some(limit as u64), None)
+                // Forward reads one lookahead event so hasMore stays exact even
+                // when the count limit, rather than the byte limit, ends a page.
+                .read(offset, (!tail).then_some(limit as u64 + 1), None)
                 .await;
             let closed = handle.close().await;
             let events = read?.events;
@@ -599,11 +682,7 @@ impl HarnessSdkJsonRpcServer {
                 i64::try_from(u64::from(event.seq())).is_ok_and(|seq| seq <= after)
             })
         };
-        let events = log[start..]
-            .iter()
-            .take(limit)
-            .map(|event| serde_json::from_value(serde_json::to_value(event)?))
-            .collect::<Result<Vec<_>, serde_json::Error>>()?;
+        let (events, has_more) = bounded_session_events_page(&log, start, limit, tail)?;
         let next_seq = events
             .last()
             .and_then(|event: &hoh_protocol::SessionEvent| i64::try_from(event.seq).ok())
@@ -611,6 +690,7 @@ impl HarnessSdkJsonRpcServer {
         Ok(serde_json::to_value(SessionEventsResult {
             events,
             next_seq,
+            has_more: (!tail).then_some(has_more),
         })?)
     }
 
@@ -618,12 +698,39 @@ impl HarnessSdkJsonRpcServer {
         self.assert_initialized()?;
         let params: SessionListParams = params_of("session/list", params)?;
         let only = params.session_id.as_deref().map(SessionId::from);
+        let headers_only = params.headers_only.unwrap_or(false);
+        let full_inventory = params.session_id.is_none() && params.employee_id.is_none();
+        // Allocate before scanning so a slower older scan cannot arrive with a newer watermark.
+        let inventory_generation =
+            full_inventory.then(|| SESSION_LIST_GENERATION.fetch_add(1, Ordering::Relaxed) + 1);
         let mut sessions = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut inventory_scanned = false;
         let mut seen = HashSet::new();
         if let Some(persistence) = self.inner.ctx.get::<SessionPersistenceService>() {
             let snapshots = match &only {
                 Some(id) => persistence.stat(id, None).await?.into_iter().collect(),
-                None => persistence.list(None).await?,
+                None => {
+                    let report = persistence.list_tolerant(None).await?;
+                    inventory_scanned = true;
+                    for issue in report.issues {
+                        let identity = issue
+                            .id
+                            .as_ref()
+                            .map(|id| format!("session {id}"))
+                            .unwrap_or_else(|| "session with unknown ID".into());
+                        self.inner.ctx.logger().warn(format!(
+                            "session/list: {identity} requires attention ({})",
+                            issue.state,
+                        ));
+                        diagnostics.push(SessionListDiagnostic {
+                            id: issue.id.map(|id| id.to_string()),
+                            state: issue.state,
+                            recovery_candidates: Vec::new(),
+                        });
+                    }
+                    report.sessions
+                }
             };
             for snapshot in snapshots {
                 let header = serde_json::to_value(&snapshot.header)?;
@@ -645,6 +752,12 @@ impl HarnessSdkJsonRpcServer {
                     sessions.push(summary);
                     continue;
                 }
+                if headers_only {
+                    // Header-only inventory keeps the first selectable rows ahead
+                    // of cold journal reads. Opening one chat loads its history.
+                    sessions.push(summary_of(&id, &header, None));
+                    continue;
+                }
                 let read = async {
                     let handle = persistence.open(&id, SessionAccess::Read, None).await?;
                     let read = handle.read(None, None, None).await;
@@ -660,19 +773,22 @@ impl HarnessSdkJsonRpcServer {
                             .insert(id, (snapshot.revision, summary.clone()));
                         summary
                     }
-                    Err(e) => {
-                        // A damaged log must not hide other sessions or poison a cached title.
-                        self.inner
-                            .ctx
-                            .logger()
-                            .warn(format!("session/list: cannot read session {id}: {e}"));
+                    Err(_e) => {
+                        self.inner.ctx.logger().warn(format!(
+                            "session/list: cannot read session {id} (stored data is preserved)"
+                        ));
+                        diagnostics.push(SessionListDiagnostic {
+                            id: Some(id.to_string()),
+                            state: "unreadable-session".into(),
+                            recovery_candidates: Vec::new(),
+                        });
                         summary_of(&id, &header, None)
                     }
                 };
                 sessions.push(summary);
             }
         }
-        if only.is_none() {
+        if full_inventory {
             lock(&self.inner.stored_summaries).retain(|id, _| seen.contains(id));
         }
         let live = lock(&self.inner.state)
@@ -696,7 +812,137 @@ impl HarnessSdkJsonRpcServer {
                 .cmp(&a.updated_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(serde_json::to_value(SessionListResult { sessions })?)
+        diagnostics.truncate(100);
+        if let Some(persistence) = self.inner.ctx.get::<SessionPersistenceService>() {
+            for diagnostic in &mut diagnostics {
+                if diagnostic.state != "duplicate-id" {
+                    continue;
+                }
+                let Some(id) = diagnostic.id.as_deref().map(SessionId::from) else {
+                    continue;
+                };
+                if let Ok(candidates) = persistence.recovery_candidates(&id).await {
+                    diagnostic.recovery_candidates = candidates
+                        .into_iter()
+                        .map(|candidate| SessionRecoveryCandidate {
+                            copy_number: candidate.copy_number,
+                            version: candidate.version,
+                            created_at: candidate.created_at,
+                            format_version: candidate.format_version,
+                            size_bytes: candidate.size_bytes,
+                        })
+                        .collect();
+                }
+            }
+        }
+        let inventory_complete = full_inventory && inventory_scanned && diagnostics.is_empty();
+        Ok(serde_json::to_value(SessionListResult {
+            sessions,
+            inventory_complete: Some(inventory_complete),
+            inventory_generation,
+            diagnostics,
+        })?)
+    }
+
+    pub(super) async fn session_recovery_restore(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionRecoveryRestoreParams = params_of("session/recovery/restore", params)?;
+        if params.session_id.is_empty()
+            || params.session_id.len() > 128
+            || params.version.len() != 71
+        {
+            return Err(type_error(
+                "session/recovery/restore requires a sessionId and version",
+            ));
+        }
+        let persistence = self
+            .inner
+            .ctx
+            .get::<SessionPersistenceService>()
+            .ok_or_else(|| error("Session storage is unavailable"))?;
+        let id = persistence
+            .restore_copy(&SessionId::from(params.session_id), &params.version)
+            .await
+            .map_err(|failure| {
+                if failure.is::<SessionAlreadyOwnedError>() {
+                    error("This chat copy is being written. Wait for the current operation to finish, then refresh diagnostics.")
+                } else if failure.is::<SessionPersistenceNotFoundError>() {
+                    error("The selected chat copy is no longer available. Refresh diagnostics and choose again.")
+                } else {
+                    // Storage errors may include native paths for local logs; never send those to the window.
+                    error("Atelier could not finish restoring this copy. The original copies were preserved.")
+                }
+            })?;
+        Ok(serde_json::to_value(SessionRecoveryRestoreResult {
+            session_id: id.to_string(),
+        })?)
+    }
+
+    pub(super) async fn session_trash_list(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let _: hoh_protocol::Empty = params_of("session/trash/list", params)?;
+        let persistence = self
+            .inner
+            .ctx
+            .get::<SessionPersistenceService>()
+            .ok_or_else(|| error("Session storage is unavailable"))?;
+        let entries = persistence
+            .list_trash()
+            .await?
+            .into_iter()
+            .map(|entry| SessionTrashEntry {
+                entry_id: entry.entry_id,
+                id: entry.header.id.to_string(),
+                created_at: u64::try_from(entry.header.created_at).unwrap_or_default(),
+            })
+            .collect();
+        Ok(serde_json::to_value(SessionTrashListResult { entries })?)
+    }
+
+    pub(super) async fn session_trash_restore(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionTrashRestoreParams = params_of("session/trash/restore", params)?;
+        if params.entry_id.is_empty() || params.entry_id.len() > 256 {
+            return Err(type_error("session/trash/restore requires a valid entryId"));
+        }
+        let persistence = self
+            .inner
+            .ctx
+            .get::<SessionPersistenceService>()
+            .ok_or_else(|| error("Session storage is unavailable"))?;
+        let id = persistence.restore_trash(&params.entry_id).await?;
+        lock(&self.inner.state).deleted.remove(&id);
+        Ok(serde_json::to_value(SessionIdResult {
+            session_id: id.to_string(),
+        })?)
+    }
+
+    pub(super) async fn session_quarantine(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionWaitParams = params_of("session/quarantine", params)?;
+        if params.session_id.is_empty() {
+            return Err(type_error(
+                "session/quarantine requires a non-empty sessionId",
+            ));
+        }
+        let id = SessionId::from(params.session_id);
+        let gate = self.session_write_lock(&id);
+        let _guard = gate.lock().await;
+        if self.live_agent(&id).is_some() {
+            return Err(error(
+                "CHAT_DELETE_BUSY: Stop this chat before moving its damaged journal to trash.",
+            ));
+        }
+        let persistence = self
+            .inner
+            .ctx
+            .get::<SessionPersistenceService>()
+            .ok_or_else(|| error("Session storage is unavailable"))?;
+        persistence.quarantine(&id).await?;
+        let mut state = lock(&self.inner.state);
+        state.deleted.insert(id.clone());
+        state.deleting.remove(&id);
+        Ok(json!({}))
     }
 
     pub(super) async fn session_delete(&self, params: Value) -> Result<Value, BoxError> {
@@ -805,11 +1051,55 @@ impl HarnessSdkJsonRpcServer {
         result
     }
 
+    pub(super) fn cancel_queued_message(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: hoh_protocol::QueuedMessageCancelParams =
+            params_of("hoh/queued-message/cancel", params)?;
+        if params.session_id.trim().is_empty()
+            || params.message_id.trim().is_empty()
+            || params.message_id.len() > 128
+            || params.message_id.chars().any(char::is_control)
+        {
+            return Err(type_error("Invalid queued message identity."));
+        }
+        let id = SessionId::from(params.session_id.as_str());
+        let agent = self
+            .live_agent(&id)
+            .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
+        let is_kimi = agent.session().own_events().iter().any(|event| {
+            event.event_type() == "plugin:external-harness/session"
+                && event.data()["harness"] == "kimi"
+        });
+        if !is_kimi {
+            return Err(error(
+                "Addressed queued-message cancellation is available only for Kimi sessions.",
+            ));
+        }
+        let native_id = params.message_id.as_str().into();
+        // Inbox::remove is an atomic membership check: once the worker claims this message it
+        // returns false. Never call Agent::cancel here; that would stop the active parent turn.
+        if !agent.inbox().remove(&native_id)? {
+            return Ok(serde_json::to_value(
+                hoh_protocol::QueuedMessageCancelResult { cancelled: false },
+            )?);
+        }
+        append_plugin_record(
+            agent.session(),
+            "plugin:external-harness/kimi-inbox-cancelled",
+            json!({"messageIds": [params.message_id]}),
+        )?;
+        Ok(serde_json::to_value(
+            hoh_protocol::QueuedMessageCancelResult { cancelled: true },
+        )?)
+    }
+
     pub(super) fn session_cancel(&self, mut params: Value) -> Result<Value, BoxError> {
         self.assert_initialized()?;
         let stop = KimiStopGeneration::from_params(&params).map_err(type_error)?;
+        let hoh_stop = StopGeneration::from_params(&params).map_err(type_error)?;
         if let Some(object) = params.as_object_mut() {
             object.remove(KimiStopGeneration::FIELD);
+            object.remove(StopGeneration::FIELD);
         }
         let params: SessionWaitParams = params_of("session/cancel", params)?;
         let id = SessionId::from(params.session_id);
@@ -817,6 +1107,16 @@ impl HarnessSdkJsonRpcServer {
             .live_session(&id)
             .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
         let mut cancellation = lock(&record.prompt_cancellation);
+        let matches_active_run = hoh_stop
+            .as_ref()
+            .is_some_and(|stop| cancellation.stop_targets_active_run(stop));
+        if let Some(stop) = hoh_stop.as_ref() {
+            if cancellation.stop_source.as_deref() == Some(&stop.source)
+                && stop.generation <= cancellation.stop_generation
+            {
+                return Ok(json!({}));
+            }
+        }
         if stop.as_ref().is_some_and(|stop| {
             cancellation
                 .stops
@@ -825,11 +1125,23 @@ impl HarnessSdkJsonRpcServer {
         }) {
             return Ok(json!({}));
         }
-        record
-            .handle
-            .agent
-            .cancel(AgentCancelCause::User, CancelOptions::default())?;
+        // A stale target still advances the admission fence, so a prompt prepared
+        // before this Stop cannot start late. It never cancels a newer active run.
+        if hoh_stop.is_none() || matches_active_run {
+            record
+                .handle
+                .agent
+                .cancel(AgentCancelCause::User, CancelOptions::default())?;
+        }
         cancellation.generation += 1;
+        if let Some(stop) = hoh_stop {
+            cancellation.stop_source = Some(stop.source);
+            cancellation.stop_generation = stop.generation;
+            if matches_active_run {
+                cancellation.active_run_id = None;
+                cancellation.active_message_run_id = None;
+            }
+        }
         if let Some(stop) = stop {
             cancellation.stops.insert(stop.source, stop.generation);
         }
@@ -881,5 +1193,88 @@ impl HarnessSdkJsonRpcServer {
             Some(call) => call.await,
             None => Err(Box::new(HohMethodNotFound(method.to_owned()))),
         }
+    }
+}
+
+#[cfg(test)]
+mod session_events_page_tests {
+    use super::*;
+
+    fn event(seq: u64, data: Value) -> Arc<hoh_session::SessionEvent> {
+        Arc::new(hoh_session::SessionEvent::from_value(json!({
+            "type": "test/event",
+            "seq": seq,
+            "time": seq,
+            "data": data,
+        })))
+    }
+
+    #[test]
+    fn byte_bounded_pages_advance_contiguously_and_report_full_and_short_endings() {
+        let log = vec![
+            event(0, json!({"text": "a".repeat(600 * 1024)})),
+            event(1, json!({"text": "b".repeat(600 * 1024)})),
+            event(2, json!({"text": "c"})),
+            event(3, json!({"text": "d"})),
+        ];
+        let (first, more) = bounded_session_events_page(&log, 0, 1000, false).unwrap();
+        assert_eq!(first.iter().map(|event| event.seq).collect::<Vec<_>>(), [0]);
+        assert!(more, "a short page stopped at the byte bound");
+        assert!(
+            first
+                .iter()
+                .map(|event| serde_json::to_vec(event).unwrap().len())
+                .sum::<usize>()
+                <= MAX_SESSION_EVENTS_PAGE_BYTES
+        );
+
+        let (second, more) = bounded_session_events_page(&log, 1, 1000, false).unwrap();
+        assert_eq!(
+            second.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(!more, "the final short page must finish pagination");
+
+        let count_log = vec![
+            event(0, json!({})),
+            event(1, json!({})),
+            event(2, json!({})),
+            event(3, json!({})),
+        ];
+        let (full, more) = bounded_session_events_page(&count_log, 0, 2, false).unwrap();
+        assert_eq!(
+            full.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(more, "a full non-final page must advertise another page");
+        let (full_final, more) = bounded_session_events_page(&count_log, 2, 2, false).unwrap();
+        assert_eq!(
+            full_final.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert!(
+            !more,
+            "a full final page must not request a repeated cursor"
+        );
+    }
+
+    #[test]
+    fn tail_is_a_continuous_suffix_and_oversized_single_event_is_a_request_error() {
+        let log = vec![
+            event(0, json!({"text": "a"})),
+            event(1, json!({"text": "b".repeat(600 * 1024)})),
+            event(2, json!({"text": "c".repeat(600 * 1024)})),
+        ];
+        let (tail, _) = bounded_session_events_page(&log, 0, 1000, true).unwrap();
+        assert_eq!(tail.iter().map(|event| event.seq).collect::<Vec<_>>(), [2]);
+
+        let oversized = vec![event(
+            0,
+            json!({"text": "x".repeat(MAX_SESSION_EVENTS_PAGE_BYTES)}),
+        )];
+        let error = bounded_session_events_page(&oversized, 0, 1000, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("single session event"), "{error}");
     }
 }

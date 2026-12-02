@@ -1,5 +1,31 @@
 --- a/web/components/chat/ComposerPrimaryActions.tsx
 +++ b/web/components/chat/ComposerPrimaryActions.tsx
-@@ -390 +390 @@
+@@ -65 +65 @@
+-  onInterrupt: () => void;
++  onInterrupt: () => void | Promise<boolean>;
+@@ -144,0 +145 @@
++  onStopFailed,
+@@ -152 +153,2 @@
+-  onInterrupt: () => void;
++  onStopFailed: () => void;
++  onInterrupt: () => void | Promise<boolean>;
+@@ -171 +173,8 @@
+-              onInterrupt();
++              try {
++                const result = onInterrupt();
++                if (result && typeof result.then === "function") {
++                  void result.then((accepted) => { if (!accepted) onStopFailed(); }, onStopFailed);
++                }
++              } catch {
++                onStopFailed();
++              }
+@@ -206 +215 @@
+-  onInterrupt: () => void;
++  onInterrupt: () => void | Promise<boolean>;
+@@ -227,0 +237 @@
++        onStopFailed={() => setStopPhase(null)}
+@@ -290,0 +301 @@
++      onStopFailed={() => setStopPhase(null)}
+@@ -390 +401 @@
 -    ? gt("Resume thread")
 +    ? gt("Resume chat")

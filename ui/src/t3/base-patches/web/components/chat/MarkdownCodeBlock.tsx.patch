@@ -1,0 +1,45 @@
+--- a/web/components/chat/MarkdownCodeBlock.tsx
++++ b/web/components/chat/MarkdownCodeBlock.tsx
+@@ -157,0 +158 @@
++  const [copyError, setCopyError] = useState(false);
+@@ -160 +161,2 @@
+-    onError: (cause) =>
++    onError: (cause) => {
++      setCopyError(true);
+@@ -168 +170,2 @@
+-      ),
++      );
++    },
+@@ -174 +177,9 @@
+-  const copyLabel = copied ? gt("Copied") : gt("Copy code");
++  const copyLabel = copyError
++    ? gt("Copy failed. Try again.")
++    : copied
++      ? isStreaming
++        ? gt("Copied current partial code")
++        : gt("Copied")
++      : isStreaming
++        ? gt("Copy current code (still streaming)")
++        : gt("Copy code");
+@@ -187 +198,4 @@
+-  const handleCopy = () => copyToClipboard(code.endsWith("\n") ? code.slice(0, -1) : code);
++  const handleCopy = () => {
++    setCopyError(false);
++    copyToClipboard(code.endsWith("\n") ? code.slice(0, -1) : code);
++  };
+@@ -214,0 +229,7 @@
++        {copyError || isStreaming ? (
++          <p role="status" className="px-3 pb-1 text-right text-xs text-muted-foreground">
++            {copyError
++              ? gt("Copy failed. Try again.")
++              : gt("This code block is still being written; copying gets the current partial text.")}
++          </p>
++        ) : null}
+@@ -276,0 +298,7 @@
++      {copyError || isStreaming ? (
++        <p role="status" className="px-3 pb-1 text-xs text-muted-foreground">
++          {copyError
++            ? gt("Copy failed. Try again.")
++            : gt("This code block is still being written; copying gets the current partial text.")}
++        </p>
++      ) : null}

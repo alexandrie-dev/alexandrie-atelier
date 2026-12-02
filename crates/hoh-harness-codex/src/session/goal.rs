@@ -8,6 +8,7 @@ const CONTINUATION_GRACE: Duration = Duration::from_secs(5);
 pub(super) struct GoalState {
     current: Option<HarnessGoal>,
     revision: u64,
+    pub(super) diagnostic: Option<String>,
     pub(super) read_on_first_prompt: bool,
     pub(super) activating: bool,
     pub(super) activation_submitted: bool,
@@ -103,6 +104,10 @@ fn parse_goal(value: &Value) -> Option<HarnessGoal> {
     Some(HarnessGoal {
         objective: objective.to_owned(),
         status,
+        pause_reason: value
+            .get("pauseReason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         tokens_used: value["tokensUsed"].as_u64().unwrap_or_default(),
         token_budget: value["tokenBudget"].as_u64(),
         time_used_seconds: value["timeUsedSeconds"].as_u64().unwrap_or_default(),
@@ -462,19 +467,45 @@ async fn suspend_owned_goal(
 
 impl CodexSession {
     pub(super) async fn prepare_resumed_goal(&self, thread_id: &str) -> Result<(), HarnessFailure> {
-        match read_goal(&self.inner, thread_id).await {
-            Ok(Some(goal)) if goal.status == HarnessGoalStatus::Active => {
-                pause_goal(&self.inner, thread_id, GoalMutationOrigin::Automatic).await?;
-                Ok(())
+        let result = async {
+            match read_goal(&self.inner, thread_id).await {
+                Ok(Some(goal)) if goal.status == HarnessGoalStatus::Active => {
+                    let mut paused =
+                        pause_goal(&self.inner, thread_id, GoalMutationOrigin::Automatic).await?;
+                    let should_observe = if let Some(goal) = paused.as_mut() {
+                        if goal.status == HarnessGoalStatus::Paused {
+                            goal.pause_reason = Some("Paused when Atelier restored this chat. Review the current Codex state before continuing; prior access settings remain in force.".into());
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if should_observe {
+                        observe(&self.inner, paused, None).await;
+                    }
+                    Ok(())
+                }
+                Ok(Some(mut goal)) if goal.status == HarnessGoalStatus::Paused => {
+                    goal.pause_reason = Some("This goal is paused. Atelier cannot verify why the previous session stopped; review the current Codex state before continuing. Prior access settings remain in force.".into());
+                    observe(&self.inner, Some(goal), None).await;
+                    Ok(())
+                }
+                Ok(_) => Ok(()),
+                Err(error) if error.message.starts_with("thread not found:") => Ok(()),
+                Err(error) => Err(error),
             }
-            Ok(_) => Ok(()),
-            Err(error)
-                if goals_unavailable(&error) || error.message.starts_with("thread not found:") =>
-            {
-                Ok(())
-            }
-            Err(error) => Err(error),
         }
+        .await;
+        if let Err(error) = result {
+            lock(&self.inner.state).goal.diagnostic = Some(if goals_unavailable(&error) {
+                "Codex goal controls are unavailable. The chat was restored; update Codex to use /goal.".to_owned()
+            } else {
+                "The saved goal could not be checked. The chat was restored without changing it.".to_owned()
+            });
+        }
+        Ok(())
     }
 
     pub(super) async fn pause_held_goal(
@@ -495,12 +526,18 @@ impl CodexSession {
         // Older servers and an unsaved thread may not return goal state.
         if let Err(error) = read_goal(&self.inner, &thread_id).await {
             let mut state = lock(&self.inner.state);
-            if state.goal.resume_for_prompt {
-                state.goal.read_on_first_prompt = true;
-                return Err(error);
-            }
+            state.goal.resume_for_prompt = false;
+            state.goal.diagnostic = Some(if goals_unavailable(&error) {
+                "Codex goal controls are unavailable. The turn will continue without changing the saved goal.".to_owned()
+            } else {
+                "The saved goal could not be checked. The turn will continue without changing it.".to_owned()
+            });
         }
         Ok(())
+    }
+
+    pub(super) fn take_goal_diagnostic(&self) -> Option<String> {
+        lock(&self.inner.state).goal.diagnostic.take()
     }
 
     pub(super) fn goal_prompt_impl(
@@ -545,7 +582,26 @@ impl CodexSession {
                     emit_event(&session.inner, HarnessEvent::TurnCompleted { turn_id }).await;
                 }
                 Err(error) => {
-                    emit_event(&session.inner, HarnessEvent::TurnFailed { turn_id, error }).await;
+                    let unsupported = goals_unavailable(&error);
+                    if unsupported {
+                        emit_event(
+                            &session.inner,
+                            HarnessEvent::TurnStarted { turn_id: turn_id.clone() },
+                        )
+                        .await;
+                        emit_event(
+                            &session.inner,
+                            HarnessEvent::TextFinal {
+                                message_id: format!("{turn_id}/goal"),
+                                text: "Codex goal controls are unavailable. This chat is unchanged; update Codex to use /goal.".to_owned(),
+                                parent_item_id: None,
+                            },
+                        )
+                        .await;
+                        emit_event(&session.inner, HarnessEvent::TurnCompleted { turn_id }).await;
+                    } else {
+                        emit_event(&session.inner, HarnessEvent::TurnFailed { turn_id, error }).await;
+                    }
                 }
             }
             Ok(false)

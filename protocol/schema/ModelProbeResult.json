@@ -19,6 +19,23 @@
       "items": {
         "type": "string"
       }
+    },
+    "modelListed": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": null
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelProbeError"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -27,5 +44,22 @@
     "toolCalls",
     "models"
   ],
+  "$defs": {
+    "ModelProbeError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    }
+  },
   "x-method": "hoh/model/probe"
 }

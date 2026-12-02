@@ -16,6 +16,10 @@ pub enum WhisperDictationParams {
         #[schemars(length(max = 2048))]
         server_url: String,
     },
+    CheckServer {
+        #[schemars(length(min = 1, max = 2048))]
+        server_url: String,
+    },
     Transcribe {
         #[schemars(length(min = 1, max = 2048))]
         server_url: String,
@@ -33,6 +37,7 @@ pub enum WhisperDictationParams {
 )]
 pub enum WhisperDictationResult {
     Settings { server_url: Option<String> },
+    Checked {},
     Transcript { text: String },
     Error { failure: WhisperDictationFailure },
 }
@@ -91,6 +96,14 @@ pub enum Request {
     Shutdown,
     #[serde(rename = "session/list")]
     SessionList(SessionListParams),
+    #[serde(rename = "session/trash/list")]
+    SessionTrashList(Empty),
+    #[serde(rename = "session/trash/restore")]
+    SessionTrashRestore(SessionTrashRestoreParams),
+    #[serde(rename = "session/quarantine")]
+    SessionQuarantine(SessionIdParams),
+    #[serde(rename = "session/recovery/restore")]
+    SessionRecoveryRestore(SessionRecoveryRestoreParams),
     #[serde(rename = "session/events")]
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
@@ -161,6 +174,14 @@ pub enum Request {
     ScheduleRunNow(IdParams),
     #[serde(rename = "hoh/schedule/history")]
     ScheduleHistory(IdParams),
+    #[serde(rename = "hoh/queued-message/cancel")]
+    QueuedMessageCancel(QueuedMessageCancelParams),
+    #[serde(rename = "hoh/jobs/output")]
+    JobOutput(JobOutputParams),
+    #[serde(rename = "hoh/jobs/kill")]
+    JobKill(JobKillParams),
+    #[serde(rename = "hoh/subagent/stop")]
+    SubagentStop(SubagentStopParams),
     #[serde(rename = "hoh/artifact/list")]
     ArtifactList(ArtifactListParams),
     #[serde(rename = "hoh/artifact/read")]
@@ -230,6 +251,10 @@ impl Request {
             Self::WorkingDirectoryRebind(_) => "session/working-directory/rebind",
             Self::Shutdown => "shutdown",
             Self::SessionList(_) => "session/list",
+            Self::SessionTrashList(_) => "session/trash/list",
+            Self::SessionTrashRestore(_) => "session/trash/restore",
+            Self::SessionQuarantine(_) => "session/quarantine",
+            Self::SessionRecoveryRestore(_) => "session/recovery/restore",
             Self::SessionEvents(_) => "session/events",
             Self::SessionForkForEdit(_) => "session/fork-for-edit",
             Self::SessionForkSideChat(_) => "session/fork-side-chat",
@@ -265,6 +290,10 @@ impl Request {
             Self::ScheduleDelete(_) => "hoh/schedule/delete",
             Self::ScheduleRunNow(_) => "hoh/schedule/run-now",
             Self::ScheduleHistory(_) => "hoh/schedule/history",
+            Self::QueuedMessageCancel(_) => "hoh/queued-message/cancel",
+            Self::JobOutput(_) => "hoh/jobs/output",
+            Self::JobKill(_) => "hoh/jobs/kill",
+            Self::SubagentStop(_) => "hoh/subagent/stop",
             Self::ArtifactList(_) => "hoh/artifact/list",
             Self::ArtifactRead(_) => "hoh/artifact/read",
             Self::ArtifactRender(_) => "hoh/artifact/render",
@@ -345,6 +374,10 @@ pub const REQUEST_METHODS: &[&str] = &[
     "session/working-directory/rebind",
     "shutdown",
     "session/list",
+    "session/trash/list",
+    "session/trash/restore",
+    "session/quarantine",
+    "session/recovery/restore",
     "session/events",
     "session/fork-for-edit",
     "session/fork-side-chat",
@@ -380,6 +413,10 @@ pub const REQUEST_METHODS: &[&str] = &[
     "hoh/schedule/delete",
     "hoh/schedule/run-now",
     "hoh/schedule/history",
+    "hoh/queued-message/cancel",
+    "hoh/jobs/output",
+    "hoh/jobs/kill",
+    "hoh/subagent/stop",
     "hoh/artifact/list",
     "hoh/artifact/read",
     "hoh/artifact/render",
@@ -445,6 +482,10 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "session/working-directory/rebind" => admit::<SessionWorkingDirectoryRebindParams>(value),
         "shutdown" => admit::<Empty>(value),
         "session/list" => admit::<SessionListParams>(value),
+        "session/trash/list" => admit::<Empty>(value),
+        "session/trash/restore" => admit::<SessionTrashRestoreParams>(value),
+        "session/quarantine" => admit::<SessionIdParams>(value),
+        "session/recovery/restore" => admit::<SessionRecoveryRestoreParams>(value),
         "session/events" => admit::<SessionEventsParams>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditParams>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatParams>(value),
@@ -479,6 +520,10 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "hoh/schedule/delete" => admit::<IdParams>(value),
         "hoh/schedule/run-now" => admit::<IdParams>(value),
         "hoh/schedule/history" => admit::<IdParams>(value),
+        "hoh/queued-message/cancel" => admit::<QueuedMessageCancelParams>(value),
+        "hoh/jobs/output" => admit::<JobOutputParams>(value),
+        "hoh/jobs/kill" => admit::<JobKillParams>(value),
+        "hoh/subagent/stop" => admit::<SubagentStopParams>(value),
         "hoh/artifact/list" => admit::<ArtifactListParams>(value),
         "hoh/artifact/read" => admit::<ArtifactReadParams>(value),
         "hoh/artifact/render" => admit::<ArtifactRenderParams>(value),
@@ -508,7 +553,22 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         _ => Err(format!("unknown method: {method}")),
     }
 }
+fn schedule_catalog_entry(value: &Value) -> bool {
+    ["id", "kind", "title", "prompt", "scheduledAt"]
+        .into_iter()
+        .all(|field| value[field].is_string())
+        && matches!(
+            value["status"].as_str(),
+            Some("active" | "paused" | "ended")
+        )
+}
+
 pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
+    if matches!(method, "hoh/schedule/update" | "hoh/schedule/run-now")
+        && (schedule_catalog_entry(value) || admit::<ScheduleServiceFailure>(value).is_ok())
+    {
+        return Ok(());
+    }
     if method == "user-question/ask" && value.get("cancelled").is_some() {
         return if value.as_object().is_some_and(|v| v.len() == 1) && value["cancelled"] == true {
             Ok(())
@@ -528,6 +588,10 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "session/working-directory/rebind" => admit::<SessionWorkingDirectoryResult>(value),
         "shutdown" => admit::<Empty>(value),
         "session/list" => admit::<SessionListResult>(value),
+        "session/trash/list" => admit::<SessionTrashListResult>(value),
+        "session/trash/restore" => admit::<SessionIdResult>(value),
+        "session/quarantine" => admit::<Empty>(value),
+        "session/recovery/restore" => admit::<SessionRecoveryRestoreResult>(value),
         "session/events" => admit::<SessionEventsResult>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditResult>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatResult>(value),
@@ -556,12 +620,27 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "hoh/button/create" => admit::<Button>(value),
         "hoh/button/update" => admit::<Button>(value),
         "hoh/button/delete" => admit::<Empty>(value),
-        "hoh/schedule/list" => admit::<Vec<Schedule>>(value),
+        "hoh/schedule/list" => {
+            let result: ScheduleCatalogResult =
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            if let ScheduleCatalogResult::Page(_) = result
+                && !value["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(schedule_catalog_entry))
+            {
+                return Err("invalid schedule entry".into());
+            }
+            Ok(())
+        }
         "hoh/schedule/create" => admit::<Schedule>(value),
         "hoh/schedule/update" => admit::<Schedule>(value),
-        "hoh/schedule/delete" => admit::<Empty>(value),
+        "hoh/schedule/delete" => admit::<ScheduleRemoveResult>(value),
         "hoh/schedule/run-now" => admit::<TaskRunResult>(value),
-        "hoh/schedule/history" => admit::<Vec<ScheduleRun>>(value),
+        "hoh/schedule/history" => admit::<ScheduleDeliveryResult>(value),
+        "hoh/queued-message/cancel" => admit::<QueuedMessageCancelResult>(value),
+        "hoh/jobs/output" => admit::<JobOutputResult>(value),
+        "hoh/jobs/kill" => admit::<JobKillResult>(value),
+        "hoh/subagent/stop" => admit::<SubagentStopResult>(value),
         "hoh/artifact/list" => admit::<Vec<Artifact>>(value),
         "hoh/artifact/read" => admit::<ArtifactReadResult>(value),
         "hoh/artifact/render" => admit::<ArtifactRenderResult>(value),
@@ -775,11 +854,60 @@ pub fn schemas() -> Vec<(String, Value)> {
         schemas.push(("SessionListResult".into(), schema));
     }
     schemas.push((
+        "SessionTrashListParams".into(),
+        serde_json::to_value(schema_for!(Empty)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionTrashListResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/trash/list".into()),
+        );
+        schemas.push(("SessionTrashListResult".into(), schema));
+    }
+    schemas.push((
+        "SessionTrashRestoreParams".into(),
+        serde_json::to_value(schema_for!(SessionTrashRestoreParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionIdResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/trash/restore".into()),
+        );
+        schemas.push(("SessionTrashRestoreResult".into(), schema));
+    }
+    schemas.push((
+        "SessionQuarantineParams".into(),
+        serde_json::to_value(schema_for!(SessionIdParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(Empty)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/quarantine".into()),
+        );
+        schemas.push(("SessionQuarantineResult".into(), schema));
+    }
+    schemas.push((
+        "SessionRecoveryRestoreParams".into(),
+        serde_json::to_value(schema_for!(SessionRecoveryRestoreParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionRecoveryRestoreResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/recovery/restore".into()),
+        );
+        schemas.push(("SessionRecoveryRestoreResult".into(), schema));
+    }
+    schemas.push((
         "SessionEventsParams".into(),
         serde_json::to_value(schema_for!(SessionEventsParams)).unwrap(),
     ));
     {
         let mut schema = serde_json::to_value(schema_for!(SessionEventsResult)).unwrap();
+        schema["properties"]["hasMore"] = serde_json::json!({"type": "boolean"});
         schema
             .as_object_mut()
             .unwrap()
@@ -1115,7 +1243,7 @@ pub fn schemas() -> Vec<(String, Value)> {
         serde_json::to_value(schema_for!(Empty)).unwrap(),
     ));
     {
-        let mut schema = serde_json::to_value(schema_for!(Vec<Schedule>)).unwrap();
+        let mut schema = serde_json::to_value(schema_for!(ScheduleCatalogResult)).unwrap();
         schema
             .as_object_mut()
             .unwrap()
@@ -1151,7 +1279,7 @@ pub fn schemas() -> Vec<(String, Value)> {
         serde_json::to_value(schema_for!(IdParams)).unwrap(),
     ));
     {
-        let mut schema = serde_json::to_value(schema_for!(Empty)).unwrap();
+        let mut schema = serde_json::to_value(schema_for!(ScheduleRemoveResult)).unwrap();
         schema.as_object_mut().unwrap().insert(
             "x-method".into(),
             Value::String("hoh/schedule/delete".into()),
@@ -1175,12 +1303,56 @@ pub fn schemas() -> Vec<(String, Value)> {
         serde_json::to_value(schema_for!(IdParams)).unwrap(),
     ));
     {
-        let mut schema = serde_json::to_value(schema_for!(Vec<ScheduleRun>)).unwrap();
+        let mut schema = serde_json::to_value(schema_for!(ScheduleDeliveryResult)).unwrap();
         schema.as_object_mut().unwrap().insert(
             "x-method".into(),
             Value::String("hoh/schedule/history".into()),
         );
         schemas.push(("ScheduleHistoryResult".into(), schema));
+    }
+    schemas.push((
+        "QueuedMessageCancelParams".into(),
+        serde_json::to_value(schema_for!(QueuedMessageCancelParams)).unwrap(),
+    ));
+    schemas.push((
+        "JobOutputParams".into(),
+        serde_json::to_value(schema_for!(JobOutputParams)).unwrap(),
+    ));
+    schemas.push((
+        "JobKillParams".into(),
+        serde_json::to_value(schema_for!(JobKillParams)).unwrap(),
+    ));
+    schemas.push((
+        "SubagentStopParams".into(),
+        serde_json::to_value(schema_for!(SubagentStopParams)).unwrap(),
+    ));
+    for (name, method, mut schema) in [
+        (
+            "QueuedMessageCancelResult",
+            "hoh/queued-message/cancel",
+            serde_json::to_value(schema_for!(QueuedMessageCancelResult)).unwrap(),
+        ),
+        (
+            "JobOutputResult",
+            "hoh/jobs/output",
+            serde_json::to_value(schema_for!(JobOutputResult)).unwrap(),
+        ),
+        (
+            "JobKillResult",
+            "hoh/jobs/kill",
+            serde_json::to_value(schema_for!(JobKillResult)).unwrap(),
+        ),
+        (
+            "SubagentStopResult",
+            "hoh/subagent/stop",
+            serde_json::to_value(schema_for!(SubagentStopResult)).unwrap(),
+        ),
+    ] {
+        schema
+            .as_object_mut()
+            .unwrap()
+            .insert("x-method".into(), Value::String(method.into()));
+        schemas.push((name.into(), schema));
     }
     schemas.push((
         "ArtifactListParams".into(),
@@ -1459,6 +1631,14 @@ enum RequestDecode {
     Shutdown,
     #[serde(rename = "session/list")]
     SessionList(SessionListParams),
+    #[serde(rename = "session/trash/list")]
+    SessionTrashList(Empty),
+    #[serde(rename = "session/trash/restore")]
+    SessionTrashRestore(SessionTrashRestoreParams),
+    #[serde(rename = "session/quarantine")]
+    SessionQuarantine(SessionIdParams),
+    #[serde(rename = "session/recovery/restore")]
+    SessionRecoveryRestore(SessionRecoveryRestoreParams),
     #[serde(rename = "session/events")]
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
@@ -1529,6 +1709,14 @@ enum RequestDecode {
     ScheduleRunNow(IdParams),
     #[serde(rename = "hoh/schedule/history")]
     ScheduleHistory(IdParams),
+    #[serde(rename = "hoh/queued-message/cancel")]
+    QueuedMessageCancel(QueuedMessageCancelParams),
+    #[serde(rename = "hoh/jobs/output")]
+    JobOutput(JobOutputParams),
+    #[serde(rename = "hoh/jobs/kill")]
+    JobKill(JobKillParams),
+    #[serde(rename = "hoh/subagent/stop")]
+    SubagentStop(SubagentStopParams),
     #[serde(rename = "hoh/artifact/list")]
     ArtifactList(ArtifactListParams),
     #[serde(rename = "hoh/artifact/read")]
@@ -1655,5 +1843,32 @@ pub fn validate_result_host(method: &str, value: &Value) -> Result<(), String> {
         crate::approval::validate_host_decision(&decision)
     } else {
         validate_result(method, value)
+    }
+}
+
+#[cfg(test)]
+mod schedule_service_contract_tests {
+    use super::{validate_params, validate_result};
+
+    #[test]
+    fn synthetic_schedule_fixtures_follow_the_sdk_service_contract() {
+        let list: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../protocol/fixtures/hoh-schedule-list.response.json"
+        ))
+        .unwrap();
+        let history: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../protocol/fixtures/hoh-schedule-history.response.json"
+        ))
+        .unwrap();
+        let list_result = &list["result"];
+        assert_eq!(list_result["items"][0]["id"], "schedule-fixture-local-only");
+        validate_params("hoh/schedule/list", &serde_json::json!({})).unwrap();
+        validate_result("hoh/schedule/list", list_result).unwrap();
+        validate_result("hoh/schedule/history", &history["result"]).unwrap();
+        validate_params(
+            "hoh/schedule/update",
+            &serde_json::json!({ "id": "schedule-fixture-local-only", "patch": { "enabled": false } }),
+        )
+        .unwrap();
     }
 }

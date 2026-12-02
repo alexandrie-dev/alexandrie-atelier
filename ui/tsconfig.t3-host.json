@@ -8,7 +8,9 @@
   "files": [],
   "include": [
     "src/hoh-host",
+    "src/t3-entry/hoh-screens/ModelConnectionSettings.tsx",
     "src/t3-entry/main.ts",
-    "src/t3-entry/virtual.d.ts"
+    "src/t3-entry/virtual.d.ts",
+    "src/t3/base/web/vite-env.d.ts"
   ]
 }

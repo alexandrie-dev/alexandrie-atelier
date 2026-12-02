@@ -236,6 +236,11 @@ async fn a_failed_drain_retains_order_quiets_the_timer_and_recovers_exactly_once
         .unwrap();
     let live = hoh_session_persistence_jsonl::testing::writer(&f.backend, s.id()).unwrap();
     fail(live.drain_live().await, "first drain refused");
+    assert_eq!(
+        live.unsaved_tail()
+            .map(|tail| (tail.from_seq, tail.through_seq)),
+        Some((0, 1))
+    );
     s.append("step/end", json!({"turn":1,"step":1}), None)
         .unwrap();
     s.append(
@@ -249,6 +254,11 @@ async fn a_failed_drain_retains_order_quiets_the_timer_and_recovers_exactly_once
     flag.store(false, Ordering::SeqCst);
     assert!(store.flush(&s).await.unwrap());
     assert_eq!(
+        live.unsaved_tail(),
+        None,
+        "successful retry clears the unsaved tail"
+    );
+    assert_eq!(
         read(w.as_ref())
             .await
             .iter()
@@ -257,6 +267,26 @@ async fn a_failed_drain_retains_order_quiets_the_timer_and_recovers_exactly_once
         vec![0, 1, 2, 3]
     );
     w.close().await.unwrap();
+    let mut restart_config = Config::new(f.root.path().to_string_lossy());
+    restart_config.compression = JsonlCompression::None;
+    let restarted = JsonlSessionPersistence::new(&f.kernel.root(), restart_config)
+        .await
+        .unwrap();
+    let durable = restarted
+        .open(s.id(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(durable.as_ref())
+            .await
+            .iter()
+            .map(|event| event["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "the recovered exact tail must be visible to a newly constructed persistence service"
+    );
+    durable.close().await.unwrap();
+    restarted.close().await.unwrap();
     f.finish().await;
 }
 #[tokio::test]

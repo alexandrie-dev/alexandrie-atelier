@@ -10,8 +10,14 @@ const jsx = (type, props) => ({ type, props: props ?? {} });
 export const textOf = node => node == null || typeof node === 'boolean' ? '' : Array.isArray(node) ? node.map(textOf).join('') : typeof node === 'object' ? textOf(node.props?.children) : String(node);
 export function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 
-export function componentHarness(file, name, mocks = {}, props = {}) {
+export function componentHarness(file, name, mocks = {}, props = {}, initialWindow = {}) {
   const slots = [], inputs = new Map(), listeners = new Map(), timers = new Map();
+  const savedSession = new Map(Object.entries(props.__sessionStorage ?? {}));
+  const sessionStorage = {
+    getItem(key) { return savedSession.get(key) ?? null; },
+    setItem(key, value) { savedSession.set(key, String(value)); },
+    removeItem(key) { savedSession.delete(key); },
+  };
   let cursor = 0, dirty = true, tree, nodes = [], effects = [], clock = 100000, nextTimer = 0;
   const hooks = {
     useState(initial) {
@@ -20,6 +26,11 @@ export function componentHarness(file, name, mocks = {}, props = {}) {
       return [slots[index].value, value => { slots[index].value = typeof value === 'function' ? value(slots[index].value) : value; dirty = true; }];
     },
     useRef(initial) { const index = cursor++; slots[index] ??= { kind: 'ref', value: { current: initial } }; return slots[index].value; },
+    useSyncExternalStore(_subscribe, getSnapshot) {
+      const index = cursor++;
+      slots[index] ??= { kind: 'external-store' };
+      return getSnapshot();
+    },
     useCallback(fn, deps) { const index = cursor++; const before = slots[index]; if (!before || deps.some((v, i) => !Object.is(v, before.deps?.[i]))) slots[index] = { kind: 'callback', deps, value: fn }; return slots[index].value; },
     useEffect(fn, deps) {
       const index = cursor++, before = slots[index];
@@ -28,14 +39,22 @@ export function componentHarness(file, name, mocks = {}, props = {}) {
         effects.push(() => { slots[index].cleanup?.(); slots[index].cleanup = fn(); });
       }
     },
+    useLayoutEffect(fn, deps) { return hooks.useEffect(fn, deps); },
+    useInsertionEffect(fn, deps) { return hooks.useEffect(fn, deps); },
   };
   const window = {
+    ...initialWindow,
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
   };
   const modules = new Map();
   function load(path) {
     if (modules.has(path)) return modules.get(path);
+    if (path.endsWith('.json')) {
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      modules.set(path, data);
+      return data;
+    }
     const module = { exports: {} }; modules.set(path, module.exports);
     // TypeScript preserves ESM for .mjs regardless of the requested module kind.
     const source = ts.transpileModule(readFileSync(path, 'utf8'), { fileName: path.endsWith('.mjs') ? path.slice(0, -4) + '.ts' : path, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -43,6 +62,7 @@ export function componentHarness(file, name, mocks = {}, props = {}) {
       if (id === 'react') return hooks;
       if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
       if (id in mocks) return mocks[id];
+      if (id === 'gt-react') return { useLocale: () => 'en' };
       if (id.endsWith('.css')) return {};
       if (id.startsWith('.')) {
         const base = resolve(dirname(path), id);
@@ -57,6 +77,9 @@ export function componentHarness(file, name, mocks = {}, props = {}) {
     window.clearInterval = id => timers.delete(id);
     runInNewContext(source, {
       exports: module.exports, module, require: localRequire, window, Error,
+      navigator: props.__globals?.navigator,
+      AudioWorkletNode: props.__globals?.AudioWorkletNode,
+      sessionStorage,
       Date: class extends Date { static now() { return clock; } },
       setTimeout: (fn, ms) => setTimer(fn, ms), clearTimeout: id => timers.delete(id),
       setInterval: (fn, ms) => setTimer(fn, ms, true), clearInterval: id => timers.delete(id),
@@ -107,6 +130,7 @@ export function componentHarness(file, name, mocks = {}, props = {}) {
       }
       await settle();
     },
+    sessionStorage,
     unmount() { for (const slot of slots) if (slot.kind === 'effect') slot.cleanup?.(); },
   };
 }

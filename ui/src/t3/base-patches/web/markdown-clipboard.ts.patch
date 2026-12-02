@@ -1,0 +1,9 @@
+--- a/web/markdown-clipboard.ts
++++ b/web/markdown-clipboard.ts
+@@ -444 +444 @@
+-    wrapper.replaceWith(wrapper.getAttribute("data-markdown-copy")?.trim() ?? "");
++    wrapper.replaceWith(wrapper.getAttribute("data-markdown-copy") ?? "");
+@@ -450,2 +450 @@
+-  const normalized = value.replace(/\s+/g, " ").trim();
+-  return /[",\n]/.test(normalized) ? `"${normalized.replaceAll('"', '""')}"` : normalized;
++  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;

@@ -5,12 +5,33 @@ import { resolve } from 'node:path';
 import { componentHarness, textOf } from './screens-a/component-harness.mjs';
 
 const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginsPage.tsx');
+const creatorPage = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginCreatorPage.tsx');
+const creatorCss = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/plugin-creator.css');
 const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
 const pageMocks = {
-  './ExternalUiPlugins': { ExternalUiPlugins: 'external-ui-plugins' },
+  './ExternalUiPlugins': {
+    ExternalUiPlugins: 'external-ui-plugins', ExternalUiPluginRemove: 'remove-external-ui-plugin',
+  },
   './marketplace/official.json': { __esModule: true, default: listings },
   './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: false, catalog: null }) },
 };
+
+test('Sidebar pages give focus to their headings once when mounted', () => {
+  for (const [file, title] of [[page, 'Plugins'], [creatorPage, 'What should your plugin do?']]) {
+    const source = readFileSync(file, 'utf8');
+    assert.match(source, /pageTitle\.current\?\.focus\(\{ preventScroll: true \}\); \}, \[\]\);/);
+    assert.match(source, /tabIndex=\{-1\}/);
+    assert(source.includes(title));
+  }
+});
+
+test('Plugin Creator has a themed keyboard focus ring and wraps submission controls at narrow widths', () => {
+  const css = readFileSync(creatorCss, 'utf8');
+  assert.match(css, /\.hoh-plugin-creator__composer:has\(textarea:focus-visible\)[\s\S]*?outline: 2px solid var\(--ring\)/);
+  assert.match(css, /\.hoh-plugin-creator__actions\s*\{[^}]*flex-wrap: wrap/);
+  assert.match(css, /@media \(max-width: 24rem\)[\s\S]*?\.hoh-plugin-creator__actions\s*\{[^}]*flex: 1 1 100%/);
+  assert.match(css, /\.hoh-plugin-creator__options\s*\{[^}]*flex: 1 1 100%/);
+});
 
 test('adds recognized Marketplace releases to the installed puzzle grid as the catalog changes', async () => {
   const [cabinet, carousel] = listings;
@@ -33,6 +54,41 @@ test('adds recognized Marketplace releases to the installed puzzle grid as the c
   h.forceRender();
   assert.ok(textOf(card(cabinet.id)).includes(`v${cabinet.version}`));
   assert.ok(card(carousel.id));
+  h.unmount();
+});
+
+test('counts and filters external plugins while counting each official release once', async () => {
+  const [cabinet] = listings;
+  const catalog = { packages: [
+    { id: cabinet.id, name: cabinet.name, version: cabinet.version, digest: cabinet.digest },
+    { id: 'local-tool', name: 'Local Tool', version: '1.2.0', digest: 'sha256:local' },
+  ], rejected: [], prepared: null };
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+  }, { inventory: { list: async () => [] } });
+  await h.settle();
+  assert.match(h.text(), /2 installed/);
+  const search = h.nodes().find(node => node.type === 'input');
+  assert.ok(search, 'external-only inventory keeps search available');
+  search.props.onChange({ target: { value: 'local' } });
+  await h.settle();
+  const external = h.nodes().find(node => node.type === 'external-ui-plugins');
+  assert.equal(external.props.query, 'local');
+  assert.deepEqual([...external.props.excludedPackages], ['cabinet']);
+  h.unmount();
+});
+
+test('opens Marketplace from the installed plugins page', async () => {
+  const opened = [];
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './pages': { pages: { open: name => opened.push(name) } },
+    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog: { packages: [], rejected: [] } }) },
+  }, { inventory: { list: async () => [] } });
+  await h.settle();
+  h.nodes().find(node => node.props.className === 'hoh-plugins__marketplace').props.onClick();
+  assert.deepEqual(opened, ['plugin-marketplace']);
   h.unmount();
 });
 
@@ -92,10 +148,27 @@ test('keeps plugin cards searchable when an older manifest supplies non-string d
 });
 
 test('reports inventory failure instead of claiming the plugin list is empty', async () => {
-  const h = componentHarness(page, 'PluginsPage', pageMocks, { inventory: { list: async () => { throw new Error('offline'); } } });
+  let attempts = 0;
+  const opened = [];
+  const catalog = { packages: [{ id: 'local-tool', name: 'Local Tool', version: '1.0.0', digest: 'sha256:local' }], rejected: [] };
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './pages': { pages: { open: name => opened.push(name) } },
+    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+  }, { inventory: { list: async () => { attempts++; if (attempts === 1) throw new Error('offline'); return []; } } });
   await h.settle();
-  assert.match(h.text(), /Could not load plugin diagnostics/);
+  assert.match(h.text(), /Could not load the built-in plugin inventory/);
+  assert.match(h.text(), /Retry inventory/);
+  assert.match(h.text(), /1 installed/);
   assert.doesNotMatch(h.text(), /No plugins installed/);
+  assert.ok(h.nodes().some(node => node.props.className === 'hoh-plugins__marketplace'),
+    'external plugin inventory and Marketplace remain available when built-in inventory fails');
+  await h.click('Retry inventory');
+  assert.equal(attempts, 2);
+  assert.doesNotMatch(h.text(), /Could not load the built-in plugin inventory/);
+  assert.match(h.text(), /1 installed/);
+  h.nodes().find(node => node.props.className === 'hoh-plugins__marketplace').props.onClick();
+  assert.deepEqual(opened, ['plugin-marketplace']);
   h.unmount();
 });
 
@@ -107,8 +180,12 @@ test('shows the empty state only after the engine returns an empty inventory', a
   h.unmount();
 });
 
-const creatorPage = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginCreatorPage.tsx');
 const creatorMocks = {
+  '@t3tools/client-runtime/voice-input': { VOICE_RECORDING_LIMIT_SECONDS: 300 },
+  '@effect/atom-react': { useAtomValue: () => ({}) },
+  '@tanstack/react-router': { useNavigate: () => () => {} },
+  '~/state/server': { primaryServerKeybindingsAtom: {} },
+  '~/speech/useDictationShortcut': { useDictationShortcut: () => 'Ctrl+Shift+Space' },
   '~/components/chat/ComposerSpeechButton': {
     ComposerSpeechButton: 'voice-start', ComposerSpeechRecordingPill: 'voice-recording',
   },
@@ -149,7 +226,7 @@ test('Plugin Creator collects the checkout, harness and brief and opens the laun
   assert(h.nodes().find(node => node.props['aria-label'] === 'Send plugin request').disabled);
   assert.equal(textOf(h.byId('plugin-creator-project')), 'HoH worktree');
   assert.equal(textOf(h.byId('plugin-creator-harness')), 'Codex');
-  h.nodes().find(node => node.props['aria-label'] === 'Add plugin folder').props.onClick();
+  h.nodes().find(node => node.props['aria-label'] === 'Choose or create starting folder').props.onClick();
   assert.equal(added, 1);
   await h.click('Summarize session activity');
   assert.equal(h.byId('plugin-creator-brief').props.value, 'Summarize session activity');
@@ -163,6 +240,74 @@ test('Plugin Creator collects the checkout, harness and brief and opens the laun
   assert.equal(launched[0].brief, 'Add a clock tool.');
   assert.deepEqual(opened, ['plugin-chat']);
   h.unmount();
+});
+
+test('Plugin Creator retries loading options in place and keeps the request draft', async () => {
+  let attempts = 0;
+  const creator = {
+    options: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error('Projects are temporarily unavailable.');
+      return creatorOptions;
+    },
+    subscribe: () => () => {},
+    launch: async () => assert.fail('The retry test must not launch a chat'),
+  };
+  const h = componentHarness(creatorPage, 'PluginCreatorPage', creatorMocks, {
+    creator, onAddProject() {}, onOpenThread() {},
+  });
+  await h.settle();
+  assert.match(h.text(), /Projects are temporarily unavailable/);
+  assert.equal(attempts, 1);
+  await h.click('Retry');
+  await h.settle();
+  assert.equal(attempts, 2);
+  assert.equal(h.button('Retry'), undefined);
+  assert.equal(textOf(h.byId('plugin-creator-project')), 'HoH worktree');
+  assert.match(h.text(), /Permission changes still need your approval/);
+  h.unmount();
+});
+
+test('Plugin Creator preserves the chosen folder and brief while opening Providers', async () => {
+  const routes = [];
+  const providersOnly = {
+    projects: [
+      { id: 'checkout', title: 'HoH worktree', path: '/work/hoh' },
+      { id: 'other', title: 'Other project', path: '/work/other' },
+    ],
+    harnesses: [{ executor: 'claude', name: 'Claude', model: 'sonnet', available: false, reason: 'Claude CLI is not on PATH.' }],
+  };
+  const creator = {
+    options: async () => providersOnly,
+    subscribe: () => () => {},
+    launch: async () => assert.fail('Creator launched without an available agent'),
+  };
+  const h = componentHarness(creatorPage, 'PluginCreatorPage', {
+    ...creatorMocks,
+    '@tanstack/react-router': { useNavigate: () => route => { routes.push(route); } },
+  }, { creator, onAddProject() {}, onOpenThread() {} });
+  await h.settle();
+  const projectPicker = h.nodes().find(node => node.type === 'select-root' && node.props.value !== undefined);
+  projectPicker.props.onValueChange('checkout');
+  h.byId('plugin-creator-brief').props.onChange({ target: { value: 'Keep this description after setup.' } });
+  await h.settle();
+  assert.equal(h.button('Set up an agent')?.type, 'button');
+  assert.equal(h.button('Send plugin request'), undefined);
+  await h.click('Set up an agent');
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0].to, '/settings/providers');
+  assert.equal(routes[0].search.environmentId, 'hoh-local');
+  const saved = JSON.parse(h.sessionStorage.getItem('hoh.plugin-creator.draft.v1'));
+  assert.deepEqual(saved, { projectId: 'checkout', brief: 'Keep this description after setup.' });
+  h.unmount();
+
+  const resumed = componentHarness(creatorPage, 'PluginCreatorPage', creatorMocks, {
+    creator, onAddProject() {}, onOpenThread() {}, __sessionStorage: { 'hoh.plugin-creator.draft.v1': JSON.stringify(saved) },
+  });
+  await resumed.settle();
+  assert.equal(textOf(resumed.byId('plugin-creator-project')), 'HoH worktree');
+  assert.equal(resumed.byId('plugin-creator-brief').props.value, 'Keep this description after setup.');
+  resumed.unmount();
 });
 
 test('Plugin Creator keeps the request available when starting a harness fails', async () => {
@@ -181,7 +326,30 @@ test('Plugin Creator keeps the request available when starting a harness fails',
   assert.match(h.text(), /Choose a folder for the plugin/);
   assert.equal(h.byId('plugin-creator-brief').props.value, '  Add a clock tool.  ');
   assert.equal(h.nodes().find(node => node.props['aria-label'] === 'Send plugin request').disabled, false);
+  h.byId('plugin-creator-brief').props.onChange({ target: { value: 'A corrected request.' } });
+  await h.settle();
+  assert.doesNotMatch(h.text(), /Choose a folder for the plugin/);
   h.unmount();
+});
+
+test('Plugin Creator opens a successful chat when the page unmounts during launch', async () => {
+  let finishLaunch;
+  const opened = [];
+  const creator = {
+    options: async () => creatorOptions,
+    subscribe: () => () => {},
+    launch: () => new Promise(resolve => { finishLaunch = resolve; }),
+  };
+  const h = componentHarness(creatorPage, 'PluginCreatorPage', creatorMocks, {
+    creator, onAddProject() {}, onOpenThread: id => opened.push(id),
+  });
+  await h.settle();
+  const form = await filledForm(h);
+  const pending = form.props.onSubmit({ preventDefault() {} });
+  h.unmount();
+  finishLaunch('created-chat');
+  await pending;
+  assert.deepEqual(opened, ['created-chat']);
 });
 
 test('Plugin Creator keeps dictated text in the draft until it is submitted', async () => {
@@ -227,5 +395,33 @@ test('Plugin Creator keeps dictated text in the draft until it is submitted', as
   assert.match(h.byId('plugin-creator-brief').props.value, /With a voice command/);
   await h.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
   assert.equal(launched.length, 1);
+  h.unmount();
+});
+
+test('Plugin Creator binds the configured dictation shortcut to its request field', async () => {
+  const bindings = [];
+  const h = componentHarness(creatorPage, 'PluginCreatorPage', {
+    ...creatorMocks,
+    '~/speech/useDictationShortcut': {
+      useDictationShortcut(input) { bindings.push(input); return 'Ctrl+Shift+Space'; },
+    },
+    './whisper/useComposerSpeechInput': {
+      useWhisperDictation: () => ({
+        available: true, configured: false, settingsStatus: 'ready', blocksSubmission: false,
+        state: { phase: 'idle' }, start() {}, stop() {}, cancel() {},
+      }),
+    },
+  }, {
+    creator: { options: async () => creatorOptions, subscribe: () => () => {} },
+    onAddProject() {}, onOpenThread() {},
+  });
+  await h.settle();
+  assert.ok(bindings.length > 0);
+  const binding = bindings.at(-1);
+  assert.equal(binding.disabled, false);
+  assert.equal(binding.terminalOpen, false);
+  assert.equal(binding.modelPickerOpen, false);
+  assert.equal(binding.targetRef.current, h.byId('plugin-creator-brief').props.ref.current);
+  assert.equal(h.nodes().find(node => node.props['aria-label'] === 'Send plugin request').disabled, true);
   h.unmount();
 });

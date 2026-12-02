@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hoh_window_destructive_guard::{
-    RealFs, Risk, Source, assess, decide, escalation_question, question,
+    RealFs, Risk, Source, assess, decide, escalation_prompt, escalation_question, question,
 };
 
 fn folder() -> tempfile::TempDir {
@@ -225,6 +225,21 @@ fn a_call_outside_the_folder_is_asked_without_jargon() {
     assert!(ask.headline.contains("f1, f2, f3, f4 and 2 more"));
     assert!(ask.explanation.contains("f1, f2, f3, f4, f5, f6"));
     assert!(ask.explanation.ends_with(hint));
+}
+
+#[tokio::test]
+async fn personal_chat_keeps_confirmation_for_access_outside_its_working_folder() {
+    let personal_folder = tempfile::tempdir().expect("personal chat folder");
+    let ask = escalation_prompt(
+        "cat /etc/hosts",
+        Some(personal_folder.path().to_path_buf()),
+        "Check a file outside this personal chat",
+        Arc::new(RealFs),
+    )
+    .await;
+
+    assert!(ask.headline.starts_with("The assistant asks to work outside its folder:"));
+    assert_eq!(ask.details, "Command: cat /etc/hosts\nAssistant justification: Check a file outside this personal chat");
 }
 
 /// Words the audit's dictionary keeps out of the window, and the old service opening the headline

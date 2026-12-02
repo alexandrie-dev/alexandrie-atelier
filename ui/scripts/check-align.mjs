@@ -640,15 +640,6 @@ const scenarios = [
       assert.match(prompt.params.contentBlocks[0].text, /Build a clock plugin$/);
     }, blocks: ['conversation'],
   },
-  {
-    name: 'learning', engine: busyEngine, stored: () => storage(true),
-    prepare: async (page, engine, sidebar) => {
-      await readyBusy(page, engine, true);
-      await page.locator('[data-hoh-page-item="learning"]').click();
-      await page.locator('[data-hoh-page="learning"]').waitFor();
-      await setSidebar(page, sidebar);
-    }, blocks: ['learning'],
-  },
   ...['folder-trust', 'folder-trust-changed'].map(name => ({
     name, engine: () => trustEngine(name === 'folder-trust-changed'), path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
     prepare: async (page, _engine, sidebar) => {
@@ -852,7 +843,6 @@ async function rectangles(page) {
       settingsScroll: firstVisible('[data-settings-page-scroll]'), settings: firstVisible('[data-settings-page-scroll] > div'),
       approval: firstVisible('[data-v2-item-type="approval_request"]'),
       menu: firstVisible('[role=menu]'), confirmation: firstVisible('[role=alertdialog]'), rename: firstVisible('input[aria-label="Chat title"]'),
-      learning: contentBox('[data-hoh-page="learning"] .hoh-page__column'),
       trust: (() => { const b = [...document.querySelectorAll('button')].find(e => e.textContent?.includes('Trust project settings in this folder')); return visible(b?.parentElement); })(),
       breadcrumb: firstVisible('[aria-label="Chat breadcrumb"]'),
       pluginPage: firstVisible('.hoh-page'), plugins: contentBox('.hoh-plugins'),
@@ -958,11 +948,6 @@ function measure(label, scenario, size, sidebar, r) {
       rows.push({ screen: scenario.name, size, sidebar, block: 'approval-boundary', axis: 'bounds', center: round(r.approval.left + r.approval.width / 2), deviation: round(overflow), start: round(r.approval.left - r.feed.left), end: round(r.feed.right - r.approval.right), extent: round(r.approval.width) });
     }
   }
-  if (scenario.blocks.includes('learning')) {
-    add(label, scenario.name, size, sidebar, 'learning-column', r.learning, r.chatLane ?? r.content);
-    if (!r.composer) fail(label, 'T3 composer reference missing');
-    else if (r.learning && Math.abs(r.learning.width - r.composer.width) > TOL) fail(label, `Learning content width differs from T3 composer by ${round(r.learning.width - r.composer.width)}px`);
-  }
   if (scenario.blocks.includes('trust')) {
     if (!r.trust || !r.breadcrumb) fail(label, 'folder trust or breadcrumb missing');
     else {
@@ -1006,7 +991,7 @@ try {
   for (const scenario of scenarios) for (const [width, height] of SIZES) for (const sidebar of SIDEBARS) {
     const size = `${width}x${height}`; const label = `${scenario.name} ${size} ${sidebar}`; const engine = scenario.engine();
     console.log(`align: measure ${label}`);
-    const initialSidebar = ['plugins', 'learning', 'plugin-creator'].includes(scenario.name) ? 'expanded' : sidebar;
+    const initialSidebar = ['plugins', 'plugin-creator'].includes(scenario.name) ? 'expanded' : sidebar;
     const initialStorage = { ...scenario.stored(), chat_thread_sidebar_open: initialSidebar === 'expanded' ? 'true' : 'false' };
     const { context, page, problems, off } = await open(browser, engine, width, height, scenario.path?.() ?? '/', initialStorage);
     try {

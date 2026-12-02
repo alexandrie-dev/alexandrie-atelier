@@ -40,7 +40,7 @@ export function hohHttpResponse(method: string, pathname: string, platform?: Env
 export function installHohFetch(
   isHohAddress: (url: string) => boolean,
   target: any = globalThis,
-  readHistory?: (threadId: string, cursor?: number) => Promise<unknown>,
+  readHistory?: (threadId: string, cursor?: number, throughEntryId?: string, view?: string) => Promise<unknown>,
   platform?: EnvironmentPlatform,
 ): () => void {
   const previous = target.fetch as typeof fetch;
@@ -55,7 +55,11 @@ export function installHohFetch(
       const input = address.searchParams.get('cursor') ?? '';
       const cursor = type === 'history' && /^\d+$/.test(input) ? Number(input) : undefined;
       if (type === 'history' && (cursor === undefined || !Number.isSafeInteger(cursor))) return Promise.resolve(new Response(null, { status: 400 }));
-      return Promise.resolve().then(() => readHistory(decodeURIComponent(pathId), cursor))
+      const throughEntryId = address.searchParams.get('throughEntryId') ?? undefined;
+      const view = address.searchParams.get('view') ?? undefined;
+      if (throughEntryId !== undefined && (throughEntryId.length === 0 || throughEntryId.length > 512)) return Promise.resolve(new Response(null, { status: 400 }));
+      if (view !== undefined && !['conversation', 'activity', 'work'].includes(view)) return Promise.resolve(new Response(null, { status: 400 }));
+      return Promise.resolve().then(() => readHistory(decodeURIComponent(pathId), cursor, throughEntryId, view))
         .then(result => result === undefined ? new Response(null, { status: 503 }) : json(200, result),
           () => new Response(null, { status: 503 }));
     }

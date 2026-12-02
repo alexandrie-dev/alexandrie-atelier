@@ -1,3 +1,4 @@
+import { VOICE_RECORDING_LIMIT_SECONDS } from "@t3tools/client-runtime/voice-input";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -294,6 +295,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { requestConfirmDialog } from "../../confirmDialog";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -422,6 +424,9 @@ export interface ChatComposerProps {
   activeProjectDefaultModelSelection: ModelSelection | null | undefined;
   activeThreadModelSelection: ModelSelection | null | undefined;
   reportedModelSelection?: ModelSelection | null;
+  onStandaloneCommandProviderAvailableChange?:
+    | ((readiness: { readonly threadKey: string; readonly available: boolean } | null) => void)
+    | undefined;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
 
@@ -463,7 +468,7 @@ export interface ChatComposerProps {
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
   onResume: () => void;
-  onInterrupt: () => void;
+  onInterrupt: () => void | Promise<boolean>;
   onSelectActivePendingUserInputOption: (questionId: string, optionValue: string) => void;
   onAdvanceActivePendingUserInput: () => void;
   onDismissActivePendingUserInput: (requestId: RuntimeRequestId) => void;
@@ -680,6 +685,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     attachmentTargetKeyRef.current = attachmentTargetKey;
   });
   const composerMountedRef = useRef(true);
+  const fullAccessConfirmationRef = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks unmount so an awaited folder conversion cannot write into ChatView's reused promptRef
   useLayoutEffect(() => {
     composerMountedRef.current = true;
@@ -946,7 +952,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderEntry?.snapshot.driver === "codex" &&
     compatibleRuntimeModes.length > 0 &&
     !compatibleRuntimeModes.includes("approval-required") &&
-    !compatibleRuntimeModes.includes(runtimeMode);
+    !compatibleRuntimeModes.some((mode) => mode === runtimeMode);
   const compatibleRuntimeMode = piNeedsFullAccess
     ? "approval-required"
     : codexModeUnavailable ? runtimeMode : resolvedRuntimeMode;
@@ -968,6 +974,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  const providerAvailable =
+    multipleModelSelections !== null || (!noProviderAvailable && providerSendBlockReason === null);
+  const { onStandaloneCommandProviderAvailableChange } = props;
+  const commandThreadKey = scopedThreadKey(routeThreadRef);
+  useLayoutEffect(() => {
+    if (!onStandaloneCommandProviderAvailableChange) return;
+    onStandaloneCommandProviderAvailableChange({
+      threadKey: commandThreadKey,
+      available: providerAvailable,
+    });
+    return () => onStandaloneCommandProviderAvailableChange(null);
+  }, [commandThreadKey, onStandaloneCommandProviderAvailableChange, providerAvailable]);
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt("Select at least one model.") : null) ??
@@ -2547,9 +2565,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       defaultRuntimeMode={props.defaultRuntimeMode}
       compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
       handleRuntimeModeChange={(mode) => {
-        if (piNeedsFullAccess && routeKind === "draft" && mode === "full-access") {
-          // The default may already be Full, in which case the parent sees no mode change.
-          useComposerDraftStore.getState().setRuntimeMode(composerDraftTarget, mode);
+        if (mode === "full-access" && (routeKind === "draft" ? composerDraft.runtimeMode : runtimeMode) !== "full-access") {
+          if (fullAccessConfirmationRef.current) return;
+          fullAccessConfirmationRef.current = true;
+          void (async () => {
+            const confirmation = await settlePromise(() =>
+              requestConfirmDialog(gt(
+                "Enable Full access?\nThe assistant can read, change, or delete files in any folder you can access, run programs, and access the internet without asking. Information may leave this device through internet access, and file or program actions may be impossible to undo.",
+              )) ?? Promise.resolve(false),
+            );
+            fullAccessConfirmationRef.current = false;
+            if (
+              confirmation._tag !== "Success" ||
+              !confirmation.value ||
+              !composerMountedRef.current ||
+              attachmentTargetKeyRef.current !== attachmentTargetKey
+            ) return;
+            if (piNeedsFullAccess && routeKind === "draft") {
+              // The default may already be Full, in which case the parent sees no mode change.
+              useComposerDraftStore.getState().setRuntimeMode(composerDraftTarget, mode);
+            }
+            setComposerDraftInteractionMode(composerDraftTarget, "default");
+            handleRuntimeModeChange(mode);
+          })();
+          return;
         }
         setComposerDraftInteractionMode(composerDraftTarget, "default");
         handleRuntimeModeChange(mode);
@@ -3061,7 +3100,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return () => window.removeEventListener("dragend", onWindowDragEnd);
   }, [isDragOverComposer]);
   const handleInterruptPrimaryAction = () => {
-    void onInterrupt();
+    return onInterrupt();
   };
   const handleInterruptPrimaryActionStable = useStableCallback(handleInterruptPrimaryAction);
   const scheduleComposerCollapseCheck = () => {
@@ -3334,9 +3373,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   : selection,
               )
             : null,
-        providerAvailable:
-          multipleModelSelections !== null ||
-          (!noProviderAvailable && providerSendBlockReason === null),
+        providerAvailable,
         selectedProvider,
         selectedModel,
         selectedProviderModels,
@@ -3397,8 +3434,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       multipleModelSelections,
       setMultipleModelSelections,
       routeKind,
-      noProviderAvailable,
-      providerSendBlockReason,
+      providerAvailable,
       selectedPromptEffort,
       selectedProvider,
       selectedProviderModels,
@@ -3920,6 +3956,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           cancelShortcutLabel="Esc"
                           level={speechInput.level}
                           recordingStartedAt={speechInput.recordingStartedAt}
+                          recordingLimitSeconds={VOICE_RECORDING_LIMIT_SECONDS}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
                           onStop={() => void speechInput.stop()}

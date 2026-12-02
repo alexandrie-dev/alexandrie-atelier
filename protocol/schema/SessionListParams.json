@@ -8,6 +8,9 @@
     },
     "sessionId": {
       "type": "string"
+    },
+    "headersOnly": {
+      "type": "boolean"
     }
   }
 }

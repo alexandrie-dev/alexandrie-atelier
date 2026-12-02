@@ -56,3 +56,5 @@
 }
 .hoh-html-card:popover-open .hoh-html-frame { flex: 1; min-height: 0; }
 .hoh-html-error { display: block; padding: .35rem 0; color: var(--destructive); }
+
+.hoh-html-guidance { display: block; padding: .35rem 0; color: var(--muted-foreground); font-size: .75rem; }

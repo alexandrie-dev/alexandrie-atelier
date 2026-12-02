@@ -454,7 +454,7 @@ async fn rejects_missing_empty_and_checksum_corrupt_header_frames_on_targeted_re
     f.finish().await;
 }
 #[tokio::test]
-async fn rejects_roots_owned_by_the_opposite_encoding_in_both_directions() {
+async fn lists_sessions_saved_with_the_opposite_encoding_in_both_directions() {
     for compression in [JsonlCompression::None, JsonlCompression::Zstd] {
         let f = Fixture::new(compression).await;
         f.store(&meta("encoding"), &log()).await;
@@ -469,7 +469,13 @@ async fn rejects_roots_owned_by_the_opposite_encoding_in_both_directions() {
             hoh_session_persistence_jsonl::JsonlSessionPersistence::new(&f.kernel.root(), config)
                 .await
                 .unwrap();
-        fail(other.list(None).await, "configured for compression");
+        assert_eq!(other.list(None).await.unwrap().len(), 1);
+        let opened = other
+            .open(&"encoding".into(), SessionAccess::Read, None)
+            .await
+            .unwrap();
+        assert_eq!(read(opened.as_ref()).await, log());
+        opened.close().await.unwrap();
         other.close().await.unwrap();
         f.finish().await;
     }
@@ -489,18 +495,35 @@ async fn rechecks_targeted_artifacts_and_listing_after_an_initially_empty_root()
         .await
         .unwrap();
     tokio::fs::write(
-        path,
+        &path,
         line(&to_header_line(&meta("late-raw"), None).unwrap()),
     )
     .await
     .unwrap();
-    for access in [SessionAccess::Read, SessionAccess::Write] {
-        fail(
-            f.backend.open(&"late-raw".into(), access, None).await,
-            "uses .jsonl",
-        );
-    }
-    fail(f.backend.list(None).await, "uses .jsonl");
+    let original = tokio::fs::read(&path).await.unwrap();
+    let reader = f
+        .backend
+        .open(&"late-raw".into(), SessionAccess::Read, None)
+        .await
+        .unwrap();
+    assert!(read(reader.as_ref()).await.is_empty());
+    reader.close().await.unwrap();
+    let writer = f
+        .backend
+        .open(&"late-raw".into(), SessionAccess::Write, None)
+        .await
+        .unwrap();
+    writer
+        .append(&arcs(&[event("turn/start", 0, json!({"turn":1}))]), None)
+        .await
+        .unwrap();
+    writer.close().await.unwrap();
+    assert!(tokio::fs::read(&path).await.unwrap().starts_with(&original));
+    assert!(!std::path::Path::new(&f.path("late-raw")).exists());
+    assert_eq!(
+        f.backend.list(None).await.unwrap()[0].header.id.as_str(),
+        "late-raw"
+    );
     f.finish().await;
 }
 #[tokio::test]

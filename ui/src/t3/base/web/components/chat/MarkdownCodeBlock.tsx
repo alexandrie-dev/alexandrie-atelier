@@ -155,9 +155,11 @@ export function MarkdownCodeBlock({
   children: ReactNode;
 }) {
   const gt = useGT();
+  const [copyError, setCopyError] = useState(false);
   const { copyToClipboard, isCopied: copied } = useCopyToClipboard({
     timeout: 1200,
-    onError: (cause) =>
+    onError: (cause) => {
+      setCopyError(true);
       reportMarkdownActionFailure(
         {
           operation: "copy-code-block",
@@ -165,13 +167,22 @@ export function MarkdownCodeBlock({
           ...(fenceTitle ? { fenceTitle } : {}),
         },
         cause,
-      ),
+      );
+    },
   });
   const defaultWrapped = useClientSettings((settings) => settings.wordWrap);
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
   const wrapped = wrapOverride ?? defaultWrapped;
   const wrapLabel = wrapped ? gt("Disable line wrap") : gt("Wrap lines");
-  const copyLabel = copied ? gt("Copied") : gt("Copy code");
+  const copyLabel = copyError
+    ? gt("Copy failed. Try again.")
+    : copied
+      ? isStreaming
+        ? gt("Copied current partial code")
+        : gt("Copied")
+      : isStreaming
+        ? gt("Copy current code (still streaming)")
+        : gt("Copy code");
   const command = code.trim();
   const canRun =
     onRunShellCommand !== undefined &&
@@ -184,7 +195,10 @@ export function MarkdownCodeBlock({
     // make the rendered command differ from what the terminal would receive.
     !/[\p{Cc}\p{Cf}]/u.test(code.slice(0, -1));
 
-  const handleCopy = () => copyToClipboard(code.endsWith("\n") ? code.slice(0, -1) : code);
+  const handleCopy = () => {
+    setCopyError(false);
+    copyToClipboard(code.endsWith("\n") ? code.slice(0, -1) : code);
+  };
 
   const copyButton = (
     <Tooltip>
@@ -212,6 +226,13 @@ export function MarkdownCodeBlock({
           {viewToggle}
           {copyButton}
         </div>
+        {copyError || isStreaming ? (
+          <p role="status" className="px-3 pb-1 text-right text-xs text-muted-foreground">
+            {copyError
+              ? gt("Copy failed. Try again.")
+              : gt("This code block is still being written; copying gets the current partial text.")}
+          </p>
+        ) : null}
         {children}
       </div>
     );
@@ -274,6 +295,13 @@ export function MarkdownCodeBlock({
         </span>
       }
     >
+      {copyError || isStreaming ? (
+        <p role="status" className="px-3 pb-1 text-xs text-muted-foreground">
+          {copyError
+            ? gt("Copy failed. Try again.")
+            : gt("This code block is still being written; copying gets the current partial text.")}
+        </p>
+      ) : null}
       {children}
     </MarkdownCodeBlockFrame>
   );

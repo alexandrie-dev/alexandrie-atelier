@@ -68,9 +68,8 @@ fn resolve(base: &Path, path: &Path) -> PathBuf {
 }
 
 /// The subfolders of the folder `partial` names (or that hold what it starts), filtered by the
-/// typed tail. `cwd` is the current project's folder, needed only for `./` and `../`. A path that
-/// is neither absolute, `~` nor explicitly relative is taken from the home folder (T3 takes it from
-/// its server's working folder; the window has none).
+/// typed tail. Bare paths use the project's folder when available, otherwise home.
+/// `./` and `../` require a current project.
 pub fn list_folders(
     partial: &str,
     cwd: Option<&str>,
@@ -87,7 +86,12 @@ pub fn list_folders(
         })?;
         resolve(&expand_home(cwd, home), Path::new(partial))
     } else {
-        resolve(home, &expand_home(partial, home))
+        let use_home = partial == "~" || partial.starts_with("~/") || partial.starts_with("~\\");
+        let base = cwd
+            .filter(|cwd| !use_home && !cwd.is_empty())
+            .map(|cwd| expand_home(cwd, home))
+            .unwrap_or_else(|| home.to_path_buf());
+        resolve(&base, &expand_home(partial, home))
     };
     let ends_with_separator = partial.ends_with(['/', '\\']) || partial == "~";
     let (parent, prefix) = if ends_with_separator {
@@ -105,10 +109,10 @@ pub fn list_folders(
     let read = match std::fs::read_dir(&parent) {
         Ok(read) => read,
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            return Ok(FolderListing {
-                parent_path: parent.display().to_string(),
-                entries: Vec::new(),
-            });
+            return Err(format!(
+                "Access denied while reading '{}'. Type the full folder path to add it directly, or choose a folder you can access.",
+                parent.display()
+            ));
         }
         Err(_) => return Err(format!("Unable to read folder '{}'.", parent.display())),
     };
@@ -116,8 +120,13 @@ pub fn list_folders(
     let lower_prefix = prefix.to_lowercase();
     let mut entries: Vec<FolderEntry> = read
         .flatten()
-        // The entry's own type: a link to a folder is not followed, a file never shows.
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| {
+                kind.is_dir()
+                    || (kind.is_symlink()
+                        && std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()))
+            })
+        })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| {
             name.to_lowercase().starts_with(&lower_prefix)
@@ -147,21 +156,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_browse_resolves_basenames_at_home_and_explicit_relatives_at_the_project() {
+    fn folder_browse_prefers_the_project_and_preserves_explicit_home_paths() {
         let home = tempfile::tempdir().unwrap();
         let project = home.path().join("checkout");
         for folder in [home.path().join("Docs-home"), project.join("Docs-project")] {
             std::fs::create_dir_all(folder).unwrap();
         }
 
-        let from_home = list_folders("docs", project.to_str(), home.path()).unwrap();
-        assert_eq!(from_home.parent_path, home.path().to_str().unwrap());
-        assert_eq!(from_home.entries.len(), 1);
-        assert_eq!(from_home.entries[0].name, "Docs-home");
-        let from_project = list_folders("./docs", project.to_str(), home.path()).unwrap();
-        assert_eq!(from_project.parent_path, project.to_str().unwrap());
-        assert_eq!(from_project.entries.len(), 1);
-        assert_eq!(from_project.entries[0].name, "Docs-project");
+        for (query, cwd) in [("docs", None), ("~/docs", project.to_str())] {
+            let from_home = list_folders(query, cwd, home.path()).unwrap();
+            assert_eq!(from_home.parent_path, home.path().to_str().unwrap());
+            assert_eq!(from_home.entries.len(), 1);
+            assert_eq!(from_home.entries[0].name, "Docs-home");
+        }
+        for query in ["docs", "./docs"] {
+            let from_project = list_folders(query, project.to_str(), home.path()).unwrap();
+            assert_eq!(from_project.parent_path, project.to_str().unwrap());
+            assert_eq!(from_project.entries.len(), 1);
+            assert_eq!(from_project.entries[0].name, "Docs-project");
+        }
         assert!(list_folders("./docs", None, home.path()).is_err());
     }
 
@@ -241,7 +254,7 @@ mod tests {
         std::fs::rename(&selected, &archived).unwrap();
 
         std::os::unix::fs::symlink(&archived, &selected).unwrap();
-        assert_eq!(completion().entries, sibling_only);
+        assert_eq!(completion(), original);
         std::fs::remove_file(&selected).unwrap();
         std::fs::write(&selected, "ordinary replacement").unwrap();
         assert_eq!(completion().entries, sibling_only);

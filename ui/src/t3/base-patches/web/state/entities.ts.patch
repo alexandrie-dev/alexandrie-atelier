@@ -1,0 +1,13 @@
+--- a/web/state/entities.ts
++++ b/web/state/entities.ts
+@@ -66,0 +67,3 @@
++const EMPTY_THREAD_ERROR_ATOM = Atom.make<string | null>(null).pipe(
++  Atom.withLabel("web-thread-error:empty"),
++);
+@@ -210,0 +214,6 @@
++  );
++}
++
++export function useThreadError(ref: ScopedThreadRef | null): string | null {
++  return useAtomValue(
++    ref === null ? EMPTY_THREAD_ERROR_ATOM : environmentThreadDetails.errorAtom(ref),

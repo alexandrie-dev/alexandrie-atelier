@@ -123,6 +123,7 @@ enum FailureStage {
 struct FakePersistence {
     identity: SessionPersistenceIdentity,
     entry: FakeEntry,
+    extra_entry: Option<FakeEntry>,
     abort_on_list: Mutex<Option<(usize, Arc<AbortController>)>>,
     fail_next_list: std::sync::atomic::AtomicBool,
     fail_after_gate: std::sync::atomic::AtomicBool,
@@ -142,26 +143,10 @@ struct FakePersistence {
 
 impl FakePersistence {
     fn new(text: &str) -> Self {
-        let header = SessionHeader::new(SessionId::from("stored"), 1);
-        let event = SessionEvent::from_value(json!({
-            "type":"user/message",
-            "seq":0,
-            "time":1,
-            "data":{
-                "id":"stored-message",
-                "role":"user",
-                "content":[{"type":"text","text":text}],
-                "source":{"kind":"user"}
-            },
-            "surfaceOp":"append"
-        }));
         Self {
             identity: SessionPersistenceIdentity::new(),
-            entry: FakeEntry {
-                header,
-                revision: SessionPersistenceRevision::from("same-revision"),
-                events: vec![Arc::new(event)],
-            },
+            entry: fake_entry("stored", text),
+            extra_entry: None,
             abort_on_list: Mutex::new(None),
             fail_next_list: std::sync::atomic::AtomicBool::new(false),
             fail_after_gate: std::sync::atomic::AtomicBool::new(false),
@@ -196,7 +181,32 @@ impl FakePersistence {
         let mut value = Self::new("persisted needle");
         value.failure_stage = Some(stage);
         value.failure_abort = abort;
+        value.extra_entry = Some(fake_entry("healthy", "healthy needle"));
         value
+    }
+}
+
+fn fake_entry(id: &str, text: &str) -> FakeEntry {
+    let event = SessionEvent::from_value(json!({
+        "type":"user/message",
+        "seq":0,
+        "time":1,
+        "data":{
+            "id":format!("{id}-message"),
+            "role":"user",
+            "content":[{"type":"text","text":text}],
+            "source":{"kind":"user"}
+        },
+        "surfaceOp":"append"
+    }));
+    FakeEntry {
+        header: SessionHeader::new(SessionId::from(id), 1),
+        revision: SessionPersistenceRevision::from(if id == "stored" {
+            "same-revision".to_owned()
+        } else {
+            format!("{id}-revision")
+        }),
+        events: vec![Arc::new(event)],
     }
 }
 
@@ -220,22 +230,26 @@ impl SessionPersistence for FakePersistence {
         _options: Option<&'a SessionPersistenceOpenOptions>,
     ) -> BoxFuture<'a, Result<Arc<dyn SessionHandle>, BoxError>> {
         Box::pin(async move {
-            if id != &self.entry.header.id {
+            let (entry, failure_stage, failure_abort) = if id == &self.entry.header.id {
+                (&self.entry, self.failure_stage, self.failure_abort.as_ref())
+            } else if let Some(extra) = &self.extra_entry && id == &extra.header.id {
+                (extra, None, None)
+            } else {
                 return Err(Box::new(std::io::Error::other("not found")) as BoxError);
-            }
-            if self.failure_stage == Some(FailureStage::Open) {
-                if let Some(controller) = &self.failure_abort {
+            };
+            if failure_stage == Some(FailureStage::Open) {
+                if let Some(controller) = failure_abort {
                     controller.abort();
                 }
                 return Err(Box::new(std::io::Error::other("offline")) as BoxError);
             }
             self.reads.fetch_add(1, Ordering::SeqCst);
             Ok(Arc::new(FakeHandle {
-                entry: self.entry.clone(),
+                entry: entry.clone(),
                 read_started: self.read_started.clone(),
                 read_gate: self.read_gate.clone(),
-                failure_stage: self.failure_stage,
-                failure_abort: self.failure_abort.clone(),
+                failure_stage,
+                failure_abort: failure_abort.cloned(),
             }) as Arc<dyn SessionHandle>)
         })
     }
@@ -292,23 +306,27 @@ impl SessionPersistence for FakePersistence {
                 controller.abort();
                 return Err(Box::new(std::io::Error::other("list cancelled")) as BoxError);
             }
-            let snapshot = SessionPersistenceSnapshot {
-                header: self.entry.header.clone(),
-                format_status: None,
-                revision: if self.revision_per_list.load(Ordering::SeqCst) {
-                    SessionPersistenceRevision::from(format!("revision-{call}"))
-                } else {
-                    self.entry.revision.clone()
-                },
-                event_count: None,
-                size_bytes: None,
-                location: None,
-            };
+            let mut snapshots = [&self.entry, self.extra_entry.as_ref().unwrap_or(&self.entry)]
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| SessionPersistenceSnapshot {
+                    header: entry.header.clone(),
+                    format_status: None,
+                    revision: if self.revision_per_list.load(Ordering::SeqCst) {
+                        SessionPersistenceRevision::from(format!("revision-{call}-{index}"))
+                    } else {
+                        entry.revision.clone()
+                    },
+                    event_count: None,
+                    size_bytes: None,
+                    location: None,
+                })
+                .collect::<Vec<_>>();
+            if self.extra_entry.is_none() { snapshots.truncate(1); }
             if self.duplicate_on_list_call.load(Ordering::SeqCst) == call {
-                Ok(vec![snapshot.clone(), snapshot])
-            } else {
-                Ok(vec![snapshot])
+                snapshots.push(snapshots[0].clone());
             }
+            Ok(snapshots)
         })
     }
 }
@@ -1095,7 +1113,7 @@ async fn persistence_failure_after_signal_abort_has_the_aborted_code() {
 async fn cold_stage_failure(
     stage: FailureStage,
     controller: Option<Arc<AbortController>>,
-) -> BoxError {
+) -> Result<hoh_session_query::SessionSearchPage<hoh_session_query::SessionSearchHit>, BoxError> {
     let kernel = Kernel::start();
     let root = kernel.root();
     root.plugin::<SessionPlugin>(json!({}))
@@ -1114,7 +1132,7 @@ async fn cold_stage_failure(
         .settled()
         .await
         .unwrap();
-    let error = root
+    let result = root
         .get::<SessionQuery>()
         .unwrap()
         .search_sessions(
@@ -1123,23 +1141,17 @@ async fn cold_stage_failure(
                 signal: controller.map(|value| value.signal()),
             },
         )
-        .await
-        .unwrap_err();
+        .await;
     kernel.shutdown().await;
-    error
+    result
 }
 
 #[tokio::test]
-async fn wraps_open_read_and_close_failures_from_cold_inspection_exactly() {
+async fn unreadable_cold_journals_do_not_hide_healthy_search_matches() {
     for stage in [FailureStage::Open, FailureStage::Read, FailureStage::Close] {
-        let error = cold_stage_failure(stage, None).await;
-        let error = hoh_error::HarnessError::of(error.as_ref()).unwrap();
-        assert_eq!(error.code(), "SESSION_QUERY_PERSISTENCE_FAILED");
-        assert_eq!(
-            error.message(),
-            "session-search persistence observation failed: offline"
-        );
-        assert_eq!(error.cause().unwrap().to_string(), "offline");
+        let page = cold_stage_failure(stage, None).await.unwrap();
+        assert!(page.items.iter().any(|hit| hit.session.header.id.to_string() == "healthy"),
+            "one unreadable cold chat must not hide a healthy match");
     }
 }
 
@@ -1147,7 +1159,7 @@ async fn wraps_open_read_and_close_failures_from_cold_inspection_exactly() {
 async fn maps_open_read_and_close_abort_failures_to_the_query_abort_contract() {
     for stage in [FailureStage::Open, FailureStage::Read, FailureStage::Close] {
         let controller = Arc::new(AbortController::new());
-        let error = cold_stage_failure(stage, Some(controller)).await;
+        let error = cold_stage_failure(stage, Some(controller)).await.unwrap_err();
         let error = hoh_error::HarnessError::of(error.as_ref()).unwrap();
         assert_eq!(error.code(), "SESSION_QUERY_ABORTED");
         assert_eq!(error.message(), "session-search aborted");

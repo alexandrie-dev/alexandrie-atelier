@@ -10,6 +10,14 @@ export function homeReviewEntries<T extends HomeEntry>(entries: readonly T[]): T
     .sort((left, right) => reviewStartedAt(left) - reviewStartedAt(right) || left.id.localeCompare(right.id));
 }
 
+/** Keep the old queue slot when its selected item disappears; clamp to the previous neighbor at the end. */
+export function reviewSelection<T extends { id: string }>(entries: readonly T[], selected: string | undefined, previousIndex: number) {
+  if (!entries.length) return { index: 0, selectedId: undefined };
+  const found = selected === undefined ? -1 : entries.findIndex(entry => entry.id === selected);
+  const index = found >= 0 ? found : Math.min(Math.max(0, previousIndex), entries.length - 1);
+  return { index, selectedId: entries[index].id };
+}
+
 interface QueueHost {
   projectEntries(): HomeEntry[];
   subscribe(listener: () => void): () => void;

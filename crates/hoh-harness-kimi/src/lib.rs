@@ -5,6 +5,7 @@ mod journal;
 mod quota;
 mod session;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,7 @@ const INSTALL: &str =
 const LOGIN: &str = "Run kimi login in a terminal, then recheck Kimi Code.";
 const FULL_ACCESS: &str = "Choose Full access in the composer to use Kimi Code.";
 const AUTH_REQUIRED: &str = "kimi-auth-required";
+const CATALOG_REFRESH_FAILED: &str = "Could not refresh Kimi Code's model catalog. The last known choices are shown as stale; retry the provider check or choose Kimi Code default before starting a session.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -62,7 +64,9 @@ impl Plugin for HarnessKimiPlugin {
 #[derive(Clone)]
 pub struct KimiHarness {
     executable: PathBuf,
+    journal_home: Option<PathBuf>,
     catalog: Arc<RwLock<ModelCatalog>>,
+    pending_sessions: Arc<RwLock<HashMap<(String, String), String>>>,
 }
 
 #[derive(Default)]
@@ -71,12 +75,27 @@ struct ModelCatalog {
     legacy_acp: bool,
 }
 
+fn cached_models(catalog: &ModelCatalog, supports_api: bool) -> Vec<HarnessModel> {
+    if catalog.models.is_empty() {
+        return Vec::new();
+    }
+    api::with_native_default(catalog.models.clone(), catalog.legacy_acp && !supports_api)
+}
+
 impl KimiHarness {
     pub fn new(executable: PathBuf) -> Self {
         Self {
             executable,
+            journal_home: None,
             catalog: Arc::default(),
+            pending_sessions: Arc::default(),
         }
+    }
+
+    /// Use a specific Kimi journal root when the caller provides an isolated native profile.
+    pub fn with_journal_home(mut self, home: PathBuf) -> Self {
+        self.journal_home = Some(home);
+        self
     }
 
     fn executable(&self) -> HarnessResult<PathBuf> {
@@ -122,7 +141,7 @@ impl KimiHarness {
             auth: AuthState::Unknown,
             models: Vec::new(),
             detail: None,
-            supported_access_modes: None,
+            supported_access_modes: Some(vec![AccessMode::Full]),
             failure: None,
         };
         let mut status = VersionStatus::Unknown;
@@ -149,24 +168,31 @@ impl KimiHarness {
             peer.close().await;
             result?;
             let supports_api = Api::supported(found.version.as_deref());
-            if supports_api && let Ok(api) = Api::open(&executable, cwd.path()).await {
-                let models = api.models().await;
-                api.close().await;
-                if let Ok(models) = models {
-                    *self.catalog.write().await = ModelCatalog {
-                        models: models.clone(),
-                        legacy_acp: false,
-                    };
-                    found.models = models;
-                    return Ok(());
+            if supports_api {
+                match Api::open(&executable, cwd.path()).await {
+                    Ok(api) => {
+                        let models = api.models().await;
+                        api.close().await;
+                        match models {
+                            Ok(models) => {
+                                *self.catalog.write().await = ModelCatalog {
+                                    models: models.clone(),
+                                    legacy_acp: false,
+                                };
+                                found.models = models;
+                                return Ok(());
+                            }
+                            Err(_) => found.detail = Some(CATALOG_REFRESH_FAILED.into()),
+                        }
+                    }
+                    Err(_) => found.detail = Some(CATALOG_REFRESH_FAILED.into()),
                 }
+            } else if !self.catalog.read().await.models.is_empty() {
+                found.detail = Some(CATALOG_REFRESH_FAILED.into());
             }
             let cached = self.catalog.read().await;
             if !cached.models.is_empty() {
-                found.models = api::with_native_default(
-                    cached.models.clone(),
-                    cached.legacy_acp && !supports_api,
-                );
+                found.models = cached_models(&cached, supports_api);
             }
             Ok(())
         }
@@ -175,7 +201,11 @@ impl KimiHarness {
             found.installed = error.code != code::NOT_INSTALLED;
             if error.code == AUTH_REQUIRED {
                 found.auth = AuthState::Unauthenticated;
-                *self.catalog.write().await = ModelCatalog::default();
+                // Keep the last confirmed catalog visible while signed out. A login check is
+                // not a model-catalog refresh, and clearing this cache makes recovery look like
+                // the provider has no models at all.
+                let cached = self.catalog.read().await;
+                found.models = cached_models(&cached, Api::supported(found.version.as_deref()));
             }
             if error.code == code::UNSUPPORTED_VERSION {
                 status = VersionStatus::Unsupported;
@@ -196,20 +226,76 @@ impl KimiHarness {
         }
         let executable = self.executable()?;
         let mut peer = Self::peer(&executable, cwd, params.cwd_identity)?;
-        let info = peer.initialize().await?;
+        let mut info = peer.initialize().await?;
         check_capabilities(&info)?;
+        let version = info
+            .pointer("/agentInfo/version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut peer =
+            if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
+                if Api::supported(version.as_deref()) {
+                    // Refresh with no ACP process alive. Besides avoiding two simultaneous CLI
+                    // instances, this guarantees the catalog check finishes before native session
+                    // creation and before session-start hooks can run.
+                    peer.close().await;
+                    self.check_selected_model(&executable, cwd, version.as_deref(), model)
+                        .await?;
+                    let mut peer = Self::peer(&executable, cwd, params.cwd_identity)?;
+                    info = peer.initialize().await?;
+                    check_capabilities(&info)?;
+                    peer
+                } else {
+                    self.check_selected_model(&executable, cwd, version.as_deref(), model)
+                        .await?;
+                    peer
+                }
+            } else {
+                peer
+            };
         let images =
             info.pointer("/agentCapabilities/promptCapabilities/image") == Some(&json!(true));
 
-        let (native_id, mut config, resumed) = if let Some(resume) = params.resume {
-            let id = resume.as_str();
-            let config = peer.resume(id, cwd).await?;
-            (id.to_owned(), config, true)
+        let recovery_key = (params.session_id.clone(), params.cwd.clone());
+        let pending = self
+            .pending_sessions
+            .read()
+            .await
+            .get(&recovery_key)
+            .cloned();
+        let resume = params
+            .resume
+            .as_ref()
+            .map(|id| id.as_str())
+            .or(pending.as_deref());
+        let restored = if let Some(resume) = resume {
+            match peer.resume(resume, cwd).await {
+                Ok(config) => Some((resume.to_owned(), config, true)),
+                // Some CLI versions forget unconfigured sessions. An explicit retry can
+                // allocate again when Kimi confirms that the unfinished session is absent.
+                Err(error) if params.resume.is_none() && error.code == code::SESSION_NOT_FOUND => {
+                    let mut pending = self.pending_sessions.write().await;
+                    if pending.get(&recovery_key).is_some_and(|id| id == resume) {
+                        pending.remove(&recovery_key);
+                    }
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let (native_id, mut config, resumed) = if let Some(restored) = restored {
+            restored
         } else {
             let config = peer
                 .call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
                 .await?;
             let id = session_id(&config)?.to_owned();
+            self.pending_sessions
+                .write()
+                .await
+                .insert(recovery_key.clone(), id.clone());
             // Retain ACP's model list when the session-free API was unavailable.
             {
                 let mut catalog = self.catalog.write().await;
@@ -224,25 +310,40 @@ impl KimiHarness {
             }
             (id, config, false)
         };
-        if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
-            config = set_config(&mut peer, &native_id, &config, "model", model).await?;
+        let configured: HarnessResult<Value> = async {
+            if let Some(model) = params.model.as_deref().filter(|model| *model != "default") {
+                config = set_config(&mut peer, &native_id, &config, "model", model).await?;
+            }
+            if let Some(effort) = &params.effort {
+                config = set_config(&mut peer, &native_id, &config, "thinking", effort).await?;
+            }
+            // Set this explicitly after both new and resume, since Kimi can restore its own mode.
+            peer.call(
+                "session/set_mode",
+                json!({"sessionId":native_id,"modeId":"auto"}),
+            )
+            .await?;
+            Ok(config)
         }
-        if let Some(effort) = &params.effort {
-            set_config(&mut peer, &native_id, &config, "thinking", effort).await?;
-        }
-        // Set this explicitly after both new and resume, since Kimi can restore its own mode.
-        peer.call(
-            "session/set_mode",
-            json!({"sessionId":native_id,"modeId":"auto"}),
-        )
-        .await?;
+        .await;
+        let config = match configured {
+            Ok(config) => config,
+            Err(error) => {
+                // Keep the native conversation in Kimi history and reuse its id on a retry.
+                // No user-owned session data is deleted when configuration fails.
+                peer.close().await;
+                return Err(error);
+            }
+        };
+        self.pending_sessions.write().await.remove(&recovery_key);
         let managed_model = option(&config, "model")
             .and_then(|option| option["currentValue"].as_str())
             .is_some_and(|id| id.starts_with("kimi-code/"));
         let account_api = (managed_model
             && Api::supported(info.pointer("/agentInfo/version").and_then(Value::as_str)))
         .then_some(executable);
-        let journal = match kimi_home(cwd) {
+        let journal_home = self.journal_home.clone().or_else(|| kimi_home(cwd));
+        let journal = match journal_home {
             Some(home) => journal::Journal::find(&home, &native_id).await,
             None => None,
         };
@@ -261,6 +362,65 @@ impl KimiHarness {
             session: Arc::new(session),
             events,
         })
+    }
+
+    async fn check_selected_model(
+        &self,
+        executable: &Path,
+        cwd: &Path,
+        version: Option<&str>,
+        model: &str,
+    ) -> HarnessResult<()> {
+        let unavailable = || {
+            HarnessFailure::new(
+                code::HARNESS,
+                format!(
+                    "Kimi Code no longer lists the selected model `{model}`. Return to the model picker, choose an available replacement, then retry your saved message."
+                ),
+            )
+        };
+        if Api::supported(version) {
+            let api = Api::open(executable, cwd).await.map_err(|error| {
+                HarnessFailure::new(
+                    code::HARNESS,
+                    format!("Kimi Code's model catalog could not be refreshed ({}). Retry the provider check or choose Kimi Code default; no native session was created.", error.message),
+                )
+            })?;
+            let models = api.models().await;
+            api.close().await;
+            let models = models.map_err(|error| {
+                HarnessFailure::new(
+                    code::HARNESS,
+                    format!("Kimi Code's model catalog could not be refreshed ({}). Retry the provider check or choose Kimi Code default; no native session was created.", error.message),
+                )
+            })?;
+            *self.catalog.write().await = ModelCatalog {
+                models: models.clone(),
+                legacy_acp: false,
+            };
+            if models.iter().any(|entry| entry.id == model) {
+                return Ok(());
+            }
+            return Err(unavailable());
+        }
+
+        let catalog = self.catalog.read().await;
+        // Older Kimi ACP releases expose model options only in `session/new`. Their discovery
+        // has no fresh, session-free catalog, so keep the ACP compatibility path; the current
+        // 2.7+ API path above rejects unverifiable selections before creating a session.
+        if catalog.models.is_empty() {
+            return Ok(());
+        }
+        if catalog.models.iter().any(|entry| entry.id == model) {
+            Ok(())
+        } else {
+            Err(HarnessFailure::new(
+                code::HARNESS,
+                format!(
+                    "Kimi Code's model catalog is not available for verification. Retry the provider check or choose Kimi Code default before sending; no native session was created. Selected model: `{model}`."
+                ),
+            ))
+        }
     }
 }
 
@@ -327,6 +487,31 @@ impl ExternalHarness for KimiHarness {
 
     fn accepts_effort(&self, effort: &str) -> bool {
         !effort.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod provider_setup_tests {
+    use super::*;
+
+    #[test]
+    fn signed_out_discovery_can_reuse_the_last_model_catalog() {
+        let catalog = ModelCatalog {
+            models: vec![HarnessModel {
+                id: "kimi-code/model-a".into(),
+                display_name: Some("Model A".into()),
+                is_default: true,
+                effort_levels: Vec::new(),
+                default_effort: None,
+            }],
+            legacy_acp: false,
+        };
+        let models = cached_models(&catalog, true);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "default");
+        assert!(models[0].is_default);
+        assert_eq!(models[1].id, "kimi-code/model-a");
+        assert!(!models[1].is_default);
     }
 }
 

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/recovery/restore","method":"session/recovery/restore","params":{"sessionId":"session-1","version":"copy-1"}}

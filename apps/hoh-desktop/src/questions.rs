@@ -6,8 +6,12 @@ use hoh_protocol::{
     AskUserQuestionAnswerItem, AskUserQuestionIntent, AskUserQuestionItem, SdkUserQuestionAnswer,
     SdkUserQuestionRequest, SdkUserQuestionResult, SecretString,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 const MAX_PENDING: usize = 8;
 const MAX_QUESTIONS: usize = 16;
@@ -23,10 +27,18 @@ struct Pending {
 #[derive(Default)]
 pub struct QuestionBroker {
     pending: Mutex<HashMap<String, Pending>>,
+    answering: Mutex<HashSet<String>>,
 }
 
-/// What the main window needs to show: no engine ids beyond the request id.
-pub type QuestionView = SdkUserQuestionRequest;
+/// What the main window needs to show. The broker epoch lets a reloaded window
+/// distinguish a still-open request from a stale event from an earlier engine.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionView {
+    #[serde(flatten)]
+    pub request: SdkUserQuestionRequest,
+    pub generation: u64,
+}
 
 impl QuestionBroker {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
@@ -67,16 +79,45 @@ impl QuestionBroker {
                 questions: request.questions.clone(),
             },
         );
-        Ok(request)
+        Ok(QuestionView {
+            request,
+            generation,
+        })
     }
 
-    /// Validates the page's answer and, only then, consumes the question. Returns the generation
-    /// and the JSON-RPC response frame to send to the engine.
+    pub fn pending(&self) -> Vec<QuestionView> {
+        self.lock()
+            .iter()
+            .map(|(request_id, entry)| QuestionView {
+                request: SdkUserQuestionRequest {
+                    request_id: request_id.clone(),
+                    session_id: entry.session_id.clone(),
+                    questions: entry.questions.clone(),
+                },
+                generation: entry.generation,
+            })
+            .collect()
+    }
+
+    /// Validates and reserves one answer attempt. The caller commits it only after the engine
+    /// accepts the response, or releases the reservation so the person can retry.
     pub fn answer(&self, request_id: &str, answer: &Value) -> Result<(u64, Value), String> {
-        let mut pending = self.lock();
+        self.answer_at_generation(request_id, None, answer)
+    }
+
+    pub fn answer_at_generation(
+        &self,
+        request_id: &str,
+        expected_generation: Option<u64>,
+        answer: &Value,
+    ) -> Result<(u64, Value), String> {
+        let pending = self.lock();
         let entry = pending
             .get(request_id)
             .ok_or_else(|| "Вопрос уже закрыт".to_owned())?;
+        if expected_generation.is_some_and(|generation| generation != entry.generation) {
+            return Err("Вопрос уже закрыт".to_owned());
+        }
         if entry.questions.iter().any(is_secret) {
             return Err("Use the private credential form for this request.".into());
         }
@@ -91,11 +132,33 @@ impl QuestionBroker {
             }))
             .map_err(|_| "Ответ не удалось подготовить".to_owned())?
         };
-        let entry = pending.remove(request_id).expect("checked above");
+        if !self
+            .answering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(request_id.to_owned())
+        {
+            return Err("An answer is already being sent.".into());
+        }
         Ok((
             entry.generation,
-            hoh_protocol::framing::success(entry.rpc_id, result),
+            hoh_protocol::framing::success(entry.rpc_id.clone(), result),
         ))
+    }
+
+    pub fn finish_answer(&self, request_id: &str) {
+        self.lock().remove(request_id);
+        self.answering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(request_id);
+    }
+
+    pub fn release_answer(&self, request_id: &str) {
+        self.answering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(request_id);
     }
 
     pub fn answer_secret(
@@ -138,12 +201,21 @@ impl QuestionBroker {
 
     /// The engine withdrew the question (`user-question.cancelled`).
     pub fn cancel(&self, request_id: &str) -> bool {
-        self.lock().remove(request_id).is_some()
+        let removed = self.lock().remove(request_id).is_some();
+        self.answering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(request_id);
+        removed
     }
 
     /// The engine went away: nobody is waiting for these answers any more.
     pub fn clear(&self) {
         self.lock().clear();
+        self.answering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 }
 
@@ -307,6 +379,8 @@ mod tests {
             .answer("original", &json!({"cancelled":true}))
             .unwrap();
         assert_eq!(original["id"], 0);
+        assert!(begin("overflow", 1000).is_err());
+        broker.finish_answer("original");
         begin("overflow", 1000).unwrap();
         assert_eq!(
             broker
@@ -526,6 +600,33 @@ mod tests {
         assert_eq!(frame["id"], 7);
         assert_eq!(frame["result"]["answers"][1]["custom"], "и ещё");
         assert!(broker.answer("r1", &answer).is_err());
+        broker.release_answer("r1");
+        let (_, retry_frame) = broker.answer("r1", &answer).unwrap();
+        assert_eq!(retry_frame, frame);
+        broker.finish_answer("r1");
+        assert!(broker.answer("r1", &answer).is_err());
+    }
+
+    #[test]
+    fn a_failed_delivery_releases_the_question_for_a_manual_retry() {
+        let broker = QuestionBroker::default();
+        ask(&broker, "r1");
+        let answer = json!({"answers":[{"id":"q1","selected":["PDF"]},{"id":"q2","selected":[]}]});
+        assert!(broker.answer("r1", &answer).is_ok());
+        assert!(
+            broker.answer("r1", &answer).is_err(),
+            "parallel duplicate answer is refused"
+        );
+        broker.release_answer("r1");
+        assert!(
+            broker.answer("r1", &answer).is_ok(),
+            "a failed bridge send can be retried"
+        );
+        broker.finish_answer("r1");
+        assert!(
+            broker.answer("r1", &answer).is_err(),
+            "a successful answer closes once"
+        );
     }
 
     #[test]
@@ -634,6 +735,19 @@ mod tests {
         assert!(!broker.cancel("r1"));
         broker.clear();
         assert!(broker.answer("r2", &json!({"cancelled":true})).is_err());
+    }
+
+    #[test]
+    fn pending_snapshot_keeps_generation_and_rejects_an_old_window_answer() {
+        let broker = QuestionBroker::default();
+        ask(&broker, "r1");
+        let snapshot = broker.pending();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].generation, 3);
+        assert_eq!(snapshot[0].request.request_id, "r1");
+        let answer = json!({"answers":[{"id":"q1","selected":["PDF"]},{"id":"q2","selected":[]}]});
+        assert!(broker.answer_at_generation("r1", Some(2), &answer).is_err());
+        assert!(broker.answer_at_generation("r1", Some(3), &answer).is_ok());
     }
 
     #[test]

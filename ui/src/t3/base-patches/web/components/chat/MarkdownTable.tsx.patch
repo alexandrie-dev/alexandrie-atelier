@@ -1,0 +1,47 @@
+--- a/web/components/chat/MarkdownTable.tsx
++++ b/web/components/chat/MarkdownTable.tsx
+@@ -3 +3 @@
+-import { useRef, type ComponentProps } from "react";
++import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+@@ -18,0 +19,13 @@
++  const [copyError, setCopyError] = useState(false);
++  const [horizontalOverflow, setHorizontalOverflow] = useState(false);
++  useLayoutEffect(() => {
++    const viewport = containerRef.current?.querySelector('[data-slot="scroll-area-viewport"]');
++    const table = viewport?.querySelector("table");
++    if (!viewport || !table) return;
++    const measure = () => setHorizontalOverflow(viewport.scrollWidth > viewport.clientWidth + 1);
++    measure();
++    const observer = new ResizeObserver(measure);
++    observer.observe(viewport);
++    observer.observe(table);
++    return () => observer.disconnect();
++  }, []);
+@@ -21,2 +34,4 @@
+-    onError: (cause, format) =>
+-      reportMarkdownActionFailure({ operation: "copy-table", format }, cause),
++    onError: (cause, format) => {
++      setCopyError(true);
++      reportMarkdownActionFailure({ operation: "copy-table", format }, cause);
++    },
+@@ -24 +39 @@
+-  const copyLabel = copied ? gt("Copied") : gt("Copy table");
++  const copyLabel = copyError ? gt("Copy failed. Try again.") : copied ? gt("Copied") : gt("Copy table");
+@@ -26,0 +42 @@
++    setCopyError(false);
+@@ -39 +55,8 @@
+-      <ScrollArea radius="none" chainVerticalScroll scrollFade className="w-full max-w-full">
++      <ScrollArea
++        radius="none"
++        chainVerticalScroll
++        scrollFade
++        className="w-full max-w-full"
++        viewportTabIndex={horizontalOverflow ? 0 : -1}
++        viewportLabel={horizontalOverflow ? gt("Scroll table horizontally") : undefined}
++      >
+@@ -73,0 +97,5 @@
++      {copyError && (
++        <p role="status" className="text-right text-xs text-destructive">
++          {gt("Copy failed. Try again.")}
++        </p>
++      )}

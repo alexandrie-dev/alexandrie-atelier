@@ -106,11 +106,22 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::from_value::<SessionForkSideChatResult>(value).unwrap(),
         )
         .unwrap(),
+        "session/recovery/restore" => serde_json::to_value(
+            serde_json::from_value::<SessionRecoveryRestoreResult>(value).unwrap(),
+        )
+        .unwrap(),
         "session/chat-title/set" => serde_json::to_value(
             serde_json::from_value::<SessionChatTitleSetResult>(value).unwrap(),
         )
         .unwrap(),
-        "session/cancel" | "session/delete" => {
+        "session/trash/list" => {
+            serde_json::to_value(serde_json::from_value::<SessionTrashListResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/trash/restore" => {
+            serde_json::to_value(serde_json::from_value::<SessionIdResult>(value).unwrap()).unwrap()
+        }
+        "session/cancel" | "session/delete" | "session/quarantine" => {
             serde_json::to_value(serde_json::from_value::<Empty>(value).unwrap()).unwrap()
         }
         "hoh/employee/list" => {
@@ -187,7 +198,8 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<Empty>(value).unwrap()).unwrap()
         }
         "hoh/schedule/list" => {
-            serde_json::to_value(serde_json::from_value::<Vec<Schedule>>(value).unwrap()).unwrap()
+            serde_json::to_value(serde_json::from_value::<ScheduleCatalogResult>(value).unwrap())
+                .unwrap()
         }
         "hoh/schedule/create" => {
             serde_json::to_value(serde_json::from_value::<Schedule>(value).unwrap()).unwrap()
@@ -196,13 +208,28 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<Schedule>(value).unwrap()).unwrap()
         }
         "hoh/schedule/delete" => {
-            serde_json::to_value(serde_json::from_value::<Empty>(value).unwrap()).unwrap()
+            serde_json::to_value(serde_json::from_value::<ScheduleRemoveResult>(value).unwrap())
+                .unwrap()
         }
         "hoh/schedule/run-now" => {
             serde_json::to_value(serde_json::from_value::<TaskRunResult>(value).unwrap()).unwrap()
         }
         "hoh/schedule/history" => {
-            serde_json::to_value(serde_json::from_value::<Vec<ScheduleRun>>(value).unwrap())
+            serde_json::to_value(serde_json::from_value::<ScheduleDeliveryResult>(value).unwrap())
+                .unwrap()
+        }
+        "hoh/queued-message/cancel" => serde_json::to_value(
+            serde_json::from_value::<QueuedMessageCancelResult>(value).unwrap(),
+        )
+        .unwrap(),
+        "hoh/jobs/output" => {
+            serde_json::to_value(serde_json::from_value::<JobOutputResult>(value).unwrap()).unwrap()
+        }
+        "hoh/jobs/kill" => {
+            serde_json::to_value(serde_json::from_value::<JobKillResult>(value).unwrap()).unwrap()
+        }
+        "hoh/subagent/stop" => {
+            serde_json::to_value(serde_json::from_value::<SubagentStopResult>(value).unwrap())
                 .unwrap()
         }
         "hoh/artifact/list" => {

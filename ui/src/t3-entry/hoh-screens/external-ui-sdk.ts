@@ -1,12 +1,14 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { HomeEntry } from '../../hoh-host/threads';
+import { createPanelQueueDelivery } from './panel-queue-delivery.mjs';
 
 export interface PagePlugin {
   id: string;
   name: string;
   version: string;
   digest: string;
+  permissions?: string[];
   chatPanel?: { title: string; sidebarLabel: string };
   homeReviewCarousel?: { title: string };
   workspaceLabel?: string;
@@ -14,10 +16,11 @@ export interface PagePlugin {
 }
 
 interface Catalog {
-  directory: string;
   packages: PagePlugin[];
   rejected: { id: string; reason: string }[];
   prepared: PagePlugin | null;
+  preparedError: string | null;
+  rollbackAvailable?: string[];
 }
 
 export function externalUiError(error: unknown, fallback: string) {
@@ -61,16 +64,83 @@ interface InstalledPlugin {
   catalog: Catalog;
 }
 
-export async function installExternalUiPlugin(prepared?: PagePlugin) {
+export interface ReplacementPreview {
+  token: string;
+  candidate: PagePlugin;
+  installed: PagePlugin | null;
+}
+
+export async function previewExternalUiPlugin() {
+  return invoke<ReplacementPreview | null>('preview_external_ui_plugin');
+}
+
+export async function confirmExternalUiReplacement(preview: ReplacementPreview, approvedPermissions: string[] = []) {
+  const installed = await invoke<InstalledPlugin>('confirm_external_ui_replacement', {
+    token: preview.token,
+    installed: preview.installed,
+    approvedPermissions,
+  });
+  return completeInstall(installed);
+}
+
+export async function rollbackExternalUiPlugin(current: PagePlugin) {
+  const installed = await invoke<InstalledPlugin>('rollback_external_ui_plugin', { current });
+  return completeInstall(installed);
+}
+
+export async function installExternalUiPlugin(prepared?: PagePlugin, replace?: PagePlugin, approvedPermissions: string[] = []) {
   const installed = await invoke<InstalledPlugin | null>(
     'install_external_ui_plugin',
-    { prepared: prepared ?? null },
+    { prepared: prepared ?? null, replace: replace ?? null, approvedPermissions },
   );
   return installed ? completeInstall(installed) : null;
 }
 
-export async function installMarketplacePlugin(id: string, installedDigest?: string) {
-  return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', { id, installedDigest }));
+export interface MarketplaceRelease {
+  id: string;
+  version: string;
+  commit: string;
+  digest: string;
+  permissions: string[];
+}
+
+export async function installMarketplacePlugin(
+  release: MarketplaceRelease,
+  installedDigest?: string,
+  repairRejected = false,
+  approvedPermissions: string[] = [],
+) {
+  const expectedRelease = {
+    id: release.id,
+    version: release.version,
+    commit: release.commit,
+    digest: release.digest,
+    permissions: release.permissions,
+  };
+  return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', {
+    release: expectedRelease,
+    installedDigest,
+    repairRejected,
+    approvedPermissions,
+  }));
+}
+
+export const PLUGIN_CHANGED_SINCE_CATALOG =
+  'The plugin changed since the catalog was read. Refresh the list before removing it.';
+
+export async function removeExternalUiPlugin(plugin: PagePlugin) {
+  // Ignore any older in-flight catalog read so it cannot put the removed entry back.
+  catalogRequest = undefined;
+  const catalog = await invoke<Catalog>('remove_external_ui_plugin', { package: plugin });
+  publishCatalog(catalog);
+  void refreshExternalUiCatalog();
+}
+
+export async function removeRejectedExternalUiPlugin(id: string) {
+  catalogRequest = undefined;
+  const catalog = await invoke<Catalog>('remove_rejected_external_ui_plugin', { id });
+  publishCatalog(catalog);
+  void refreshExternalUiCatalog();
 }
 
 function completeInstall({ package: plugin, catalog }: InstalledPlugin) {
@@ -83,6 +153,7 @@ function completeInstall({ package: plugin, catalog }: InstalledPlugin) {
   publishCatalog({
     ...visible,
     packages: [...packages.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    rollbackAvailable: catalog.rollbackAvailable,
     rejected: visible.rejected.filter(item => item.id !== plugin.id),
     prepared: visible.prepared?.id === plugin.id ? null : visible.prepared,
   });
@@ -156,18 +227,20 @@ export async function openExternalUiPanel(item: PagePlugin, openChat: (id: strin
     if (closed) return;
     disposeActivePanel?.();
     activePanelId = panelId;
-    let previous = '';
-    let revision = 0;
-    const publish = () => {
-      const queue = reviewQueue(host);
-      const serialized = JSON.stringify(queue);
-      if (serialized === previous) return;
-      previous = serialized;
-      void invoke('update_external_ui_panel', { panelId, revision: ++revision, queue }).catch(error => {
+    let unsubscribe = () => {};
+    const delivery = createPanelQueueDelivery(
+      (revision, queue) => invoke('update_external_ui_panel', { panelId, revision, queue }),
+      error => {
         if (activePanelId === panelId) console.error('Could not update the external plugin queue', error);
-      });
+      },
+    );
+    const publish = () => delivery.publish(reviewQueue(host));
+    const dispose = () => {
+      delivery.dispose();
+      unsubscribe();
     };
-    disposeActivePanel = host.subscribe(publish);
+    disposeActivePanel = dispose;
+    unsubscribe = host.subscribe(publish);
     publish();
   } finally {
     opening = false;

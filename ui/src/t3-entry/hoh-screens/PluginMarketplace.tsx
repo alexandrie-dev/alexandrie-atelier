@@ -1,8 +1,13 @@
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Download, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import {
+  AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
+} from '~/components/ui/alert-dialog';
+import { Button } from '~/components/ui/button';
 import { usePrimaryEnvironment } from '~/state/environments';
-import { externalUiError, installMarketplacePlugin, useExternalUiCatalog } from './external-ui-sdk';
+import { externalUiError, installMarketplacePlugin, refreshExternalUiCatalog, useExternalUiCatalog } from './external-ui-sdk';
 import listings from './marketplace/official.json';
 import cabinetCover from './marketplace/cabinet.webp';
 import carouselCover from './marketplace/carousel.webp';
@@ -16,30 +21,54 @@ const covers: Record<string, string> = { cabinet: cabinetCover, carousel: carous
 const readmes: Record<string, string> = { cabinet: cabinetReadme, carousel: carouselReadme };
 
 export function PluginMarketplace() {
-  const { desktop, catalog } = useExternalUiCatalog();
+  const { desktop, catalog, error: catalogError } = useExternalUiCatalog();
   const platform = usePrimaryEnvironment()?.serverConfig?.environment.platform.os;
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [repairTarget, setRepairTarget] = useState<(typeof listings)[number] | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const installing = useRef(false);
   useEffect(() => { heading.current?.focus(); }, []);
   if (!desktop) return null;
   const supported = platform === 'linux' || (platform === undefined && catalog !== null);
 
-  const install = async (id: string, installedDigest?: string) => {
-    setPending(id);
+  const install = async (release: (typeof listings)[number], installedDigest?: string, repairRejected = false) => {
+    if (installing.current) return;
+    installing.current = true;
+    setPending(release.id);
     setFailure(null);
     try {
-      await installMarketplacePlugin(id, installedDigest);
+      await installMarketplacePlugin(release, installedDigest, repairRejected,
+        repairRejected ? release.permissions : []);
+      if (repairRejected) setRepairTarget(null);
     } catch (error) {
       setFailure({
-        id,
+        id: release.id,
         message: externalUiError(error, installedDigest
           ? 'The plugin could not be updated. Try again.'
           : 'The plugin could not be installed. Try again.'),
       });
     } finally {
+      installing.current = false;
       setPending(null);
     }
+  };
+
+  const retryCatalog = async () => {
+    setRetrying(true);
+    try { await refreshExternalUiCatalog(); }
+    finally { setRetrying(false); }
+  };
+
+  const permissionNames: Record<string, string> = {
+    page: 'Page — adds Cabinet to Workspace.',
+    secretaryChat: 'Secretary chat — uses Atelier’s native chat.',
+    storage: 'Storage — saves data in the current Atelier profile.',
+    reportPreview: 'Report preview — opens Cabinet reports inside Atelier.',
+    homeReviewCarousel: 'Home carousel — adds the review queue to Home.',
+    reviewQueue: 'Review queue — reads conversations waiting for review.',
+    openQuickView: 'Quick View — opens the selected conversation.',
   };
 
   return (
@@ -54,13 +83,27 @@ export function PluginMarketplace() {
         </a>
       </header>
       {platform && !supported ? <p className="hoh-marketplace__notice">Installation is available in Atelier for Linux.</p> : null}
+      {catalogError ? <div className="hoh-marketplace__catalog-error" role="alert">
+        <p>{catalogError}</p>
+        <button type="button" disabled={retrying} onClick={() => void retryCatalog()}>
+          <RefreshCw aria-hidden="true" /> {retrying ? 'Retrying…' : 'Retry'}
+        </button>
+      </div> : null}
       <div className="hoh-marketplace__grid">
         {listings.map(plugin => {
           const installed = catalog?.packages.find(item => item.id === plugin.id);
+          const rejected = catalog?.rejected.find(item => item.id === plugin.id);
           const matches = installed?.version === plugin.version && installed.digest === plugin.digest;
           const occupied = !!installed || catalog?.rejected.some(item => item.id === plugin.id);
           const update = installed && !matches && plugin.previousDigests?.includes(installed.digest)
             ? installed : undefined;
+          const currentPermissions = installed?.permissions;
+          const changedPermissions = update && Array.isArray(currentPermissions)
+            ? {
+              added: plugin.permissions.filter(permission => !currentPermissions.includes(permission)),
+              removed: currentPermissions.filter(permission => !plugin.permissions.includes(permission)),
+            }
+            : null;
           const working = pending === plugin.id;
           const action = update ? (working ? 'Updating…' : 'Update') : (working ? 'Installing…' : 'Install');
           const ActionIcon = update ? RefreshCw : Download;
@@ -74,18 +117,38 @@ export function PluginMarketplace() {
                     <span>v{plugin.version}</span>
                   </div>
                   <p>{plugin.description}</p>
+                  <section className="hoh-marketplace-card__permissions" aria-label={`${plugin.name} permissions`}>
+                    <h4>Access requested for v{plugin.version}</h4>
+                    <ul>{plugin.permissions.map(permission => <li key={permission}>
+                      {permissionNames[permission] ?? permission}
+                    </li>)}</ul>
+                    {changedPermissions && (changedPermissions.added.length || changedPermissions.removed.length) ? (
+                      <p className="hoh-marketplace-card__permission-change">
+                        {changedPermissions.added.length ? <>Added: {changedPermissions.added.map(permission => permissionNames[permission] ?? permission).join('; ')}</> : null}
+                        {changedPermissions.added.length && changedPermissions.removed.length ? ' ' : null}
+                        {changedPermissions.removed.length ? <>Removed: {changedPermissions.removed.join(', ')}</> : null}
+                      </p>
+                    ) : null}
+                  </section>
                   <footer className="hoh-marketplace-card__actions">
                     {occupied && !update ? (
                       <span className="hoh-marketplace-card__status" role="status">
                         {matches ? <><Check aria-hidden="true" /> Installed</> :
-                          installed ? `Different package installed (v${installed.version})` : 'Plugin ID in use'}
+                          installed ? `Different package installed (v${installed.version})` : rejected ? (
+                            <>Unavailable package blocks this ID.{' '}
+                              <button type="button" disabled={pending !== null || !supported}
+                                onClick={() => { setFailure(null); setRepairTarget(plugin); }}>
+                                Repair {plugin.name}
+                              </button>
+                            </>
+                          ) : 'Plugin ID in use'}
                       </span>
                     ) : (
                       <>
                         <button className="hoh-marketplace-card__install" type="button"
                           aria-label={`${action} ${plugin.name}`}
                           disabled={pending !== null || !supported || catalog === null}
-                          onClick={() => void install(plugin.id, update?.digest)}>
+                          onClick={() => void install(plugin, update?.digest)}>
                           <ActionIcon aria-hidden="true" /> {action}
                         </button>
                         {update ? <span className="hoh-marketplace-card__installed-version">
@@ -105,10 +168,46 @@ export function PluginMarketplace() {
                     target="_blank" rel="noopener noreferrer">View source <ArrowUpRight aria-hidden="true" /></a>
                 </div>
               </details>
+              <details className="hoh-marketplace-card__digest">
+                <summary>Release details</summary>
+                <dl><div><dt>Version</dt><dd>{plugin.version}</dd></div>
+                  <div><dt>Commit</dt><dd><code>{plugin.commit}</code></dd></div>
+                  <div><dt>Manifest SHA-256</dt><dd><code>{plugin.digest}</code></dd></div></dl>
+              </details>
             </article>
           );
         })}
       </div>
+      {repairTarget && <AlertDialog open onOpenChange={open => {
+        if (!open && pending !== repairTarget.id) setRepairTarget(null);
+      }}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Repair {repairTarget.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Atelier will download this exact official release, verify its SHA-256, version, and declared permissions, then replace only the damaged plugin code. Saved plugin data stays in place. Review the requested access and confirm to continue.
+            </AlertDialogDescription>
+            <p>{repairTarget.id} · v{repairTarget.version}</p>
+            <details><summary>SHA-256</summary><code>{repairTarget.digest}</code></details>
+            <section aria-label={`${repairTarget.name} requested permissions`}>
+              <h3>Permissions to allow</h3>
+              <ul>{repairTarget.permissions.map(permission => <li key={permission}>
+                {permissionNames[permission] ?? permission}
+              </li>)}</ul>
+            </section>
+            {failure?.id === repairTarget.id ? <p role="alert">{failure.message}</p> : null}
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button type="button" variant="outline" disabled={pending === repairTarget.id} />}>
+              Cancel
+            </AlertDialogClose>
+            <Button type="button" disabled={pending !== null || !supported}
+              onClick={() => void install(repairTarget, undefined, true)}>
+              {pending === repairTarget.id ? 'Repairing…' : 'Allow permissions and repair'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>}
     </main>
   );
 }

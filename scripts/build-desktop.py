@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +60,26 @@ def package_linux(output, bundle_name, desktop, engine):
         output.hardlink_to(archive)
 
 
+def release_version(root):
+    config = json.loads((root / "apps/hoh-desktop/tauri.conf.json").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((root / "apps/hoh-desktop/Cargo.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((root / "apps/hoh-desktop/Cargo.lock").read_text(encoding="utf-8"))
+    versions = {
+        "Tauri configuration": config.get("version"),
+        "desktop Cargo.toml": manifest.get("package", {}).get("version"),
+    }
+    locked = [package["version"] for package in lock.get("package", []) if package.get("name") == "hoh-desktop"]
+    if len(locked) != 1:
+        raise ValueError("Cargo.lock must contain exactly one hoh-desktop package")
+    versions["desktop Cargo.lock"] = locked[0]
+    if not all(isinstance(value, str) and value for value in versions.values()):
+        raise ValueError("release versions must be present in Tauri configuration and desktop Cargo metadata")
+    if len(set(versions.values())) != 1:
+        details = ", ".join(f"{name}={value}" for name, value in versions.items())
+        raise ValueError(f"release versions disagree: {details}")
+    return next(iter(versions.values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -67,6 +88,10 @@ def main():
     parser.add_argument("--release", action="store_true", help="produce a GitHub Release archive")
     parser.add_argument("--preview-tag", help="GitHub release tag for a macOS Preview")
     args = parser.parse_args()
+    try:
+        release_version(ROOT)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(str(error))
     if not (ROOT / "ui/dist/index.html").is_file():
         parser.error("build ui/dist first or copy it from the same source revision")
     target = args.target or subprocess.check_output(

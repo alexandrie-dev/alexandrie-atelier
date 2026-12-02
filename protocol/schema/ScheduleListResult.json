@@ -1,11 +1,57 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Array_of_Schedule",
-  "type": "array",
-  "items": {
-    "$ref": "#/$defs/Schedule"
-  },
+  "title": "ScheduleCatalogResult",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ScheduleCatalogPage"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Schedule"
+      }
+    }
+  ],
   "$defs": {
+    "ScheduleCatalogPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "shown": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "items",
+        "shown",
+        "total",
+        "limit",
+        "offset"
+      ]
+    },
     "Schedule": {
       "type": "object",
       "properties": {

@@ -20,6 +20,9 @@
       "items": {
         "$ref": "#/$defs/ExecutorCommand"
       }
+    },
+    "skillsError": {
+      "type": "string"
     }
   },
   "required": [

@@ -50,6 +50,8 @@ export function SubagentTooltipContent(props: {
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
   progress?: string | null | undefined;
+  onOpenWork?: (() => void) | undefined;
+  stopUnavailableReason?: string | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -66,6 +68,7 @@ export function SubagentTooltipContent(props: {
     props.childProject !== undefined &&
     props.childProject.id !== props.parentThread.projectId;
   const preview = subagentDetailPreview(props);
+  const fullReport = props.result?.trim() || null;
   const providerModel = props.provider?.models.find((candidate) => candidate.slug === modelSlug);
   const childModel = props.provider
     ? (resolveSelectableModel(
@@ -212,6 +215,42 @@ export function SubagentTooltipContent(props: {
           <TerminalIcon aria-hidden className="size-3 shrink-0" />
           <MiddleTruncate value={preview} className="flex" showTitle={false} />
         </div>
+      ) : null}
+      {fullReport && fullReport.length > 280 ? (
+        <p className="text-xs text-muted-foreground">
+          {gt("Report preview shortened. Full report: {count} characters.", {
+            count: fullReport.length,
+          })}
+        </p>
+      ) : null}
+      {fullReport && fullReport.length > 240 ? (
+        <details className="min-w-0 text-xs">
+          <summary className="cursor-pointer text-primary">
+            {gt("Read full report ({count} characters)", { count: fullReport.length })}
+            <span className="sr-only">. The preview above is shortened.</span>
+          </summary>
+          <pre
+            tabIndex={0}
+            aria-label={gt("Full subagent report")}
+            className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border p-2 text-foreground"
+          >
+            {fullReport}
+          </pre>
+        </details>
+      ) : null}
+      {props.onOpenWork ? (
+        <button
+          type="button"
+          className="w-fit rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={props.onOpenWork}
+        >
+          {gt("Open work in chat")}
+        </button>
+      ) : null}
+      {props.stopUnavailableReason ? (
+        <p role="note" className="text-xs text-muted-foreground">
+          {props.stopUnavailableReason}
+        </p>
       ) : null}
     </ThreadHoverCard>
   );

@@ -1,21 +1,16 @@
-import { ChartNoAxesColumnIcon, GraduationCapIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PlusIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
+import { ChartNoAxesColumnIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
-import { useStore } from 'zustand';
 
-import { SidebarHeaderIconButton, SidebarThreadHeader, type SidebarThreadHeaderProps } from '~/components/sidebar/SidebarThreadHeader';
+import { SidebarThreadHeader, type SidebarThreadHeaderProps } from '~/components/sidebar/SidebarThreadHeader';
 import { SidebarMenuButton, useSidebar } from '~/components/ui/sidebar';
 import { PAGE_TITLES, pages, workspacePage } from './pages';
 import { PageLayer, usePage } from './SidebarPages';
 import { externalUiError, openExternalUiPanel, useExternalUiCatalog } from './external-ui-sdk';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { toastManager } from '~/components/ui/toast';
-import { desktopUpdate } from '../desktop-update';
-
-let announcedUpdate: string | undefined;
+import { DesktopUpdateNotice } from '../DesktopUpdateNotice';
 
 const WORKSPACE_PAGES = [
-  ['learning', GraduationCapIcon],
   ['plugins', PuzzleIcon],
   ['plugin-creator', WrenchIcon],
   ['usage', ChartNoAxesColumnIcon],
@@ -28,22 +23,9 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
   const navigate = useNavigate();
   const onUsage = useLocation({ select: (location) => location.pathname === '/usage' });
   const { isMobile, setOpen, setOpenMobile } = useSidebar();
-  const [teamComingSoon, setTeamComingSoon] = useState(false);
-  const update = useStore(desktopUpdate, state =>
-    state.kind === 'available' || state.kind === 'manualUpdateAvailable' ? state : undefined);
-  useEffect(() => {
-    if (!update || update.version === announcedUpdate) return;
-    announcedUpdate = update.version;
-    toastManager.add({
-      type: 'info',
-      title: `Atelier ${update.version} is available`,
-      description: update.kind === 'manualUpdateAvailable'
-        ? 'Use Update next to Settings to open GitHub Releases.'
-        : 'Use Update next to Settings to install.',
-    });
-  }, [update]);
   return (
     <div className="hoh-side" data-hoh-sidebar-top="">
+      <DesktopUpdateNotice />
       <PageLayer workspace={catalog?.packages.find(item => item.workspaceLabel && page === workspacePage(item.id))} />
       <SidebarMenuButton
         type="button"
@@ -137,15 +119,6 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
             );
           })}
         </div>
-      </div>
-      <div className="hoh-side__section hoh-side__team" data-hoh-hide-in-rail="">
-        <div className="hoh-side__group">
-          <span>Team</span>
-          <SidebarHeaderIconButton label="Add to team" tooltip="Coming Soon" onClick={() => setTeamComingSoon((visible) => !visible)}>
-            <PlusIcon />
-          </SidebarHeaderIconButton>
-        </div>
-        {teamComingSoon ? <p className="hoh-side__coming-soon" role="status">Coming Soon</p> : null}
       </div>
       <div className="hoh-side__section hoh-side__recent">
         <div className="hoh-side__group" data-hoh-hide-in-rail="">Recent chats</div>

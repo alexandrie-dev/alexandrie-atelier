@@ -1,7 +1,61 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Empty",
-  "type": "object",
-  "additionalProperties": false,
+  "title": "ScheduleRemoveResult",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ScheduleServiceDelete"
+    },
+    {
+      "$ref": "#/$defs/ScheduleServiceFailure"
+    },
+    {
+      "$ref": "#/$defs/Empty"
+    }
+  ],
+  "$defs": {
+    "ScheduleServiceDelete": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "deleted"
+      ]
+    },
+    "ScheduleServiceFailure": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "code": {
+          "$ref": "#/$defs/ScheduleResultCode"
+        }
+      },
+      "required": [
+        "id",
+        "code"
+      ]
+    },
+    "ScheduleResultCode": {
+      "type": "string",
+      "enum": [
+        "schedule_not_found",
+        "delivery_cursor_not_found",
+        "schedule_conflict",
+        "schedule_execution_pending"
+      ]
+    },
+    "Empty": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
   "x-method": "hoh/schedule/delete"
 }

@@ -1,4 +1,4 @@
-use super::{PagePlugin, linux};
+use super::{MarketplaceRelease, PagePlugin, linux};
 use linux::InstallMode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -12,48 +12,77 @@ const CATALOG: &str =
 #[serde(rename_all = "camelCase")]
 struct Listing {
     id: String,
+    version: String,
     commit: String,
     digest: String,
+    permissions: Vec<String>,
     #[serde(default)]
     previous_digests: Vec<String>,
 }
 
 pub(super) fn install(
     profile: &Path,
-    id: &str,
+    release: &MarketplaceRelease,
     installed_digest: Option<&str>,
+    repair_rejected: bool,
+    approved_permissions: &[String],
 ) -> Result<PagePlugin, String> {
     let mut token = None;
-    install_with(profile, id, installed_digest, |url, limit| {
-        crate::auto_update::download_github_plugin_file(url, limit, &mut token)
-    })
+    install_with(
+        profile,
+        release,
+        installed_digest,
+        repair_rejected,
+        approved_permissions,
+        |url, limit| crate::auto_update::download_github_plugin_file(url, limit, &mut token),
+    )
 }
 
 fn install_with(
     profile: &Path,
-    id: &str,
+    release: &MarketplaceRelease,
     installed_digest: Option<&str>,
+    repair_rejected: bool,
+    approved_permissions: &[String],
     mut download: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<PagePlugin, String> {
     let listings: Vec<Listing> = serde_json::from_str(CATALOG)
         .map_err(|_| "The official marketplace catalog is invalid.")?;
     let listing = listings
         .into_iter()
-        .find(|listing| listing.id == id)
+        .find(|listing| listing.id == release.id)
         .ok_or("This plugin is not in the official marketplace.")?;
-    let mode = match installed_digest {
-        Some(installed_digest)
-            if listing
-                .previous_digests
-                .iter()
-                .any(|digest| digest == installed_digest) =>
-        {
-            InstallMode::UpdateMarketplace { installed_digest }
+    if listing.version != release.version
+        || listing.commit != release.commit
+        || listing.digest != release.digest
+        || listing.permissions != release.permissions
+    {
+        return Err("The Marketplace release changed. Refresh the catalog and review the current version and permissions.".into());
+    }
+    let mode = if repair_rejected {
+        if installed_digest.is_some() {
+            return Err("Refresh Plugins before repairing this unavailable package.".into());
         }
-        Some(_) => {
-            return Err("This installed package is not an eligible Marketplace release.".into());
+        InstallMode::RepairRejected {
+            approved_permissions,
         }
-        None => InstallMode::KeepExisting(None),
+    } else {
+        match installed_digest {
+            Some(installed_digest)
+                if listing
+                    .previous_digests
+                    .iter()
+                    .any(|digest| digest == installed_digest) =>
+            {
+                InstallMode::UpdateMarketplace { installed_digest }
+            }
+            Some(_) => {
+                return Err(
+                    "This installed package is not an eligible Marketplace release.".into(),
+                );
+            }
+            None => InstallMode::KeepExisting(None),
+        }
     };
 
     let mut download_file = |path: &str, limit| {
@@ -64,6 +93,32 @@ fn install_with(
     let hash = hoh_protocol::approval::hex(&Sha256::digest(&manifest));
     if listing.digest.strip_prefix("sha256:") != Some(hash.as_str()) {
         return Err("The downloaded manifest does not match the Marketplace release.".into());
+    }
+    let manifest_value: serde_json::Value = serde_json::from_slice(&manifest)
+        .map_err(|_| "The downloaded Marketplace manifest is invalid.")?;
+    if manifest_value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        != Some(listing.version.as_str())
+    {
+        return Err("The verified Marketplace manifest has a different version.".into());
+    }
+    let permissions = manifest_value
+        .pointer("/requestedPermissions/ui")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("The Marketplace manifest does not declare valid UI permissions.")?;
+    let mut actual_permissions = permissions
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut listed_permissions = listing.permissions.clone();
+    actual_permissions.sort();
+    listed_permissions.sort();
+    if actual_permissions != listed_permissions {
+        return Err(
+            "The Marketplace permission summary does not match the verified manifest.".into(),
+        );
     }
 
     // The installer validates the relative entry path before it can be used in a request.
@@ -76,6 +131,21 @@ fn install_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn release(id: &str) -> MarketplaceRelease {
+        let listing = serde_json::from_str::<Vec<Listing>>(CATALOG)
+            .unwrap()
+            .into_iter()
+            .find(|listing| listing.id == id)
+            .unwrap();
+        MarketplaceRelease {
+            id: listing.id,
+            version: listing.version,
+            commit: listing.commit,
+            digest: listing.digest,
+            permissions: listing.permissions,
+        }
+    }
 
     #[test]
     fn downloads_only_the_selected_packages_runtime_files() {
@@ -148,8 +218,9 @@ mod tests {
             ),
         ] {
             let profile = tempfile::tempdir().unwrap();
+            let release = release(id);
             let mut urls = Vec::new();
-            let result = install_with(profile.path(), id, None, |url, _limit| {
+            let result = install_with(profile.path(), &release, None, false, &[], |url, _limit| {
                 urls.push(url.to_owned());
                 if urls.len() == 1 {
                     return Ok(manifest.to_vec());
@@ -185,17 +256,48 @@ mod tests {
             calls += 1;
             Ok(Vec::new())
         };
-        assert!(install_with(profile.path(), "../cabinet", None, &mut download).is_err());
         assert!(
             install_with(
                 profile.path(),
-                "cabinet",
-                Some("local-build"),
+                &MarketplaceRelease {
+                    id: "../cabinet".into(),
+                    version: "0.0.4".into(),
+                    commit: "3baa38f22330adb1d712e5a001589ad421432b70".into(),
+                    digest: "sha256:invalid".into(),
+                    permissions: vec![],
+                },
+                None,
+                false,
+                &[],
                 &mut download
             )
             .is_err()
         );
-        assert!(install_with(profile.path(), "cabinet", None, &mut download).is_err());
+        assert!(
+            install_with(
+                profile.path(),
+                &release("cabinet"),
+                Some("local-build"),
+                false,
+                &[],
+                &mut download
+            )
+            .is_err()
+        );
+        assert!(
+            install_with(
+                profile.path(),
+                &release("cabinet"),
+                None,
+                false,
+                &[],
+                &mut download
+            )
+            .is_err()
+        );
+        let mut stale = release("cabinet");
+        stale.version = "0.0.3".into();
+        assert!(install_with(profile.path(), &stale, None, false, &[], &mut download).is_err());
         assert_eq!(calls, 1);
         assert!(!profile.path().join("external_plugins").exists());
     }

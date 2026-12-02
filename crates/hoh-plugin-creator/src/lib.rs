@@ -1,8 +1,10 @@
 //! Built-in authoring support for the in-tree Rust plugin workflow.
 
+mod pack;
 mod test;
 mod validation;
 
+pub use pack::{PackageReport, pack_package};
 pub use test::TestReport;
 pub use validation::{FORMAT_VERSION, Issue};
 

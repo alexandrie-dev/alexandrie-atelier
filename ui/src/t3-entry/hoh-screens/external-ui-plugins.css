@@ -24,6 +24,13 @@
   gap: 0.5rem;
 }
 
+.hoh-external-ui__plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 .hoh-external-ui h2,
 .hoh-external-ui strong { font-weight: 600; }
 

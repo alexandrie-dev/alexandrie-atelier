@@ -1804,7 +1804,14 @@ describe("EnvironmentThreads", () => {
       expect(
         Option.getOrThrow(expanded.data).turnItems.some((item) => item.id === olderItem.id),
       ).toBe(true);
-      expect(expanded.history.hasMoreHistory).toBe(false);
+      expect(expanded.history).toMatchObject({
+        historyCursor: "socket-history-cursor",
+        hasMoreHistory: true,
+        windowTarget: olderItem.id,
+        windowCursor: null,
+        windowHasMore: false,
+        windowLoading: false,
+      });
     }),
   );
 
@@ -1917,9 +1924,12 @@ describe("EnvironmentThreads", () => {
         yield* Deferred.await(activityStarted);
         const preview = yield* SubscriptionRef.get(harness.threadState);
         expect(preview.history).toMatchObject({
-          loading: true,
+          loading: false,
           historyCursor: "progressive-cursor",
-          expanded: true,
+          expanded: false,
+          windowTarget: message.messageId,
+          windowCursor: "progressive-cursor",
+          windowLoading: true,
         });
         expect(
           Option.getOrThrow(preview.data).visibleTurnItems.map((row) => row.sourceItemId),
@@ -1933,32 +1943,44 @@ describe("EnvironmentThreads", () => {
         }
         yield* Deferred.succeed(releaseActivity, undefined);
         const result = yield* Fiber.join(loading);
-        if (mode === "replacement snapshot") {
-          expect(result).toEqual({ _tag: "noop" });
-          const state = yield* SubscriptionRef.get(harness.threadState);
-          expect(Option.getOrThrow(state.data).visibleTurnItems).toEqual(
-            BASE_PROJECTION.visibleTurnItems,
-          );
-          expect(state.history.historyCursor).toBeNull();
-          return;
-        }
         if (mode === "retry") {
           expect(result._tag).toBe("error");
-          expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
+          const failed = yield* SubscriptionRef.get(harness.threadState);
+          expect(failed.history).toMatchObject({
+            error: null,
+            windowLoading: false,
+            windowCursor: "progressive-cursor",
+          });
+          expect(failed.history.windowError).not.toBeNull();
+          expect(yield* harness.loadEarlier(message.messageId)).toEqual({ _tag: "loaded" });
         } else expect(result).toEqual({ _tag: "loaded" });
         const complete = yield* SubscriptionRef.get(harness.threadState);
+        const liveCursor = mode === "replacement snapshot" ? null : "progressive-cursor";
         expect(complete.history).toMatchObject({
           loading: false,
-          historyCursor: mode === "retry" ? "before-prompt" : "next-cursor",
+          historyCursor: liveCursor,
           error: null,
-          latestLocalTurnOrdinal: 47,
+          windowTarget: message.messageId,
+          windowCursor: "next-cursor",
+          windowLoading: false,
+          windowError: null,
         });
+        if (mode !== "replacement snapshot") expect(complete.history.latestLocalTurnOrdinal).toBe(47);
         expect(
           Option.getOrThrow(complete.data).visibleTurnItems.map((row) => row.sourceItemId),
-        ).toEqual(
-          mode === "retry" ? [prompt.id, message.id, activity.id] : [message.id, activity.id],
-        );
-        expect(Option.getOrThrow(complete.data).turnItems).toHaveLength(mode === "retry" ? 3 : 2);
+        ).toEqual([message.id, activity.id]);
+        expect(Option.getOrThrow(complete.data).turnItems).toHaveLength(2);
+        // Continuing the addressed window advances only its own cursor.
+        expect(yield* harness.loadEarlier(message.messageId)).toEqual({ _tag: "loaded" });
+        const extended = yield* SubscriptionRef.get(harness.threadState);
+        expect(extended.history).toMatchObject({
+          historyCursor: liveCursor,
+          windowCursor: "before-prompt",
+        });
+        expect(
+          Option.getOrThrow(extended.data).visibleTurnItems.map((row) => row.sourceItemId),
+        ).toEqual([prompt.id, message.id, activity.id]);
+        expect(Option.getOrThrow(extended.data).turnItems).toHaveLength(3);
       }),
   );
 

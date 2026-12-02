@@ -86,6 +86,77 @@
   font-size: 0.8125rem;
 }
 
+.hoh-marketplace__catalog-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--plugin-line));
+  border-radius: 8px;
+  color: var(--destructive);
+}
+
+.hoh-marketplace__catalog-error button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.hoh-marketplace-card__permissions {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--plugin-inset);
+  font-size: 0.8125rem;
+}
+
+.hoh-marketplace-card__permissions h4 {
+  margin-bottom: 6px;
+  font-weight: 650;
+}
+
+.hoh-marketplace-card__permissions ul {
+  display: grid;
+  gap: 4px;
+  padding-inline-start: 18px;
+  list-style: disc;
+}
+
+.hoh-marketplace-card__permission-change {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+}
+
+.hoh-marketplace-card__digest {
+  align-self: start;
+  padding: 8px 12px;
+  border: 1px solid var(--plugin-line);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.hoh-marketplace-card__digest summary {
+  cursor: pointer;
+}
+
+.hoh-marketplace-card__digest dl {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.hoh-marketplace-card__digest dt {
+  font-weight: 600;
+}
+
+.hoh-marketplace-card__digest dd {
+  overflow-wrap: anywhere;
+}
+
 .hoh-marketplace__notice {
   margin-bottom: 8px;
 }

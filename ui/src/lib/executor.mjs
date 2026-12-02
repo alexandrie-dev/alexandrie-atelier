@@ -38,7 +38,17 @@ export function discoverView(result) {
   // A version the engine could not recognise is refused at the start of a chat, like an unsupported one.
   if (result?.versionStatus !== 'supported') return { ...base, ready: false, tone: 'bad', headline: UNKNOWN_VERSION_TEXT };
   if (result?.auth === 'unauthenticated') return { ...base, ready: false, tone: 'bad', headline: 'Claude установлен, но в него не вошли. Откройте Claude, войдите и нажмите «Проверить ещё раз».' };
-  if (result?.auth !== 'authenticated') return { ...base, ready: false, tone: 'bad', headline: 'Claude установлен, но не удалось узнать, вошли ли в него. Откройте Claude, войдите и нажмите «Проверить ещё раз».' };
+  if (result?.auth !== 'authenticated') {
+    const detail = typeof result?.detail === 'string' ? result.detail.trim() : '';
+    return {
+      ...base,
+      ready: false,
+      tone: 'bad',
+      headline: detail
+        ? `Claude установлен, но состояние входа не подтверждено: ${detail} Повторите проверку после входа.`
+        : 'Claude установлен, но не удалось узнать, вошли ли в него. Откройте Claude, войдите и нажмите «Проверить ещё раз».',
+    };
+  }
   return { ...base, ready: true, tone: 'ok', headline: 'Готово. Ничего вводить не нужно.', warning: '' };
 }
 

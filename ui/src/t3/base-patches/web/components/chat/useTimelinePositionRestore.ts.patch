@@ -1,0 +1,40 @@
+--- a/web/components/chat/useTimelinePositionRestore.ts
++++ b/web/components/chat/useTimelinePositionRestore.ts
+@@ -47,0 +48,13 @@
++export function resolveTimelineRestoreAnchor(
++  rows: ReadonlyArray<MessagesTimelineRow>,
++  position: RememberedTimelinePosition,
++) {
++  const index = rows.findIndex((row) => row.id === position.rowId);
++  if (index >= 0) return { index, rowId: position.rowId, offset: position.offsetWithinRow };
++  const fallback = rows.findIndex((row) => row.id === position.fallbackRowId);
++  const message = fallback >= 0 ? fallback : rows.findIndex((row) => row.kind === "message");
++  const availableIndex = Math.max(0, message);
++  const row = rows[availableIndex];
++  return row ? { index: availableIndex, rowId: row.id, offset: 0 } : undefined;
++}
++
+@@ -86 +99 @@
+-  const index = position ? rows.findIndex((row) => row.id === position.rowId) : -1;
++  const anchor = position?.atEnd === false ? resolveTimelineRestoreAnchor(rows, position) : undefined;
+@@ -107 +120 @@
+-      ? index >= 0
++      ? anchor
+@@ -109 +122 @@
+-            index,
++            index: anchor.index,
+@@ -112 +125 @@
+-            viewOffset: -position.offsetWithinRow,
++            viewOffset: -anchor.offset,
+@@ -114 +127 @@
+-        : list.scrollToOffset({ offset: position.scrollOffset, animated: false })
++        : undefined
+@@ -124 +137 @@
+-    } else if (position?.atEnd === false && index >= 0) {
++    } else if (anchor) {
+@@ -130 +143 @@
+-          const rowIndex = state.indexByKey(position.rowId);
++          const rowIndex = state.indexByKey(anchor.rowId);
+@@ -139 +152 @@
+-                position.offsetWithinRow,
++                anchor.offset,

@@ -14,15 +14,57 @@ type SessionSideChat = NonNullable<SessionListResult['sessions'][number]['sideCh
 type ChatTitleKind = NonNullable<SessionListResult['sessions'][number]['chatTitle']>['kind'];
 
 export const HOH_PROJECT_ID = 'hoh-project';
+export const NO_PROJECT_TITLE = 'No project';
 const NODE_ID = 'hoh-node';
 const INLINE_TOOL_OUTPUT_LIMIT = 8_192;
 const TOOL_DETAIL_OUTPUT_LIMIT = 131_072;
+export const TOOL_OUTPUT_PAGE_SIZE = 16_384;
+const TOOL_OUTPUT_MARKER = '\n\n…\n\n';
+
+function boundedToolOutput(value: string, limit: number) {
+  if (value.length <= limit) return { output: value, outputTruncatedChars: 0 };
+  const available = limit - TOOL_OUTPUT_MARKER.length;
+  const headSize = Math.ceil(available / 2);
+  const tailSize = Math.floor(available / 2);
+  const output = value.slice(0, headSize) + TOOL_OUTPUT_MARKER + value.slice(-tailSize);
+  return { output, outputTruncatedChars: value.length - available };
+}
+
+function fileSearchResults(output: string) {
+  const results: Array<{ fileName: string; line?: number; column?: number; preview?: string }> = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (results.length >= 200) break;
+    const line = rawLine.trim();
+    if (!line || /^(?:no (?:files? )?(?:found|matches)|no matches found|0 matches?)\.?$/i.test(line)) continue;
+    const match = /^(.*?):(\d{1,9})(?::(\d{1,9}))?:\s?(.*)$/.exec(line);
+    if (match?.[1]?.trim()) {
+      results.push({ fileName: match[1].trim(), line: Number(match[2]), ...(match[3] ? { column: Number(match[3]) } : {}), ...(match[4] ? { preview: match[4] } : {}) });
+    } else if (/^(?:\.?\.?\/|\/|[\w.-]+\/)[^\s]+$/.test(line) || /^[\w.-]+\.[A-Za-z0-9_-]+$/.test(line)) {
+      results.push({ fileName: line });
+    }
+  }
+  return results;
+}
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const nullableIso = (ms: number | null) => ms === null ? null : iso(ms);
 const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const nonBlank = (value: string, fallback: string) => value.trim() ? value.trim() : fallback;
+function localizedApprovalText(value: { readonly en: string; readonly [locale: string]: string | undefined } | undefined): string | undefined {
+  if (!value) return undefined;
+  const appLocale = typeof document === 'undefined' ? '' : document.documentElement.lang;
+  const browserLocales = typeof navigator === 'undefined' ? [] : [...(navigator.languages ?? []), navigator.language];
+  const languages = [appLocale, ...browserLocales];
+  for (const language of languages) {
+    if (!language) continue;
+    const key = language.toLowerCase();
+    const match = Object.keys(value).find(locale => locale.toLowerCase() === key)
+      ?? Object.keys(value).find(locale => locale.toLowerCase().split('-')[0] === key.split('-')[0]);
+    if (match && value[match]?.trim()) return value[match]!.trim();
+  }
+  return text(value.en).trim() || Object.values(value).find((candidate): candidate is string => !!candidate?.trim())?.trim();
+}
 export function contentText(blocks: unknown): string {
   return Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text').map(block => text(block.text)).join('') : '';
 }
@@ -56,6 +98,7 @@ type GoalStatus = typeof GOAL_STATUSES[number];
 interface Goal {
   objective: string;
   status: GoalStatus;
+  pauseReason?: string;
   tokensUsed?: number;
   tokenBudget?: number | null;
   timeUsedSeconds?: number;
@@ -67,7 +110,8 @@ function readGoal(value: unknown): Goal | null {
   const status = GOAL_STATUSES.find(status => status === data.status);
   if (!objective || !status) return null;
   const usage = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  return { objective, status, tokensUsed: usage(data.tokensUsed), tokenBudget: usage(data.tokenBudget), timeUsedSeconds: usage(data.timeUsedSeconds) };
+  const pauseReason = text(data.pauseReason).trim();
+  return { objective, status, ...(pauseReason ? { pauseReason } : {}), tokensUsed: usage(data.tokensUsed), tokenBudget: usage(data.tokenBudget), timeUsedSeconds: usage(data.timeUsedSeconds) };
 }
 interface Run { id: string; ordinal: number; model: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
@@ -163,6 +207,8 @@ export interface HomeEntry {
   id: string; title: string; projectId: string;
   providerInstanceId: string;
   projectStats?: HomeProjectStats;
+  /** Present only for an actionable request in a side chat, so Home can name its parent. */
+  parentTitle?: string;
   pluginCreator?: boolean;
   pinnedAt?: number;
   state: 'working' | 'waiting' | 'done' | 'ended';
@@ -176,6 +222,8 @@ export interface HomeEntry {
   interrupted?: boolean;
   /** The person explicitly stopped this turn; Home keeps it visible without presenting it as a crash. */
   stopped?: boolean;
+  /** The executor ended this run with an error; it remains Inactive but is distinguishable from a clean close. */
+  failed?: boolean;
   request?: { id: string; kind: 'approval' | 'question'; requestKind: string | null; text: string };
   requestStartedAt?: number;
   /** Subagents of the run: Claude's Task (Agent) calls — name and kind from the call, state from its result. */
@@ -188,8 +236,8 @@ export interface HomeProjectStats {
   reportedCostUsd?: number;
 }
 export interface HomeAgent {
-  id: string; name: string; kind: string; state: 'working' | 'done' | 'failed';
-  startedAt: number; doneAt: number | null; currentStep: string | null;
+  id: string; name: string; kind: string; state: 'working' | 'waiting' | 'done' | 'failed' | 'interrupted';
+  startedAt: number; doneAt: number | null; currentStep: string | null; result: string | null;
 }
 
 /** Claude starts a subagent with its Task tool (named Agent in newer versions): the call is the subagent. */
@@ -247,6 +295,8 @@ export class ThreadModel {
   running = false;
   /** The engine itself said the chat is working (`session.status`), not just its history. */
   engineRunning = false;
+  private persistenceWarning: 'unsaved' | 'interrupted' | null = null;
+  private persistenceTail: { fromSeq: number; throughSeq: number } | null = null;
   /** The person pressed Stop for the current turn: however it ends, it ends stopped. */
   private stopRequested = false;
   /** The last turn was closed by `settleUnfinished`, a guess the engine may still correct. */
@@ -266,9 +316,14 @@ export class ThreadModel {
   private readonly messageJournal = new WeakMap<Message, MessageJournal>();
   private readonly items: Item[] = [];
   private readonly itemsById = new Map<string, Item>();
+  /** Full tool text is kept out of thread snapshots and fetched only by a scoped page request. */
+  private readonly fullToolOutputs = new Map<string, string>();
   private readonly itemsByRun = new Map<string, Set<Item>>();
   private readonly childrenByParent = new Map<string, Set<Item>>();
   private readonly codexSubagents = new Map<string, NativeSubagent>();
+  /** Current-process Claude task identities observed in live typed telemetry. Replay never arms Stop. */
+  private readonly claudeNativeTasks = new Map<string, { taskId: string; toolUseId: string; runId: string | null }>();
+  private currentClaudeTaskLaunch: string | null = null;
   private readonly openItems = new Set<Item>();
   private visibleItems = 0;
   private readonly messages: Message[] = [];
@@ -280,7 +335,10 @@ export class ThreadModel {
   private readonly plans: Record<string, any>[] = [];
   private readonly live = new Map<string, Live>();
   private readonly retired = new Set<string>();
+  private readonly streamGaps = new Map<string, string>();
+  private readonly streamGapNotices = new Map<string, string>();
   private readonly calls = new Map<string, string>();
+  private readonly backgroundJobs = new Map<string, string>();
   private nativeSessionId: string | null = null;
   private goal: Goal | null = null;
   /** Name and input of each tool call by the engine's call id: a permission request names its call. */
@@ -306,6 +364,38 @@ export class ThreadModel {
     if (this.executor !== 'kimi') this.stopRequested = true;
   }
   clearStopTime(ordinal: number) { this.stopRequested = false; delete this.stopTimes[String(ordinal)]; }
+  requestStop(at: number) {
+    const run = this.stopRun();
+    if (!run) return undefined;
+    const id = 'item-stop-request-' + run.id;
+    if (!this.item(id)) this.addItem({ ...this.base(id, 'run_interrupt_request', 'running', at, run.id), message: 'Stopping…' });
+    this.touch(at);
+    return { runId: run.id, ordinal: run.ordinal };
+  }
+  markStopUnresponsive(runId: string, at: number) {
+    const item = this.item('item-stop-request-' + runId);
+    if (!item || item.type !== 'run_interrupt_request') return false;
+    Object.assign(item, { unresponsiveAt: iso(at), updatedAt: iso(at) });
+    this.touch(at);
+    return true;
+  }
+  clearStopRequest(runId: string, at: number) {
+    const item = this.item('item-stop-request-' + runId);
+    if (!item || item.type !== 'run_interrupt_request') return false;
+    this.removeItem(item);
+    this.touch(at);
+    return true;
+  }
+  stopRunId(ordinal: number) { return this.runs.find(run => run.ordinal === ordinal)?.id; }
+  hasPendingStopRequest() {
+    const run = this.stopRun();
+    return !!run && this.item('item-stop-request-' + run.id)?.type === 'run_interrupt_request';
+  }
+  confirmedStopOrdinal() {
+    const run = this.runs.at(-1);
+    return run && this.item('item-stop-' + run.id)?.type === 'run_interrupt_result' ? run.ordinal : undefined;
+  }
+  hasGappedStreams() { return this.streamGaps.size > 0; }
   /** Durable start from the engine; turn/start normally precedes its user/message. */
   private pendingTurnStart: number | null = null;
   /** Until the next message, a start may belong to the preceding open run or a new one. */
@@ -330,6 +420,46 @@ export class ThreadModel {
 
   private touch(at: number) { if (at > this.updatedAt) this.updatedAt = at; }
   private item(id: string) { return this.itemsById.get(id); }
+
+  updatePersistenceWarning(
+    next: 'unsaved' | 'saved' | 'interrupted',
+    at: number,
+    tail?: { fromSeq: number; throughSeq: number },
+  ): boolean {
+    // A replacement process cannot confirm a previous process's buffered events.
+    if (this.persistenceWarning === 'interrupted') return false;
+    if (next === 'interrupted' && this.persistenceWarning !== 'unsaved') return false;
+    if (next === 'saved' && (tail?.fromSeq !== this.persistenceTail?.fromSeq
+      || tail?.throughSeq !== this.persistenceTail?.throughSeq)) return false;
+    const warning = next === 'saved' ? null : next;
+    const nextTail = warning === 'unsaved' ? tail ?? this.persistenceTail : warning === 'interrupted' ? this.persistenceTail : null;
+    if (warning === this.persistenceWarning
+      && nextTail?.fromSeq === this.persistenceTail?.fromSeq
+      && nextTail?.throughSeq === this.persistenceTail?.throughSeq) return false;
+    const id = `durability-warning-${this.id}`;
+    const previous = this.item(id);
+    if (previous) this.removeItem(previous);
+    this.persistenceWarning = warning;
+    this.persistenceTail = nextTail;
+    if (warning) {
+      const range = this.persistenceTail
+        ? ` Events ${this.persistenceTail.fromSeq}–${this.persistenceTail.throughSeq} (${this.persistenceTail.throughSeq - this.persistenceTail.fromSeq + 1} total).`
+        : '';
+      this.addItem({
+        ...this.base(id, 'system_notice', 'completed', at, null),
+        level: 'warning',
+        message: warning === 'unsaved'
+          ? `Some recent conversation updates are not saved yet.${range} Retrying automatically.`
+          : `The engine stopped before Atelier could confirm that recent conversation updates were saved.${range}`,
+      });
+    }
+    return true;
+  }
+
+  restorePersistenceWarning(tail: { fromSeq: number; throughSeq: number }, at: number) {
+    this.updatePersistenceWarning('unsaved', at, tail);
+    this.updatePersistenceWarning('interrupted', at);
+  }
 
   private addItem(item: Item) {
     this.items.push(item);
@@ -437,9 +567,19 @@ export class ThreadModel {
       if (index < 0 && !this.runsById.has('run-' + messageId)) return false;
     }
     this.echoed.set(engineId, messageId);
+    this.clearKimiPromptUnconfirmed(messageId);
     if (index >= 0) this.outgoing.splice(index, 1);
     if (!this.outgoing.length) this.kimiCancelledReceipts.clear();
     return true;
+  }
+
+  hasJournalMessage(engineId: string) {
+    const message = this.messagesById.get(this.echoed.get(engineId) ?? engineId);
+    return !!message && this.messageJournal.has(message);
+  }
+
+  prepareSendRetry(messageId: string) {
+    this.echoed.set(messageId, messageId);
   }
 
   hasKimiPromptEcho(messageId: string) {
@@ -447,7 +587,37 @@ export class ThreadModel {
     return run !== undefined && run.status !== 'queued';
   }
 
-  /** `session/prompt` failed: the run never started. Shown as T3 shows a provider failure (an `error` item). */
+  markKimiPromptUnconfirmed(messageId: string, at: number) {
+    const id = 'item-send-confirmation-' + messageId;
+    const existing = this.item(id);
+    if (existing) Object.assign(existing, {
+      message: 'Atelier could not confirm whether it received this message. Check this chat before sending it again.',
+      status: 'completed', updatedAt: iso(at), completedAt: iso(at),
+    });
+    else this.addItem({
+      ...this.base(id, 'system_notice', 'completed', at, 'run-' + messageId),
+      level: 'warning',
+      message: 'Atelier could not confirm whether it received this message. Check this chat before sending it again.',
+    });
+    this.touch(at);
+  }
+
+  markKimiPromptPending(messageId: string, at: number) {
+    const id = 'item-send-confirmation-' + messageId;
+    if (!this.item(id)) this.addItem({
+      ...this.base(id, 'system_notice', 'pending', at, 'run-' + messageId),
+      level: 'warning',
+      message: 'Atelier is waiting to confirm whether it received this message. Do not send it again until the chat updates.',
+    });
+    this.touch(at);
+  }
+
+  clearKimiPromptUnconfirmed(messageId: string) {
+    const notice = this.item('item-send-confirmation-' + messageId);
+    if (notice) this.removeItem(notice);
+  }
+
+  /** The send was not confirmed. Preserve the message and tell the person to check history before another attempt. */
   sendFailed(messageId: string, at: number, error?: unknown, afterReplay = false) {
     const index = this.outgoing.findIndex(entry => entry.messageId === messageId);
     if (index >= 0) this.outgoing.splice(index, 1);
@@ -457,9 +627,14 @@ export class ThreadModel {
     if (run && (run.status === 'running' || run.status === 'queued')) { run.status = 'failed'; run.completedAt = at; }
     const item = this.item('item-' + messageId);
     if (item?.status === 'pending' && item.type === 'user_message') this.settleItem(item, 'completed', at);
+    const failure = providerFailure(error, 'transport_error', 'The message could not be sent.');
+    const uncertain = afterReplay || failure.code === null || ['connecting', 'reconnecting', 'connection-interrupted', 'failed', 'request-timeout'].includes(failure.code);
     this.addItem({
-      ...this.base('item-error-' + messageId, 'error', 'failed', at, run?.id ?? null), title: 'Message not sent',
-      failure: providerFailure(error, 'transport_error', 'The message was not sent. Try again.'),
+      ...this.base('item-error-' + messageId, 'error', 'failed', at, run?.id ?? null),
+      title: uncertain ? 'Delivery unconfirmed' : 'Message not sent',
+      failure: uncertain
+        ? { ...failure, message: 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.' }
+        : failure,
     });
     this.running = this.executor === 'kimi' && this.activeRunId() !== null;
     this.touch(at);
@@ -473,6 +648,7 @@ export class ThreadModel {
     const pending = this.outgoing.findIndex(entry => known ? entry.messageId === known : entry.text === value);
     if (known && pending >= 0) this.outgoing.splice(pending, 1);
     const messageId = known ?? (pending >= 0 ? this.outgoing.splice(pending, 1)[0].messageId : 'msg-' + engineId);
+    this.clearKimiPromptUnconfirmed(messageId);
     this.echoed.set(engineId, messageId);
     if (startsTurn) {
       const authoringPrefix = isSecretaryThreadId(this.id) ? readSecretaryPromptPrefix(value)
@@ -482,6 +658,16 @@ export class ThreadModel {
     const run = this.runsById.get('run-' + messageId);
     if (run) {
       if (this.pendingStartJournal?.run === run) this.pendingStartJournal = null;
+      const sendFailure = this.item('item-error-' + messageId);
+      if (sendFailure && engineId === messageId) {
+        this.removeItem(sendFailure);
+        if (run.status === 'failed') {
+          run.status = 'running';
+          run.startedAt ??= at;
+          run.completedAt = null;
+          this.running = true;
+        }
+      }
       if (run.status === 'queued') {
         run.status = 'running';
         run.startedAt = run.requestedAt;
@@ -554,9 +740,16 @@ export class ThreadModel {
 
   private assistantText(key: string, messageId: string, value: string, at: number, parentItemId: string | null, run: Run | null, interrupted: boolean, journal: MessageJournal) {
     if (run?.status === 'interrupted' && run.completedAt !== null && this.stopTimes[String(run.ordinal)] !== undefined) at = Math.min(at, run.completedAt);
-    const found = [...this.live.entries()].find(([, live]) => live.key === key && live.parts.text);
+    const found = [...this.live.entries()].find(([, live]) => live.key === key);
     const part = found?.[1].parts.text;
-    if (found) this.consumeLivePart(found[0], 'text');
+    if (found && part) this.consumeLivePart(found[0], 'text');
+    if (found) {
+      const noticeId = this.streamGapNotices.get(found[0]);
+      const notice = noticeId ? this.item(noticeId) : undefined;
+      if (notice) this.removeItem(notice);
+      this.streamGaps.delete(found[0]);
+      this.streamGapNotices.delete(found[0]);
+    }
     const id = part?.itemId ?? 'item-a-' + messageId;
     const existing = this.item(id);
     if (!value) {
@@ -626,6 +819,16 @@ export class ThreadModel {
     return parentCallId ? this.toolInputs.get(parentCallId)?.itemId ?? null : null;
   }
 
+  private subagentReport(item: Item): string {
+    const result = visibleSubagentResult(item.subagentResult);
+    if (result) return result;
+    const childMessages = [...(this.childrenByParent.get(item.id) ?? [])]
+      .filter(child => child.type === 'assistant_message')
+      .map(child => text(child.text).trim())
+      .filter(Boolean);
+    return visibleSubagentResult(childMessages.join('\n\n'));
+  }
+
   /** Fold native child items into the output of T3's ordinary expandable Agent/Task tool row. */
   private refreshSubagent(parentItemId: string) {
     const parent = this.item(parentItemId);
@@ -675,7 +878,7 @@ export class ThreadModel {
       title: text(update.title).trim().slice(0, 300) || previous?.title || prompt.split('\n')[0].slice(0, 100) || null,
       model: text(update.model).trim() || previous?.model || null,
       prompt,
-      result: text(update.result).trim().slice(0, 4_096) || (reopened ? null : previous?.result ?? null),
+      result: text(update.result).trim() || (reopened ? null : previous?.result ?? null),
       startedAt: reopened || !previous ? time : previous.startedAt,
       completedAt: itemIsOpen(status) ? null : previous?.completedAt ?? time,
       updatedAt: time,
@@ -734,16 +937,59 @@ export class ThreadModel {
     const output = contentText(message.content) || text(message.content);
     const failed = message.isError === true;
     if (isSubagentCall(item)) {
-      item.subagentResult = output.slice(0, 20_000);
+      item.subagentResult = output;
     } else if (item.type === 'command_execution') {
       const match = Array.from(output.matchAll(/\[(?:Command finished with exit code|shell exited: code)\s+(-?\d+)\]/gi)).at(-1);
       const exitCode = match ? Number(match[1]) : undefined;
-      Object.assign(item, { output: output.slice(0, TOOL_DETAIL_OUTPUT_LIMIT), ...(exitCode === undefined ? {} : { exitCode }), ...(failed || (exitCode ?? 0) !== 0 ? { outputIndicatesFailure: true } : {}) });
-    } else if (item.type === 'dynamic_tool') item.output = output.slice(0, TOOL_DETAIL_OUTPUT_LIMIT);
-    if (item.parentItemId) item.subagentOutput = output.slice(0, 20_000);
+      Object.assign(item, {
+        ...boundedToolOutput(output, TOOL_DETAIL_OUTPUT_LIMIT),
+        ...(exitCode === undefined ? {} : { exitCode }),
+        ...(failed || (exitCode ?? 0) !== 0 ? { outputIndicatesFailure: true } : {}),
+      });
+      if (output.length > TOOL_DETAIL_OUTPUT_LIMIT) this.fullToolOutputs.set(item.id, output);
+    } else if (item.type === 'dynamic_tool') {
+      Object.assign(item, boundedToolOutput(output, TOOL_DETAIL_OUTPUT_LIMIT));
+      if (output.length > TOOL_DETAIL_OUTPUT_LIMIT) this.fullToolOutputs.set(item.id, output);
+    } else if (item.type === 'file_search') {
+      const bounded = boundedToolOutput(output, TOOL_DETAIL_OUTPUT_LIMIT);
+      Object.assign(item, bounded, { results: fileSearchResults(bounded.output) });
+      if (output.length > TOOL_DETAIL_OUTPUT_LIMIT) this.fullToolOutputs.set(item.id, output);
+    }
+    if (item.parentItemId) item.subagentOutput = output;
     this.settleItem(item, failed ? 'failed' : 'completed', at);
     if (isSubagentCall(item)) this.refreshSubagent(item.id);
     if (item.parentItemId) this.refreshSubagent(item.parentItemId);
+  }
+
+  private backgroundJobRegistered(data: Record<string, any>, at: number, runId: string | null) {
+    const jobId = text(data.jobId);
+    if (!jobId) return;
+    const known = this.backgroundJobs.get(jobId);
+    if (known && this.item(known)) return;
+    const id = `background-job:${encodeURIComponent(jobId)}`;
+    const label = text(data.label).trim() || 'Background work';
+    const item = {
+      ...this.base(id, 'dynamic_tool', 'running', at, runId, null),
+      toolName: 'Background job', title: label, input: label, jobId,
+      jobKind: text(data.kind) || 'job',
+    };
+    this.backgroundJobs.set(jobId, id);
+    this.addItem(item);
+  }
+
+  private backgroundJobSettled(data: Record<string, any>, at: number, runId: string | null) {
+    const jobId = text(data.jobId);
+    if (!jobId) return;
+    this.backgroundJobRegistered(data, Number(data.startedAt) || at, runId);
+    const itemId = this.backgroundJobs.get(jobId);
+    const item = itemId ? this.item(itemId) : undefined;
+    if (!item) return;
+    const status = text(data.status);
+    const terminal: Status = status === 'completed' ? 'completed' : status === 'killed' ? 'cancelled' : 'failed';
+    const detail = text(data.detail).trim();
+    item.output = detail || (terminal === 'completed' ? 'Background work completed.' : terminal === 'cancelled' ? 'Background work stopped.' : 'Background work failed.');
+    item.outputIndicatesFailure = terminal === 'failed';
+    this.settleItem(item, terminal, at);
   }
 
   private updateUsage(rawUsage: unknown, at: number, run: Run | null | undefined = this.currentRun()) {
@@ -850,17 +1096,33 @@ export class ThreadModel {
     }
     for (const parentId of subagents) this.refreshSubagent(parentId);
     for (const live of this.live.values()) this.retired.add(live.attemptId);
+    for (const [attempt, noticeId] of this.streamGaps) {
+      const notice = this.item(noticeId);
+      if (!notice) {
+        this.streamGaps.delete(attempt);
+        this.streamGapNotices.delete(attempt);
+        continue;
+      }
+      if (run && notice.runId !== run.id) continue;
+      Object.assign(notice, {
+        message: 'Live updates ended before the complete response was available in the journal.',
+        status: 'completed', updatedAt: iso(at), completedAt: iso(at),
+      });
+      this.streamGaps.delete(attempt);
+    }
     // Keep settled parts until their durable assistant/message replaces them. Stop may
     // publish turn/end before that message; discarding the mapping duplicates the answer.
     for (const request of this.requests) if (request.status === 'pending' && !this.deferredRequestIds.has(request.id)) { request.status = 'cancelled'; request.resolvedAt = at; }
     // Mark only an explicit Stop: the click supplies it live and the engine's user cause
     // reconstructs it from the journal after a restart.
     if (status === 'interrupted' && userStopped && run && !this.item('item-stop-' + run.id)) {
+      this.clearStopRequest(run.id, at);
       this.addItem({
         ...this.base('item-stop-' + run.id, 'run_interrupt_result', 'completed', at, run.id),
         message: 'Stopped by user',
       });
     }
+    if (run && status !== 'interrupted') this.clearStopRequest(run.id, at);
     if (closing && status === 'interrupted' && !userStopped && run && !this.item('item-stop-' + run.id) && !this.item('item-interrupted-' + run.id)) {
       this.addItem({
         ...this.base('item-interrupted-' + run.id, 'system_notice', 'completed', at, run.id),
@@ -879,13 +1141,66 @@ export class ThreadModel {
     this.running = journalRun !== undefined && latest !== run && (latest?.status === 'queued' || latest?.status === 'running' || latest?.status === 'waiting');
   }
 
+  private applyClaudeTaskTelemetry(data: Record<string, any>, at: number, liveEvent: boolean) {
+    if (data.harness !== 'claude') return false;
+    const value = record(data.record);
+    const provenance = record(value.provenance);
+    const launchId = text(provenance.launchId);
+    if (!launchId || this.nativeSessionId === null || provenance.nativeSessionId !== this.nativeSessionId) return false;
+    const payload = record(value.payload);
+    const update = record(payload.update);
+    const updated = payload.kind === 'background-task-updated';
+    if (!updated && payload.kind !== 'background-task') return false;
+    const task = updated ? payload : record(update.task);
+    const taskId = text(task.taskId);
+    const toolUseId = text(task.toolUseId);
+    const runId = text(task.runId) || null;
+    if (!taskId) return false;
+
+    if (!updated && update.subtype === 'task_started') {
+      const itemId = this.toolInputs.get(toolUseId)?.itemId;
+      const item = itemId ? this.item(itemId) : undefined;
+      if (!liveEvent || task.taskType !== 'local_agent' || !toolUseId || !item || !isSubagentCall(item)) return false;
+      if (this.currentClaudeTaskLaunch !== launchId) {
+        this.claudeNativeTasks.clear();
+        this.currentClaudeTaskLaunch = launchId;
+      }
+      const previous = this.claudeNativeTasks.get(item.id);
+      if (previous && (previous.taskId !== taskId || previous.runId !== runId || previous.toolUseId !== toolUseId)) {
+        this.claudeNativeTasks.delete(item.id);
+      } else {
+        this.claudeNativeTasks.set(item.id, { taskId, toolUseId, runId });
+      }
+      return true;
+    }
+
+    if (launchId !== this.currentClaudeTaskLaunch) return false;
+    const status = text(updated ? record(payload.patch).status : update.status);
+    const outcome = status === 'completed' || status === 'failed' ? status
+      : ['stopped', 'killed', 'cancelled', 'canceled', 'interrupted'].includes(status) ? 'interrupted'
+      : update.subtype === 'task_notification' ? undefined : null;
+    if (outcome === null) return false;
+    const matches = [...this.claudeNativeTasks].filter(([, active]) =>
+      taskId === active.taskId && (!runId || runId === active.runId) && (!toolUseId || toolUseId === active.toolUseId));
+    for (const [itemId] of matches) {
+      this.claudeNativeTasks.delete(itemId);
+      const item = matches.length === 1 ? this.item(itemId) : undefined;
+      if (item && outcome) this.settleItem(item, outcome, at);
+    }
+    return matches.length > 0;
+  }
+
   /** One durable session event of the engine (`session/events` or `session.event`). Returns whether it changed the thread. */
-  applyEvent(event: { seq?: unknown; type?: unknown; time?: unknown; data?: unknown }, acceptEngineTitle = false): boolean {
+  applyEvent(event: { seq?: unknown; type?: unknown; time?: unknown; data?: unknown }, acceptEngineTitle = false, liveEvent = false): boolean {
     const seq = event?.seq as number;
     if (!Number.isSafeInteger(seq) || this.seen.has(seq)) return false;
     this.seen.add(seq);
     const at = typeof event.time === 'number' && event.time > 0 ? event.time : Date.now();
     const data = record(event.data);
+    if (event.type === 'plugin:hoh-external-harness/telemetry') {
+      const taskChanged = this.applyClaudeTaskTelemetry(data, at, liveEvent);
+      return this.recordReportedCost(data, seq) || taskChanged;
+    }
     if (event.type === 'plugin:external-harness/goal') {
       // Forked chat history retains the record, but its native binding is cleared.
       if (this.nativeSessionId === null || data.nativeSessionId !== this.nativeSessionId) return false;
@@ -910,6 +1225,10 @@ export class ThreadModel {
       const nativeSessionId = text(data.nativeSessionId) || null;
       const goalCleared = nativeSessionId !== this.nativeSessionId && this.goal !== null;
       if (nativeSessionId !== this.nativeSessionId) {
+        if (this.nativeSessionId !== nativeSessionId) {
+          this.claudeNativeTasks.clear();
+          this.currentClaudeTaskLaunch = null;
+        }
         this.nativeSessionId = nativeSessionId;
         this.goal = null;
       }
@@ -1023,9 +1342,6 @@ export class ThreadModel {
       }
       case 'turn/usage':
       case 'plugin:hoh/context-usage': this.updateUsage(data.usage, at, outputRun); break;
-      case 'plugin:hoh-external-harness/telemetry':
-        if (!this.recordReportedCost(data, event.seq as number)) return false;
-        break;
       case 'turn/end': {
         this.pendingTurnStart = null;
         this.journalTurn = null;
@@ -1051,6 +1367,8 @@ export class ThreadModel {
         break;
       }
       case 'tool/call': this.toolCall(data, at, outputRun?.id ?? null); break;
+      case 'job/registered': this.backgroundJobRegistered(data, at, outputRun?.id ?? null); break;
+      case 'job/settled': this.backgroundJobSettled(data, at, outputRun?.id ?? null); break;
       // The permission request of a tool call: the card shows that call as T3 shows a Claude request.
       case 'approval/asked': {
         const id = text(data.id);
@@ -1088,9 +1406,27 @@ export class ThreadModel {
     }
     const live = this.live.get(attempt);
     if (!live) return false;
-    if (frame.type === 'gap') { live.gapped = true; return false; }
+    if (frame.type === 'gap') {
+      if (live.gapped) return false;
+      live.gapped = true;
+      const current = this.currentRun();
+      const turn = Number(live.turn);
+      const matching = Number.isSafeInteger(turn) && turn > 0 ? this.runs[turn - 1] : undefined;
+      const run = current && (current.status === 'running' || current.status === 'waiting') ? current : matching;
+      const noticeId = 'item-stream-gap-' + attempt;
+      this.streamGaps.set(attempt, noticeId);
+      this.streamGapNotices.set(attempt, noticeId);
+      if (!this.item(noticeId)) this.addItem({
+        ...this.base(noticeId, 'system_notice', 'running', at, run?.id ?? null),
+        message: 'Live updates were interrupted. Recovering the complete response from the journal…',
+        level: 'info',
+      });
+      this.touch(at);
+      return true;
+    }
     if (frame.type === 'end') {
       this.retired.add(attempt);
+      if (live.gapped) return true;
       let changed = false;
       for (const part of Object.values(live.parts)) {
         const item = this.item(part.itemId);
@@ -1163,11 +1499,28 @@ export class ThreadModel {
   private stopRun() {
     const kimi = this.executor === 'kimi';
     const run = kimi ? this.kimiTurnRun(null) : this.currentRun();
-    return run && (run.status === 'running' || run.status === 'waiting' || (kimi && run.status === 'completed')) ? run : undefined;
+    if (run && (run.status === 'running' || run.status === 'waiting' || (kimi && run.status === 'completed'))) return run;
+    // A Kimi prompt can be accepted while its receipt is lost, before the journal
+    // assigns it a native turn. Let Stop target that exact local run so the engine
+    // can fence its admission without cancelling a later turn in the same session.
+    if (kimi) {
+      return this.runs.findLast(candidate => candidate.status === 'queued'
+        && this.item('item-send-confirmation-' + candidate.userMessageId) !== undefined);
+    }
+    return undefined;
   }
 
   stopRunOrdinal() { return this.stopRun()?.ordinal; }
   isKimiPromptQueued(ordinal: number) { return this.runs[ordinal - 1]?.status === 'queued'; }
+
+  /** Stable Kimi SDK message id for one still-queued local run; undefined after worker claim. */
+  kimiQueuedNativeMessageId(runId: string): string | undefined {
+    if (this.executor !== 'kimi') return undefined;
+    const run = this.runsById.get(runId);
+    if (!run || run.status !== 'queued') return undefined;
+    for (const [nativeId, localId] of this.echoed) if (localId === run.userMessageId) return nativeId;
+    return undefined;
+  }
 
   discardLostKimiPrompts(): boolean {
     return this.discardKimiPrompts(new Set(this.runs.filter(run => run.status === 'queued').map(run => run.userMessageId)), true);
@@ -1239,7 +1592,7 @@ export class ThreadModel {
       ...((this.executor === 'codex' && request.requestKind === 'command' && request.itemId && request.prompt) ? { prompt: request.prompt } : text(params.humanText) ? { prompt: text(params.humanText) } : {}),
       // T3's own set for a Claude request without a standing grant (apps/server ClaudeAdapterV2.ts
       // `CLAUDE_NO_STANDING_GRANT_OPTIONS`): HoH allows one action at a time.
-      options: [{ decision: 'decline', label: 'Decline' }, { decision: 'accept', label: 'Approve' }],
+      options: [{ decision: 'decline', label: 'Decline' }, { decision: 'accept', label: 'Allow once' }],
     });
     if (run && run.status === 'running') run.status = 'waiting';
     this.touch(at);
@@ -1275,23 +1628,31 @@ export class ThreadModel {
       ...this.base('item-question-' + question.requestId, 'secret_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
       label: nonBlank(text(entry.header), 'Credential'),
-      reason: entry.question,
+      reason: nonBlank(text(entry.question), 'This request requires a credential to continue. The requester did not provide a reason.'),
       delivery: 'file',
       secretStatus: 'pending',
     });
     else this.addItem({
       ...this.base('item-question-' + question.requestId, 'user_input_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
-      questions: question.questions.map((entry, index) => ({
-        id: nonBlank(entry.id, 'q' + index),
-        header: nonBlank(text(entry.header), 'Question'),
-        question: nonBlank([entry.question, entry.detail].filter(Boolean).join('\n\n'), 'Question'),
-        options: (entry.options ?? []).filter(option => text(option.label).trim()).map(option => ({
-          label: option.label.trim(), description: nonBlank(text(option.description), option.label.trim()), value: option.label.trim(),
-        })),
-        multiSelect: entry.multiSelect === true,
-        allowCustomAnswer: true,
-      })),
+      questions: question.questions.map((entry, index) => {
+        const approvalIntent = entry.intent?.kind === 'approval' ? entry.intent : undefined;
+        const displayQuestion = localizedApprovalText(approvalIntent?.display?.question);
+        const displayDetail = localizedApprovalText(approvalIntent?.display?.detail);
+        const displayApprove = localizedApprovalText(approvalIntent?.display?.approve);
+        const subject = text(approvalIntent?.subject?.name).trim();
+        return {
+          id: nonBlank(entry.id, 'q' + index),
+          header: nonBlank([subject, text(entry.header).trim()].filter(Boolean).join(' · '), 'Question'),
+          question: nonBlank([displayQuestion ?? entry.question, displayDetail, entry.detail].filter(Boolean).join('\n\n'), 'Question'),
+          options: (entry.options ?? []).filter(option => text(option.label).trim()).map(option => ({
+            label: option.label.trim() === approvalIntent?.approve ? displayApprove ?? option.label.trim() : option.label.trim(),
+            description: nonBlank(text(option.description), option.label.trim()), value: option.label.trim(),
+          })),
+          multiSelect: entry.multiSelect === true,
+          allowCustomAnswer: true,
+        };
+      }),
     });
     const run = deferAttribution ? undefined : this.currentRun();
     if (run && run.status === 'running') run.status = 'waiting';
@@ -1475,15 +1836,21 @@ export class ThreadModel {
     }
   }
 
-  turnItemDetail(itemId: string): Item | null {
+  turnItemDetail(itemId: string, outputOffset?: number): Item | null {
     const item = this.item(itemId);
-    return item ? { ...item } : null;
+    if (!item) return null;
+    const fullOutput = this.fullToolOutputs.get(itemId);
+    if (outputOffset !== undefined && fullOutput !== undefined) {
+      const offset = Math.min(Math.max(0, Math.floor(outputOffset)), Math.max(0, fullOutput.length - 1));
+      return { ...item, output: fullOutput.slice(offset, offset + TOOL_OUTPUT_PAGE_SIZE) };
+    }
+    return { ...item };
   }
 
   private wireTurnItem(item: Item): Item {
-    if ((item.type === 'command_execution' || item.type === 'dynamic_tool') && !isSubagentCall(item)
+    if ((item.type === 'command_execution' || item.type === 'dynamic_tool' || item.type === 'file_search') && !isSubagentCall(item)
       && typeof item.output === 'string' && item.output.length > INLINE_TOOL_OUTPUT_LIMIT) {
-      const { output: _output, ...rest } = item;
+      const { output: _output, results: _results, ...rest } = item;
       return { ...rest, outputOmitted: true };
     }
     return { ...item };
@@ -1508,11 +1875,16 @@ export class ThreadModel {
   }
 
   private subagentProjection() {
-    const projectNative = (agent: NativeSubagent, harness: 'codex' | 'claude') => ({
+    const projectNative = (agent: NativeSubagent, harness: 'codex' | 'claude', sourceItemId?: string, nativeTask?: { taskId: string; toolUseId: string } | null) => ({
       ...agent, threadId: this.id, parentNodeId: NODE_ID, origin: 'provider_native' as const,
       createdBy: 'agent' as const, driver: harness === 'codex' ? 'codex' as const : 'claudeAgent' as const,
       providerInstanceId: EXECUTOR_INSTANCES[harness],
-      providerThreadId: null, childThreadId: null, nativeTaskRef: null,
+      providerThreadId: null, childThreadId: null,
+      nativeTaskRef: nativeTask ? {
+        driver: 'claudeAgent' as const, nativeId: nativeTask.taskId, strength: 'strong' as const,
+        fingerprint: nativeTask.toolUseId,
+      } : null,
+      ...(sourceItemId ? { sourceItemId } : {}),
     });
     const codex = [...this.codexSubagents.values()].map(agent => projectNative(agent, 'codex'));
     if (this.executor !== 'claude') return codex;
@@ -1520,7 +1892,9 @@ export class ThreadModel {
       const input = record(item.input);
       const prompt = text(input.prompt).trim().slice(0, 4_096);
       const children = [...(this.childrenByParent.get(item.id) ?? [])];
-      const status = !itemIsOpen(item.status) && children.some(child => itemIsOpen(child.status)) ? 'running' : item.status;
+      const task = this.claudeNativeTasks.get(item.id);
+      const status = task || (!itemIsOpen(item.status) && children.some(child => itemIsOpen(child.status)))
+        ? 'running' : item.status;
       const latestChild = children.at(-1);
       const updatedAt = latestChild && latestChild.updatedAt > item.updatedAt ? latestChild.updatedAt : item.updatedAt;
       return projectNative({
@@ -1530,11 +1904,11 @@ export class ThreadModel {
         title: text(input.description).trim() || prompt.split('\n')[0].slice(0, 100) || text(input.subagent_type) || null,
         model: text(input.model) || null,
         prompt,
-        result: visibleSubagentResult(item.subagentResult).slice(0, 4_096) || null,
+        result: this.subagentReport(item) || null,
         startedAt: item.startedAt,
         completedAt: itemIsOpen(status) ? null : updatedAt,
         updatedAt,
-      }, 'claude');
+      }, 'claude', item.id, task);
     });
     return [...codex, ...claude];
   }
@@ -1620,13 +1994,29 @@ export class ThreadModel {
       // The Agent/Task result is authoritative: a subagent may recover from a failed inner command.
       const failed = item.status === 'failed';
       const completedTimes = [item, ...children].map(candidate => candidate.completedAt ? Date.parse(candidate.completedAt) : null).filter((value): value is number => value !== null);
+      const state = active ? (item.status === 'waiting' ? 'waiting' : 'working')
+        : failed ? 'failed' : item.status === 'interrupted' || item.status === 'cancelled' ? 'interrupted' : 'done';
       return {
         id: item.id, kind, name: text(input.description) || text(input.prompt).slice(0, 80) || kind,
-        state: active ? 'working' : failed ? 'failed' : 'done',
+        state,
         startedAt: Date.parse(item.startedAt), doneAt: active ? null : completedTimes.length ? Math.max(...completedTimes) : null,
         currentStep: currentStep ? currentStep.slice(0, 160) : null,
+        result: this.subagentReport(item) || null,
       };
     });
+    for (const agent of this.codexSubagents.values()) {
+      if (agent.runId !== run.id) continue;
+      const state = agent.status === 'pending' || agent.status === 'running' ? 'working'
+        : agent.status === 'waiting' ? 'waiting'
+        : agent.status === 'failed' ? 'failed'
+        : agent.status === 'interrupted' || agent.status === 'cancelled' ? 'interrupted' : 'done';
+      agents.push({
+        id: agent.id, name: agent.title || agent.prompt.split('\n')[0] || 'Codex agent', kind: 'Codex', state,
+        startedAt: Date.parse(agent.startedAt), doneAt: itemIsOpen(agent.status) ? null : Date.parse(agent.completedAt ?? agent.updatedAt),
+        currentStep: itemIsOpen(agent.status) ? agent.result?.slice(0, 160) ?? null : null,
+        result: agent.result,
+      });
+    }
     const pending = this.requests.find(request => request.status === 'pending');
     const waitingItem = pending && this.items.find(item => item.requestId === pending.id);
     const open = run.status === 'queued' || run.status === 'running' || run.status === 'waiting';
@@ -1637,12 +2027,15 @@ export class ThreadModel {
     return {
       id: this.id, title: this.titleText(), projectId: this.projectId, providerInstanceId: this.instanceId(),
       ...(this.pluginCreator ? { pluginCreator: true } : {}),
-      state: open ? (pending ? 'waiting' : 'working') : run.status === 'completed' ? 'done' : 'ended',
+      // Requests are actionable state in their own right. A request can arrive with a
+      // terminal run snapshot, so it must keep Home waiting until the request is resolved.
+      state: pending && waitingItem ? 'waiting' : open ? (pending ? 'waiting' : 'working') : run.status === 'completed' ? 'done' : 'ended',
       turnOrdinal: run.ordinal,
       startedAt: run.startedAt ?? run.requestedAt, doneAt: run.completedAt,
       steps: { done: steps.filter(item => item.status !== 'running' && item.status !== 'waiting').length, total: steps.length }, agents,
       ...(interrupted ? { interrupted: true } : {}),
       ...(stopped ? { stopped: true } : {}),
+      ...(run.status === 'failed' ? { failed: true } : {}),
       ...(pending && waitingItem ? {
         request: { id: pending.id, kind: pending.kind === 'user_input' || pending.kind === 'secret' ? 'question' : 'approval', requestKind: waitingItem.requestKind ?? null, text: question || text(waitingItem.prompt) },
         requestStartedAt: pending.createdAt,
@@ -1692,7 +2085,7 @@ export class ThreadModel {
 export function hohProject(workspaceRoot: string, at: number) {
   return {
     id: HOH_PROJECT_ID,
-    title: 'No project',
+    title: NO_PROJECT_TITLE,
     workspaceRoot,
     projectIcon: { kind: 'lucide', name: 'message-square-dashed', color: 'gray' },
     repositoryIdentity: null,

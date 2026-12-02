@@ -106,10 +106,63 @@ fn numeric_status(code: &Option<Value>) -> Option<u16> {
     u16::try_from(n).ok().filter(|n| (400..600).contains(n))
 }
 
-/// Seconds, or an HTTP date that this adapter does not parse (local servers send seconds).
+/// A delta-seconds value or an HTTP date. Past dates and malformed values are ignored.
 pub fn retry_after_ms(value: &str) -> Option<f64> {
-    let seconds: f64 = value.trim().parse().ok()?;
-    (seconds.is_finite() && seconds > 0.0).then_some(seconds * 1000.0)
+    retry_after_ms_at(value, jiff::Timestamp::now().as_millisecond())
+}
+
+fn retry_after_ms_at(value: &str, now_ms: i64) -> Option<f64> {
+    let value = value.trim();
+    let numeric = match value.split_once('.') {
+        Some((integer, fraction)) => {
+            !integer.is_empty()
+                && !fraction.is_empty()
+                && integer.bytes().all(|byte| byte.is_ascii_digit())
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+    };
+    if numeric {
+        let seconds = value.parse::<f64>().ok()?;
+        return (seconds.is_finite() && seconds > 0.0).then_some(seconds * 1000.0);
+    }
+    let target_ms = jiff::fmt::rfc2822::parse(value)
+        .ok()?
+        .timestamp()
+        .as_millisecond();
+    let delay = target_ms.checked_sub(now_ms)? as f64;
+    (delay.is_finite() && delay > 0.0).then_some(delay)
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::retry_after_ms_at;
+
+    #[test]
+    fn retry_after_accepts_seconds_and_future_http_dates() {
+        assert_eq!(retry_after_ms_at("2", 0), Some(2_000.0));
+        assert_eq!(retry_after_ms_at("1.5", 0), Some(1_500.0));
+        let now = "2037-10-21T07:27:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        assert_eq!(
+            retry_after_ms_at("Wed, 21 Oct 2037 07:28:00 GMT", now),
+            Some(60_000.0)
+        );
+        assert_eq!(
+            retry_after_ms_at("Wed, 21 Oct 2015 07:28:00 GMT", now),
+            None
+        );
+        assert!(
+            retry_after_ms_at("Thu, 31 Dec 2099 23:59:59 GMT", now)
+                .unwrap()
+                .is_finite()
+        );
+        for invalid in ["1e2", "+1", "1.", ".5", "not a date"] {
+            assert_eq!(retry_after_ms_at(invalid, now), None, "{invalid:?}");
+        }
+    }
 }
 
 /// Classify a server error. `status` is the HTTP status when the error preceded streaming;

@@ -7,8 +7,9 @@ use hoh_kernel::Kernel;
 use hoh_plugin_creator::{Creator, FORMAT_VERSION, Issue, LinkedManifest, PluginCreator, Template};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
-pub const HELP: &str = "\nPlugin Creator:\n  hoh plugin templates [--json]\n  hoh plugin guide <basic|tool|session-panel> [--json]\n  hoh plugin new <id> [--template <basic|tool>] [--json]\n  hoh plugin check <id> [--json]\n  hoh plugin test <id> [--json]\n";
+pub const HELP: &str = "\nPlugin Creator:\n  hoh plugin templates [--json]\n  hoh plugin guide <basic|tool|session-panel> [--json]\n  hoh plugin new <id> [--template <basic|tool>] [--json]\n  hoh plugin check <id> [--json]\n  hoh plugin test <id> [--json]\n  hoh plugin pack <package-folder> [--json]\n";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
@@ -18,6 +19,7 @@ pub enum AuthorCommand {
     New { id: String, template: Template },
     Check { id: String },
     Test { id: String },
+    Pack { path: PathBuf },
 }
 
 /// Leave the legacy profile-scoped package forwarding grammar to the launcher.
@@ -33,7 +35,7 @@ pub fn parse(
     if plugin != "plugin"
         || !matches!(
             verb.as_str(),
-            "templates" | "guide" | "new" | "check" | "test"
+            "templates" | "guide" | "new" | "check" | "test" | "pack"
         )
     {
         return None;
@@ -88,6 +90,9 @@ pub fn parse(
         },
         ("check", [id]) => AuthorCommand::Check { id: (*id).into() },
         ("test", [id]) => AuthorCommand::Test { id: (*id).into() },
+        ("pack", [path]) if !path.starts_with('-') => AuthorCommand::Pack {
+            path: (*path).into(),
+        },
         _ => {
             return Some(Err(argument_error(
                 output,
@@ -120,6 +125,19 @@ fn error_report(issue: &Issue) -> Value {
 }
 
 pub async fn run(command: AuthorCommand, json: bool, host: &CliHost) -> Result<i32, BoxError> {
+    if let AuthorCommand::Pack { path } = &command {
+        return match hoh_plugin_creator::pack_package(path) {
+            Ok(report) => {
+                let text = format!(
+                    "Plugin package {} validated. SHA-256: {}\n",
+                    report.id, report.digest
+                );
+                render(&host.io, json, &report, &text)?;
+                Ok(0)
+            }
+            Err(issue) => render_error(&host.io, json, issue),
+        };
+    }
     let kernel = Kernel::start();
     let ctx = kernel.root();
     let result = async {
@@ -198,6 +216,7 @@ pub async fn run(command: AuthorCommand, json: bool, host: &CliHost) -> Result<i
                 render(&host.io, json, &report, &text)?;
                 Ok(i32::from(!report.ok))
             }
+            AuthorCommand::Pack { .. } => unreachable!("handled before the plugin service starts"),
         }
     }.await;
     kernel.shutdown().await;

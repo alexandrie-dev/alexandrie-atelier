@@ -18,7 +18,11 @@ export interface FileSaveTarget {
   readonly relativePath: string;
 }
 
-export type FilePendingListener = (relativePath: string, pending: boolean) => void;
+export type FilePendingListener = (
+  relativePath: string,
+  pending: boolean,
+  saveError?: unknown,
+) => void;
 
 export interface FileSaveSessionDeps {
   readonly debounceMs: number;
@@ -67,6 +71,9 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       // the session is released still has to clear the pending marker.
       onPendingChange: (pending) => {
         for (const listener of listeners.keys()) listener(target.relativePath, pending);
+      },
+      onFailure: (error) => {
+        for (const listener of listeners.keys()) listener(target.relativePath, true, error);
       },
       persist: (contents) => deps.persist(target, contents),
       onConfirmed: (contents) => deps.confirm(target, contents),
@@ -129,6 +136,9 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
+    retry(target: FileSaveTarget): void {
+      sessions.get(fileSaveKey(target))?.coordinator.flush();
+    },
   };
 }
 
@@ -175,4 +185,9 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+/** Retries the latest unsaved contents without changing the editor draft. */
+export function retryFileSaveSession(target: FileSaveTarget): void {
+  fileSaveSessions.retry(target);
 }

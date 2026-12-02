@@ -1,13 +1,13 @@
 //! HoH additions. Open design decisions are documented in PORT_NOTES.md.
 use crate::{
-    ApprovalOutcome, JsonObject, SessionEvent, WorkingDirectoryRootIdentity, choices, object,
-    optional,
+    ApprovalOutcome, JsonObject, SecretString, SessionEvent, WorkingDirectoryRootIdentity, choices,
+    object, optional,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KimiStopGeneration {
     pub source: String,
@@ -33,7 +33,77 @@ impl KimiStopGeneration {
     }
 }
 
+/// Window stop/admission identity shared by every executor. It is deliberately an
+/// optional prompt field so ordinary SDK prompt callers keep their existing contract.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StopGeneration {
+    pub source: String,
+    pub generation: u64,
+    pub run_id: String,
+}
+
+impl StopGeneration {
+    pub const FIELD: &str = "hohStopGeneration";
+
+    pub fn from_params(params: &Value) -> Result<Option<Self>, &'static str> {
+        let Some(value) = params.get(Self::FIELD) else {
+            return Ok(None);
+        };
+        let invalid = "Invalid Stop generation";
+        let stamp = Self::deserialize(value).map_err(|_| invalid)?;
+        if stamp.source.trim().is_empty()
+            || stamp.source.len() > 128
+            || stamp.generation > 9_007_199_254_740_991
+            || stamp.run_id.trim().is_empty()
+            || stamp.run_id.len() > 256
+        {
+            return Err(invalid);
+        }
+        Ok(Some(stamp))
+    }
+}
+
 object!(IdParams { id: String });
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedMessageCancelParams {
+    pub session_id: String,
+    pub message_id: String,
+}
+object!(QueuedMessageCancelResult { cancelled: bool });
+object!(JobOutputParams {
+    id: String,
+    session_id: String,
+    from: f64
+});
+object!(JobKillParams {
+    id: String,
+    session_id: String
+});
+choices!(JobOutputChannel { Stdout => "stdout", Stderr => "stderr", Log => "log" });
+optional!(JobOutputChunk {
+    at: u64, text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    channel: Option<JobOutputChannel>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    gap_before: Option<bool>,
+});
+object!(JobOutputResult { chunks: Vec<JobOutputChunk>, next: u64, lossy: bool });
+choices!(JobKillOutcome { Requested => "requested", AlreadyFinished => "already-finished" });
+object!(JobKillResult {
+    outcome: JobKillOutcome
+});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubagentStopParams {
+    pub session_id: String,
+    pub task_id: String,
+    pub tool_use_id: String,
+}
+object!(SubagentStopResult { stopped: bool });
 object!(IdRev {
     id: String,
     rev: u64
@@ -46,6 +116,9 @@ optional!(SessionListParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    headers_only: Option<bool>,
 });
 object!(SessionSideChat {
     parent_session_id: String,
@@ -78,6 +151,9 @@ optional!(SessionSummary {
     updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
+    created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
     side_chat: Option<SessionSideChat>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
@@ -89,7 +165,43 @@ optional!(SessionSummary {
     #[schemars(required)]
     chat_title_read: Option<bool>,
 });
-object!(SessionListResult { sessions: Vec<SessionSummary> });
+optional!(SessionListResult {
+    sessions: Vec<SessionSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    inventory_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    inventory_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<SessionListDiagnostic>,
+});
+optional!(SessionListDiagnostic {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    id: Option<String>,
+    state: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recovery_candidates: Vec<SessionRecoveryCandidate>,
+});
+object!(SessionRecoveryCandidate {
+    copy_number: u32,
+    version: String,
+    created_at: i64,
+    format_version: u64,
+    size_bytes: u64,
+});
+object!(SessionRecoveryRestoreParams {
+    session_id: String,
+    version: String,
+});
+object!(SessionRecoveryRestoreResult { session_id: String });
+object!(SessionTrashRestoreParams { entry_id: String });
+object!(SessionTrashEntry {
+    entry_id: String,
+    id: String,
+    created_at: u64
+});
+object!(SessionTrashListResult { entries: Vec<SessionTrashEntry> });
 optional!(SessionEventsParams {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
@@ -100,7 +212,16 @@ optional!(SessionEventsParams {
     tail: Option<bool>,
     limit: u32,
 });
-object!(SessionEventsResult { events: Vec<SessionEvent>, next_seq: i64 });
+optional!(SessionEventsResult {
+    events: Vec<SessionEvent>,
+    next_seq: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    has_more: Option<bool>,
+});
 object!(SessionForkForEditParams {
     session_id: String,
     message_id: String,
@@ -352,6 +473,60 @@ optional!(ScheduleRun {
     fired_at: Option<u64>,
     status: ScheduleRunStatus,
 });
+object!(ScheduleCatalogPage { items: Vec<JsonObject>, shown: u64, total: u64, limit: u64, offset: u64 });
+object!(ScheduleDeliveryRetention {
+    days: u64,
+    records: u64
+});
+optional!(ScheduleDeliveryRecord {
+    scheduled_at: String, delivered_at: String, message_id: String, target_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    prompt: Option<String>,
+});
+optional!(ScheduleDeliveryPage {
+    id: String, records: Vec<ScheduleDeliveryRecord>, earlier_records_unavailable: bool,
+    earlier_records_pruned: bool, retention: ScheduleDeliveryRetention,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    next_before: Option<String>,
+});
+choices!(ScheduleResultCode {
+    NotFound => "schedule_not_found", CursorNotFound => "delivery_cursor_not_found",
+    Conflict => "schedule_conflict", ExecutionPending => "schedule_execution_pending"
+});
+object!(ScheduleServiceFailure {
+    id: String,
+    code: ScheduleResultCode
+});
+object!(ScheduleServiceDelete {
+    id: String,
+    deleted: bool
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ScheduleCatalogResult {
+    Page(ScheduleCatalogPage),
+    Legacy(Vec<Schedule>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ScheduleDeliveryResult {
+    Page(ScheduleDeliveryPage),
+    Failure(ScheduleServiceFailure),
+    Legacy(Vec<ScheduleRun>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ScheduleRemoveResult {
+    Deleted(ScheduleServiceDelete),
+    Failure(ScheduleServiceFailure),
+    Legacy(crate::Empty),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ArtifactListParams {
@@ -425,15 +600,25 @@ pub enum ArtifactRenderResult {
         truncated: bool,
     },
 }
-object!(ModelProbeParams {
+optional!(ModelProbeParams {
     base_url: String,
-    model: String
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    api_key: Option<SecretString>
 });
-object!(ModelProbeResult {
+optional!(ModelProbeResult {
     ok: bool,
     latency_ms: u64,
     tool_calls: bool,
-    models: Vec<String>
+    models: Vec<String>,
+    #[serde(default)]
+    model_listed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<ModelProbeError>
+});
+object!(ModelProbeError {
+    code: String,
+    message: String
 });
 
 pub const SECRETARY_PROPOSE_METHOD: &str = "hoh/model/secretary/propose";
@@ -497,11 +682,16 @@ object!(ViewSettings {
     theme: Theme,
     font_size: u32
 });
-object!(Settings {
+optional!(Settings {
     model: ModelSettings,
     security: Permissions,
-    view: ViewSettings
+    view: ViewSettings,
+    #[serde(default, skip_serializing_if = "is_false")]
+    model_recovery_required: bool
 });
+fn is_false(value: &bool) -> bool {
+    !value
+}
 optional!(SettingsSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
@@ -879,11 +1069,14 @@ optional!(ExecutorCommand {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     argument_hint: Option<String>,
 });
-object!(ExecutorCommandsResult {
+optional!(ExecutorCommandsResult {
     executor: String,
     cwd: String,
     commands: Vec<ExecutorCommand>,
-    skills: Vec<ExecutorCommand>
+    skills: Vec<ExecutorCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    skills_error: Option<String>,
 });
 // `hoh/workspace/add` (HOH-41): a folder the person added as a project in the main window; the
 // engine keeps it (next to its profile) as a folder `/`, `$` and `@` answer for before the

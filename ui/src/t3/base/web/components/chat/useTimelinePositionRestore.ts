@@ -45,6 +45,19 @@ export function settleListScroll(
 export const measuredEndOffset = (element: HTMLElement) =>
   element.scrollHeight - element.clientHeight;
 
+export function resolveTimelineRestoreAnchor(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  position: RememberedTimelinePosition,
+) {
+  const index = rows.findIndex((row) => row.id === position.rowId);
+  if (index >= 0) return { index, rowId: position.rowId, offset: position.offsetWithinRow };
+  const fallback = rows.findIndex((row) => row.id === position.fallbackRowId);
+  const message = fallback >= 0 ? fallback : rows.findIndex((row) => row.kind === "message");
+  const availableIndex = Math.max(0, message);
+  const row = rows[availableIndex];
+  return row ? { index: availableIndex, rowId: row.id, offset: 0 } : undefined;
+}
+
 /**
  * Scrolls a newly shown thread back to where the user left it, or to its end,
  * and reports the thread positioned once the saved row settles. Any navigation
@@ -83,7 +96,7 @@ export function startTimelinePositionRestore({
   }
   let cancelled = false;
   const rows = list.getState().data as ReadonlyArray<MessagesTimelineRow>;
-  const index = position ? rows.findIndex((row) => row.id === position.rowId) : -1;
+  const anchor = position?.atEnd === false ? resolveTimelineRestoreAnchor(rows, position) : undefined;
   // Reading history or finding: follow lets go before the restore claims the viewport.
   if (position?.atEnd === false || releaseForFind) viewport.navigate({ releasesFollow: true });
   const releaseScrollHold = viewport.holdProgrammaticScroll();
@@ -104,14 +117,14 @@ export function startTimelinePositionRestore({
   };
   const scrolling =
     position?.atEnd === false
-      ? index >= 0
+      ? anchor
         ? list.scrollToIndex({
-            index,
+            index: anchor.index,
             animated: false,
             viewPosition: 0,
-            viewOffset: -position.offsetWithinRow,
+            viewOffset: -anchor.offset,
           })
-        : list.scrollToOffset({ offset: position.scrollOffset, animated: false })
+        : undefined
       : // initialScrollAtEnd measured this target; scrollToEnd would replace it with an estimate.
         listOpenedOn === listIdentityKey
         ? undefined
@@ -121,13 +134,13 @@ export function startTimelinePositionRestore({
     if (cancelled) return;
     if (settlesAtEnd) {
       await settleListScroll(list, measuredEndOffset, () => cancelled);
-    } else if (position?.atEnd === false && index >= 0) {
+    } else if (anchor) {
       // Keep the saved row mounted until its measured position and the DOM agree.
       await settleListScroll(
         list,
         (element) => {
           const state = list.getState();
-          const rowIndex = state.indexByKey(position.rowId);
+          const rowIndex = state.indexByKey(anchor.rowId);
           const row = rowIndex === undefined ? undefined : state.elementAtIndex(rowIndex);
           if (!row) return undefined;
           return Math.max(
@@ -136,7 +149,7 @@ export function startTimelinePositionRestore({
               element.scrollTop +
                 row.getBoundingClientRect().top -
                 element.getBoundingClientRect().top +
-                position.offsetWithinRow,
+                anchor.offset,
               measuredEndOffset(element),
             ),
           );

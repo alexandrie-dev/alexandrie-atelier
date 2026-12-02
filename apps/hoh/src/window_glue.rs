@@ -7,7 +7,7 @@ use hoh_error::BoxError;
 use hoh_kernel::{Cfg, Context, Inject, NoConfig, Plugin, Service};
 use hoh_loader::ProfileContextKey;
 use hoh_loader::cmdline::{AppStdin, Listener, Subscription};
-use hoh_model_host::{ModelHostKey, PersistedSettings};
+use hoh_model_host::{ModelHostKey, ModelSettingsPersistenceKey, PersistedSettings};
 use hoh_protocol::{ModelSettings, SettingsRulesSetParams, SettingsSetParams};
 use hoh_sdk_app::{SdkAppRuntimeHooks, SdkAppRuntimeKey};
 use hoh_sdk_jsonrpc_server::{
@@ -206,9 +206,8 @@ pub struct WindowModelSettingsDeps {
     profile: Service<ProfileContextKey>,
 }
 
-/// Keeps `hoh/settings/set` model changes across restarts. `hoh-model-host` holds the address and
-/// name in memory and starts from its config; this row restores the last saved pair over that
-/// config and saves each later change next to the profile (never the key: that is in credentials).
+/// Keeps `hoh/settings/set` model changes across restarts. The model host awaits this durable
+/// writer before publishing a new in-memory route; the watcher below retries first-run rule writes.
 pub struct WindowModelSettings;
 
 impl Plugin for WindowModelSettings {
@@ -225,7 +224,22 @@ impl Plugin for WindowModelSettings {
         let rules_path = deps.profile.dir.join(WINDOW_RULES_FILE);
         let host = deps.host.clone();
         let logger = ctx.logger();
-        if let Some(model) = load_saved::<ModelSettings>(&path, &logger).await {
+        let persist_path = path.clone();
+        ctx.provide::<ModelSettingsPersistenceKey>(Arc::new(move |model| {
+            let path = persist_path.clone();
+            Box::pin(async move {
+                save(&path, &model)
+                    .await
+                    .map_err(|error| Box::new(error) as BoxError)
+            })
+        }))
+        .await?;
+        let saved_model = load_saved::<ModelSettings>(&path, &logger).await;
+        let model_file_exists = tokio::fs::try_exists(&path).await.unwrap_or(true);
+        if model_file_exists && saved_model.is_none() {
+            deps.host.mark_model_recovery_required();
+        }
+        if let Some(model) = saved_model {
             let restored = if address_carries_credentials(&model.base_url) {
                 Err("the saved model address carries credentials".into())
             } else {
@@ -236,9 +250,10 @@ impl Plugin for WindowModelSettings {
                 })
                 .map(drop)
             };
-            if let Err(error) = restored {
+            if restored.is_err() {
+                deps.host.mark_model_recovery_required();
                 logger.warn(format!(
-                    "saved model settings {} were not applied: {error}",
+                    "saved model settings {} were not applied: the saved model configuration is invalid",
                     path.display()
                 ));
             }
@@ -263,7 +278,7 @@ impl Plugin for WindowModelSettings {
                     () = tokio::time::sleep(SAVE_RETRY), if failing => false,
                 };
                 let current = changes.borrow_and_update().clone();
-                failing = !persist(&current, &mut saved, &path, &rules_path, &logger).await;
+                failing = !persist(&current, &mut saved, &rules_path, &logger).await;
                 if last {
                     return Ok(());
                 }
@@ -277,30 +292,13 @@ impl Plugin for WindowModelSettings {
 async fn persist(
     current: &PersistedSettings,
     saved: &mut PersistedSettings,
-    model_path: &Path,
     rules_path: &Path,
     logger: &hoh_kernel::Logger,
 ) -> bool {
     let mut ok = true;
-    if current.model != saved.model && address_carries_credentials(&current.model.base_url) {
-        // The address is saved in clear: a secret in it never reaches the disk, whatever route put
-        // it into the live settings (an address from the profile, a caller that skipped the
-        // approval gate). It stays in memory only, and the next change is looked at again.
-        logger.warn(format!(
-            "model settings were not saved to {}: the model address carries credentials",
-            model_path.display()
-        ));
-    } else if current.model != saved.model {
-        match save(model_path, &current.model).await {
-            Ok(()) => saved.model = current.model.clone(),
-            Err(error) => {
-                ok = false;
-                logger.warn(format!(
-                    "model settings could not be saved to {}: {error}",
-                    model_path.display()
-                ));
-            }
-        }
+    if current.model != saved.model {
+        // The RPC has already waited for the synchronous model-settings writer.
+        saved.model = current.model.clone();
     }
     if current.rules != saved.rules
         && let Some(rules) = &current.rules
@@ -458,7 +456,7 @@ mod persistence_tests {
     }
 
     #[tokio::test]
-    async fn an_address_with_a_secret_never_reaches_the_disk() {
+    async fn watcher_does_not_save_unvalidated_model_changes() {
         let dir = tempfile::tempdir().unwrap();
         let model_path = dir.path().join("model-settings.json");
         let rules_path = dir.path().join("rules.json");
@@ -469,15 +467,17 @@ mod persistence_tests {
             "https://user:sk-live-123@host/v1?api_key=sk-live-123",
             "new",
         );
-        assert!(persist(&current, &mut saved, &model_path, &rules_path, &logger).await);
+        assert!(persist(&current, &mut saved, &rules_path, &logger).await);
         assert!(
             !model_path.exists(),
-            "a credential-bearing address was written"
+            "model changes must pass through the durable validated writer"
         );
 
         // The same path writes an ordinary address, so the guard is what held the first back.
         current = settings("http://127.0.0.1:9/v1", "new");
-        assert!(persist(&current, &mut saved, &model_path, &rules_path, &logger).await);
+        assert!(persist(&current, &mut saved, &rules_path, &logger).await);
+        assert!(!model_path.exists());
+        save(&model_path, &current.model).await.unwrap();
         let on_disk = std::fs::read_to_string(&model_path).unwrap();
         assert!(on_disk.contains("127.0.0.1:9") && !on_disk.contains("sk-live"));
     }

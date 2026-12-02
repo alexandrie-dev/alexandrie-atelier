@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JobKillResult",
+  "type": "object",
+  "properties": {
+    "outcome": {
+      "$ref": "#/$defs/JobKillOutcome"
+    }
+  },
+  "required": [
+    "outcome"
+  ],
+  "$defs": {
+    "JobKillOutcome": {
+      "type": "string",
+      "enum": [
+        "requested",
+        "already-finished"
+      ]
+    }
+  },
+  "x-method": "hoh/jobs/kill"
+}

@@ -108,6 +108,20 @@ mod folder_trust_tests {
     use super::*;
 
     #[test]
+    fn model_catalog_keeps_one_entry_per_trimmed_stable_id() {
+        let models = models_from(vec![
+            serde_json::json!({"model":" gpt-stub ","displayName":"First","isDefault":true}),
+            serde_json::json!({"id":"gpt-stub","displayName":"Duplicate"}),
+            serde_json::json!({"model":"gpt-other","displayName":"Other"}),
+        ]);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gpt-stub");
+        assert_eq!(models[0].display_name.as_deref(), Some("First"));
+        assert!(models[0].is_default);
+        assert_eq!(models[1].id, "gpt-other");
+    }
+
+    #[test]
     fn app_server_receives_explicit_project_trust() {
         let spec = app_server_spec(&CodexConfig::default(), Path::new("/project"), false);
         assert!(
@@ -148,6 +162,7 @@ fn auth_from(account: &Value) -> AuthState {
 }
 
 fn models_from(values: Vec<Value>) -> Vec<HarnessModel> {
+    let mut seen = HashSet::new();
     values
         .into_iter()
         .filter(|value| value.get("hidden").and_then(Value::as_bool) != Some(true))
@@ -159,6 +174,11 @@ fn models_from(values: Vec<Value>) -> Vec<HarnessModel> {
                 .trim()
                 .to_owned();
             if id.is_empty() {
+                return None;
+            }
+            // app-server can repeat a stable model id across pages. Keep the first occurrence
+            // so the server's ordering and default metadata remain authoritative.
+            if !seen.insert(id.clone()) {
                 return None;
             }
             let effort_levels = value
@@ -227,34 +247,60 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
     match probe {
         Ok(probe) => {
             let auth = auth_from(&probe.account);
+            let detail = if auth == AuthState::Unauthenticated {
+                Some("Codex is not signed in. Sign in with `codex login` and retry.".to_owned())
+            } else if !probe.models_complete {
+                Some("Codex model list is incomplete. Retry discovery.".to_owned())
+            } else if probe.models.is_empty() {
+                Some("Codex reported no available models. Retry discovery.".to_owned())
+            } else {
+                None
+            };
             (
                 Discovery {
                     installed: true,
                     version: probe.version,
                     auth,
                     models: models_from(probe.models),
-                    detail: (auth == AuthState::Unauthenticated).then(|| {
-                        "Вход в Codex не выполнен: запустите `codex` в терминале и войдите."
-                            .to_owned()
-                    }),
+                    detail,
                     supported_access_modes: probe.supported_access_modes,
                     failure: None,
                 },
-                VersionStatus::Supported,
+                // This adapter deliberately does not claim a version range that it has not
+                // checked. Discovery probes read-only methods; thread and turn methods are
+                // exercised only when the user starts a chat.
+                VersionStatus::Unknown,
             )
         }
-        Err(error) => (
-            Discovery {
-                installed: true,
-                version: None,
-                auth: AuthState::Unknown,
-                models: Vec::new(),
-                detail: Some(hoh_external_harness::redact::redact(&error.message)),
-                supported_access_modes: None,
-                failure: None,
-            },
-            VersionStatus::Unknown,
-        ),
+        Err(error) => {
+            let unsupported = error.code == "method-not-found";
+            (
+                Discovery {
+                    installed: true,
+                    version: None,
+                    auth: AuthState::Unknown,
+                    models: Vec::new(),
+                    detail: Some(if unsupported {
+                        "Codex does not support a required discovery method. Update Codex and retry."
+                            .to_owned()
+                    } else if error.message.contains("initialize") {
+                        "Codex did not complete initialize. Retry the discovery check.".to_owned()
+                    } else if error.message.contains("model/list") {
+                        "Codex did not return its model list (model/list). Retry discovery."
+                            .to_owned()
+                    } else {
+                        "Codex discovery failed. Retry the check.".to_owned()
+                    }),
+                    supported_access_modes: None,
+                    failure: None,
+                },
+                if unsupported {
+                    VersionStatus::Unsupported
+                } else {
+                    VersionStatus::Unknown
+                },
+            )
+        }
     }
 }
 
@@ -395,6 +441,7 @@ impl ExternalHarness for CodexHarness {
                     argument_hint: Some("<objective> | pause | resume | clear".to_owned()),
                 }],
                 skills: skills_from(&result, cwd_string)?,
+                skills_error: None,
             })
         })
     }
@@ -470,6 +517,7 @@ impl ExternalHarness for CodexHarness {
                     trusted,
                     model: params.model,
                     effort: params.effort,
+                    service_tier: params.service_tier.filter(|tier| tier == "fast"),
                     resume,
                 },
                 config,

@@ -207,8 +207,8 @@ async fn collects_healthy_descriptors_and_checks_every_identity_field() {
             &[CatalogSource {
                 header: h.clone(),
                 path: path.clone(),
+                compression,
             }],
-            compression,
             &signal,
         )
         .await
@@ -230,8 +230,8 @@ async fn collects_healthy_descriptors_and_checks_every_identity_field() {
                     &[CatalogSource {
                         header: serde_json::from_value(expected).unwrap(),
                         path: path.clone(),
+                        compression,
                     }],
-                    compression,
                     &signal,
                 )
                 .await,

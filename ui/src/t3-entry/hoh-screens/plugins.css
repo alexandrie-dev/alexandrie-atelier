@@ -631,3 +631,4 @@ html.dark .hoh-plugin-status:is([data-status="apply-error"], [data-status="confi
   .hoh-plugin-card__summary .hoh-plugin-entity { white-space: normal; }
   .hoh-plugin-detail__hero { flex-wrap: wrap; }
 }
+.hoh-plugins__title:focus { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 2px; }

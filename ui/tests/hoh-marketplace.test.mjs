@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { resolve } from 'node:path';
+import { componentHarness, textOf } from './screens-a/component-harness.mjs';
+
+const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginMarketplace.tsx');
+const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
+
+function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error = '', install = async () => {}, refresh = async () => {} } = {}) {
+  return {
+    '~/components/ui/alert-dialog': {
+      AlertDialog: 'alert-dialog', AlertDialogClose: 'alert-dialog-close',
+      AlertDialogDescription: 'alert-dialog-description', AlertDialogFooter: 'alert-dialog-footer',
+      AlertDialogHeader: 'alert-dialog-header', AlertDialogPopup: 'alert-dialog-popup',
+      AlertDialogTitle: 'alert-dialog-title',
+    },
+    '~/components/ui/button': { Button: 'button' },
+    'lucide-react': new Proxy({}, { get: (_, name) => String(name) }),
+    'react-markdown': { __esModule: true, default: 'markdown' },
+    '~/state/environments': { usePrimaryEnvironment: () => ({ serverConfig: { environment: { platform: { os: 'linux' } } } }) },
+    './external-ui-sdk': {
+      externalUiError: failure => String(failure),
+      installMarketplacePlugin: install,
+      refreshExternalUiCatalog: refresh,
+      useExternalUiCatalog: () => ({ desktop: true, catalog, error }),
+    },
+    './marketplace/official.json': { __esModule: true, default: listings },
+    './marketplace/cabinet.webp': 'cabinet-cover',
+    './marketplace/carousel.webp': 'carousel-cover',
+    './marketplace/cabinet.md?raw': '### Permissions\n- Secretary chat uses Atelier chat.',
+    './marketplace/carousel.md?raw': '### Permissions\n- Review queue access.',
+    './pages': { pages: { open() {} } },
+  };
+}
+
+test('shows release version and permissions before binding install to that exact release', async () => {
+  let selected;
+  let installedDigest;
+  let installs = 0;
+  const catalog = { packages: [{
+    id: 'cabinet', version: '0.0.3', digest: listings[0].previousDigests[0],
+    permissions: ['page', 'secretaryChat', 'storage'],
+  }], rejected: [], prepared: null };
+  const h = componentHarness(page, 'PluginMarketplace', mocks({
+    catalog,
+    install: async (release, digest) => {
+      installs++;
+      selected = release;
+      installedDigest = digest;
+    },
+  }));
+  await h.settle();
+  assert.match(h.text(), /v0\.0\.4/);
+  assert.match(h.text(), /Secretary chat — uses Atelier’s native chat/);
+  assert.match(h.text(), /Storage — saves data in the current Atelier profile/);
+  assert.match(h.text(), /Added: Report preview/);
+  const button = h.nodes().find(node => node.type === 'button' && node.props['aria-label'] === 'Update Cabinet');
+  assert.ok(button);
+  button.props.onClick();
+  button.props.onClick();
+  await h.settle();
+  assert.equal(installs, 1);
+  assert.equal(selected.id, 'cabinet');
+  assert.equal(selected.version, '0.0.4');
+  assert.equal(selected.digest, listings[0].digest);
+  assert.deepEqual(selected.permissions, ['page', 'secretaryChat', 'storage', 'reportPreview']);
+  assert.equal(installedDigest, listings[0].previousDigests[0]);
+  h.unmount();
+});
+
+test('shows the catalog failure reason and one retry action', async () => {
+  let retries = 0;
+  const h = componentHarness(page, 'PluginMarketplace', mocks({
+    catalog: null,
+    error: 'network unavailable',
+    refresh: async () => { retries++; },
+  }));
+  await h.settle();
+  assert.match(h.text(), /network unavailable/);
+  assert.equal(h.nodes().filter(node => node.type === 'button' && textOf(node).trim() === 'Retry').length, 1);
+  assert.ok(h.nodes().find(node => node.props['aria-label'] === 'Install Cabinet').disabled,
+    'Marketplace install stays unavailable until the catalog has been loaded');
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Retry').props.onClick();
+  await h.settle();
+  assert.equal(retries, 1);
+  h.unmount();
+});
+
+test('repairs a rejected official plugin from Marketplace after explicit permission approval', async () => {
+  let attempts = 0;
+  const calls = [];
+  const h = componentHarness(page, 'PluginMarketplace', mocks({
+    catalog: { packages: [], rejected: [{ id: 'cabinet', reason: 'Unsupported manifest version.' }], prepared: null },
+    install: async (...args) => {
+      calls.push(args);
+      attempts++;
+      if (attempts === 1) throw new Error('verified download unavailable');
+    },
+  }));
+  await h.settle();
+  assert.match(h.text(), /Unavailable package blocks this ID/);
+  const repair = h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet');
+  assert.ok(repair);
+  repair.props.onClick();
+  await h.settle();
+  assert.match(h.text(), /Repair Cabinet\?/);
+  assert.match(h.text(), /Review the requested access and confirm/);
+  assert.match(h.text(), /Storage — saves data in the current Atelier profile/);
+  assert.match(h.text(), /Report preview — opens Cabinet reports inside Atelier/);
+  assert.equal(calls.length, 0, 'opening the confirmation does not install or approve permissions');
+
+  await h.click('Allow permissions and repair');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0].id, 'cabinet');
+  assert.equal(calls[0][1], undefined);
+  assert.equal(calls[0][2], true);
+  assert.deepEqual(calls[0][3], listings[0].permissions);
+  assert.match(h.text(), /verified download unavailable/);
+  assert.ok(h.nodes().some(node => node.type === 'button' && textOf(node).trim() === 'Allow permissions and repair'),
+    'a failed repair remains available for an explicit retry');
+
+  await h.click('Allow permissions and repair');
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(h.text(), /Repair Cabinet\?/);
+  h.unmount();
+});
+
+test('blocks a prepared package when a rejected installed folder owns its ID', async () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
+  const h = componentHarness(file, 'ExternalUiPlugins', {
+    '@tauri-apps/api/core': { invoke: async () => {} },
+    '~/components/ui/alert-dialog': {
+      AlertDialog: 'alert-dialog', AlertDialogClose: 'alert-dialog-close',
+      AlertDialogDescription: 'alert-dialog-description', AlertDialogFooter: 'alert-dialog-footer',
+      AlertDialogHeader: 'alert-dialog-header', AlertDialogPopup: 'alert-dialog-popup',
+      AlertDialogTitle: 'alert-dialog-title',
+    },
+    '~/components/ui/button': { Button: 'button' },
+    'lucide-react': new Proxy({}, { get: (_, name) => String(name) }),
+    './external-ui-sdk': {
+      externalUiError: failure => String(failure),
+      installExternalUiPlugin: async () => { throw new Error('must not install'); },
+      refreshExternalUiCatalog: async () => {},
+      useExternalUiCatalog: () => ({ desktop: true, error: '', catalog: {
+        prepared: { id: 'cabinet', name: 'Cabinet', version: '0.0.4' },
+        packages: [],
+        rejected: [{ id: 'cabinet', reason: 'Unsupported manifest version.' }],
+      } }),
+    },
+    './pages': { pages: { open() {}, current: () => 'plugins' }, workspacePage: () => '' },
+  }, { excludedPackages: new Set() });
+  await h.settle();
+  assert.match(h.text(), /Unsupported manifest version/);
+  const unavailable = h.nodes().find(node => node.type === 'button' && node.props['aria-label'] === 'Cannot install Cabinet');
+  assert.ok(unavailable);
+  assert.ok(unavailable.disabled);
+  h.unmount();
+});
+
+test('removes a synthetic installed package after confirmation and refreshes the shared catalog', async () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
+  const plugin = { id: 'synthetic-ui', name: 'Synthetic UI', version: '1.0.0', digest: 'sha256:installed' };
+  let removed;
+  const h = componentHarness(file, 'ExternalUiPluginRemove', {
+    '@tauri-apps/api/core': { invoke: async () => {} },
+    '~/components/ui/alert-dialog': {
+      AlertDialog: 'alert-dialog', AlertDialogClose: 'alert-dialog-close',
+      AlertDialogDescription: 'alert-dialog-description', AlertDialogFooter: 'alert-dialog-footer',
+      AlertDialogHeader: 'alert-dialog-header', AlertDialogPopup: 'alert-dialog-popup',
+      AlertDialogTitle: 'alert-dialog-title',
+    },
+    '~/components/ui/button': { Button: 'button' },
+    'lucide-react': new Proxy({}, { get: (_, name) => String(name) }),
+    './external-ui-sdk': {
+      externalUiError: failure => failure instanceof Error ? failure.message : String(failure),
+      installExternalUiPlugin: async () => null,
+      PLUGIN_CHANGED_SINCE_CATALOG: 'The plugin changed since the catalog was read. Refresh the list before removing it.',
+      refreshExternalUiCatalog: async () => {},
+      removeExternalUiPlugin: async item => {
+        removed = item;
+      },
+    },
+    './pages': { pages: { open() {}, current: () => 'plugins' }, workspacePage: () => '' },
+  }, { plugin });
+  await h.settle();
+  assert.ok(h.nodes().some(node => node.props['aria-label'] === 'Remove Synthetic UI'));
+  assert.equal(removed, undefined);
+  h.nodes().find(node => node.props['aria-label'] === 'Remove Synthetic UI').props.onClick();
+  await h.settle();
+  assert.match(h.text(), /Remove Synthetic UI\?/);
+  assert.match(h.text(), /Plugin data and the source folder stay in place/);
+  assert.equal(removed, undefined);
+  h.nodes().find(node => node.type === 'button' && node.props.children === 'Remove plugin').props.onClick();
+  await h.settle();
+  assert.equal(removed, plugin);
+  h.unmount();
+});
+
+test('does not remove a changed package and asks the user to refresh the list', async () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
+  const plugin = { id: 'synthetic-ui', name: 'Synthetic UI', version: '1.0.0', digest: 'sha256:old' };
+  let removals = 0;
+  let refreshed = 0;
+  const h = componentHarness(file, 'ExternalUiPluginRemove', {
+    '@tauri-apps/api/core': { invoke: async () => {} },
+    '~/components/ui/alert-dialog': {
+      AlertDialog: 'alert-dialog', AlertDialogClose: 'alert-dialog-close',
+      AlertDialogDescription: 'alert-dialog-description', AlertDialogFooter: 'alert-dialog-footer',
+      AlertDialogHeader: 'alert-dialog-header', AlertDialogPopup: 'alert-dialog-popup',
+      AlertDialogTitle: 'alert-dialog-title',
+    },
+    '~/components/ui/button': { Button: 'button' },
+    'lucide-react': new Proxy({}, { get: (_, name) => String(name) }),
+    './external-ui-sdk': {
+      externalUiError: failure => failure instanceof Error ? failure.message : String(failure),
+      installExternalUiPlugin: async () => null,
+      PLUGIN_CHANGED_SINCE_CATALOG: 'The plugin changed since the catalog was read. Refresh the list before removing it.',
+      refreshExternalUiCatalog: async () => {
+        refreshed++;
+      },
+      removeExternalUiPlugin: async () => {
+        removals++;
+        throw new Error('The plugin changed since the catalog was read. Refresh the list before removing it.');
+      },
+    },
+    './pages': { pages: { open() {}, current: () => 'plugins' }, workspacePage: () => '' },
+  }, { plugin });
+  await h.settle();
+  h.nodes().find(node => node.props['aria-label'] === 'Remove Synthetic UI').props.onClick();
+  await h.settle();
+  h.nodes().find(node => node.type === 'button' && node.props.children === 'Remove plugin').props.onClick();
+  await h.settle();
+  assert.equal(removals, 1);
+  assert.match(h.text(), /This plugin changed\. Refresh the list before removing it/);
+  assert.equal(refreshed, 1);
+  h.nodes().find(node => node.type === 'button' && node.props.children === 'Refresh list').props.onClick();
+  await h.settle();
+  assert.doesNotMatch(h.text(), /This plugin changed/);
+  assert.equal(removals, 1);
+  h.unmount();
+});
+
+test('publishes the removed package catalog to Workspace and Marketplace subscribers', async () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/external-ui-sdk.ts');
+  const plugin = { id: 'synthetic-ui', name: 'Synthetic UI', version: '1.0.0', digest: 'sha256:installed' };
+  const before = { directory: '/active-profile/external_plugins', packages: [plugin], rejected: [], prepared: null };
+  const after = { ...before, packages: [] };
+  const calls = [];
+  let removed = false;
+  const h = componentHarness(file, 'useExternalUiCatalog', {
+    '@tauri-apps/api/core': {
+      Channel: class Channel {},
+      invoke: async command => {
+        calls.push(command);
+        if (command === 'remove_external_ui_plugin') { removed = true; return after; }
+        return removed ? after : before;
+      },
+    },
+  });
+  await h.settle();
+  await h.exports.refreshExternalUiCatalog();
+  assert.deepEqual(h.exports.useExternalUiCatalog().catalog.packages, [plugin]);
+  await h.exports.removeExternalUiPlugin(plugin);
+  await h.exports.refreshExternalUiCatalog();
+  const catalog = h.exports.useExternalUiCatalog().catalog;
+  assert.deepEqual(catalog.packages, []);
+  assert.equal(catalog.directory, before.directory);
+  assert.deepEqual(calls, ['list_external_ui_plugins', 'remove_external_ui_plugin', 'list_external_ui_plugins']);
+  h.unmount();
+});

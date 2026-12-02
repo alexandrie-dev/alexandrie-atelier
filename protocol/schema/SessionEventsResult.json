@@ -12,6 +12,9 @@
     "nextSeq": {
       "type": "integer",
       "format": "int64"
+    },
+    "hasMore": {
+      "type": "boolean"
     }
   },
   "required": [

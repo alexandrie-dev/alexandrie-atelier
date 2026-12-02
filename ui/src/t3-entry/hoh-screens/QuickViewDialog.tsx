@@ -1,7 +1,7 @@
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { useNavigate } from '@tanstack/react-router';
 import { ArrowRightIcon, ArrowUpRightIcon, CheckIcon } from 'lucide-react';
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import ChatView from '~/components/ChatView';
 import { BackgroundThreadContext } from '~/components/chat/backgroundThread';
@@ -14,12 +14,14 @@ import {
   DialogTitle,
 } from '~/components/ui/dialog';
 import { ComposerHandleContext } from '~/composerHandleContext';
-import { toastManager } from '~/components/ui/toast';
 import { useQuietThreadShell } from '~/state/entities';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
 import type { HomeEntry } from '../../hoh-host/threads';
+import { useLocale } from 'gt-react';
+import { localized } from './locale';
 import { RenameChatTitleButton } from './ChatTitles';
-import { closeQuickView, openFullFromQuickView, openQuickView, quickViewStore } from './quick-view-store';
+import { actionErrorMessage, createActionFlight } from './home-action-flight';
+import { closeQuickView, continueFromQuickViewFileLink, openFullFromQuickView, openQuickView, quickViewStore } from './quick-view-store';
 import { skipReviewSequence, useReviewSequence } from './review-sequence';
 import './quick-view.css';
 
@@ -80,23 +82,32 @@ export function MarkReviewDone({ entry, complete, className }: {
   className?: string;
 }) {
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const flight = useRef(createActionFlight());
   const markDone = async () => {
+    if (flight.current.active) return;
+    setFailure(null);
     setPending(true);
     try {
-      if (!await complete(entry.id, entry.turnOrdinal)) {
-        toastManager.add({ type: 'error', title: 'This chat is no longer ready for review' });
+      const result = await flight.current.run(() => complete(entry.id, entry.turnOrdinal));
+      if (result.started && result.value === false) {
+        setFailure('This chat changed before Home could confirm completion. Review the chat and retry.');
       }
-    } catch {
-      toastManager.add({ type: 'error', title: 'Could not mark the chat done' });
+    } catch (error) {
+      setFailure(actionErrorMessage(error, 'Could not mark the chat done. Try again.'));
     } finally {
       setPending(false);
     }
   };
-  return (
+  return <span className="hoh-review__complete-action">
     <Button type="button" variant="ghost" size="sm" className={className} disabled={pending} onClick={() => void markDone()}>
-      <CheckIcon aria-hidden /> Mark done
+      <CheckIcon aria-hidden /> {pending ? 'Marking done…' : 'Mark done'}
     </Button>
-  );
+    {failure ? <span className="hoh-review__complete-error" role="alert">
+      <span>{failure}</span>
+      <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void markDone()}>Retry Mark done</Button>
+    </span> : null}
+  </span>;
 }
 
 /** One modal host for every Home card; the conversation itself remains T3's ChatView. */
@@ -108,6 +119,10 @@ export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
   useSyncExternalStore(home?.subscribe ?? EMPTY_SUBSCRIBE, home?.version ?? EMPTY_VERSION);
   const entry = home?.entries().find((item) => item.id === threadId);
   const frameState = quickViewFrameState(entry?.state, thread);
+  const locale = useLocale();
+  const frameStatus = localized(locale,
+    frameState === 'working' ? 'Working' : frameState === 'waiting' ? 'Waiting for you' : 'Ready',
+    frameState === 'working' ? 'Работает' : frameState === 'waiting' ? 'Ждёт вас' : 'Готово');
   const sequence = useReviewSequence();
   const frameVariant = quickViewFrameVariant();
   const navigate = useNavigate();
@@ -141,6 +156,7 @@ export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
                 <DialogDescription className="sr-only">
                   Quick view of this conversation. Reply here or open the full conversation.
                 </DialogDescription>
+                <span className="hoh-quick-view__state" data-frame-state={frameState} role="status">{frameStatus}</span>
               </span>
               <div className="hoh-quick-view__actions">
                 {reviewActions && home && entry?.state === 'waiting' && entry.canComplete && !entry.request ? (
@@ -164,7 +180,14 @@ export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
                 {thread && supportsHarnessTitle(thread.providerInstanceId) ? <RenameChatTitleButton key={threadId} threadId={threadId} title={title} /> : null}
               </div>
             </DialogHeader>
-            <div className="hoh-quick-view__chat" data-side-chat-pane={threadId}>
+            <div
+              className="hoh-quick-view__chat"
+              data-side-chat-pane={threadId}
+              onClickCapture={(event) => {
+                // Let the file link update the shared panel selection, then reveal that result in the full chat.
+                continueFromQuickViewFileLink(event.target, openFullConversation);
+              }}
+            >
               <BackgroundThreadContext value>
                 <ComposerHandleContext value={null}>
                   <ChatView

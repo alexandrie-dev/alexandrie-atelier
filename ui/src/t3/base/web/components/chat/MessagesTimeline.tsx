@@ -63,6 +63,7 @@ import {
   Minimize2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
 } from "lucide-react";
 import { Skeleton } from "../ui/skeleton";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -102,6 +103,7 @@ import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { Button } from "../ui/button";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
@@ -132,7 +134,7 @@ import {
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
-import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
+import { resolveTimelineRestoreAnchor, startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
   attachTimelineViewport,
   nextListOpening,
@@ -215,9 +217,14 @@ const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
 
 export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
+  readonly historyCursor?: string | null;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly onLoadEarlier: (throughEntryId?: string) => void;
+  readonly windowTarget?: string | null;
+  readonly windowHasMore?: boolean;
+  readonly windowLoading?: boolean;
+  readonly windowError?: string | null;
+  readonly onLoadEarlier: (throughEntryId?: string) => Promise<unknown> | unknown;
 }
 
 interface MessagesTimelineProps {
@@ -236,6 +243,8 @@ interface MessagesTimelineProps {
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
+  /** A saved message is being fetched in its addressed history window before position restore. */
+  deferPositionRestore?: boolean;
   runlessWorkActive?: boolean;
   activeTurnStartedAt?: string | null;
   /** Replaces "Thinking" while the active run's provider has not started a turn. */
@@ -356,6 +365,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onReplyToResponse,
   isWorking,
   syncing = false,
+  deferPositionRestore = false,
   runlessWorkActive = false,
   activeTurnStartedAt = null,
   providerStartingLabel = null,
@@ -424,6 +434,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
 }: MessagesTimelineProps) {
+  const find = useContext(ThreadFindTimelineContext);
   const gt = useGT();
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
   // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
@@ -780,7 +791,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
     restoringThreadPosition && rememberedPosition?.atEnd === false
-      ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
+      ? (resolveTimelineRestoreAnchor(rows, rememberedPosition)?.index ?? -1)
       : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
@@ -799,7 +810,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
+  const restoreReady = restoringThreadPosition && rows.length > 0 && !deferPositionRestore;
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
@@ -1008,11 +1019,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       const index = state.indexByKey(position.rowId);
       const row = index === undefined ? undefined : state.elementAtIndex(index);
       const element = listRef.current?.getScrollableNode();
-      if (row && element) {
+      if (index !== undefined && row && element) {
+        const fallbackRowId = minimapItems.findLast((item) => item.rowIndex <= index)?.id;
         const measured = {
           ...position,
+          ...(fallbackRowId === undefined ? {} : { fallbackRowId }),
           offsetWithinRow: element.getBoundingClientRect().top - row.getBoundingClientRect().top,
-          scrollOffset: element.scrollTop,
           atEnd: isAtEnd,
           disclosures: {
             runs: paintedExpandedRunIds,
@@ -1330,7 +1342,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // Find reveals its match only after the opening restore settles; both
     // scroll the list directly, so the restore would otherwise pull it back.
     listReady: findListReady && !restoringThreadPosition,
-    historyControls,
+    ...(historyControls ? { historyControls } : {}),
+    ...(find
+      ? {
+          onNavigationError: find.setNavigationError,
+          registerNavigationRetry: find.registerNavigationRetry,
+          setNavigationReady: find.setNavigationReady,
+          registerReturnToLatest: find.registerReturnToLatest,
+          setHistoryWindowEntryId: find.setHistoryWindowEntryId,
+        }
+      : {}),
     entries: timelineEntries,
     container: timelineViewportElement,
     query: normalizedFindQuery,
@@ -1500,6 +1521,47 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
+            {minimapItems.length > 1 ? (() => {
+              const current = minimapCurrentIndex ?? (minimapAtEnd ? minimapItems.length - 1 : 0);
+              const navigateTo = (turnIndex: number) => {
+                const item = minimapItems[turnIndex];
+                if (!item) return;
+                navigateTimeline();
+                void listRef.current?.scrollToIndex({
+                  index: item.rowIndex,
+                  animated: !prefersReducedMotion,
+                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+                });
+              };
+              return (
+                <div
+                  className="absolute top-3 left-3 z-30 flex items-center rounded-lg border border-border/60 bg-background/90 p-0.5 shadow-sm"
+                  aria-label={gt("Turn navigation")}
+                  role="group"
+                >
+                  <Button
+                    aria-label={gt("Previous turn")}
+                    title={gt("Previous turn")}
+                    disabled={current === 0}
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    onClick={() => navigateTo(current - 1)}
+                  >
+                    <ChevronUpIcon aria-hidden />
+                  </Button>
+                  <Button
+                    aria-label={gt("Next turn")}
+                    title={gt("Next turn")}
+                    disabled={current >= minimapItems.length - 1}
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    onClick={() => navigateTo(current + 1)}
+                  >
+                    <ChevronDownIcon aria-hidden />
+                  </Button>
+                </div>
+              );
+            })() : null}
             <TimelineMinimap
               items={minimapItems}
               hasPersistentGutter={minimapHasPersistentGutter}
@@ -1716,6 +1778,7 @@ function WorktreeSetupTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "worktree-setup" }>;
 }) {
+  const find = useContext(ThreadFindTimelineContext);
   const ctx = use(TimelineRowCtx);
   const terminalId = row.snapshot.setupScript?.terminalId ?? null;
   const openTerminal = ctx.onOpenWorktreeSetupTerminal;

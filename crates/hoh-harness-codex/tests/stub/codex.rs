@@ -36,6 +36,19 @@ fn log(value: &Value) {
 }
 
 fn finish_turn(status: &str) {
+    let scenario = std::env::var("CODEX_STUB_SCENARIO").unwrap_or_default();
+    if status == "completed" && scenario == "malformed-agent-delta" {
+        send(
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"message-1"}}),
+        );
+        return;
+    }
+    if status == "completed" && scenario == "malformed-file-change" {
+        send(
+            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"fileChange","id":"file-change-1","changes":[{"path":"src/kept.rs","kind":"update"},{"kind":"delete"}]}}}),
+        );
+        return;
+    }
     if status == "completed" {
         send(
             json!({"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"reasoning-1","delta":"checking "}}),
@@ -83,6 +96,11 @@ fn main() {
         .map(String::as_str)
         .eq(["features", "list"])
     {
+        if let Ok(delay) = std::env::var("CODEX_STUB_FEATURES_DELAY_MS")
+            && let Ok(delay) = delay.parse::<u64>()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
         if std::env::var("CODEX_STUB_LEGACY").as_deref() != Ok("1") {
             println!("code_mode_host stable true");
         }
@@ -246,6 +264,9 @@ fn main() {
                     if scenario == "title-no-version" {
                         result.as_object_mut().unwrap().remove("serverInfo");
                     }
+                    if scenario == "discovery-no-version" {
+                        result.as_object_mut().unwrap().remove("serverInfo");
+                    }
                     if let Some(home) = std::env::var_os("CODEX_HOME") {
                         let home = if scenario == "title-wrong-private-home" {
                             shared_home()
@@ -259,6 +280,12 @@ fn main() {
                 send(json!({"id":id,"result":result}));
             }
             Some("initialized") => {}
+            Some("model/list") if scenario == "probe-method-missing" => send(
+                json!({"id":id,"error":{"code":-32601,"message":"Method not found: model/list"}}),
+            ),
+            Some("model/list") if scenario == "models-incomplete" => send(
+                json!({"id":id,"result":{"data":[{"id":"gpt-stub","model":"gpt-stub","displayName":"GPT Stub","isDefault":true}],"nextCursor":"still-more"}}),
+            ),
             Some("model/list") if let Some(discovery) = &discovery => {
                 let cursor = message["params"]["cursor"].as_str().unwrap_or("");
                 if let Some(delay) = discovery["firstPageDelayMs"]
@@ -526,7 +553,12 @@ fn main() {
             {
                 send(json!({"id": id, "result": {}}));
             }
-            Some("thread/goal/get") if scenario == "goal-unsupported" => {
+            Some("thread/goal/get")
+                if matches!(
+                    scenario.as_str(),
+                    "goal-unsupported" | "resume-goal-api-unsupported"
+                ) =>
+            {
                 send(json!({"id": id, "error": {"code": -32601, "message": "Method not found"}}))
             }
             Some("thread/goal/get") if scenario == "goal-unsupported-legacy" => send(
@@ -741,6 +773,12 @@ fn main() {
                     supervised_cwd = Some(cwd.to_owned());
                 }
                 turn_count += 1;
+                if scenario == "turn-start-no-start" {
+                    send(
+                        json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}),
+                    );
+                    continue;
+                }
                 if scenario == "result-before-turn-started" {
                     let spawned = Command::new("sh")
                         .args(["-c", "sleep 120"])
@@ -894,6 +932,21 @@ fn main() {
                 send(
                     json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
                 );
+                if matches!(
+                    scenario.as_str(),
+                    "malformed-agent-delta"
+                        | "malformed-file-change"
+                        | "resume-goal-api-unsupported"
+                ) {
+                    finish_turn("completed");
+                    continue;
+                }
+                if scenario == "unknown-terminal-status" {
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"budgetExceededV2"}}}),
+                    );
+                    continue;
+                }
                 if scenario == "credential-card" {
                     send(
                         json!({"id":"native-secret","method":"item/tool/requestUserInput","params":{

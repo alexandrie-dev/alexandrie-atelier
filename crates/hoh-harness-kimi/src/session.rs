@@ -18,6 +18,8 @@ use crate::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+const CANCEL_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(30);
+const CANCEL_BUFFER_FRAMES: usize = 8;
 const QUEUE: usize = 64;
 
 pub(crate) struct Peer {
@@ -154,11 +156,40 @@ impl Peer {
         let mut turn = None;
         let mut quota_lookup: Option<QuotaLookup> = None;
         let failure = loop {
+            let cancel_deadline = turn.as_ref().and_then(|turn: &Turn| turn.cancel_deadline);
             let result = tokio::select! {
                 biased;
                 command = commands.recv() => {
                     let Some(command) = command else { return };
                     self.command(command, &native_id, &mut turn, &mut quota_lookup, &events).await
+                }
+                _ = async {
+                    match cancel_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => pending().await,
+                    }
+                } => {
+                    let Some(turn) = turn.take() else { continue };
+                    let error = HarnessFailure::new(
+                        code::TIMEOUT,
+                        "Kimi did not confirm the Stop request. The original message is still in this chat; review the provider session before sending a follow-up. Atelier will not resend it automatically.",
+                    );
+                    if let Err(error) = emit(
+                        &events,
+                        HarnessEvent::TurnFailed {
+                            turn_id: turn.turn_id,
+                            error,
+                        },
+                    )
+                    .await
+                    {
+                        Err(error)
+                    } else {
+                        Err(HarnessFailure::new(
+                            code::TIMEOUT,
+                            "Kimi's session was restarted after Stop could not be confirmed.",
+                        ))
+                    }
                 }
                 reset = async {
                     match &mut quota_lookup {
@@ -182,6 +213,19 @@ impl Peer {
             }
         };
         self.supervisor.abandon();
+        if let Some(turn) = turn.take() {
+            let _ = emit(
+                &events,
+                HarnessEvent::TurnFailed {
+                    turn_id: turn.turn_id,
+                    error: HarnessFailure::new(
+                        code::CLOSED,
+                        "Kimi's session ended before the outcome of this message was confirmed. The original message and output so far were preserved; review them before sending a follow-up. Atelier will not resend the message automatically.",
+                    ),
+                },
+            )
+            .await;
+        }
         if let Some(QuotaLookup {
             turn_id, failure, ..
         }) = quota_lookup.take()
@@ -253,7 +297,10 @@ impl Peer {
                 *turn = Some(Turn {
                     id,
                     turn_id: turn_id.clone(),
-                    cancelled: false,
+                    cancel_sent: false,
+                    cancel_deadline: None,
+                    cancel_updates: Vec::new(),
+                    cancel_updates_truncated: false,
                     started_at,
                     journal_offset,
                     items: HashMap::new(),
@@ -267,11 +314,17 @@ impl Peer {
                     let _ = reply.send(Ok(()));
                     return emit(events, HarnessEvent::TurnAborted { turn_id }).await;
                 }
-                let result = if let Some(turn) = turn.as_mut().filter(|turn| !turn.cancelled) {
-                    turn.cancelled = true;
-                    self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":native_id}})).await
-                } else {
-                    Ok(())
+                let result = match turn.as_mut() {
+                    Some(turn) if !turn.cancel_sent => {
+                        let result = self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":native_id}})).await;
+                        if result.is_ok() {
+                            turn.cancel_sent = true;
+                            turn.cancel_deadline =
+                                Some(tokio::time::Instant::now() + CANCEL_CONFIRMATION_TIMEOUT);
+                        }
+                        result
+                    }
+                    _ => Ok(()),
                 };
                 let _ = reply.send(result.clone());
                 result
@@ -291,16 +344,25 @@ impl Peer {
             if frame["method"] == "session/update" && frame.get("id").is_none() {
                 let params = &frame["params"];
                 if params["sessionId"] == native_id
-                    && let Some(turn) = turn.as_mut().filter(|turn| !turn.cancelled)
+                    && let Some(turn) = turn.as_mut()
                 {
-                    turn.update(&params["update"], events).await?;
+                    let update = &params["update"];
+                    if turn.cancel_sent {
+                        if turn.cancel_updates.len() < CANCEL_BUFFER_FRAMES {
+                            turn.cancel_updates.push(update.clone());
+                        } else {
+                            turn.cancel_updates_truncated = true;
+                        }
+                    } else {
+                        turn.update(update, events).await?;
+                    }
                 }
                 return Ok(());
             }
             return self.reply_to_agent(&frame).await;
         }
 
-        let turn = turn
+        let mut turn = turn
             .take()
             .ok_or_else(|| protocol("Kimi Code sent a response without an active turn."))?;
         let ended_at = jiff::Timestamp::now().as_millisecond();
@@ -311,13 +373,33 @@ impl Peer {
         {
             return result.map(|_| ());
         }
-        let turn_id = turn.turn_id;
-        let event = match result
+        let stop_reason = result
             .as_ref()
             .ok()
-            .and_then(|result| result["stopReason"].as_str())
-        {
-            _ if turn.cancelled => HarnessEvent::TurnAborted { turn_id },
+            .and_then(|result| result["stopReason"].as_str());
+        // Only an explicit non-cancellation stop reason establishes that these
+        // deferred updates belong to the response the user can see.
+        if matches!(
+            stop_reason,
+            Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal")
+        ) {
+            turn.flush_cancel_updates(events).await?;
+            if turn.cancel_updates_truncated {
+                return emit(
+                    events,
+                    HarnessEvent::TurnFailed {
+                        turn_id: turn.turn_id,
+                        error: HarnessFailure::new(
+                            code::HARNESS,
+                            "Kimi reported an outcome after Stop, but Atelier could not preserve all updates received while waiting. The output shown may be incomplete. Review the Kimi session before sending a follow-up; Atelier will not resend this message automatically.",
+                        ),
+                    },
+                )
+                .await;
+            }
+        }
+        let turn_id = turn.turn_id;
+        let event = match stop_reason {
             Some("cancelled") => HarnessEvent::TurnAborted { turn_id },
             Some("end_turn") => {
                 let outcome = match &self.journal {
@@ -330,19 +412,42 @@ impl Peer {
                     .flatten(),
                     None => None,
                 };
-                if let Some(outcome) = outcome.filter(|outcome| outcome["reason"] == "failed") {
-                    return self
-                        .finish_failure(&outcome["error"], turn_id, quota_lookup, events)
-                        .await;
-                } else {
-                    HarnessEvent::TurnCompleted { turn_id }
+                match outcome {
+                    Some(outcome) if outcome["reason"] == "failed" => {
+                        return self
+                            .finish_failure(&outcome["error"], turn_id, quota_lookup, events)
+                            .await;
+                    }
+                    Some(_) => HarnessEvent::TurnCompleted { turn_id },
+                    None if turn.items.is_empty() => HarnessEvent::TurnCompleted { turn_id },
+                    None => HarnessEvent::TurnFailed {
+                        turn_id,
+                        error: HarnessFailure::new(
+                            code::HARNESS,
+                            "Kimi finished the response, but its tool log is unavailable, so completion could not be confirmed. The output so far was preserved; review it before continuing.",
+                        ),
+                    },
                 }
             }
-            Some("max_tokens" | "max_turn_requests" | "refusal") => HarnessEvent::TurnFailed {
+            Some("max_tokens") => HarnessEvent::TurnFailed {
                 turn_id,
                 error: HarnessFailure::new(
                     code::HARNESS,
-                    "Kimi Code stopped before completing the turn.",
+                    "Kimi stopped at the model token limit. The partial response was preserved; review it and send a follow-up when you are ready.",
+                ),
+            },
+            Some("max_turn_requests") => HarnessEvent::TurnFailed {
+                turn_id,
+                error: HarnessFailure::new(
+                    code::HARNESS,
+                    "Kimi reached its request limit before completing the turn. The partial response was preserved; review it before continuing.",
+                ),
+            },
+            Some("refusal") => HarnessEvent::TurnFailed {
+                turn_id,
+                error: HarnessFailure::new(
+                    code::HARNESS,
+                    "Kimi declined this request. Any response already shown was preserved.",
                 ),
             },
             _ if result
@@ -563,7 +668,11 @@ async fn graceful_shutdown(supervisor: &Supervisor, grace: Duration) {
 struct Turn {
     id: u64,
     turn_id: String,
-    cancelled: bool,
+    /// The ACP cancel notification was written; this is not an end-of-turn acknowledgement.
+    cancel_sent: bool,
+    cancel_deadline: Option<tokio::time::Instant>,
+    cancel_updates: Vec<Value>,
+    cancel_updates_truncated: bool,
     started_at: i64,
     journal_offset: u64,
     items: HashMap<String, bool>,
@@ -576,6 +685,16 @@ struct QuotaLookup {
 }
 
 impl Turn {
+    async fn flush_cancel_updates(
+        &mut self,
+        events: &mpsc::Sender<HarnessEvent>,
+    ) -> HarnessResult<()> {
+        for update in std::mem::take(&mut self.cancel_updates) {
+            self.update(&update, events).await?;
+        }
+        Ok(())
+    }
+
     async fn update(
         &mut self,
         update: &Value,

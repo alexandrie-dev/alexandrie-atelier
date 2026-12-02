@@ -1,0 +1,32 @@
+--- a/shims/gt-react.tsx
++++ b/shims/gt-react.tsx
+@@ -3 +3 @@
+-// или строка словаря языка (shims/gt-i18n.ts, registerDictionary). <T> показывает свои дети как есть.
++// или строка словаря языка (shims/gt-i18n.ts, registerDictionary). <T> переводит известные строковые подписи.
+@@ -70,16 +69,0 @@
+-/** Есть ли в дереве текст с «T3 Code». */
+-function mentionsProduct(node: ReactNode): boolean {
+-  if (typeof node === 'string') return node.includes('T3 Code');
+-  if (Array.isArray(node)) return node.some(mentionsProduct);
+-  return isValidElement<{ children?: ReactNode }>(node) && mentionsProduct(node.props.children);
+-}
+-
+-/** Дерево <T> с именем продукта окна (gt-i18n.ts `branded`); дерево без «T3 Code» возвращается как есть. */
+-function brandedNode(node: ReactNode): ReactNode {
+-  if (typeof node === 'string') return branded(node);
+-  if (!mentionsProduct(node)) return node;
+-  if (Array.isArray(node)) return Children.map(node, brandedNode);
+-  if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, undefined, brandedNode(node.props.children));
+-  return node;
+-}
+-
+@@ -87 +71,8 @@
+-  return brandedNode(children);
++  const locale = useLocale();
++  const translateNode = (node: ReactNode): ReactNode => {
++    if (typeof node === 'string') return lookup(locale, node) ?? branded(node);
++    if (Array.isArray(node)) return Children.map(node, translateNode);
++    if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, undefined, translateNode(node.props.children));
++    return node;
++  };
++  return translateNode(children);

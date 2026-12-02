@@ -57,6 +57,12 @@ export interface ThreadSearchResultsState {
    * environment failing beside another that answered still counts as an answer.
    */
   readonly failed: boolean;
+  readonly coverage: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly scannedMessages: number;
+    readonly scannedChars: number;
+    readonly cursor: string | null;
+  }>;
   /** Rows of matching older settled threads, which shells that omit them do not hold. */
   readonly rows: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -73,6 +79,7 @@ export const ThreadSearchScope = Schema.Struct({
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   environmentLabels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   titlesOnly: Schema.optionalKey(Schema.Boolean),
+  searchCursors: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
 });
 export type ThreadSearchScope = typeof ThreadSearchScope.Type;
 
@@ -126,7 +133,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
     Atom.make((get): ThreadSearchResultsState => {
       const parsedKey = parseThreadSearchKey(key);
       if (Option.isNone(parsedKey)) {
-        return { matches: [], isLoading: false, failed: false, rows: EMPTY_SEARCH_ROWS };
+        return { matches: [], isLoading: false, failed: false, coverage: [], rows: EMPTY_SEARCH_ROWS };
       }
 
       const [environmentIds, query, scope = {}] = parsedKey.value;
@@ -135,6 +142,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         scope.titlesOnly !== true && messageSearchTokens(query).long.length > 0;
       const matches: EnvironmentThreadSearchMatch[] = [];
       const rows: Array<ThreadSearchResultsState["rows"][number]> = [];
+      const coverage: ThreadSearchResultsState["coverage"][number][] = [];
       let isLoading = false;
       let asked = 0;
       let failures = 0;
@@ -148,6 +156,9 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const result = get(
           options.getSearchAtom(environmentId, {
             query,
+            ...(scope.searchCursors && Object.hasOwn(scope.searchCursors, environmentId)
+              ? { cursor: scope.searchCursors[environmentId] }
+              : {}),
             ...(before === null
               ? {}
               : {
@@ -164,6 +175,12 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const value = AsyncResult.getOrElse(result, () => null);
         if (value !== null) {
           matches.push(...value.matches.map((match) => ({ ...match, environmentId })));
+          coverage.push({
+            environmentId,
+            scannedMessages: value.scannedMessages ?? 0,
+            scannedChars: value.scannedChars ?? 0,
+            cursor: value.hasMore === true && typeof value.cursor === "string" ? value.cursor : null,
+          });
           if (value.threads !== undefined && value.threads.length > 0) {
             rows.push({
               environmentId,
@@ -177,6 +194,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         matches,
         isLoading,
         failed: asked > 0 && failures === asked,
+        coverage,
         rows: rows.length === 0 ? EMPTY_SEARCH_ROWS : rows,
       };
     }).pipe(Atom.withLabel(`${options.labelPrefix}:${key}`)),

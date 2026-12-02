@@ -6,7 +6,9 @@ use hoh_protocol::InitializeParams;
 use hoh_sdk_jsonrpc_server::{
     HohPrivilegedApprover, HohRpcMethodRegistry, HohRpcMethods, PrivilegedApprover,
 };
+use hoh_session::{SessionHeader, SessionId};
 use hoh_session_persistence::SessionPersistenceService;
+use hoh_session_persistence_jsonl::{JsonlCompression, format::generation_log_path};
 use hoh_user_approval::{Approval, ApprovalService};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -221,14 +223,25 @@ async fn session_events_pages_by_seq_and_matches_the_live_notifications() {
             .await
             .unwrap();
         let events = page["events"].as_array().unwrap().clone();
+        assert!(page["hasMore"].is_boolean());
         if events.is_empty() {
             assert_eq!(page["nextSeq"], after.as_i64().unwrap_or(-1));
+            assert_eq!(page["hasMore"], json!(false));
             break;
+        }
+        if page["hasMore"] == true {
+            assert!(
+                !events.is_empty(),
+                "a continuing page must advance its cursor"
+            );
         }
         assert!(events.len() <= 2);
         assert_eq!(page["nextSeq"], events.last().unwrap()["seq"]);
         after = page["nextSeq"].clone();
         all.extend(events);
+        if page["hasMore"] == false {
+            break;
+        }
     }
     assert_eq!(all, streamed);
     assert_eq!(all[0]["seq"], 0);
@@ -361,6 +374,7 @@ async fn session_events_boundary_cursors_match_live_and_cold_history() {
             .await
             .unwrap();
         assert_eq!(initial, full);
+        assert_eq!(initial["hasMore"], false);
         let tail = server
             .handle_request(
                 "session/events",
@@ -370,7 +384,7 @@ async fn session_events_boundary_cursors_match_live_and_cold_history() {
             )
             .await
             .unwrap();
-        assert_eq!(tail, full);
+        assert_eq!(tail, json!({"events":events,"nextSeq":last}));
         for cursor in [last, last + 100] {
             let page = server
                 .handle_request(
@@ -381,7 +395,10 @@ async fn session_events_boundary_cursors_match_live_and_cold_history() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(page, json!({"events": [], "nextSeq": cursor}));
+            assert_eq!(
+                page,
+                json!({"events": [], "nextSeq": cursor, "hasMore": false})
+            );
         }
         if let Some(h) = h {
             h.close().await;
@@ -533,7 +550,7 @@ async fn session_list_covers_live_and_stored_sessions_with_titles_and_filter() {
         .handle_request("session/list", json!({"employeeId": "someone"}))
         .await
         .unwrap();
-    assert_eq!(none, json!({"sessions": []}));
+    assert_eq!(none, json!({"sessions": [], "inventoryComplete": false}));
     let some = env
         .server
         .handle_request("session/list", json!({"employeeId": "default"}))
@@ -557,7 +574,9 @@ async fn session_list_covers_live_and_stored_sessions_with_titles_and_filter() {
         .await
         .unwrap();
     assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
-    assert_eq!(list, renamed);
+    assert_eq!(list["sessions"], renamed["sessions"]);
+    assert_eq!(list["inventoryComplete"], true);
+    assert!(list["inventoryGeneration"].as_u64().is_some());
     let page = again
         .server
         .handle_request(
@@ -588,8 +607,86 @@ async fn session_list_covers_live_and_stored_sessions_with_titles_and_filter() {
         .handle_request("session/list", json!({}))
         .await
         .unwrap();
-    assert_eq!(cached_list, list);
+    assert_eq!(cached_list["sessions"], list["sessions"]);
+    assert_eq!(cached_list["inventoryComplete"], true);
+    assert!(cached_list["inventoryGeneration"].as_u64() > list["inventoryGeneration"].as_u64());
+    let fast = again
+        .server
+        .handle_request("session/list", json!({"headersOnly": true}))
+        .await
+        .unwrap();
+    assert_eq!(fast["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(fast["inventoryComplete"], true);
     again.close().await;
+}
+
+#[tokio::test]
+async fn session_list_and_readable_neighbor_survive_an_unsupported_stored_header() {
+    let root = tempfile::tempdir().unwrap();
+    let env = Env::persistent(root.path()).await;
+    env.initialize().await;
+    chat(&env, "healthy", "A saved conversation").await;
+    env.ctx
+        .get::<SessionPersistenceService>()
+        .unwrap()
+        .flush()
+        .await
+        .unwrap();
+
+    let mut broken = SessionHeader::new(SessionId::from("future-format"), 1000);
+    broken.cwd = Some(env.dir.path().to_string_lossy().into_owned());
+    let mut header = serde_json::to_value(broken).unwrap();
+    header["version"] = 99.into();
+    let path = generation_log_path(
+        &root.path().to_string_lossy(),
+        Some(env.dir.path().to_string_lossy().as_ref()),
+        &SessionId::from("future-format"),
+        99,
+        JsonlCompression::None,
+    )
+    .unwrap();
+    tokio::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(
+        &path,
+        format!("{}\n", serde_json::to_string(&header).unwrap()),
+    )
+    .await
+    .unwrap();
+
+    let listed = env
+        .server
+        .handle_request("session/list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["sessions"][0]["id"], "healthy");
+    assert!(
+        listed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| {
+                issue["id"] == "future-format" && issue["state"] == "unsupported-format"
+            })
+    );
+    let serialized = listed.to_string();
+    assert!(!serialized.contains(root.path().to_string_lossy().as_ref()));
+    let events = env
+        .server
+        .handle_request(
+            "session/events",
+            json!({"sessionId": "healthy", "limit": 100}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        events["events"]
+            .as_array()
+            .is_some_and(|events| !events.is_empty())
+    );
+    env.close().await;
 }
 
 #[tokio::test]
@@ -1244,6 +1341,56 @@ async fn session_delete_moves_history_to_trash_and_is_idempotent() {
         .handle_request("session/delete", json!({"sessionId":"delete-me"}))
         .await
         .unwrap();
+    let deleted = reopened
+        .server
+        .handle_request("session/trash/list", json!({}))
+        .await
+        .unwrap();
+    let trash_id = deleted["entries"][0]["entryId"].as_str().unwrap();
+    assert_eq!(deleted["entries"][0]["id"], "delete-me");
+    let restore = || {
+        reopened
+            .server
+            .handle_request("session/trash/restore", json!({"entryId":trash_id}))
+    };
+
+    tokio::fs::create_dir(dir).await.unwrap();
+    let destination_marker = dir.join("do-not-overwrite");
+    tokio::fs::write(&destination_marker, b"existing")
+        .await
+        .unwrap();
+    assert!(restore().await.is_err());
+    assert_eq!(
+        tokio::fs::read(&destination_marker).await.unwrap(),
+        b"existing"
+    );
+    assert_eq!(
+        tokio::fs::read(entry.path().join("attachment.dat"))
+            .await
+            .unwrap(),
+        b"keep"
+    );
+
+    tokio::fs::remove_file(destination_marker).await.unwrap();
+    tokio::fs::remove_dir(dir).await.unwrap();
+    assert_eq!(restore().await.unwrap()["sessionId"], "delete-me");
+    let history = reopened
+        .server
+        .handle_request(
+            "session/events",
+            json!({"sessionId":"delete-me","limit":1000}),
+        )
+        .await
+        .unwrap();
+    assert!(history["events"].as_array().unwrap().iter().any(|entry| {
+        entry["type"] == "user/message"
+            && entry["data"]["content"][0]["text"] == "keep the whole history"
+    }));
+    assert_eq!(
+        tokio::fs::read(dir.join("attachment.dat")).await.unwrap(),
+        b"keep"
+    );
+    assert!(!entry.path().exists());
     reopened.close().await;
 }
 

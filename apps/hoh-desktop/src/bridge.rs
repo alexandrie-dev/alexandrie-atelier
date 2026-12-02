@@ -1,6 +1,6 @@
 //! The only window -> engine boundary. No raw RPC, initialization or shutdown from JS.
 use crate::engine::Engine;
-use hoh_protocol::KimiStopGeneration;
+use hoh_protocol::{KimiStopGeneration, StopGeneration};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -10,6 +10,10 @@ pub const WINDOW_METHODS: &[&str] = &[
     "session/resume",
     "session/wait",
     "session/list",
+    "session/recovery/restore",
+    "session/trash/list",
+    "session/trash/restore",
+    "session/quarantine",
     "session/events",
     "session/fork-for-edit",
     "session/fork-side-chat",
@@ -49,6 +53,10 @@ pub const WINDOW_METHODS: &[&str] = &[
     "hoh/schedule/delete",
     "hoh/schedule/run-now",
     "hoh/schedule/history",
+    "hoh/queued-message/cancel",
+    "hoh/jobs/output",
+    "hoh/jobs/kill",
+    "hoh/subagent/stop",
     "hoh/artifact/list",
     "hoh/artifact/read",
     "hoh/artifact/render",
@@ -84,11 +92,17 @@ pub fn check_main(label: &str, method: &str, params: &Value) -> Result<(), Strin
         return Err("Метод не разрешён окну".into());
     }
     let invalid = || "Некорректные параметры запроса".to_owned();
-    let stop = match method {
-        "session/prompt" | "session/cancel" => {
-            KimiStopGeneration::from_params(params).map_err(|_| invalid())?
+    let (stop, run_stop) = match method {
+        "session/prompt" | "session/cancel" => (
+            KimiStopGeneration::from_params(params).map_err(|_| invalid())?,
+            StopGeneration::from_params(params).map_err(|_| invalid())?,
+        ),
+        _ if params.get(StopGeneration::FIELD).is_some()
+            || params.get(KimiStopGeneration::FIELD).is_some() =>
+        {
+            return Err(invalid());
         }
-        _ => None,
+        _ => (None, None),
     };
     let mut prompt_choices = false;
     // The engine consumes executor choices before decoding the public SDK request.
@@ -107,12 +121,13 @@ pub fn check_main(label: &str, method: &str, params: &Value) -> Result<(), Strin
         }
         prompt_choices = effort.is_some() || model.is_some();
     }
-    if stop.is_none() && !prompt_choices {
+    if stop.is_none() && run_stop.is_none() && !prompt_choices {
         return hoh_protocol::validate_params(method, params).map_err(|_| invalid());
     }
     let mut sdk_params = params.clone();
     if let Some(object) = sdk_params.as_object_mut() {
         object.remove(KimiStopGeneration::FIELD);
+        object.remove(StopGeneration::FIELD);
         if prompt_choices {
             object.remove("effort");
             object.remove("executorModel");

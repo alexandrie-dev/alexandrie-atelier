@@ -47,9 +47,15 @@ impl Api {
         let ready = match tokio::time::timeout(TIMEOUT, frames.recv()).await {
             Ok(Some(Frame::Message(ready))) => ready,
             Ok(Some(Frame::Closed { .. }) | None) => {
+                process.stderr_drained(Duration::from_millis(100)).await;
+                let detail = process.stderr_tail();
                 return Err(HarnessFailure::new(
                     code::CLOSED,
-                    "Kimi Code account service exited before it was ready.",
+                    if detail.is_empty() {
+                        "Kimi Code account service exited before it was ready.".to_owned()
+                    } else {
+                        format!("Kimi Code account service exited before it was ready: {detail}")
+                    },
                 ));
             }
             Ok(Some(Frame::Violation(_))) => return Err(api_error()),

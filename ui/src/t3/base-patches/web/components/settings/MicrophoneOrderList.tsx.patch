@@ -1,0 +1,5 @@
+--- a/web/components/settings/MicrophoneOrderList.tsx
++++ b/web/components/settings/MicrophoneOrderList.tsx
+@@ -76 +76 @@
+-                inUse={key === inUse}
++                inUse={devicesKnown && key === inUse}

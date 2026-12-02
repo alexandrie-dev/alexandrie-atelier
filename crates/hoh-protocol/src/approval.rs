@@ -1,7 +1,26 @@
 //! Shared native-host approval verification. See PORT_NOTES.md for canonical bytes.
-use crate::{ApprovalOutcome, HostApprovalDecision, HostApprovalRequest};
+use crate::{ApprovalOutcome, HostApprovalDecision, HostApprovalRequest, ModelProbeParams};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+/// Bind approval to the address, model and transient credential without including the secret
+/// in the signed request sent to the desktop.
+pub fn model_probe_approval_params(params: &Value) -> Result<Value, String> {
+    let probe: ModelProbeParams =
+        serde_json::from_value(params.clone()).map_err(|_| "invalid model probe")?;
+    let Some(key) = probe.api_key else {
+        return Ok(params.clone());
+    };
+    if key.expose().trim().is_empty() || key.expose().len() > 8192 {
+        return Err("model credential must contain 1..8192 bytes".into());
+    }
+    Ok(json!({
+        "baseUrl": probe.base_url,
+        "model": probe.model,
+        "keyHash": action_hash(&json!({"apiKey": key.expose()})),
+    }))
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

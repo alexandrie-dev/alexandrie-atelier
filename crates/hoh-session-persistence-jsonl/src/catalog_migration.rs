@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 pub struct CatalogSource {
     pub header: SessionHeader,
     pub path: String,
+    pub compression: JsonlCompression,
 }
 fn same_identity_value(left: Option<&Value>, right: Option<&Value>) -> bool {
     match (left, right) {
@@ -43,7 +44,6 @@ impl PreparedCatalogFacts {
 pub async fn prepare_catalog_facts(
     parent_id: &SessionId,
     sources: &[CatalogSource],
-    compression: JsonlCompression,
     signal: &AbortSignal,
 ) -> Result<PreparedCatalogFacts> {
     let mut result = PreparedCatalogFacts {
@@ -53,6 +53,7 @@ pub async fn prepare_catalog_facts(
     };
     for source in sources {
         signal.throw_if_aborted()?;
+        let compression = source.compression;
         let filename = hoh_util_workspace_path::node_path::basename(&source.path);
         if crate::format::parse_generation_log_filename(&filename, compression).is_none() {
             return Err(Box::new(

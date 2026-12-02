@@ -16,7 +16,7 @@
   padding: 0;
 }
 .hoh-quick-view[data-frame-state="working"] { --quick-view-glow: var(--primary); }
-.hoh-quick-view[data-frame-state="waiting"] { --quick-view-glow: var(--destructive); }
+.hoh-quick-view[data-frame-state="waiting"] { --quick-view-glow: var(--warning); }
 
 /* Variant 1: the Home-card treatment — a gradient around the complete frame and a calm outer glow. */
 .hoh-quick-view[data-frame-variant="1"] {
@@ -59,8 +59,12 @@
   border-bottom: 1px solid var(--border);
   padding: 0.75rem 3.5rem 0.75rem 1.25rem;
 }
-.hoh-quick-view__heading { min-width: 0; flex: 1 1 auto; }
+.hoh-quick-view__heading { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; align-items: flex-start; }
 .hoh-quick-view__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; line-height: 1.5rem; }
+.hoh-quick-view__state { display: inline-flex; align-items: center; min-height: 1rem; color: var(--muted-foreground); font-size: .6875rem; line-height: 1rem; }
+.hoh-quick-view__state[data-frame-state="working"] { color: var(--primary); }
+.hoh-quick-view__state[data-frame-state="waiting"] { color: var(--warning-foreground, var(--warning)); }
+.hoh-quick-view__state[data-frame-state="ready"] { color: var(--success-foreground, var(--muted-foreground)); }
 .hoh-quick-view__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 0.25rem; }
 .hoh-quick-view__full { flex: 0 0 auto; }
 .hoh-quick-view__chat { display: flex; min-height: 0; flex: 1 1 0; overflow: hidden; background: var(--background); }
@@ -105,4 +109,12 @@ body:has(.hoh-quick-view) [data-slot="dialog-viewport"]:has(.hoh-quick-view) {
   .hoh-quick-view__chat { width: calc(100% + 18px); margin-inline: -9px; }
   .hoh-quick-view__header { min-height: 3.5rem; padding: 0.5rem 3rem 0.5rem 1rem; }
   .hoh-quick-view__full span { display: none; }
+}
+
+@media (max-width: 480px) {
+  .hoh-quick-view__header { flex-wrap: wrap; gap: 0.375rem; }
+  .hoh-quick-view__heading { flex: 1 1 100%; }
+  .hoh-quick-view__actions { width: 100%; min-width: 0; max-width: 100%; flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .hoh-quick-view__actions > button { min-width: 0; }
+  .hoh-quick-view__full { max-width: 100%; }
 }

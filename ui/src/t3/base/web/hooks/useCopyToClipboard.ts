@@ -240,10 +240,18 @@ export function useCopyToClipboard<TContext = void>({
 } = {}): { copyToClipboard: (value: string, ctx: TContext) => void; isCopied: boolean } {
   const [isCopied, setIsCopied] = React.useState(false);
   const timeoutIdRef = React.useRef<NodeJS.Timeout | null>(null);
+  const attemptRef = React.useRef(0);
   const copyToClipboard = useStableCallback((value: string, ctx: TContext): void => {
+    const attempt = ++attemptRef.current;
+    if (timeoutIdRef.current) {
+      clearTimeout(timeoutIdRef.current);
+      timeoutIdRef.current = null;
+    }
+    // A previous successful copy must not make a new, pending attempt look complete.
+    setIsCopied(false);
     void writeTextToClipboard(value, target, extraFlavors).then(
       (didCopy) => {
-        if (!didCopy) return;
+        if (!didCopy || attempt !== attemptRef.current) return;
         if (timeoutIdRef.current) {
           clearTimeout(timeoutIdRef.current);
         }
@@ -259,6 +267,7 @@ export function useCopyToClipboard<TContext = void>({
         }
       },
       (error) => {
+        if (attempt !== attemptRef.current) return;
         console.error(error);
         onError?.(error, ctx);
       },
@@ -268,6 +277,7 @@ export function useCopyToClipboard<TContext = void>({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the copied-state reset timer on unmount
   React.useEffect(() => {
     return (): void => {
+      attemptRef.current++;
       if (timeoutIdRef.current) {
         clearTimeout(timeoutIdRef.current);
       }

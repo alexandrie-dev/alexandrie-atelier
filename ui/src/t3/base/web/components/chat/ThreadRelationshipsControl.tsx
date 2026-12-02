@@ -5,6 +5,7 @@ import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { SectionHeaderStatus } from "../ui/collapsible-section-header";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
+import { revealSubagentWorkItem } from "../../../../../t3-entry/subagentWorkNavigation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -87,6 +88,7 @@ import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { resolveThreadOpenRoute } from "../../lib/sideChatPane";
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
@@ -370,17 +372,31 @@ function NativeSubagentRow({
   runtime,
   providers,
   providerEntries,
+  onStop,
+  stopping,
+  stopDisabled,
 }: {
   readonly agent: OrchestrationV2Subagent;
   readonly runtime: RuntimeSubagent;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
+  readonly onStop: (() => void) | undefined;
+  readonly stopping: boolean;
+  readonly stopDisabled: boolean;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const title = formatSubagentDisplayTitle(runtime.title);
   const provider = providers?.find((entry) => entry.instanceId === agent.providerInstanceId);
   const statusLabel = threadRelationshipStatusLabel(agent.status, m);
   const showElapsed = agent.status === "running" && runtime.startedAt !== null;
+  const openWork = () => {
+    const sourceItemId = agent.sourceItemId;
+    const target = sourceItemId === undefined ? null : revealSubagentWorkItem(sourceItemId);
+    if (!target) {
+      toastManager.add({ type: "info", title: gt("The agent work is not loaded in this chat") });
+    }
+  };
   return (
     <li className="group relative flex h-8 items-center rounded-lg">
       <Tooltip>
@@ -390,7 +406,7 @@ function NativeSubagentRow({
             <ThreadDetailsControl
               render={<span tabIndex={0} />}
               aria-label={title + " · " + statusLabel}
-              className="cursor-default"
+              className={cn("cursor-default", onStop && "pr-8")}
             />
           }
         >
@@ -420,9 +436,34 @@ function NativeSubagentRow({
             elapsed={<AgentElapsed agent={runtime} />}
             progress={agent.progress ?? agent.prompt}
             result={agent.result}
+            onOpenWork={agent.sourceItemId ? openWork : undefined}
+            stopUnavailableReason={agent.origin === "provider_native" && agent.nativeTaskRef?.strength !== "strong"
+              ? gt("Atelier cannot stop this provider-native agent independently. The parent chat will keep running.")
+              : undefined}
           />
         </ThreadHoverCardPopup>
       </Tooltip>
+      {onStop ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <ThreadDetailsControl
+                className="absolute right-1 top-1/2 -translate-y-1/2"
+                size="icon-xs"
+                variant="ghost"
+                part="icon"
+                tone="destructive"
+                aria-label={gt("Stop subagent {threadTitle}", { threadTitle: title })}
+                disabled={stopDisabled}
+                onClick={onStop}
+              />
+            }
+          >
+            {stopping ? <Spinner aria-hidden size="xs" /> : <SquareIcon aria-hidden className="size-3 fill-current" />}
+          </TooltipTrigger>
+          <TooltipPopup side="left"><T>Stop subagent</T></TooltipPopup>
+        </Tooltip>
+      ) : null}
     </li>
   );
 }
@@ -809,11 +850,11 @@ export function ThreadRelationshipsPanel(props: {
   };
 
   const stopSubagent = async (
-    childThreadId: ThreadId,
+    targetId: string,
     agent: Pick<OrchestrationV2Subagent, "id" | "threadId">,
   ) => {
     if (stoppingId !== null) return;
-    setStoppingId(childThreadId);
+    setStoppingId(targetId);
     const result = await interruptTurn({
       environmentId: props.environmentId,
       input: { threadId: agent.threadId, subagentId: agent.id },
@@ -1173,6 +1214,19 @@ export function ThreadRelationshipsPanel(props: {
                       runtime={byId.get(row.native.id)!}
                       providers={providers}
                       providerEntries={providerEntries}
+                      stopping={stoppingId === row.native.id}
+                      stopDisabled={stoppingId !== null}
+                      onStop={
+                        row.native.origin === "provider_native" &&
+                        row.native.driver === "claudeAgent" &&
+                        row.native.nativeTaskRef?.driver === "claudeAgent" &&
+                        row.native.nativeTaskRef.strength === "strong" &&
+                        row.native.nativeTaskRef.nativeId !== null &&
+                        row.native.runId !== null &&
+                        (row.native.status === "running" || row.native.status === "waiting")
+                          ? () => void stopSubagent(row.native.id, row.native)
+                          : undefined
+                      }
                     />
                   ) : (
                     renderRelationshipRow(row)

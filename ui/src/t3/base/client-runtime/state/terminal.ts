@@ -291,26 +291,44 @@ export function createTerminalSession(
   let commandRegistry: AtomRegistry.AtomRegistry | null = null;
   // Only a successful resize of the current measured grid may release initial input.
   let shellResized: ReturnType<typeof runAtomCommand> | null = null;
+  let resizeRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let resizeRetryAttempt = 0;
+
+  const clearResizeRetry = () => {
+    if (resizeRetryTimer !== null) clearTimeout(resizeRetryTimer);
+    resizeRetryTimer = null;
+  };
 
   const sendResize = (retry = false) => {
     const registry = commandRegistry;
     if (generation === null || registry === null || !options.canOperate()) return;
+    clearResizeRetry();
+    if (!retry) resizeRetryAttempt = 0;
     const resized = runAtomCommand(registry, atoms.resize, {
       environmentId,
       input: { threadId, terminalId, cols: gridSize.cols, rows: gridSize.rows },
     });
     shellResized = resized;
     void resized.then((result) => {
-      // Only a new grid or generation sends again, so retry a failure once, unless a newer
-      // resize already replaced this one.
+      // The initial input depends on this resize. Keep retrying this same grid after transient
+      // failures; a later size report is not required for recovery.
       if (
-        !retry &&
         resized === shellResized &&
         result._tag === "Failure" &&
+        (initialInputPending || !retry) &&
         !isAtomCommandInterrupted(result)
       ) {
-        sendResize(true);
+        const delay = Math.min(250 * 2 ** resizeRetryAttempt, 2_000);
+        resizeRetryAttempt += 1;
+        resizeRetryTimer = setTimeout(() => {
+          resizeRetryTimer = null;
+          if (resized === shellResized) sendResize(true);
+        }, delay);
         return;
+      }
+      if (result._tag === "Success" && resized === shellResized) {
+        resizeRetryAttempt = 0;
+        clearResizeRetry();
       }
       const data = options.initialInput;
       if (
@@ -413,6 +431,8 @@ export function createTerminalSession(
     if (nextGeneration !== generation) {
       generation = nextGeneration;
       shellResized = null;
+      clearResizeRetry();
+      resizeRetryAttempt = 0;
       sendResize();
     }
 
@@ -440,6 +460,8 @@ export function createTerminalSession(
       get.addFinalizer(() => {
         generation = null;
         shellResized = null;
+        clearResizeRetry();
+        resizeRetryAttempt = 0;
         lastStatus = null;
         setLive(null);
         lifecycle = transitionTerminalLifecycle(lifecycle, {

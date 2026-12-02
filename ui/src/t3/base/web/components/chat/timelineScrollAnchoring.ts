@@ -114,8 +114,8 @@ export function resolveDisclosureRevealScrollDelta({
 
 export interface RememberedTimelinePosition {
   readonly rowId: string;
+  readonly fallbackRowId?: string;
   readonly offsetWithinRow: number;
-  readonly scrollOffset: number;
   readonly atEnd: boolean;
   readonly disclosures?: {
     readonly runs: ReadonlySet<RunId>;
@@ -130,8 +130,108 @@ export interface RememberedTimelinePosition {
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();
 
+const POSITION_STORAGE_PREFIX = "hoh.timeline-position.v1:";
+const MAX_PERSISTED_POSITIONS = 100;
+
+type StoredTimelinePosition = {
+  rowId: string;
+  fallbackRowId?: string;
+  offsetWithinRow: number;
+  atEnd: boolean;
+  disclosures?: {
+    runs: string[];
+    workGroups: string[];
+    attempts: string[];
+    workGroupState: {
+      scrollPositions: [string, { entryId: string; offset: number }][];
+      expandedEntries: string[];
+    };
+  };
+};
+
+function timelinePositionStorageKey(threadKey: string) {
+  return `${POSITION_STORAGE_PREFIX}${encodeURIComponent(threadKey)}`;
+}
+
+function parseStoredTimelinePosition(value: string | null): RememberedTimelinePosition | undefined {
+  if (!value) return undefined;
+  try {
+    const stored = JSON.parse(value) as Partial<StoredTimelinePosition>;
+    if (
+      typeof stored.rowId !== "string" ||
+      !Number.isFinite(stored.offsetWithinRow) ||
+      typeof stored.atEnd !== "boolean"
+    ) return undefined;
+    const disclosure = stored.disclosures;
+    return {
+      rowId: stored.rowId,
+      ...(typeof stored.fallbackRowId === "string" ? { fallbackRowId: stored.fallbackRowId } : {}),
+      offsetWithinRow: stored.offsetWithinRow!,
+      atEnd: stored.atEnd,
+      ...(disclosure && Array.isArray(disclosure.runs) && Array.isArray(disclosure.workGroups) &&
+        Array.isArray(disclosure.attempts) && disclosure.workGroupState &&
+        Array.isArray(disclosure.workGroupState.scrollPositions) && Array.isArray(disclosure.workGroupState.expandedEntries)
+        ? { disclosures: {
+            runs: new Set(disclosure.runs),
+            workGroups: new Set(disclosure.workGroups),
+            attempts: new Set(disclosure.attempts),
+            workGroupState: {
+              scrollPositions: new Map(disclosure.workGroupState.scrollPositions),
+              expandedEntries: new Set(disclosure.workGroupState.expandedEntries),
+            },
+          } }
+        : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function persistTimelinePosition(threadKey: string, position: RememberedTimelinePosition) {
+  try {
+    const storage = globalThis.localStorage;
+    const key = timelinePositionStorageKey(threadKey);
+    const disclosures = position.disclosures;
+    const stored: StoredTimelinePosition = {
+      rowId: position.rowId,
+      ...(position.fallbackRowId === undefined ? {} : { fallbackRowId: position.fallbackRowId }),
+      offsetWithinRow: position.offsetWithinRow,
+      atEnd: position.atEnd,
+      ...(disclosures ? { disclosures: {
+          runs: [...disclosures.runs],
+          workGroups: [...disclosures.workGroups],
+          attempts: [...disclosures.attempts],
+          workGroupState: {
+            scrollPositions: [...disclosures.workGroupState.scrollPositions],
+            expandedEntries: [...disclosures.workGroupState.expandedEntries],
+          },
+        } } : {}),
+    };
+    storage.setItem(key, JSON.stringify(stored));
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const candidate = storage.key(index);
+      if (candidate?.startsWith(POSITION_STORAGE_PREFIX)) keys.push(candidate);
+    }
+    while (keys.length > MAX_PERSISTED_POSITIONS) {
+      const oldest = keys.shift();
+      if (oldest && oldest !== key) storage.removeItem(oldest);
+    }
+  } catch {
+    // Position memory is best-effort; private mode and quota limits must not break scrolling.
+  }
+}
+
 export function readTimelinePosition(threadKey: string) {
-  return rememberedTimelinePositions.get(threadKey);
+  const inMemory = rememberedTimelinePositions.get(threadKey);
+  if (inMemory) return inMemory;
+  try {
+    const stored = parseStoredTimelinePosition(globalThis.localStorage?.getItem(timelinePositionStorageKey(threadKey)) ?? null);
+    if (stored) rememberedTimelinePositions.set(threadKey, stored);
+    return stored;
+  } catch {
+    return undefined;
+  }
 }
 
 export function rememberTimelinePosition(
@@ -144,6 +244,7 @@ export function rememberTimelinePosition(
     ...position,
     atEnd: liveFollowEnabled || position.atEnd,
   });
+  persistTimelinePosition(threadKey, rememberedTimelinePositions.get(threadKey)!);
   if (rememberedTimelinePositions.size > 100) {
     const oldest = rememberedTimelinePositions.keys().next().value;
     if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);

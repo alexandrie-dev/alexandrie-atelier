@@ -124,10 +124,22 @@ pub(crate) fn model_info(
     }
 }
 
-pub(crate) fn unavailable_transport() -> BoxError {
+pub(crate) fn missing_api_key(reference: &str) -> BoxError {
     Box::new(
         LlmError::new(
-            "llm-deepseek-api-key: Messages transport awaits hoh-llm-deepseek integration",
+            format!(
+                "DeepSeek needs an API key. Add a credential for {reference} in provider settings."
+            ),
+            BuiltinLlmFailureCode::Auth,
+        )
+        .expect("valid LLM error"),
+    )
+}
+
+pub(crate) fn catalog_unavailable() -> BoxError {
+    Box::new(
+        LlmError::new(
+            "DeepSeek model catalog could not be refreshed. Check the connection and retry provider setup.",
             BuiltinLlmFailureCode::Transport,
         )
         .expect("valid LLM error"),

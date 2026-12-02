@@ -51,6 +51,7 @@ struct Dictation {
     client: Client,
     path: PathBuf,
     server: Mutex<Option<Url>>,
+    settings_error: Mutex<bool>,
 }
 
 #[derive(Deserialize)]
@@ -60,12 +61,16 @@ struct Transcript {
 
 impl Dictation {
     async fn open(path: PathBuf) -> Result<Self, Error> {
-        let server = match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice::<Option<String>>(&bytes)
-                .ok()
-                .flatten()
-                .and_then(|value| parse_url(&value).ok()),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
+        let (server, settings_error) = match tokio::fs::read(&path).await {
+            Ok(bytes) => match serde_json::from_slice::<Option<String>>(&bytes) {
+                Ok(Some(value)) => match parse_url(&value) {
+                    Ok(server) => (Some(server), false),
+                    Err(_) => (None, true),
+                },
+                Ok(None) => (None, false),
+                Err(_) => (None, true),
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => (None, false),
             Err(error) => return Err(error.into()),
         };
         let client = Client::builder()
@@ -78,6 +83,7 @@ impl Dictation {
             client,
             path,
             server: Mutex::new(server),
+            settings_error: Mutex::new(settings_error),
         })
     }
 
@@ -86,9 +92,16 @@ impl Dictation {
         params: WhisperDictationParams,
     ) -> Result<WhisperDictationResult, Failure> {
         match params {
-            WhisperDictationParams::GetSettings {} => Ok(WhisperDictationResult::Settings {
-                server_url: self.server.lock().await.as_ref().map(ToString::to_string),
-            }),
+            WhisperDictationParams::GetSettings {} => {
+                if *self.settings_error.lock().await {
+                    return Ok(WhisperDictationResult::Error {
+                        failure: Failure::InvalidAddress {},
+                    });
+                }
+                Ok(WhisperDictationResult::Settings {
+                    server_url: self.server.lock().await.as_ref().map(ToString::to_string),
+                })
+            }
             WhisperDictationParams::SetSettings { server_url } => {
                 let server = match server_url.trim() {
                     "" => None,
@@ -107,7 +120,13 @@ impl Dictation {
                 .await
                 .map_err(|_| Failure::SaveFailed {})?;
                 *current = server;
+                *self.settings_error.lock().await = false;
                 Ok(WhisperDictationResult::Settings { server_url })
+            }
+            WhisperDictationParams::CheckServer { server_url } => {
+                let server = parse_url(server_url.trim())?;
+                self.transcribe(server, synthetic_silence_wav()).await?;
+                Ok(WhisperDictationResult::Checked {})
             }
             WhisperDictationParams::Transcribe {
                 server_url,
@@ -170,6 +189,27 @@ impl Dictation {
     }
 }
 
+fn synthetic_silence_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 16_000;
+    const SAMPLES: u32 = SAMPLE_RATE;
+    const DATA_BYTES: u32 = SAMPLES * 2;
+    let mut wav = Vec::with_capacity(44 + DATA_BYTES as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + DATA_BYTES).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&DATA_BYTES.to_le_bytes());
+    wav.resize(44 + DATA_BYTES as usize, 0);
+    wav
+}
+
 fn parse_url(value: &str) -> Result<Url, Failure> {
     if value.len() > MAX_URL_BYTES
         || !matches!(value.split_once("://"), Some((_, rest)) if !rest.is_empty() && !rest.starts_with('/'))
@@ -226,6 +266,65 @@ mod tests {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn check_server_runs_only_a_synthetic_silence_probe() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/whisper", listener.local_addr().unwrap());
+        let daemon = tokio::task::spawn_blocking(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut headers = String::new();
+            loop {
+                let start = headers.len();
+                assert_ne!(socket.read_line(&mut headers).unwrap(), 0);
+                if &headers[start..] == "\r\n" {
+                    break;
+                }
+            }
+            assert!(headers.starts_with("POST /whisper/transcribe HTTP/1.1\r\n"));
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; length];
+            socket.read_exact(&mut body).unwrap();
+            assert!(
+                body.windows(b"dictation.wav".len())
+                    .any(|window| window == b"dictation.wav")
+            );
+            let wav = body
+                .windows(4)
+                .position(|window| window == b"RIFF")
+                .unwrap();
+            assert_eq!(body[wav + 44..wav + 32_044], [0; 32_000]);
+            socket
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"text\":\"\"}",
+                )
+                .unwrap();
+        });
+        let service = Dictation {
+            client: Client::builder().no_proxy().build().unwrap(),
+            path: PathBuf::new(),
+            server: Mutex::new(None),
+            settings_error: Mutex::new(false),
+        };
+        assert_eq!(
+            service
+                .handle(WhisperDictationParams::CheckServer { server_url: url })
+                .await
+                .unwrap(),
+            WhisperDictationResult::Checked {},
+        );
+        daemon.await.unwrap();
+    }
 
     #[tokio::test]
     async fn uploads_wav_to_the_saved_daemon_and_restores_its_address() {
@@ -307,6 +406,43 @@ mod tests {
             }),
         );
         daemon.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_persisted_address_is_reported_and_can_be_replaced() {
+        let invalid_saved_values: [&[u8]; 2] = [br#""file:///tmp/not-a-server""#, b"not-json"];
+        for (index, saved) in invalid_saved_values.into_iter().enumerate() {
+            let profile = tempfile::tempdir().unwrap();
+            let path = profile.path().join(format!("whisper-{index}.json"));
+            tokio::fs::write(&path, saved).await.unwrap();
+            let dictation = Dictation::open(path).await.unwrap();
+            assert_eq!(
+                dictation
+                    .handle(WhisperDictationParams::GetSettings {})
+                    .await,
+                Ok(WhisperDictationResult::Error {
+                    failure: Failure::InvalidAddress {}
+                }),
+            );
+            assert_eq!(
+                dictation
+                    .handle(WhisperDictationParams::SetSettings {
+                        server_url: "http://127.0.0.1:8765".into(),
+                    })
+                    .await,
+                Ok(WhisperDictationResult::Settings {
+                    server_url: Some("http://127.0.0.1:8765/".into()),
+                }),
+            );
+            assert_eq!(
+                dictation
+                    .handle(WhisperDictationParams::GetSettings {})
+                    .await,
+                Ok(WhisperDictationResult::Settings {
+                    server_url: Some("http://127.0.0.1:8765/".into()),
+                }),
+            );
+        }
     }
 
     #[test]

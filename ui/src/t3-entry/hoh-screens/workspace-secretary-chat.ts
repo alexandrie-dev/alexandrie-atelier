@@ -11,10 +11,11 @@ import {
 import { pages } from './pages';
 
 export interface SecretaryChatEvent {
-  type: 'secretaryChat';
-  requestId: number;
-  action: 'openChat' | 'getProposal';
+  type: 'secretaryChat' | 'mountFailed';
+  requestId?: number;
+  action?: 'openChat' | 'getProposal';
   input?: SecretaryChatInput;
+  message?: string;
 }
 
 interface Binding {

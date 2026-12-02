@@ -1213,7 +1213,9 @@ fn validate_time(request: &HostApprovalRequest, now: u64) -> Result<(), String> 
 }
 
 fn redacted_action(method: &str, params: &Value) -> Result<Value, String> {
-    let params = if method == "hoh/model/key/set" {
+    let params = if method == "hoh/model/probe" {
+        hoh_protocol::approval::model_probe_approval_params(params)?
+    } else if method == "hoh/model/key/set" {
         let api_key = params.get("apiKey").ok_or("The model key is missing")?;
         let base_url = params
             .get("baseUrl")
@@ -1691,6 +1693,29 @@ mod tests {
         assert!(!action.contains("apiKey"));
         assert!(action.contains("keyHash"));
         assert!(action.contains("https://api.example.test/v1"));
+        drop(stored);
+
+        let probe_broker = Broker::new([0x42; 32]).unwrap();
+        let (open, _receiver) = probe_broker
+            .begin_preflight(
+                "hoh/model/probe",
+                &json!({
+                    "apiKey":"private-probe-key",
+                    "baseUrl":"http://127.0.0.1:43129/v1",
+                    "model":"fixture-model"
+                }),
+                10_000,
+            )
+            .unwrap();
+        let encoded = serde_json::to_string(&open.view).unwrap();
+        assert!(!encoded.contains("private-probe-key"));
+        let stored = probe_broker.pending.lock().unwrap();
+        let action = serde_json::to_string(&stored.last().unwrap().request.action).unwrap();
+        assert!(!action.contains("private-probe-key"));
+        assert!(!action.contains("apiKey"));
+        assert!(action.contains("keyHash"));
+        assert!(action.contains("127.0.0.1:43129"));
+        assert!(action.contains("fixture-model"));
     }
 
     fn permissions() -> Value {

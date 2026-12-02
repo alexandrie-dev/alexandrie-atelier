@@ -113,11 +113,42 @@ impl OpenAiConfig {
 
 pub fn normalize_base_url(raw: &str) -> Result<String, HarnessError> {
     let url = url::Url::parse(raw.trim())
-        .map_err(|e| config_error(format!("baseUrl {raw:?} is not a URL: {e}")))?;
+        .map_err(|_| config_error("baseUrl must be a valid http or https URL".into()))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(config_error(format!(
-            "baseUrl {raw:?} must be an http or https URL with a host"
-        )));
+        return Err(config_error(
+            "baseUrl must be an http or https URL with a host".into(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(config_error(
+            "baseUrl must not contain credentials; enter the API key in the separate key field"
+                .into(),
+        ));
+    }
+    if url.query_pairs().any(|(name, _)| {
+        let name = name.to_ascii_lowercase();
+        [
+            "key",
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "auth",
+            "sig",
+            "credential",
+        ]
+        .iter()
+        .any(|word| name.contains(word))
+    }) {
+        return Err(config_error(
+            "baseUrl must not contain a secret query parameter; enter the API key in the separate key field"
+                .into(),
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(config_error(
+            "baseUrl must not contain a query or fragment; enter only the server address".into(),
+        ));
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }

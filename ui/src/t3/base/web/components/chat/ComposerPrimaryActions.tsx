@@ -62,7 +62,7 @@ interface ComposerPrimaryActionsProps {
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
-  onInterrupt: () => void;
+  onInterrupt: () => void | Promise<boolean>;
   compactBeforeSendTokens?: number | null;
   hideCompactToggle?: boolean;
   keepFullHistory?: boolean;
@@ -142,6 +142,7 @@ function StopGenerationButton({
   insidePendingAction,
   preserveComposerFocusOnPointerDown,
   onStopRequested,
+  onStopFailed,
   onInterrupt,
 }: {
   stopPhase: StopPhase;
@@ -149,7 +150,8 @@ function StopGenerationButton({
   insidePendingAction: boolean;
   preserveComposerFocusOnPointerDown: boolean;
   onStopRequested: () => void;
-  onInterrupt: () => void;
+  onStopFailed: () => void;
+  onInterrupt: () => void | Promise<boolean>;
 }) {
   const gt = useGT();
   const isStopDisabled = stopPhase === "pending";
@@ -168,7 +170,14 @@ function StopGenerationButton({
             onClick={() => {
               if (!canOperateThread || isStopDisabled) return;
               onStopRequested();
-              onInterrupt();
+              try {
+                const result = onInterrupt();
+                if (result && typeof result.then === "function") {
+                  void result.then((accepted) => { if (!accepted) onStopFailed(); }, onStopFailed);
+                }
+              } catch {
+                onStopFailed();
+              }
             }}
             aria-label={stopPhase === "pending" ? gt("Stopping") : gt("Stop generation")}
           />
@@ -203,7 +212,7 @@ export function CollapsedComposerStopAction({
   runId: string | null;
   hasSendableContent: boolean;
   isEditingQueuedMessage: boolean;
-  onInterrupt: () => void;
+  onInterrupt: () => void | Promise<boolean>;
 }) {
   const [stopPhase, setStopPhase] = useStopPhase({ runId, canInterrupt, canOperateThread });
   if (
@@ -225,6 +234,7 @@ export function CollapsedComposerStopAction({
         insidePendingAction={false}
         preserveComposerFocusOnPointerDown
         onStopRequested={() => setStopPhase("pending")}
+        onStopFailed={() => setStopPhase(null)}
         onInterrupt={onInterrupt}
       />
     </span>
@@ -288,6 +298,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       insidePendingAction={insidePendingAction}
       preserveComposerFocusOnPointerDown={preserveComposerFocusOnPointerDown}
       onStopRequested={() => setStopPhase("pending")}
+      onStopFailed={() => setStopPhase(null)}
       onInterrupt={onInterrupt}
     />
   );

@@ -8,6 +8,20 @@
       "items": {
         "$ref": "#/$defs/SessionSummary"
       }
+    },
+    "inventoryComplete": {
+      "type": "boolean"
+    },
+    "inventoryGeneration": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionListDiagnostic"
+      }
     }
   },
   "required": [
@@ -27,6 +41,11 @@
           "type": "string"
         },
         "updatedAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "createdAt": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -85,6 +104,63 @@
         "pending",
         "automatic",
         "manual"
+      ]
+    },
+    "SessionListDiagnostic": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "recoveryCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRecoveryCandidate"
+          }
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "SessionRecoveryCandidate": {
+      "type": "object",
+      "properties": {
+        "copyNumber": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "version": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "formatVersion": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "copyNumber",
+        "version",
+        "createdAt",
+        "formatVersion",
+        "sizeBytes"
       ]
     }
   },

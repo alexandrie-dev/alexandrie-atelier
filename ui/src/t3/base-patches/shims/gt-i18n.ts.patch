@@ -1,0 +1,33 @@
+--- a/shims/gt-i18n.ts
++++ b/shims/gt-i18n.ts
+@@ -15,0 +16,30 @@
++// First-run Russian coverage for the controls and errors most visible in Atelier.
++// Keep technical identifiers, option values, paths and provider names untouched.
++const RUSSIAN_UI: Readonly<Record<string, string>> = {
++  'Settings': 'Настройки', 'General': 'Общие', 'Appearance': 'Внешний вид', 'Chat': 'Чат',
++  'Language': 'Язык', 'System default': 'Системный язык',
++  'System default follows your browser or OS language.': 'Системный язык браузера или операционной системы.',
++  'Reset language to default': 'Сбросить язык', 'Timestamp format': 'Формат времени',
++  'Reset time format to default': 'Сбросить формат времени', 'New chats': 'Новые чаты',
++  'Starting permissions for new chats with the default harness.': 'Начальные разрешения для новых чатов с выбранным по умолчанию исполнителем.',
++  'Default permissions': 'Разрешения по умолчанию', 'Save': 'Сохранить', 'Cancel': 'Отмена',
++  'Retry': 'Повторить', 'Close': 'Закрыть', 'Done': 'Готово', 'Loading…': 'Загрузка…',
++  'The request failed.': 'Не удалось выполнить запрос.', 'The message was not sent. Try again.': 'Не удалось отправить сообщение. Повторите попытку.',
++  'Provider turn failed.': 'Не удалось получить ответ от исполнителя.',
++  'Could not load earlier activity.': 'Не удалось загрузить предыдущие события.',
++  'Could not synchronize the chat.': 'Не удалось синхронизировать чат.',
++  'Atelier found damaged chat data and kept it unchanged. See the storage notice in the sidebar.': 'Atelier обнаружил повреждённые данные чата и сохранил их без изменений. Подробности — в уведомлении о хранилище на боковой панели.',
++  'You declined this in the HoH confirmation window.': 'Вы отклонили запрос в окне подтверждения Atelier.',
++  'The confirmation was not answered in time. Try again.': 'Время подтверждения истекло. Повторите попытку.',
++  'HoH is still starting. Try again in a moment.': 'Atelier ещё запускается. Попробуйте чуть позже.',
++  'Not available in HoH.': 'Недоступно в Atelier.',
++  'A Claude chat works in one folder. Start a new chat to work in another.': 'Чат Claude работает только в одной папке. Чтобы работать в другой, начните новый чат.',
++  'The folder for this chat has changed. Rebind the chat to this folder to continue.': 'Папка чата изменилась. Перепривяжите чат к этой папке, чтобы продолжить.',
++  'Atelier could not verify the AI configuration for this chat.': 'Atelier не удалось проверить конфигурацию ИИ для этого чата.',
++  'Atelier cannot read this chat format. The saved data is unchanged; see the storage notice in the sidebar.': 'Atelier не удаётся прочитать формат этого чата. Сохранённые данные не изменены; подробности — в уведомлении о хранилище на боковой панели.',
++  'This chat uses another supported compression mode. The original is unchanged; see the storage notice in the sidebar.': 'В чате используется другой поддерживаемый режим сжатия. Исходные данные не изменены; подробности — в уведомлении о хранилище на боковой панели.',
++  'The saved chat is temporarily unavailable. Try opening it again.': 'Сохранённый чат временно недоступен. Попробуйте открыть его снова.',
++  'HoH refused this request.': 'Atelier отклонил этот запрос.',
++};
++dictionaries.set('ru', RUSSIAN_UI);
++

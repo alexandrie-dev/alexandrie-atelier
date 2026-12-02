@@ -1,5 +1,6 @@
-import { RefreshCwIcon } from "lucide-react";
+import { AlertCircleIcon, RefreshCwIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { msg } from "gt-react";
 
 import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
@@ -68,6 +69,37 @@ function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
   );
 }
 
+function ThreadSyncErrorLine({
+  error,
+  onRetry,
+}: {
+  readonly error: string;
+  readonly onRetry: () => void;
+}) {
+  const m = useMessages();
+  return (
+    <ThreadNowLine
+      announce
+      item={{
+        id: "thread-history-error",
+        icon: <AlertCircleIcon aria-hidden />,
+        title: m(msg("Couldn't load chat history.")),
+        description: error,
+        actions: (
+          <button
+            type="button"
+            data-slot="inline-button"
+            className="underline decoration-current/40 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={onRetry}
+          >
+            {m(msg("Retry"))}
+          </button>
+        ),
+      }}
+    />
+  );
+}
+
 /**
  * What the thread is doing now, at the end of the timeline: what needs you, background work,
  * the sync status while messages load, then the goal.
@@ -76,19 +108,25 @@ export function ThreadNow({
   attention,
   work,
   syncPhase,
+  syncError,
+  onRetrySync,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly syncPhase: ThreadSyncPhase | null;
+  readonly syncError: string | null;
+  readonly onRetrySync: (() => void) | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
       {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
-      {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
+      {syncError && onRetrySync ? (
+        <ThreadSyncErrorLine error={syncError} onRetry={onRetrySync} />
+      ) : syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

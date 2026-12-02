@@ -13,6 +13,7 @@ use hoh_llm::{
     Llm, LlmAdapter, LlmConfigurableProvider, LlmFuture, LlmModelInfo, LlmProviderInfo,
     LlmResolvedModelInfo, LlmStream, ModelsUpdated, PreparedAdapterCall, ResolvedRetryPolicy,
 };
+use hoh_llm_deepseek::{DeepSeekAdapter, DeepSeekRequestAuth};
 use hoh_timeout::{AbortController, AbortSignal};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,9 +21,12 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    time::Instant,
+};
 
 const PROVIDER: &str = "deepseek-official";
 
@@ -37,6 +41,7 @@ struct CacheState {
     scope: Option<String>,
     listing: Option<ModelListing>,
     settled_at: Option<Instant>,
+    retry_at: Option<Instant>,
     inflight: Option<watch::Receiver<bool>>,
     request: Option<Arc<AbortController>>,
     generation: u64,
@@ -46,6 +51,7 @@ struct CacheState {
 struct ListingView {
     authenticated: bool,
     listing: Option<ModelListing>,
+    failed: bool,
 }
 
 struct OfficialConnection {
@@ -128,6 +134,7 @@ impl DeepSeekRoute {
             return Ok(ListingView {
                 authenticated: false,
                 listing: None,
+                failed: false,
             });
         };
         let digest = Sha256::digest(credential.as_bytes());
@@ -144,17 +151,21 @@ impl DeepSeekRoute {
             if state.scope.as_deref() != Some(&scope) {
                 Self::rescope(&mut state, Some(scope.clone()));
             }
-            let first = state.settled_at.is_none();
-            let stale = !first
+            let first = state.settled_at.is_none() && !state.failing;
+            let retry_due = state
+                .retry_at
+                .is_none_or(|retry_at| Instant::now() >= retry_at);
+            let expired = !state.failing
                 && (settings.max_age_ms == 0.0
                     || state.settled_at.is_some_and(|at| {
                         at.elapsed().as_secs_f64() * 1000.0 >= settings.max_age_ms
                     }));
+            let stale = !first && (expired || (state.failing && retry_due));
             (first, stale)
         };
         if first || stale {
             let mut completion = self.ensure_load(&scope, settings, &credential)?;
-            if first && wait_for_first {
+            if (first || stale) && wait_for_first {
                 let wait = async {
                     while !*completion.borrow() {
                         completion.changed().await.map_err(|_| {
@@ -180,6 +191,7 @@ impl DeepSeekRoute {
         Ok(ListingView {
             authenticated: true,
             listing: state.listing.clone(),
+            failed: state.failing,
         })
     }
 
@@ -190,6 +202,7 @@ impl DeepSeekRoute {
         state.scope = scope;
         state.listing = None;
         state.settled_at = None;
+        state.retry_at = None;
         state.inflight = None;
         state.generation = state.generation.wrapping_add(1);
         state.failing = false;
@@ -255,11 +268,12 @@ impl DeepSeekRoute {
         {
             let mut state = lock(&self.cache);
             if state.generation == job.generation && state.scope.as_deref() == Some(&job.scope) {
-                state.settled_at = Some(Instant::now());
                 state.inflight = None;
                 state.request = None;
                 match loaded {
                     Ok(listing) => {
+                        state.settled_at = Some(Instant::now());
+                        state.retry_at = None;
                         changed = state.listing.as_ref() != Some(&listing);
                         diagnostic = Some((
                             false,
@@ -274,6 +288,7 @@ impl DeepSeekRoute {
                         state.failing = false;
                     }
                     Err(_) => {
+                        state.retry_at = Some(Instant::now() + Duration::from_secs(30));
                         if !request_signal.aborted() && !state.failing {
                             let fallback = if state.listing.is_some() {
                                 "keeping the previous catalog"
@@ -342,16 +357,22 @@ impl DeepSeekRoute {
         signal: Option<&AbortSignal>,
     ) -> Result<OfficialConnection, BoxError> {
         let connection = self.options()?;
+        if self.present_api_key(&connection).await?.is_none() {
+            return Err(shim::missing_api_key(connection.api_key_env.as_str()));
+        }
         let Some(settings) = connection.listing.clone() else {
             return Ok(self.connection_of(connection, None));
         };
-        match self.view(&connection, &settings, signal, false, true).await {
-            Ok(view) => Ok(self.connection_of(connection, view.listing.as_ref())),
-            Err(_error) if !signal.is_some_and(AbortSignal::aborted) => {
-                Ok(self.connection_of(connection, None))
-            }
-            Err(error) => Err(error),
+        let view = self
+            .view(&connection, &settings, signal, false, true)
+            .await?;
+        if !view.authenticated {
+            return Err(shim::missing_api_key(connection.api_key_env.as_str()));
         }
+        if view.failed {
+            return Err(shim::catalog_unavailable());
+        }
+        Ok(self.connection_of(connection, view.listing.as_ref()))
     }
 
     fn invalidate(&self) {
@@ -371,6 +392,11 @@ impl DeepSeekRoute {
         if state.inflight.is_some() {
             return None;
         }
+        if state.failing {
+            return state
+                .retry_at
+                .map(|retry_at| retry_at.saturating_duration_since(Instant::now()));
+        }
         let settled_at = state.settled_at?;
         drop(state);
         let age = settled_at.elapsed().as_secs_f64() * 1000.0;
@@ -386,7 +412,9 @@ impl DeepSeekRoute {
                 self.ctx.logger().warn(format_args!(
                     "[{NAME}] model listing refresh failed ({error}); keeping the previous catalog; check listing configuration and credentials"
                 ));
-                lock(&self.cache).settled_at = Some(Instant::now());
+                let mut state = lock(&self.cache);
+                state.failing = true;
+                state.retry_at = Some(Instant::now() + Duration::from_secs(30));
                 return;
             }
         };
@@ -401,7 +429,7 @@ impl DeepSeekRoute {
                 let mut state = lock(&self.cache);
                 let should_warn = !state.failing;
                 state.failing = true;
-                state.settled_at = Some(Instant::now());
+                state.retry_at = Some(Instant::now() + Duration::from_secs(30));
                 should_warn
             };
             if should_warn {
@@ -433,7 +461,7 @@ impl LlmAdapter for DeepSeekRoute {
             let connection = self.options()?;
             let Some(settings) = connection.listing.clone() else {
                 if self.present_api_key(&connection).await?.is_none() {
-                    return Ok(vec![]);
+                    return Err(shim::missing_api_key(connection.api_key_env.as_str()));
                 }
                 return Ok(connection
                     .models
@@ -443,7 +471,10 @@ impl LlmAdapter for DeepSeekRoute {
             };
             let view = self.view(&connection, &settings, None, false, true).await?;
             if !view.authenticated {
-                return Ok(vec![]);
+                return Err(shim::missing_api_key(connection.api_key_env.as_str()));
+            }
+            if view.failed {
+                return Err(shim::catalog_unavailable());
             }
             let resolved = self.connection_of(connection, view.listing.as_ref());
             Ok(resolved
@@ -464,6 +495,9 @@ impl LlmAdapter for DeepSeekRoute {
     ) -> LlmFuture<'a, LlmResolvedModelInfo> {
         Box::pin(async move {
             let connection = self.connected(signal).await?;
+            if let Some(refusal) = connection.refusals.get(model) {
+                return Err(Box::new(refusal_error(model, refusal)) as BoxError);
+            }
             Ok(shim::model_info(&connection.connection, provider, model))
         })
     }
@@ -492,6 +526,17 @@ impl LlmAdapter for DeepSeekRoute {
 
     fn stream(&self, options: hoh_llm::GenerateOptions) -> Result<LlmStream, BoxError> {
         let connection = self.options()?;
+        if let Some(settings) = &connection.listing {
+            let state = lock(&self.cache);
+            let fresh = !state.failing
+                && state.settled_at.is_some_and(|at| {
+                    settings.max_age_ms > 0.0
+                        && at.elapsed().as_secs_f64() * 1000.0 < settings.max_age_ms
+                });
+            if !fresh {
+                return Err(shim::catalog_unavailable());
+            }
+        }
         let listing = connection
             .listing
             .as_ref()
@@ -507,10 +552,79 @@ impl LlmAdapter for DeepSeekRoute {
 impl DeepSeekRoute {
     fn dispatch_with_connection(
         &self,
-        _options: hoh_llm::GenerateOptions,
-        _connection: &ResolvedDeepSeekOptions,
+        options: hoh_llm::GenerateOptions,
+        connection: &ResolvedDeepSeekOptions,
     ) -> Result<LlmStream, BoxError> {
-        Err(shim::unavailable_transport())
+        let models = connection
+            .models
+            .iter()
+            .map(|model| {
+                serde_json::to_value(model)
+                    .and_then(serde_json::from_value)
+                    .map_err(|error| Box::new(error) as BoxError)
+            })
+            .collect::<Result<Vec<hoh_llm_deepseek::DeepSeekCatalogModel>, _>>()?;
+        let transport_options = hoh_llm_deepseek::DeepSeekConnectionOptions {
+            base_url: connection.base_url.clone(),
+            defaults: hoh_llm_deepseek::RequestDefaults {
+                thinking: connection.defaults.thinking.map(|thinking| {
+                    match thinking {
+                        crate::Thinking::Enabled => "enabled",
+                        crate::Thinking::Disabled => "disabled",
+                    }
+                    .into()
+                }),
+                reasoning_effort: connection.defaults.reasoning_effort.map(|effort| {
+                    match effort {
+                        crate::ReasoningEffort::Off => "off",
+                        crate::ReasoningEffort::Low => "low",
+                        crate::ReasoningEffort::High => "high",
+                        crate::ReasoningEffort::Max => "max",
+                    }
+                    .into()
+                }),
+            },
+            max_tokens: connection.max_tokens,
+            default_context_window: connection.default_context_window,
+            models,
+            stream_idle_timeout_ms: connection.stream_idle_timeout_ms,
+            max_request_files_bytes: connection.max_request_files_bytes,
+            max_inline_request_image_bytes: connection.max_inline_request_image_bytes,
+            max_images_per_request: connection.max_images_per_request,
+            image_offload_byte_quantum: connection.image_offload_byte_quantum,
+            inline_image_offload_byte_quantum: connection.inline_image_offload_byte_quantum,
+            image_offload_count_quantum: connection.image_offload_count_quantum,
+            files_api_timeout_ms: connection.files_api_timeout_ms,
+            file_policy: hoh_llm_deepseek::DeepSeekFilePolicy {
+                expires_after_seconds: connection.file_policy.expires_after_seconds,
+                refresh_margin_seconds: connection.file_policy.refresh_margin_seconds,
+                quota_cleanup_batch: connection.file_policy.quota_cleanup_batch,
+            },
+            retry_policy: connection.retry_policy.clone(),
+        };
+        let reference = connection.api_key_env.clone();
+        let ctx = self.ctx.clone();
+        let expected_base_url = connection.base_url.clone();
+        let adapter = DeepSeekAdapter::new(transport_options)?
+            .with_provider_name("DeepSeek")
+            .with_auth_resolver(Arc::new(move |resolved| {
+                let ctx = ctx.clone();
+                let reference = reference.clone();
+                let expected_base_url = expected_base_url.clone();
+                Box::pin(async move {
+                    if resolved.base_url != expected_base_url {
+                        return Err(shim::missing_api_key(reference.as_str()));
+                    }
+                    let Some(key) = shim::resolve_deepseek_api_key(&ctx, &reference).await? else {
+                        return Err(shim::missing_api_key(reference.as_str()));
+                    };
+                    Ok(DeepSeekRequestAuth {
+                        headers: indexmap::IndexMap::from_iter([("x-api-key".into(), key)]),
+                        on_request_error: None,
+                    })
+                })
+            }));
+        adapter.stream(options)
     }
 }
 
@@ -940,7 +1054,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_credential_never_starts_a_listing_load_for_default_or_custom_catalogs() {
+    async fn missing_credential_never_starts_a_listing_load_and_is_an_auth_error() {
         let calls = Arc::new(AtomicUsize::new(0));
         let loader: Arc<ListingLoader> = Arc::new({
             let calls = calls.clone();
@@ -957,13 +1071,15 @@ mod tests {
             }),
         ] {
             let (kernel, ctx, _provider) = host(loader.clone(), config).await;
+            let error = ctx
+                .get::<Llm>()
+                .unwrap()
+                .list_models(PROVIDER)
+                .await
+                .unwrap_err();
             assert_eq!(
-                ctx.get::<Llm>()
-                    .unwrap()
-                    .list_models(PROVIDER)
-                    .await
-                    .unwrap(),
-                []
+                hoh_error::HarnessError::of(error.as_ref()).unwrap().code(),
+                "AUTH"
             );
             kernel.shutdown().await;
         }
@@ -971,35 +1087,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_failure_uses_bundled_catalog_and_warns_once() {
-        let loader: Arc<ListingLoader> = Arc::new(|_, _, _, _| {
-            Box::pin(async move {
-                Err(Box::new(hoh_error::HarnessError::new("down", "TRANSPORT")) as BoxError)
-            })
+    async fn listing_failure_is_returned_and_never_uses_the_bundled_catalog() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let loader: Arc<ListingLoader> = Arc::new({
+            let calls = calls.clone();
+            move |_, _, _, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Err(Box::new(hoh_error::HarnessError::new("down", "TRANSPORT")) as BoxError)
+                })
+            }
         });
         let (kernel, ctx, _provider) = host(loader, serde_json::json!({})).await;
         let llm = ctx.get::<Llm>().unwrap();
-        assert_eq!(
+        let error = llm.list_models(PROVIDER).await.unwrap_err();
+        assert!(error.to_string().contains("could not be refreshed"));
+        assert!(
             llm.list_models(PROVIDER)
                 .await
-                .unwrap()
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            ["deepseek-flash", "deepseek-v4-pro"]
+                .unwrap_err()
+                .to_string()
+                .contains("could not be refreshed")
         );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         let warnings: Vec<_> = ctx
             .logger()
             .buffer()
             .into_iter()
-            .filter(|record| record.message.contains("using the bundled catalog"))
+            .filter(|record| {
+                record.message.contains("model listing from") && record.message.contains("down")
+            })
             .collect();
         assert_eq!(warnings.len(), 1);
         kernel.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stale_view_returns_immediately_while_refresh_publishes_change() {
+    async fn expired_catalog_is_not_reported_ready_after_refresh_failure() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let loader: Arc<ListingLoader> = Arc::new({
+            let calls = calls.clone();
+            move |_, _, _, _| {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if call == 0 {
+                        Ok(listing("Previously listed"))
+                    } else {
+                        Err(
+                            Box::new(hoh_error::HarnessError::new("offline", "TRANSPORT"))
+                                as BoxError,
+                        )
+                    }
+                })
+            }
+        });
+        let (kernel, ctx, _provider) = host(loader, serde_json::json!({"modelsMaxAgeMs":10})).await;
+        let llm = ctx.get::<Llm>().unwrap();
+        assert_eq!(
+            llm.list_models(PROVIDER).await.unwrap()[0].name,
+            "Previously listed"
+        );
+        tokio::time::advance(Duration::from_millis(10)).await;
+        let error = llm.list_models(PROVIDER).await.unwrap_err();
+        assert!(error.to_string().contains("could not be refreshed"));
+        let error = llm.list_models(PROVIDER).await.unwrap_err();
+        assert!(error.to_string().contains("could not be refreshed"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        kernel.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_catalog_does_not_return_ready_until_refresh_publishes_change() {
         let calls = Arc::new(AtomicUsize::new(0));
         let refresh_started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -1031,18 +1189,12 @@ mod tests {
         let stale = llm.list_models(PROVIDER);
         tokio::pin!(stale);
         tokio::select! {
-            result = &mut stale => assert_eq!(result.unwrap()[0].name, "First"),
-            _ = tokio::time::sleep(Duration::from_millis(1)) => panic!("stale read blocked on refresh"),
+            result = &mut stale => panic!("expired catalog was returned as ready: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(1)) => {},
         }
         release.notify_waiters();
-        for _ in 0..10 {
-            if llm.list_models(PROVIDER).await.unwrap()[0].name == "Updated" {
-                kernel.shutdown().await;
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!("refreshed listing was not published")
+        assert_eq!(stale.await.unwrap()[0].name, "Updated");
+        kernel.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1149,21 +1301,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["deepseek-flash"]
         );
-        for model in ["deepseek-v4-pro", "deepseek-v5", "deepseek-v5-next"] {
-            assert_eq!(
-                llm.resolve_model_info(PROVIDER, model, None)
-                    .await
-                    .unwrap()
-                    .model
-                    .id,
-                model
-            );
-        }
         for (model, code) in [
             ("deepseek-v4-pro", "MODEL_UNSUPPORTED"),
             ("deepseek-v5", "MODEL_UNSUPPORTED"),
             ("deepseek-v5-next", "CLIENT_UPGRADE_REQUIRED"),
         ] {
+            let info = llm.resolve_model_info(PROVIDER, model, None).await;
+            let Err(error) = info else {
+                panic!("{model} should expose its catalog refusal during model resolution")
+            };
+            assert_eq!(
+                hoh_error::HarnessError::of(error.as_ref()).unwrap().code(),
+                code
+            );
             let result = llm
                 .prepare_call(
                     &ctx,
@@ -1270,18 +1420,27 @@ mod tests {
                 .await
                 .unwrap()
         );
-        llm.prepare_call(
-            &ctx,
-            LlmCallConfig {
-                provider: PROVIDER.into(),
-                model: "deepseek-v5-next".into(),
-                ..Default::default()
-            },
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let malformed = llm
+            .prepare_call(
+                &ctx,
+                LlmCallConfig {
+                    provider: PROVIDER.into(),
+                    model: "deepseek-v5-next".into(),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .await;
+        let Err(malformed) = malformed else {
+            panic!("a malformed API key must be refused before a request")
+        };
+        assert_eq!(
+            hoh_error::HarnessError::of(malformed.as_ref())
+                .unwrap()
+                .code(),
+            "INVALID_CREDENTIAL"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         kernel.shutdown().await;
     }
@@ -1331,20 +1490,19 @@ mod tests {
             .unwrap();
         assert!(
             provider
-                .commit_volatile(serde_json::json!({"apiKeyEnv":"ALT_KEY"}))
+                .commit_volatile(serde_json::json!({"apiKeyEnv":"MISSING_KEY"}))
                 .await
                 .unwrap()
         );
-        assert_eq!(llm.list_models(PROVIDER).await.unwrap(), []);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        let request = GenerateOptions::default().with_call_config(&prepared.config);
-        let mut stream = prepared.stream(request).unwrap();
-        let chunk = stream.next().await.unwrap().unwrap();
-        let StreamChunk::Finish { reason, .. } = chunk else {
-            panic!("transport failure should finish the prepared stream")
-        };
-        assert_eq!(reason.failure().unwrap().code, "TRANSPORT");
+        let missing = llm.list_models(PROVIDER).await.unwrap_err();
+        assert_eq!(
+            hoh_error::HarnessError::of(missing.as_ref())
+                .unwrap()
+                .code(),
+            "AUTH"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(prepared.config.model, "deepseek-flash");
         kernel.shutdown().await;
     }
 
@@ -1538,7 +1696,11 @@ mod tests {
         tokio::time::advance(Duration::from_millis(10)).await;
         for _ in 0..10 {
             if changes.load(Ordering::SeqCst) == 2 {
-                assert!(llm.list_models(PROVIDER).await.unwrap().is_empty());
+                let error = llm.list_models(PROVIDER).await.unwrap_err();
+                assert_eq!(
+                    hoh_error::HarnessError::of(error.as_ref()).unwrap().code(),
+                    "AUTH"
+                );
                 kernel.shutdown().await;
                 return;
             }

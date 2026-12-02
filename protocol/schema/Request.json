@@ -179,6 +179,70 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "session/trash/list"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/trash/restore"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionTrashRestoreParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/quarantine"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionIdParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/recovery/restore"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionRecoveryRestoreParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "session/events"
         },
         "params": {
@@ -739,6 +803,70 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "hoh/queued-message/cancel"
+        },
+        "params": {
+          "$ref": "#/$defs/QueuedMessageCancelParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/jobs/output"
+        },
+        "params": {
+          "$ref": "#/$defs/JobOutputParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/jobs/kill"
+        },
+        "params": {
+          "$ref": "#/$defs/JobKillParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/subagent/stop"
+        },
+        "params": {
+          "$ref": "#/$defs/SubagentStopParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "hoh/artifact/list"
         },
         "params": {
@@ -1236,6 +1364,10 @@
         "sessionId": {
           "type": "string"
         },
+        "messageId": {
+          "description": "Stable caller id used to safely retry an uncertain accepted prompt.",
+          "type": "string"
+        },
         "contentBlocks": {
           "type": "array",
           "items": {
@@ -1610,8 +1742,41 @@
         },
         "sessionId": {
           "type": "string"
+        },
+        "headersOnly": {
+          "type": "boolean"
         }
       }
+    },
+    "Empty": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "SessionTrashRestoreParams": {
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entryId"
+      ]
+    },
+    "SessionRecoveryRestoreParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "version"
+      ]
     },
     "SessionEventsParams": {
       "type": "object",
@@ -1716,10 +1881,6 @@
         "automatic",
         "manual"
       ]
-    },
-    "Empty": {
-      "type": "object",
-      "additionalProperties": false
     },
     "IdParams": {
       "type": "object",
@@ -2460,6 +2621,77 @@
         }
       }
     },
+    "QueuedMessageCancelParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "messageId"
+      ]
+    },
+    "JobOutputParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "from": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "from"
+      ]
+    },
+    "JobKillParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId"
+      ]
+    },
+    "SubagentStopParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "toolUseId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "taskId",
+        "toolUseId"
+      ]
+    },
     "ArtifactListParams": {
       "anyOf": [
         {
@@ -2594,6 +2826,12 @@
         },
         "model": {
           "type": "string"
+        },
+        "apiKey": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2661,6 +2899,25 @@
             },
             "serverUrl": {
               "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "serverUrl"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "checkServer"
+            },
+            "serverUrl": {
+              "type": "string",
+              "minLength": 1,
               "maxLength": 2048
             }
           },

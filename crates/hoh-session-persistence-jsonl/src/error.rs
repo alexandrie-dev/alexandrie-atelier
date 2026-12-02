@@ -65,7 +65,8 @@ pub(crate) fn js_error(mut value: &(dyn std::error::Error + 'static)) -> String 
             hoh_session_persistence::SessionHandleClosedError,
             hoh_session_persistence::SessionOwnershipLostError,
             hoh_session_persistence::SessionPersistenceCorruptionError,
-            hoh_session_persistence::SessionFormatUnsupportedError
+            hoh_session_persistence::SessionFormatUnsupportedError,
+            hoh_session_persistence::SessionCompressionUnsupportedError
         );
         if matches!(
             value.downcast_ref::<JsonlError>(),

@@ -1,0 +1,20 @@
+--- a/contracts/server.ts
++++ b/contracts/server.ts
+@@ -52,0 +53,14 @@
++const StoredSessionRecoveryCandidate = Schema.Struct({
++  copyNumber: Schema.Number,
++  version: TrimmedNonEmptyString,
++  createdAt: Schema.Number,
++  formatVersion: Schema.Number,
++  sizeBytes: Schema.Number,
++});
++
++const StoredSessionDiagnostic = Schema.Struct({
++  id: Schema.optionalKey(Schema.String),
++  state: TrimmedNonEmptyString,
++  recoveryCandidates: Schema.optionalKey(Schema.Array(StoredSessionRecoveryCandidate)),
++});
++
+@@ -711,0 +726,2 @@
++  /** Safe inventory findings from the local session store; older engines omit this field. */
++  sessionDiagnostics: Schema.optionalKey(Schema.Array(StoredSessionDiagnostic)),

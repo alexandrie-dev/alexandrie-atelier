@@ -1044,6 +1044,26 @@ async fn a_lost_native_session_starts_a_new_one_and_says_so_in_the_log() {
     let agent = env.resume("s-lost").await;
     turn(&agent, "hello").await;
     assert_eq!(last_answer(&agent), "Hello from native-2 turn 1");
+    let turns = of_type(&agent, "user/message");
+    assert_eq!(
+        turns.len(),
+        2,
+        "the submitted message must be recorded once"
+    );
+    let notices = of_type(&agent, "assistant/message");
+    let warning = notices.iter().position(|message| {
+        message
+            .to_string()
+            .contains("conversation could not be restored")
+            && message
+                .to_string()
+                .contains("start a new conversation without its earlier context")
+    });
+    assert_eq!(
+        warning,
+        Some(notices.len() - 2),
+        "show the warning before the new answer: {notices:?}"
+    );
     let last = bindings(&agent).pop().expect("binding");
     assert_eq!(last["nativeSessionId"], "native-2");
     assert_eq!(last["replaces"], "native-1");
@@ -2039,6 +2059,7 @@ async fn goal_driver_rechecks_controls_and_reconciles_stop() {
             goal: Some(HarnessGoal {
                 objective: "finish the fixture".into(),
                 status,
+                pause_reason: None,
                 tokens_used: 0,
                 token_budget: None,
                 time_used_seconds: 0,
@@ -3271,6 +3292,45 @@ fn full_access_args(config: &mut StdioHarnessConfig) {
 const CONFIRM_TEXT: &str =
     "Supervised: Stub asks before running commands, editing files, or using the network";
 const FULL_TEXT: &str = "Full access: Stub runs commands without asking";
+
+#[tokio::test]
+async fn sdk_subagent_stop_requires_a_loaded_claude_session_and_never_resumes() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Absent, |_| {}).await;
+    let missing = window
+        .call(
+            "hoh/subagent/stop",
+            json!({"sessionId":"missing-session","taskId":"task-a","toolUseId":"toolu-a"}),
+        )
+        .await
+        .expect_err("unknown session must fail closed");
+    assert!(missing.contains("not loaded"), "{missing}");
+    assert!(
+        window
+            .base
+            .agents
+            .get(&SessionId::from("missing-session"))
+            .is_none()
+    );
+
+    // Two live sibling conversations exercise the exact session routing. The fake external
+    // harness is named `stub`, so neither may be treated as a Claude task destination.
+    let first = window.base.create("s-stop-sibling-a").await;
+    let second = window.base.create("s-stop-sibling-b").await;
+    turn(&first, "hello").await;
+    turn(&second, "hello").await;
+    for session in [first.id().as_ref(), second.id().as_ref()] {
+        let refused = window
+            .call(
+                "hoh/subagent/stop",
+                json!({"sessionId":session,"taskId":"task-a","toolUseId":"toolu-a"}),
+            )
+            .await
+            .expect_err("non-Claude destination must fail closed");
+        assert!(refused.contains("not bound to Claude"), "{refused}");
+    }
+    window.close().await;
+}
 
 #[tokio::test]
 async fn cancelled_title_requests_do_not_reach_the_harness() {

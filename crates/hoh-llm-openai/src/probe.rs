@@ -120,7 +120,7 @@ async fn probe_choosing(
             return result;
         }
     };
-    let http = match client(options.connect_timeout_ms) {
+    let http = match client(options.connect_timeout_ms, &base) {
         Ok(http) => http,
         Err(error) => {
             result.error = Some(error_of(&error, api_key));
