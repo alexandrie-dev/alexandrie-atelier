@@ -40,7 +40,11 @@ pub(crate) fn validate_header(id: &SessionId, h: &Value) -> Result<()> {
         let cwd = cwd
             .as_str()
             .ok_or_else(|| fail("session header cwd must be a string"))?;
-        if !hoh_util_workspace_path::node_path::is_absolute(cwd) {
+        #[cfg(not(windows))]
+        let absolute = hoh_util_workspace_path::node_path::is_absolute(cwd);
+        #[cfg(windows)]
+        let absolute = std::path::Path::new(cwd).is_absolute();
+        if !absolute {
             return Err(fail(&format!(
                 "session header cwd must be an absolute path, got \"{cwd}\""
             )));

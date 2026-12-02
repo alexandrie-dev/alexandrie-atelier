@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hoh_error::{BoxError, HarnessError};
+#[cfg(not(windows))]
 use hoh_fs::{Fs, FsResolveOptions, FsType};
 use hoh_kernel::{Cfg, Context, Inject, Plugin, Service, Undo, Waterfall};
 use hoh_llm::{ContentBlock, MessageSource, NewUserMessage, create_user_message};
@@ -22,6 +23,7 @@ use hoh_system_prompt::{
 };
 use hoh_timeout::{AbortController, AbortSignal};
 use hoh_util_values::js_json_stringify;
+#[cfg(not(windows))]
 use hoh_util_workspace_path::node_path::is_absolute;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,11 +90,25 @@ pub struct WorkingDirectoryService {
 hoh_kernel::service!(pub WorkingDirectoryKey: WorkingDirectoryService = "workingDirectory");
 
 /// Services the plugin needs (`static inject = ['fs', 'sessionProjections', 'systemPrompt']`).
+#[cfg(not(windows))]
 #[derive(Inject)]
 pub struct Deps {
     fs: Service<Fs>,
     projections: Service<SessionProjections>,
     system_prompt: Service<SystemPromptKey>,
+}
+
+// The Windows external-executor profile uses the native filesystem for workspace binding.
+#[cfg(windows)]
+#[derive(Inject)]
+pub struct Deps {
+    projections: Service<SessionProjections>,
+    system_prompt: Service<SystemPromptKey>,
+}
+
+#[cfg(windows)]
+fn is_absolute(path: &str) -> bool {
+    Path::new(path).is_absolute()
 }
 
 /// The plugin: registers the projection, the model context and the assembly listener, then
@@ -198,6 +214,7 @@ impl Drop for RelayCount {
 
 struct Inner {
     ctx: Context,
+    #[cfg(not(windows))]
     fs: Service<Fs>,
     default_directory: String,
     initialized_default_directory: OnceLock<InitialDirectory>,
@@ -324,12 +341,18 @@ impl WorkingDirectoryService {
         if !is_absolute(&directory) {
             return Err("working-directory: defaultDirectory must be absolute".into());
         }
+        #[cfg(windows)]
+        let directory = std::fs::canonicalize(&directory)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "working-directory: defaultDirectory must be UTF-8")?;
         let handle = deps
             .projections
             .register(&ctx, directory_projection())
             .await?;
         let inner = Arc::new(Inner {
             ctx: ctx.clone(),
+            #[cfg(not(windows))]
             fs: deps.fs,
             default_directory: directory,
             initialized_default_directory: OnceLock::new(),
@@ -436,6 +459,12 @@ impl WorkingDirectoryService {
         let identity = std::fs::canonicalize(&directory)
             .ok()
             .and_then(|path| directory_identity(path.to_str()?).ok());
+        #[cfg(windows)]
+        let directory = identity
+            .as_ref()
+            .and_then(|identity| identity["path"].as_str())
+            .map(str::to_owned)
+            .unwrap_or(directory);
         let _ = self
             .inner
             .initialized_default_directory
@@ -606,28 +635,18 @@ fn directory_identity_match(identity: &Value, canonical: &Path) -> Option<bool> 
         .then(|| directory_identity(path).is_ok_and(|current| &current == identity))
 }
 
-#[cfg(unix)]
 fn directory_identity(path: &str) -> Result<Value, BoxError> {
-    use std::os::unix::fs::MetadataExt;
     let canonical = std::fs::canonicalize(path)
         .map_err(|error| format!("The conversation folder {path:?} is unavailable: {error}"))?;
-    if canonical != std::path::Path::new(path) {
+    if canonical != Path::new(path) {
         return Err(format!(
             "The conversation folder {path:?} has changed or contains a symbolic link."
         )
         .into());
     }
-    let metadata = std::fs::symlink_metadata(&canonical)
+    let identity = hoh_util_workspace_path::identity::directory_identity(&canonical)
         .map_err(|error| format!("The conversation folder {path:?} is unavailable: {error}"))?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(format!("The conversation folder {path:?} is not a directory.").into());
-    }
-    Ok(json!({ "path": path, "dev": metadata.dev(), "ino": metadata.ino() }))
-}
-
-#[cfg(not(unix))]
-fn directory_identity(_path: &str) -> Result<Value, BoxError> {
-    Err("Folder identity verification is unavailable on this platform.".into())
+    Ok(json!({ "path": path, "dev": identity.device, "ino": identity.inode }))
 }
 
 impl Operations {
@@ -700,6 +719,7 @@ impl Inner {
 
     /// Resolve `path` against `cwd` and require an existing directory; `missing` builds the
     /// refusal. Returns the process path of the directory.
+    #[cfg(not(windows))]
     async fn directory(
         &self,
         path: &str,
@@ -725,6 +745,48 @@ impl Inner {
         Ok(self.fs.process_path(&target))
     }
 
+    #[cfg(windows)]
+    async fn directory(
+        &self,
+        path: &str,
+        cwd: &str,
+        signal: &AbortSignal,
+        missing: impl FnOnce() -> HarnessError,
+    ) -> Result<String, BoxError> {
+        let path = Path::new(path);
+        if !path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(std::path::Component::Prefix(_) | std::path::Component::RootDir)
+            )
+        {
+            return Err(missing().into());
+        }
+        let directory = tokio::fs::canonicalize(Path::new(cwd).join(path)).await;
+        signal.throw_if_aborted()?;
+        let directory = match directory {
+            Ok(directory) => directory,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(missing().into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !tokio::fs::metadata(&directory).await?.is_dir() {
+            return Err(missing().into());
+        }
+        signal.throw_if_aborted()?;
+        directory
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "working-directory: path must be UTF-8".into())
+    }
+
+    #[cfg(not(windows))]
     async fn ensure_now(
         &self,
         agent: &Arc<dyn Agent>,
@@ -755,6 +817,30 @@ impl Inner {
             format!("The conversation folder {} is unavailable. Select it again before starting the executor.", json_string(&current)),
             WorkingDirectoryErrorCode::Unavailable,
         ).into())
+    }
+
+    #[cfg(windows)]
+    async fn ensure_now(
+        &self,
+        agent: &Arc<dyn Agent>,
+        control: &AbortSignal,
+    ) -> Result<String, BoxError> {
+        let current = self.get(agent.session());
+        let directory = self.directory(&current, &current, control, || {
+            WorkingDirectoryError::new(
+                format!("The conversation folder {} is unavailable. Select it again before starting the executor.", json_string(&current)),
+                WorkingDirectoryErrorCode::Unavailable,
+            ).into()
+        }).await?;
+        agent.ctx().ensure_active()?;
+        if directory != current {
+            return Err(WorkingDirectoryError::new(
+                "The conversation folder has changed. Select it again before starting the executor.",
+                WorkingDirectoryErrorCode::Changed,
+            ).into());
+        }
+        inspect_session_directory(agent.session(), &current, false)?;
+        Ok(current)
     }
 
     async fn set_now(

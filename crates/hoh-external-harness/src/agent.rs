@@ -4,7 +4,9 @@
 //! user-questions service.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+#[cfg(not(windows))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -16,7 +18,9 @@ use hoh_agent::{
     InboxState, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection,
     emit_agent_event,
 };
-use hoh_destructive_classifier::{Question, command_reach};
+use hoh_destructive_classifier::Question;
+#[cfg(not(windows))]
+use hoh_destructive_classifier::command_reach;
 use hoh_error::{BoxError, SharedError};
 use hoh_kernel::{Context, Disposer};
 use hoh_llm::{
