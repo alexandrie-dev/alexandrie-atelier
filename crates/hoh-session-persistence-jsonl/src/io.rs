@@ -1,6 +1,7 @@
 //! Async filesystem operations and explicit test seams; no process-global mocks.
 use crate::{Result, error::error};
 use futures_util::future::BoxFuture;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
     fs::Metadata,
@@ -53,6 +54,17 @@ pub struct NodeFileError {
     #[source]
     pub source: std::io::Error,
 }
+fn node_error_code(source: &std::io::Error) -> Option<&'static str> {
+    let code = hoh_error::node_error_code(source);
+    #[cfg(windows)]
+    let code = code.or(match source.kind() {
+        std::io::ErrorKind::NotFound => Some("ENOENT"),
+        std::io::ErrorKind::AlreadyExists => Some("EEXIST"),
+        std::io::ErrorKind::WouldBlock => Some("EWOULDBLOCK"),
+        _ => None,
+    });
+    code
+}
 pub(crate) fn fs_error(
     source: std::io::Error,
     syscall: &str,
@@ -61,7 +73,7 @@ pub(crate) fn fs_error(
 ) -> hoh_error::BoxError {
     Box::new(NodeFileError {
         message: hoh_error::node_fs_error_message(&source, syscall, Some(path), dest),
-        code: hoh_error::node_error_code(&source),
+        code: node_error_code(&source),
         path: path.into(),
         dest: dest.map(str::to_owned),
         source,
@@ -71,7 +83,7 @@ fn fd_error(source: std::io::Error, syscall: &str, path: &str) -> hoh_error::Box
     // Node FileHandle errors describe the fd syscall without a pathname.
     Box::new(NodeFileError {
         message: hoh_error::node_fs_error_message(&source, syscall, None, None),
-        code: hoh_error::node_error_code(&source),
+        code: node_error_code(&source),
         path: path.into(),
         dest: None,
         source,
@@ -81,7 +93,7 @@ impl NodeFileError {
     pub fn new(source: std::io::Error, syscall: &str, path: &str, dest: Option<&str>) -> Self {
         Self {
             message: hoh_error::node_fs_error_message(&source, syscall, Some(path), dest),
-            code: hoh_error::node_error_code(&source),
+            code: node_error_code(&source),
             path: path.into(),
             dest: dest.map(str::to_owned),
             source,
@@ -103,12 +115,16 @@ pub(crate) fn is_io(error: &(dyn std::error::Error + 'static)) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonlPhysicalIdentity {
     pub dev: u64,
+    #[cfg(unix)]
     pub ino: u64,
+    #[cfg(windows)]
+    pub ino: u128,
     pub size: u64,
     pub mtime_ns: i128,
     pub ctime_ns: i128,
 }
 impl JsonlPhysicalIdentity {
+    #[cfg(unix)]
     pub(crate) fn from_metadata(value: &Metadata) -> Self {
         Self {
             dev: value.dev(),
@@ -150,6 +166,7 @@ impl FileSystem {
         }
         Ok(())
     }
+    #[cfg(unix)]
     pub(crate) async fn metadata(&self, path: &str) -> Result<Metadata> {
         self.hook(IoOperation::Stat, path, None, false, None)
             .await?;
@@ -160,9 +177,24 @@ impl FileSystem {
         Ok(info)
     }
     pub(crate) async fn identity(&self, path: &str) -> Result<JsonlPhysicalIdentity> {
-        Ok(JsonlPhysicalIdentity::from_metadata(
-            &self.metadata(path).await?,
-        ))
+        #[cfg(unix)]
+        {
+            Ok(JsonlPhysicalIdentity::from_metadata(
+                &self.metadata(path).await?,
+            ))
+        }
+        #[cfg(windows)]
+        {
+            self.hook(IoOperation::Stat, path, None, false, None)
+                .await?;
+            let owned = std::path::PathBuf::from(path);
+            let identity =
+                tokio::task::spawn_blocking(move || crate::windows::identity_for_path(&owned))
+                    .await?
+                    .map_err(|e| fs_error(e, "stat", path, None))?;
+            self.hook(IoOperation::Stat, path, None, true, None).await?;
+            Ok(identity)
+        }
     }
     pub(crate) async fn symlink_metadata(&self, path: &str) -> Result<Metadata> {
         self.hook(IoOperation::Lstat, path, None, false, None)
@@ -204,9 +236,11 @@ impl FileSystem {
     pub(crate) async fn mkdir(&self, path: &str) -> Result<()> {
         self.hook(IoOperation::Mkdir, path, None, false, None)
             .await?;
-        tokio::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
             .create(path)
             .await
             .map_err(|e| fs_error(e, "mkdir", path, None))?;
@@ -256,13 +290,20 @@ impl FileSystem {
                 options.append(true).create(true);
             }
             "wx" => {
-                options.write(true).create_new(true).mode(0o600);
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                options.mode(0o600);
             }
             _ => return Err(error("invalid JSONL file open mode")),
         };
+        #[cfg(windows)]
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
         let file = options
             .open(path)
             .await
+            .map_err(|e| fs_error(e, "open", path, None))?;
+        #[cfg(windows)]
+        crate::windows::require_regular(&file.metadata().await?)
             .map_err(|e| fs_error(e, "open", path, None))?;
         self.hook(IoOperation::Open, path, None, true, None).await?;
         Ok(OpenFile {
@@ -290,7 +331,25 @@ impl FileSystem {
         Ok(output)
     }
     pub(crate) async fn sync_dir(&self, path: &str) -> Result<()> {
+        #[cfg(unix)]
         let mut handle = self.open(path, "r").await?;
+        #[cfg(windows)]
+        let mut handle = {
+            self.hook(IoOperation::Open, path, None, false, None)
+                .await?;
+            let owned = std::path::PathBuf::from(path);
+            let file = tokio::task::spawn_blocking(move || {
+                crate::windows::open_directory_for_sync(&owned)
+            })
+            .await?
+            .map_err(|e| fs_error(e, "open", path, None))?;
+            self.hook(IoOperation::Open, path, None, true, None).await?;
+            OpenFile {
+                file: Some(tokio::fs::File::from_std(file)),
+                path: path.into(),
+                fs: self.clone(),
+            }
+        };
         handle.sync().await?;
         handle.close().await
     }
@@ -413,7 +472,7 @@ impl OpenFile {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

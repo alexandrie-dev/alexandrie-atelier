@@ -1,5 +1,6 @@
 //! Stable reads and immutable, verified, no-overwrite generation publication.
 pub use crate::io::JsonlPhysicalIdentity;
+use crate::native_path as node_path;
 use crate::{
     JsonlError, Result,
     error::{cause, error, hex},
@@ -15,7 +16,6 @@ use hoh_session_format::{
 };
 use hoh_timeout::AbortSignal;
 use hoh_util_values::{deep_equal_json, js_json_parse, js_json_stringify};
-use hoh_util_workspace_path::node_path;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{

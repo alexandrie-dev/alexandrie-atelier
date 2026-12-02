@@ -1,4 +1,5 @@
 //! Current JSONL records, safe path components, and incremental torn-tail scanning.
+use crate::native_path as node_path;
 use crate::{
     Result,
     error::{cause, error},
@@ -11,7 +12,6 @@ use hoh_session_format::{
     SessionFormatRecovery, parse_session_format_log_filename, session_format_log_filename,
 };
 use hoh_util_values::{js_json_parse, js_json_stringify};
-use hoh_util_workspace_path::node_path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -106,6 +106,21 @@ pub fn encode_segment_utf16(raw: &[u16]) -> Result<String> {
     let mut out = String::new();
     for &unit in raw {
         append_unit(&mut out, unit);
+    }
+    #[cfg(windows)]
+    {
+        let stem = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && matches!(stem.as_bytes()[3], b'1'..=b'9');
+        if device {
+            let initial = out.as_bytes()[0];
+            out.replace_range(..1, &format!("~{initial:04X}"));
+        }
+        let base_len = out.trim_end_matches('.').len();
+        let dot_count = out.len() - base_len;
+        out.replace_range(base_len.., &"~002E".repeat(dot_count));
     }
     Ok(out)
 }

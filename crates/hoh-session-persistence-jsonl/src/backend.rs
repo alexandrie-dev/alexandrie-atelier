@@ -1,3 +1,4 @@
+use crate::native_path as node_path;
 use crate::{
     JsonlError, NAME, Result,
     error::{cause, error},
@@ -17,7 +18,6 @@ use hoh_session::{
 use hoh_session_persistence::*;
 use hoh_timeout::AbortSignal;
 use hoh_util_values::{js_json_parse, js_json_stringify};
-use hoh_util_workspace_path::node_path;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,8 +151,15 @@ impl JsonlSessionPersistence {
         {
             return Err(error("listConcurrency must be a positive integer"));
         }
-        let cwd = std::env::current_dir()?;
-        let root = node_path::resolve(&cwd.to_string_lossy(), &[&config.root]);
+        #[cfg(unix)]
+        let root = {
+            let cwd = std::env::current_dir()?;
+            node_path::resolve(&cwd.to_string_lossy(), &[&config.root])
+        };
+        #[cfg(windows)]
+        let root = std::path::absolute(&config.root)?
+            .to_string_lossy()
+            .into_owned();
         let fs = FileSystem { hook };
         match fs.read_dir(&root).await {
             Ok(_) => {}
@@ -1409,27 +1416,6 @@ impl SessionPersistence for JsonlSessionPersistence {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(e) => return Err(e.into()),
             }
-            // Pin both directories. Renaming through the descriptors cannot be redirected by
-            // replacing `trash` with a symlink after the no-follow open.
-            use std::os::unix::fs::OpenOptionsExt;
-            let open_dir = |path: &std::path::Path| {
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(
-                        (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits()
-                            as i32,
-                    )
-                    .open(path)
-            };
-            let trash_dir = open_dir(&trash)?;
-            let parent = source
-                .parent()
-                .ok_or_else(|| error("session directory has no parent"))?;
-            let source_name = source
-                .file_name()
-                .ok_or_else(|| error("session directory has no name"))?;
-            let source_parent = open_dir(parent)?;
-            let source_name = source_name.to_os_string();
             let token = random_token(16)?;
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -1438,18 +1424,50 @@ impl SessionPersistence for JsonlSessionPersistence {
                 "{stamp}-{}-{token}",
                 crate::format::encode_segment(id.as_str())?
             );
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                use rustix::fs::{AtFlags, FileType, renameat, statat};
-                let metadata = statat(&source_parent, &source_name, AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(std::io::Error::from)?;
-                if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
-                    return Err(error("session directory is not a real directory"));
-                }
-                renameat(source_parent, source_name, trash_dir, destination)
-                    .map_err(std::io::Error::from)?;
-                Ok(())
-            })
-            .await??;
+            #[cfg(unix)]
+            {
+                // Pin both directories. Renaming through the descriptors cannot be redirected by
+                // replacing `trash` with a symlink after the no-follow open.
+                use std::os::unix::fs::OpenOptionsExt;
+                let open_dir = |path: &std::path::Path| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(
+                            (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits()
+                                as i32,
+                        )
+                        .open(path)
+                };
+                let trash_dir = open_dir(&trash)?;
+                let parent = source
+                    .parent()
+                    .ok_or_else(|| error("session directory has no parent"))?;
+                let source_name = source
+                    .file_name()
+                    .ok_or_else(|| error("session directory has no name"))?;
+                let source_parent = open_dir(parent)?;
+                let source_name = source_name.to_os_string();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    use rustix::fs::{AtFlags, FileType, renameat, statat};
+                    let metadata = statat(&source_parent, &source_name, AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(std::io::Error::from)?;
+                    if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
+                        return Err(error("session directory is not a real directory"));
+                    }
+                    renameat(source_parent, source_name, trash_dir, destination)
+                        .map_err(std::io::Error::from)?;
+                    Ok(())
+                })
+                .await??;
+            }
+            #[cfg(windows)]
+            {
+                let source = source.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    crate::windows::move_to_trash(&source, &trash, &destination)
+                })
+                .await??;
+            }
             // The rename is the commit point. A close-hook failure must not report a
             // failed deletion after the directory has already moved to trash.
             let _ = lease.release().await;
@@ -1468,40 +1486,51 @@ impl SessionPersistence for JsonlSessionPersistence {
     }
     fn is_trashed<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
-            use std::os::unix::fs::OpenOptionsExt;
             let path = std::path::Path::new(&self.0.root).join("trash");
-            let directory = match std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(
-                    (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
-                )
-                .open(&path)
-            {
-                Ok(directory) => directory,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(e.into()),
-            };
             let encoded = encode_segment(id.as_str())?;
             tokio::task::spawn_blocking(move || -> Result<bool> {
-                let dirs = rustix::fs::Dir::new(directory).map_err(std::io::Error::from)?;
-                for entry in dirs {
-                    let entry = entry.map_err(std::io::Error::from)?;
-                    let Ok(name) = entry.file_name().to_str() else {
-                        continue;
-                    };
-                    let Some((stamp, tail)) = name.split_once('-') else {
-                        continue;
-                    };
-                    let Some((key, nonce)) = tail.rsplit_once('-') else {
-                        continue;
-                    };
-                    if key == encoded
-                        && !stamp.is_empty()
-                        && stamp.bytes().all(|c| c.is_ascii_digit())
-                        && nonce.len() == 32
-                        && nonce.bytes().all(|c| c.is_ascii_hexdigit())
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let directory = match std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(
+                            (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits()
+                                as i32,
+                        )
+                        .open(&path)
                     {
-                        return Ok(true);
+                        Ok(directory) => directory,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                        Err(e) => return Err(e.into()),
+                    };
+                    let entries = rustix::fs::Dir::new(directory).map_err(std::io::Error::from)?;
+                    for entry in entries {
+                        let entry = entry.map_err(std::io::Error::from)?;
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_ok_and(|name| matches_trash_entry(name, &encoded))
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let directory = match crate::windows::pin_directory(&path) {
+                        Ok(directory) => directory,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                        Err(e) => return Err(e.into()),
+                    };
+                    for entry in std::fs::read_dir(crate::windows::path_for_handle(&directory)?)? {
+                        let name = entry?.file_name();
+                        if name
+                            .to_str()
+                            .is_some_and(|name| matches_trash_entry(name, &encoded))
+                        {
+                            return Ok(true);
+                        }
                     }
                 }
                 Ok(false)
@@ -1720,4 +1749,18 @@ impl Plugin for JsonlSessionPersistencePlugin {
             .await?;
         Ok(())
     }
+}
+
+fn matches_trash_entry(name: &str, encoded: &str) -> bool {
+    let Some((stamp, tail)) = name.split_once('-') else {
+        return false;
+    };
+    let Some((key, nonce)) = tail.rsplit_once('-') else {
+        return false;
+    };
+    key == encoded
+        && !stamp.is_empty()
+        && stamp.bytes().all(|c| c.is_ascii_digit())
+        && nonce.len() == 32
+        && nonce.bytes().all(|c| c.is_ascii_hexdigit())
 }

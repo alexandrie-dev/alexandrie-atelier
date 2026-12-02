@@ -53,7 +53,7 @@ pub async fn prepare_catalog_facts(
     };
     for source in sources {
         signal.throw_if_aborted()?;
-        let filename = hoh_util_workspace_path::node_path::basename(&source.path);
+        let filename = crate::native_path::basename(&source.path);
         if crate::format::parse_generation_log_filename(&filename, compression).is_none() {
             return Err(Box::new(
                 hoh_session_format::SessionFormatError::unsupported_migration(format!(

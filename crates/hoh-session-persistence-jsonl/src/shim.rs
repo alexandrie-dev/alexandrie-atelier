@@ -73,9 +73,7 @@ pub(crate) fn decode_header(value: &Value) -> Result<SessionHeader> {
         return Err(error("format v4 header isSeeded must be boolean"));
     }
     if let Some(cwd) = record.get("cwd")
-        && !cwd
-            .as_str()
-            .is_some_and(hoh_util_workspace_path::node_path::is_absolute)
+        && !cwd.as_str().is_some_and(crate::native_path::is_absolute)
     {
         return Err(error("format v4 header cwd must be absolute"));
     }
