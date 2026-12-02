@@ -1,7 +1,6 @@
 //! Short-lived, conversation-bound HTML snapshots for sandboxed frames.
 use std::{
     collections::VecDeque,
-    io::Read,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -32,9 +31,7 @@ pub struct HtmlPreviews(Arc<Mutex<VecDeque<Document>>>);
 impl HtmlPreviews {
     pub fn store(&self, body: String) -> Result<String, String> {
         let mut bytes = [0; 24];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut source| source.read_exact(&mut bytes))
-            .map_err(|_| "The preview could not be created.")?;
+        getrandom::fill(&mut bytes).map_err(|_| "The preview could not be created.")?;
         let token = hoh_protocol::approval::hex(&bytes);
         let mut cache = self.0.lock().map_err(|_| "The preview is unavailable.")?;
         cache.retain(|doc| doc.inserted.elapsed() < TTL);

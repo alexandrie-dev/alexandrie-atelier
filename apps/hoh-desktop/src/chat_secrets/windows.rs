@@ -3,17 +3,11 @@
 use hoh_protocol::SecretString;
 use std::path::{Path, PathBuf};
 
-pub struct ChatSecrets {
-    directory: PathBuf,
-}
+pub struct ChatSecrets;
 
 impl ChatSecrets {
-    pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
-    }
-
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
+    pub fn new(_: PathBuf) -> Self {
+        Self
     }
 
     pub fn store(&self, _: &SecretString) -> Result<String, String> {
@@ -24,7 +18,6 @@ impl ChatSecrets {
         self.store(secret)
     }
 
-    pub fn clean_expired(&self) {}
     pub fn discard(&self, _: &Path) {}
     pub fn close_session(&self, _: &str) {}
     pub fn close_turns(&self) {}

@@ -142,6 +142,8 @@ fn main() {
                 hoh_desktop::probe::trace("process:exit-event");
                 if let Some(host) = app.try_state::<hoh_desktop::native::Host>() {
                     let engine_stopped = hoh_desktop::native::shutdown(app, &host);
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let _ = engine_stopped;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if engine_stopped && matches!(event, tauri::RunEvent::Exit) {
                         app.state::<hoh_desktop::auto_update::Installation>()

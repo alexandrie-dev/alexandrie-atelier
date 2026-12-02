@@ -44,6 +44,7 @@ pub struct Host {
     notifications: EngineNotifications,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Host {
     pub(crate) fn chat_secret_directory(&self) -> &std::path::Path {
         self.chat_secrets.directory()
@@ -388,6 +389,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ready,
         notifications,
     });
+    #[cfg(not(windows))]
     if in_chat {
         let secrets = Arc::downgrade(&chat_secrets);
         thread::spawn(move || {
