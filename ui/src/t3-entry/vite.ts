@@ -646,6 +646,36 @@ function editorPaste(code: string): string {
   ]);
 }
 
+function localVideoPreview(code: string): string {
+  const video = resolve(UI, 'src/t3-entry/preview/local-video.ts');
+  return anchorPatch('ExpandedImagePreview.tsx', code, [
+    ['  let src: string;', `  const localVideo = media.access === "environment" && kind === "video" && input.threadRef
+      ? await readLocalVideoUrl(input.threadRef, media.resource.path, media.mimeType)
+      : null;
+
+  let src: string;`],
+    ['  if (media.access === "direct") {', '  if (localVideo !== null) {\n    src = localVideo;\n  } else if (media.access === "direct") {'],
+    ['        name,\n        ...(kind === "video"', '        name,\n        ...(localVideo !== null ? { ownsSrc: true, mimeType: media.mimeType } : {}),\n        ...(kind === "video"'],
+  ], `import { readLocalVideoUrl } from ${JSON.stringify(video)};\n`);
+}
+
+function localVideoLifetime(code: string): string {
+  return anchorPatch('ChatMarkdown.tsx', code, [
+    ['  const closeLocalMediaPreview = () => setLocalMedia(null);', `  const localMediaItem = localMediaPreview?.images[localMediaPreview.index];
+  const ownedLocalMediaUrl = localMediaItem?.ownsSrc ? localMediaItem.src : null;
+  useEffect(() => {
+    if (ownedLocalMediaUrl) return () => URL.revokeObjectURL(ownedLocalMediaUrl);
+  }, [ownedLocalMediaUrl]);
+  const closeLocalMediaPreview = () => setLocalMedia(null);`],
+    ['        if (preview && mediaRequestId.current === requestId) {\n          const selected = preview.images[preview.index];', `        if (preview) {
+          const selected = preview.images[preview.index];
+          if (mediaRequestId.current !== requestId) {
+            if (selected?.ownsSrc && selected.src) URL.revokeObjectURL(selected.src);
+            return;
+          }`],
+  ]);
+}
+
 /** Local HTML links open in chat. An assistant can explicitly request an inline card. */
 function markdownHtml(code: string): string {
   const preview = resolve(UI, 'src/t3-entry/preview/HtmlDocument.tsx');
@@ -785,10 +815,16 @@ function externalMarkdownImage(code: string): string {
 }
 
 function markdownFileLink(code: string): string {
+  const video = resolve(UI, 'src/t3-entry/preview/local-video.ts');
   return anchorPatch('MarkdownFileLink.tsx', code, [
     ['  onOpenInPanel:', '  onPreviewHtml?: (() => void) | undefined;\n  onOpenInPanel:'],
     ['  onOpenInPanel,', '  onPreviewHtml,\n  onOpenInPanel,'],
     ['  resolveCopyPaths: () =>', '  resolveCopyPaths: (signal?: AbortSignal) =>'],
+    ['  const handleOpenInFilePreview = () => {', `  const handleOpenInFilePreview = () => {
+    if (onOpenMedia && supportsLocalVideoPreview(environmentId) && videoMimeType({ name: iconPath, mimeType: "" })) {
+      onOpenMedia();
+      return;
+    }`],
     ['          hasPrimaryAction ? (', '          hasPrimaryAction || onPreviewHtml ? ('],
     ['                if (useBrowserPrimaryAction) {', `                if (onPreviewHtml) {
                   onPreviewHtml();
@@ -901,7 +937,10 @@ function markdownFileLink(code: string): string {
     } finally {
       nativeCopy?.lookupController.abort();
     }`],
-  ], 'import { invoke, isTauri } from "@tauri-apps/api/core";\nlet latestNativePathCopy = 0;\nlet cancelPendingNativeFileMenu: (() => void) | undefined;\n');
+  ], 'import { invoke, isTauri } from "@tauri-apps/api/core";\n'
+    + 'import { videoMimeType } from "@t3tools/shared/video";\n'
+    + `import { supportsLocalVideoPreview } from ${JSON.stringify(video)};\n`
+    + 'let latestNativePathCopy = 0;\nlet cancelPendingNativeFileMenu: (() => void) | undefined;\n');
 }
 
 function markdownHtmlMarker(code: string): string {
@@ -1219,7 +1258,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return { code: chatSettings(code), map: null };
       if (id === resolve(T3_WEB, 'components/ComposerPromptEditorTiptap.tsx')) return { code: editorPaste(code), map: null };
       if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
-        return { code: markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code)))), map: null };
+        return { code: localVideoLifetime(markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code))))), map: null };
       }
       if (id === resolve(T3_WEB, 'components/chat/ChatMarkdownMedia.tsx')) return { code: externalMarkdownImage(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/markdownImageGallery.ts')) return {
@@ -1227,6 +1266,13 @@ function hohT3(): Plugin {
           '    const item = linkedSource',
           '    const item = linkedSource && !(isTauri() && registered.src?.startsWith("blob:"))',
         ]], 'import { isTauri } from "@tauri-apps/api/core";\n'),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/chat/ExpandedImagePreview.tsx')) return { code: localVideoPreview(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/ExpandedImageDialog.tsx')) return {
+        code: anchorPatch('ExpandedImageDialog.tsx', code, [
+          ['    : item.src;', '    : item.src !== null && item.ownsSrc ? item.src + (item.srcFragment ?? "") : item.src;'],
+        ]),
         map: null,
       };
       if (id === resolve(T3_WEB, 'components/chat/MarkdownFileLink.tsx')) return { code: markdownFileLink(code), map: null };

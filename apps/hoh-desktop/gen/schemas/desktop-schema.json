@@ -357,6 +357,12 @@
           "markdownDescription": "Enables the read_remote_image command without any pre-configured scope."
         },
         {
+          "description": "Enables the read_video_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-video-asset",
+          "markdownDescription": "Enables the read_video_asset command without any pre-configured scope."
+        },
+        {
           "description": "Enables the reply_external_ui_secretary command without any pre-configured scope.",
           "type": "string",
           "const": "allow-reply-external-ui-secretary",
@@ -559,6 +565,12 @@
           "type": "string",
           "const": "deny-read-remote-image",
           "markdownDescription": "Denies the read_remote_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_video_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-video-asset",
+          "markdownDescription": "Denies the read_video_asset command without any pre-configured scope."
         },
         {
           "description": "Denies the reply_external_ui_secretary command without any pre-configured scope.",

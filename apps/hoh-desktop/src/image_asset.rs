@@ -1217,6 +1217,14 @@ fn read_raster(
 /// Validate an absolute raster outside the project before using its parent as the read root.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn external_image_path(path: &str) -> Result<&Path, String> {
+    let candidate = external_media_path(path)
+        .ok_or_else(|| unavailable("the external image path is invalid"))?;
+    expected_kind(candidate)?;
+    Ok(candidate)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn external_media_path(path: &str) -> Option<&Path> {
     let candidate = Path::new(path);
     if path.len() > 4096
         || !candidate.is_absolute()
@@ -1228,10 +1236,9 @@ pub(crate) fn external_image_path(path: &str) -> Result<&Path, String> {
             .components()
             .any(|part| matches!(part, Component::ParentDir))
     {
-        return Err(unavailable("the external image path is invalid"));
+        return None;
     }
-    expected_kind(candidate)?;
-    Ok(candidate)
+    Some(candidate)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1241,6 +1248,16 @@ fn read_external_raster(
     private: &crate::project_files::PrivateDirectory,
 ) -> Result<Raster, String> {
     let candidate = external_image_path(path)?;
+    let root = open_external_media_parent(candidate, home, private)?;
+    read_raster(&root, path, home, private)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_external_media_parent(
+    candidate: &Path,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<RootDirectory, String> {
     if protected_home_path(candidate, home)
         || system_pseudo_path(candidate)
         || private.contains(candidate)
@@ -1249,9 +1266,8 @@ fn read_external_raster(
     }
     let parent = candidate
         .parent()
-        .ok_or_else(|| unavailable("the image has no containing folder"))?;
-    let root = open_directory(parent, None)?;
-    read_raster(&root, path, home, private)
+        .ok_or_else(|| unavailable("the file has no containing folder"))?;
+    open_directory(parent, None)
 }
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
@@ -1379,6 +1395,56 @@ pub(crate) fn read_project_html(
     let (bytes, _, _, ()) =
         read_project_file(&root, requested, home, private, 2 * 1024 * 1024, html)?;
     String::from_utf8(bytes).map_err(|_| unavailable("the document must be UTF-8"))
+}
+
+/// Read a clicked video through the descriptor-relative policy used for local images.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_chat_video(
+    project_root: &Path,
+    expected_root: ProjectRootIdentity,
+    requested: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<Vec<u8>, String> {
+    const MAX_VIDEO_BYTES: u64 = 32 * 1024 * 1024;
+    let root = open_root_directory(project_root, expected_root)?;
+    let path = Path::new(requested);
+    let root = if path.is_absolute()
+        && !path.starts_with(project_root)
+        && !path.starts_with(descriptor_path(&root.file, "conversation project folder")?)
+    {
+        let candidate = external_media_path(requested)
+            .ok_or_else(|| unavailable("the external video path is invalid"))?;
+        open_external_media_parent(candidate, home, private)?
+    } else {
+        root
+    };
+    let (bytes, _, _, extension) =
+        read_project_file(&root, requested, home, private, MAX_VIDEO_BYTES, |path| {
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            match extension.as_str() {
+                "avi" | "m4v" | "mkv" | "mov" | "mp4" | "ogv" | "webm" => Ok(extension),
+                _ => Err(unavailable("the video format is unsupported")),
+            }
+        })?;
+    let signature = bytes.get(4..8);
+    let valid = match extension.as_str() {
+        "m4v" | "mov" | "mp4" => signature == Some(b"ftyp"),
+        "mkv" | "webm" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
+        "ogv" => bytes.starts_with(b"OggS"),
+        "avi" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI "),
+        _ => false,
+    };
+    if !valid {
+        return Err(unavailable(
+            "the file header does not match the video format",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Read one image after binding it to the requesting conversation's authoritative project root.
@@ -1591,6 +1657,60 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn video_reads_local_paths_and_rejects_unsafe_files() {
+        let scratch = Scratch::new("video");
+        let root = scratch.0.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let identity = project_identity(&root);
+        let bytes = b"\0\0\0\x18ftypisom";
+        let video = root.join("clip.MP4");
+        std::fs::write(&video, bytes).unwrap();
+        std::fs::write(root.join("wrong.mp4"), b"<html>not a video</html>").unwrap();
+        let outside = scratch.0.join("outside.mp4");
+        std::fs::write(&outside, bytes).unwrap();
+        let private_path = scratch.0.join("private");
+        std::fs::create_dir(&private_path).unwrap();
+        let private_video = private_path.join("secret.mp4");
+        std::fs::write(&private_video, bytes).unwrap();
+        let private = crate::project_files::PrivateDirectory::new(&private_path);
+        let symlink = scratch.0.join("alias.mp4");
+        std::os::unix::fs::symlink(&outside, &symlink).unwrap();
+        let oversized = root.join("oversized.mp4");
+        File::create(&oversized).unwrap().set_len(33 << 20).unwrap();
+
+        for path in [
+            "clip.MP4",
+            video.to_str().unwrap(),
+            outside.to_str().unwrap(),
+        ] {
+            assert_eq!(
+                read_chat_video(&root, identity, path, &scratch.0, &private).unwrap(),
+                bytes
+            );
+        }
+        for (path, reason) in [
+            ("wrong.mp4", "file header"),
+            ("../outside.mp4", "parent path"),
+            (private_video.to_str().unwrap(), "protected files"),
+            ("oversized.mp4", "larger than 32 MiB"),
+        ] {
+            let error = read_chat_video(&root, identity, path, &scratch.0, &private).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert!(
+            read_chat_video(
+                &root,
+                identity,
+                symlink.to_str().unwrap(),
+                &scratch.0,
+                &private
+            )
+            .is_err()
+        );
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

@@ -68,9 +68,9 @@ test('dist gate rejects a repeated directive (the browser applies the first one)
 test('dist gate rejects a window CSP that lets anything out', async () => {
   await check({ 'app.js': 'console.log(1)' }, "default-src не 'self'", withDirective('default-src *'));
   for (const directive of ['connect-src ipc: http://ipc.localhost https://api.example.com', 'img-src \'self\' data: blob: https:',
-    'font-src \'self\' https://fonts.example.com', 'frame-src https://example.com', 'connect-src ipc: ws:']) {
+    'font-src \'self\' https://fonts.example.com', 'frame-src https://example.com', 'connect-src ipc: ws:',
+    "media-src 'self' blob: https://example.com"]) {
     await check({ 'app.js': 'console.log(1)' }, 'источник не из списка', withDirective(directive));
   }
-  await check({ 'app.js': 'console.log(1)' }, 'директива media-src не из списка', withDirective('media-src https://example.com'));
   await check({ 'app.js': 'console.log(1)' }, 'нет frame-src', WINDOW_CSP.split(';').filter((part) => !part.includes('frame-src')).join(';'));
 });

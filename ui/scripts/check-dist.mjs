@@ -98,7 +98,7 @@ assert(compressed < GZIP_LIMIT, `window compressed text assets unexpectedly larg
 // перечисленные источники; адрес сети, схема http(s)/ws(s), `*`, 'unsafe-eval' или директива не из списка роняют проверку.
 // T3 использует локальный WASM-подсветчик @pierre/highlights. WebKitGTK блокирует WebAssembly.Instance без узкого
 // 'wasm-unsafe-eval'; он разрешает компиляцию WASM, но не строковый JavaScript eval и не добавляет внешний источник.
-// Директивы без строки (media-src, worker-src, manifest-src …) берут default-src 'self'.
+// Директивы без строки (worker-src, manifest-src …) берут default-src 'self'.
 const CSP_ALLOWED = {
   'default-src': ["'self'"],
   'script-src': ["'self'", "'wasm-unsafe-eval'"],
@@ -108,6 +108,8 @@ const CSP_ALLOWED = {
   'font-src': ["'self'", 'data:'],
   // data: — значки и картинки в тексте T3; blob: — превью картинок и вложений (URL.createObjectURL).
   'img-src': ["'self'", 'data:', 'blob:'],
+  // blob: — видео, прочитанное через нативный мост при открытии ссылки из чата.
+  'media-src': ["'self'", 'blob:'],
   // только мост Tauri к хосту HoH (ui/src/hoh-host); http://hoh.local и ws://hoh.local отвечает хост в странице, в сеть не уходят.
   'connect-src': ['ipc:', 'http://ipc.localhost'],
   'object-src': ["'none'"],
@@ -115,7 +117,7 @@ const CSP_ALLOWED = {
   'base-uri': ["'none'"],
   'form-action': ["'none'"],
 };
-const CSP_REQUIRED = ['default-src', 'script-src', 'connect-src', 'img-src', 'font-src', 'object-src', 'frame-src', 'base-uri', 'form-action'];
+const CSP_REQUIRED = ['default-src', 'script-src', 'connect-src', 'img-src', 'media-src', 'font-src', 'object-src', 'frame-src', 'base-uri', 'form-action'];
 // Конфиг окна — рядом с ui/ (путь от этого файла); HOH_TAURI_CONF — только для проверки самой проверки (tests/chat/dist-check.test.mjs).
 const tauriConf = JSON.parse(await readFile(process.env.HOH_TAURI_CONF ?? new URL('../../apps/hoh-desktop/tauri.conf.json', import.meta.url), 'utf8'));
 const security = tauriConf.app?.security ?? {};

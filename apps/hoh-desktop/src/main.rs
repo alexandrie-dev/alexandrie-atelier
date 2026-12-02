@@ -80,6 +80,7 @@ fn main() {
             hoh_desktop::native::project_open_in_editor,
             hoh_desktop::native::project_available_editors,
             hoh_desktop::native::read_image_asset,
+            hoh_desktop::native::read_video_asset,
             hoh_desktop::native::confirm_external_image,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hoh_desktop::remote_image::read_remote_image,

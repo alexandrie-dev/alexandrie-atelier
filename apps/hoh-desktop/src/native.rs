@@ -1757,6 +1757,37 @@ fn preview_root(
 }
 
 #[tauri::command]
+pub async fn read_video_asset(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    session_id: String,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main" {
+        return Err("Video preview is available to the main window only.".into());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, session_id, path);
+        Err("Video preview is unavailable on this platform.".into())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        let bytes = tauri::async_runtime::spawn_blocking(move || {
+            let (root, identity, home) = preview_root(&engine, session_id)?;
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            crate::image_asset::read_chat_video(&root, identity, &path, &home, &private)
+        })
+        .await
+        .map_err(|_| "The video read was interrupted.".to_owned())?
+        .map_err(|error| error.replacen("Image unavailable", "Video unavailable", 1))?;
+        Ok(tauri::ipc::Response::new(bytes))
+    }
+}
+
+#[tauri::command]
 pub async fn preview_html(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Host>,

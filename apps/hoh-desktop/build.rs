@@ -20,6 +20,7 @@ fn main() {
             "project_open_in_editor",
             "project_available_editors",
             "read_image_asset",
+            "read_video_asset",
             "confirm_external_image",
             "read_remote_image",
             "read_pasted_image",
