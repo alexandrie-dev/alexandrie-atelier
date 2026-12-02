@@ -62,9 +62,11 @@ windows-sys = { workspace = true, features = [
 tokio = { workspace = true, features = ["test-util"] }
 hoh-session-persistence-jsonl = { path = "../hoh-session-persistence-jsonl" }
 hoh-session-projection = { path = "../hoh-session-projection" }
-hoh-fs-local = { path = "../hoh-fs-local" }
 hoh-system-prompt = { path = "../hoh-system-prompt" }
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+hoh-fs-local = { path = "../hoh-fs-local" }
 
 # The stub harness of the tests: a program that speaks the contract over stdio (tests/stub/).
 [[bin]]

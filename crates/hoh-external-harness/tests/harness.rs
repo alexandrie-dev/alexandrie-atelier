@@ -1,6 +1,8 @@
 //! The slot end to end: a kernel with the agent registry, approvals, questions, the classifier
 //! and JSONL persistence drives the stub harness (`tests/stub/harness.rs`) over stdio.
 
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};

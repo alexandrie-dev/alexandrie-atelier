@@ -271,7 +271,7 @@ pub(crate) async fn set(profile: &Path, folder: &Path, trusted: bool) -> std::io
     save(profile, &entries).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
