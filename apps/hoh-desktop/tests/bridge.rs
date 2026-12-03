@@ -1602,6 +1602,64 @@ fn t3_invalid_initialize_result_does_not_make_an_engine_generation_ready() {
 }
 
 #[test]
+fn desktop_reassembles_fragmented_forward_and_tail_history_before_returning_a_page() {
+    let (engine, connections, events) = manual_engine(json!({}));
+    let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();
+    connection.ready(&connection.next());
+    wait_memory_ready(&events);
+
+    let event = json!({"seq":7,"time":15,"type":"tool/result","data":{"text":"весь вывод 🦀"}});
+    let encoded = event.to_string();
+    let split = encoded.find('🦀').unwrap();
+    for tail in [true, false] {
+        let reader = engine.clone();
+        let request = thread::spawn(move || {
+            let mut params = json!({"sessionId":"chat","limit":20});
+            if tail {
+                params["tail"] = json!(true);
+            }
+            bridge::request_with_approval(
+                &reader,
+                "main",
+                "session/events",
+                params,
+                |_| unreachable!(),
+            )
+        });
+        for offset in [0, split] {
+            let frame = connection.next();
+            assert_eq!(frame["method"], "session/events");
+            assert_eq!(frame["params"]["fragmentOffset"], offset);
+            let mut fragment = json!({"seq":7,"totalBytes":encoded.len(),"offset":offset});
+            let mut page =
+                json!({"events":[],"nextSeq":frame["params"]["afterSeq"].as_i64().unwrap_or(-1)});
+            if offset == 0 {
+                fragment["sha256"] = json!(hoh_protocol::SessionEventFragment::checksum(&encoded));
+                fragment["text"] = json!(&encoded[..split]);
+                if !tail {
+                    page["hasMore"] = json!(true);
+                }
+            } else {
+                assert_eq!(
+                    frame["params"],
+                    json!({"sessionId":"chat","limit":1,"afterSeq":6,"fragmentOffset":split})
+                );
+                fragment["text"] = json!(&encoded[split..]);
+                page["hasMore"] = json!(false);
+            }
+            page["fragment"] = fragment;
+            connection.incoming(framing::success(frame["id"].clone(), page));
+        }
+        let page = request.join().unwrap().unwrap();
+        assert_eq!(page["events"], json!([event]));
+        assert_eq!(page["nextSeq"], 7);
+        assert_eq!(page.get("hasMore"), (!tail).then_some(&Value::Bool(true)));
+        assert!(page.get("fragment").is_none());
+    }
+    engine.stop();
+}
+
+#[test]
 fn t3_reversed_native_replies_keep_validation_scoped_to_the_matching_call() {
     let (engine, connections, events) = manual_engine(json!({}));
     let connection = connections.recv_timeout(Duration::from_secs(3)).unwrap();

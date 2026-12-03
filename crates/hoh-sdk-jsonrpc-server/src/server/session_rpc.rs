@@ -13,12 +13,12 @@ use hoh_error::BoxError;
 use hoh_llm::MessageId;
 use hoh_protocol::{
     KimiStopGeneration, SessionChatTitle, SessionChatTitleKind, SessionChatTitleSetParams,
-    SessionChatTitleSetResult, SessionEventsParams, SessionEventsResult, SessionForkForEditParams,
-    SessionForkForEditResult, SessionForkSideChatParams, SessionForkSideChatResult,
-    SessionIdResult, SessionListDiagnostic, SessionListParams, SessionListResult,
-    SessionRecoveryCandidate, SessionRecoveryRestoreParams, SessionRecoveryRestoreResult,
-    SessionSideChat, SessionSummary, SessionTrashEntry, SessionTrashListResult,
-    SessionTrashRestoreParams, SessionWaitParams, StopGeneration,
+    SessionChatTitleSetResult, SessionEventFragment, SessionEventsParams, SessionEventsResult,
+    SessionForkForEditParams, SessionForkForEditResult, SessionForkSideChatParams,
+    SessionForkSideChatResult, SessionIdResult, SessionListDiagnostic, SessionListParams,
+    SessionListResult, SessionRecoveryCandidate, SessionRecoveryRestoreParams,
+    SessionRecoveryRestoreResult, SessionSideChat, SessionSummary, SessionTrashEntry,
+    SessionTrashListResult, SessionTrashRestoreParams, SessionWaitParams, StopGeneration,
 };
 use hoh_session::{
     AgentCancelCause, MAX_SAFE_INTEGER, SessionEvent, SessionId, SessionLogOffset, SessionSeq,
@@ -56,70 +56,74 @@ fn is_subagent(header: &Value) -> bool {
     header["origin"] == "subagent"
 }
 
-fn session_event_page_item(
-    event: &hoh_session::SessionEvent,
-) -> Result<(hoh_protocol::SessionEvent, usize), BoxError> {
-    let value = serde_json::to_value(event)?;
-    let encoded_len = serde_json::to_vec(&value)?.len();
-    let event = serde_json::from_value(value)?;
-    Ok((event, encoded_len))
-}
-
 fn bounded_session_events_page(
-    log: &[Arc<hoh_session::SessionEvent>],
-    start: usize,
+    candidates: &[Arc<SessionEvent>],
     limit: usize,
     tail: bool,
-) -> Result<(Vec<hoh_protocol::SessionEvent>, bool), BoxError> {
+    after: i64,
+    fragment_offset: Option<usize>,
+) -> Result<SessionEventsResult, BoxError> {
     let mut events = Vec::new();
-    let mut event_bytes = 0usize;
-    let mut has_more = false;
-    if tail {
-        // Return the largest fitting continuous suffix. Tail is a single
-        // bounded answer and intentionally does not advertise pagination.
-        for event in log[start..].iter().rev().take(limit) {
-            let (event, bytes) = session_event_page_item(event)?;
-            let added = bytes + usize::from(!events.is_empty());
-            if event_bytes + added > MAX_SESSION_EVENTS_PAGE_BYTES {
-                if events.is_empty() {
-                    return Err(error(format!(
-                        "A single session event exceeds the {} KiB history page limit.",
-                        MAX_SESSION_EVENTS_PAGE_BYTES / 1024
-                    )));
-                }
-                break;
-            }
-            event_bytes += added;
-            events.push(event);
-        }
-        events.reverse();
-    } else {
-        let candidates = &log[start..];
-        for (index, event) in candidates.iter().enumerate() {
-            if index == limit {
-                has_more = true;
-                break;
-            }
-            let (event, bytes) = session_event_page_item(event)?;
-            let added = bytes + usize::from(!events.is_empty());
-            if event_bytes + added > MAX_SESSION_EVENTS_PAGE_BYTES {
-                if events.is_empty() {
-                    return Err(error(format!(
-                        "A single session event exceeds the {} KiB history page limit.",
-                        MAX_SESSION_EVENTS_PAGE_BYTES / 1024
-                    )));
-                }
-                has_more = true;
-                break;
-            }
-            event_bytes += added;
-            events.push(event);
-        }
-        if !has_more && events.len() < candidates.len() {
-            has_more = true;
-        }
+    let mut event_bytes = 0;
+    let mut fragment = None;
+    let mut iter = candidates.iter();
+    let offset = fragment_offset.unwrap_or_default();
+    if offset > 0
+        && !candidates
+            .first()
+            .is_some_and(|e| e.seq().get() as i64 - 1 == after)
+    {
+        return Err(type_error("The requested history event is unavailable."));
     }
-    Ok((events, has_more))
+    while events.len() < limit {
+        let Some(event) = (if tail { iter.next_back() } else { iter.next() }) else {
+            break;
+        };
+        let encoded = serde_json::to_string(event)?;
+        let added = encoded.len() + usize::from(!events.is_empty());
+        if event_bytes + added > MAX_SESSION_EVENTS_PAGE_BYTES {
+            if events.is_empty() {
+                let Some(offset) = fragment_offset else {
+                    return Err(error(
+                        "A single session event exceeds the history page limit. Use fragmentOffset to read it in parts.",
+                    ));
+                };
+                if offset >= encoded.len() || !encoded.is_char_boundary(offset) {
+                    return Err(type_error("Invalid history fragment offset."));
+                }
+                // Serialized JSON contains no raw control characters. Embedding it
+                // as a string can at most double the size (quotes and backslashes).
+                let end = encoded.floor_char_boundary(
+                    (offset + MAX_SESSION_EVENTS_PAGE_BYTES / 2 - 1024).min(encoded.len()),
+                );
+                fragment = Some(SessionEventFragment {
+                    seq: event.seq().get(),
+                    offset,
+                    total_bytes: encoded.len(),
+                    sha256: (offset == 0).then(|| SessionEventFragment::checksum(&encoded)),
+                    text: encoded[offset..end].to_owned(),
+                });
+            }
+            break;
+        }
+        if offset != 0 {
+            return Err(type_error("The requested history event has changed."));
+        }
+        events.push(serde_json::from_value::<hoh_protocol::SessionEvent>(
+            event.as_value().clone(),
+        )?);
+        event_bytes += added;
+    }
+    if tail {
+        events.reverse();
+    }
+    let delivered = events.len() + usize::from(fragment.is_some());
+    Ok(SessionEventsResult {
+        next_seq: events.last().map_or(after, |event| event.seq as i64),
+        events,
+        fragment,
+        has_more: (!tail).then_some(delivered < candidates.len()),
+    })
 }
 
 /// Title for the session list: the logged title, else a header title, else the first
@@ -645,6 +649,13 @@ impl HarnessSdkJsonRpcServer {
                 "session/events tail cannot be combined with afterSeq",
             ));
         }
+        if params.fragment_offset.unwrap_or_default() > 0
+            && (tail || params.limit != 1 || params.after_seq.is_none())
+        {
+            return Err(type_error(
+                "A fragment continuation requires afterSeq and limit 1.",
+            ));
+        }
         let id = SessionId::from(params.session_id);
         let limit = params.limit as usize;
         let log = if let Some(agent) = self.live_agent(&id) {
@@ -682,16 +693,13 @@ impl HarnessSdkJsonRpcServer {
                 i64::try_from(u64::from(event.seq())).is_ok_and(|seq| seq <= after)
             })
         };
-        let (events, has_more) = bounded_session_events_page(&log, start, limit, tail)?;
-        let next_seq = events
-            .last()
-            .and_then(|event: &hoh_protocol::SessionEvent| i64::try_from(event.seq).ok())
-            .unwrap_or(after);
-        Ok(serde_json::to_value(SessionEventsResult {
-            events,
-            next_seq,
-            has_more: (!tail).then_some(has_more),
-        })?)
+        Ok(serde_json::to_value(bounded_session_events_page(
+            &log[start..],
+            limit,
+            tail,
+            after,
+            params.fragment_offset,
+        )?)?)
     }
 
     pub(super) async fn session_list(&self, params: Value) -> Result<Value, BoxError> {
@@ -1209,6 +1217,15 @@ mod session_events_page_tests {
         })))
     }
 
+    fn page(
+        log: &[Arc<SessionEvent>],
+        start: usize,
+        limit: usize,
+        tail: bool,
+    ) -> Result<(Vec<hoh_protocol::SessionEvent>, bool), BoxError> {
+        let page = bounded_session_events_page(&log[start..], limit, tail, -1, None)?;
+        Ok((page.events, page.has_more.unwrap_or(false)))
+    }
     #[test]
     fn byte_bounded_pages_advance_contiguously_and_report_full_and_short_endings() {
         let log = vec![
@@ -1217,7 +1234,7 @@ mod session_events_page_tests {
             event(2, json!({"text": "c"})),
             event(3, json!({"text": "d"})),
         ];
-        let (first, more) = bounded_session_events_page(&log, 0, 1000, false).unwrap();
+        let (first, more) = page(&log, 0, 1000, false).unwrap();
         assert_eq!(first.iter().map(|event| event.seq).collect::<Vec<_>>(), [0]);
         assert!(more, "a short page stopped at the byte bound");
         assert!(
@@ -1228,7 +1245,7 @@ mod session_events_page_tests {
                 <= MAX_SESSION_EVENTS_PAGE_BYTES
         );
 
-        let (second, more) = bounded_session_events_page(&log, 1, 1000, false).unwrap();
+        let (second, more) = page(&log, 1, 1000, false).unwrap();
         assert_eq!(
             second.iter().map(|event| event.seq).collect::<Vec<_>>(),
             [1, 2, 3]
@@ -1241,13 +1258,13 @@ mod session_events_page_tests {
             event(2, json!({})),
             event(3, json!({})),
         ];
-        let (full, more) = bounded_session_events_page(&count_log, 0, 2, false).unwrap();
+        let (full, more) = page(&count_log, 0, 2, false).unwrap();
         assert_eq!(
             full.iter().map(|event| event.seq).collect::<Vec<_>>(),
             [0, 1]
         );
         assert!(more, "a full non-final page must advertise another page");
-        let (full_final, more) = bounded_session_events_page(&count_log, 2, 2, false).unwrap();
+        let (full_final, more) = page(&count_log, 2, 2, false).unwrap();
         assert_eq!(
             full_final.iter().map(|event| event.seq).collect::<Vec<_>>(),
             [2, 3]
@@ -1265,16 +1282,53 @@ mod session_events_page_tests {
             event(1, json!({"text": "b".repeat(600 * 1024)})),
             event(2, json!({"text": "c".repeat(600 * 1024)})),
         ];
-        let (tail, _) = bounded_session_events_page(&log, 0, 1000, true).unwrap();
+        let (tail, _) = page(&log, 0, 1000, true).unwrap();
         assert_eq!(tail.iter().map(|event| event.seq).collect::<Vec<_>>(), [2]);
 
         let oversized = vec![event(
             0,
             json!({"text": "x".repeat(MAX_SESSION_EVENTS_PAGE_BYTES)}),
         )];
-        let error = bounded_session_events_page(&oversized, 0, 1000, false)
-            .unwrap_err()
-            .to_string();
+        let error = page(&oversized, 0, 1000, false).unwrap_err().to_string();
         assert!(error.contains("single session event"), "{error}");
+    }
+    #[test]
+    fn oversized_history_round_trips_in_bounded_utf8_fragments() {
+        let original = event(1, json!({"output": "🦀\"\\".repeat(780_000)}));
+        let log = [event(0, json!({})), original.clone(), event(2, json!({}))];
+        let before = bounded_session_events_page(&log, 100, false, -1, Some(0)).unwrap();
+        assert_eq!(before.next_seq, 0);
+        assert_eq!(before.has_more, Some(true));
+        for tail in [false, true] {
+            let mut page = if tail {
+                bounded_session_events_page(&log[..2], 100, true, -1, Some(0))
+            } else {
+                bounded_session_events_page(&log[1..], 100, false, 0, Some(0))
+            }
+            .unwrap();
+            assert_eq!(page.has_more, (!tail).then_some(true));
+            let mut json = String::new();
+            let checksum = page.fragment.as_ref().unwrap().sha256.clone().unwrap();
+            loop {
+                assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_SESSION_EVENTS_PAGE_BYTES);
+                assert!(page.events.is_empty());
+                let fragment = page.fragment.unwrap();
+                assert_eq!((fragment.seq, fragment.offset), (1, json.len()));
+                json.push_str(&fragment.text);
+                if json.len() == fragment.total_bytes {
+                    break;
+                }
+                page =
+                    bounded_session_events_page(&log[1..], 1, false, 0, Some(json.len())).unwrap();
+            }
+            assert_eq!(SessionEventFragment::checksum(&json), checksum);
+            assert_eq!(
+                serde_json::from_str::<Value>(&json).unwrap(),
+                serde_json::to_value(&original).unwrap()
+            );
+        }
+        let after = bounded_session_events_page(&log[2..], 100, false, 1, Some(0)).unwrap();
+        assert_eq!(after.events[0].seq, 2);
+        assert_eq!(after.has_more, Some(false));
     }
 }
