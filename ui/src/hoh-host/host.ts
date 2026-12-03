@@ -34,7 +34,7 @@ import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedIma
 import { englishError, hostFailure } from './errors.ts';
 import { projectFileHandlers } from './project-files.ts';
 import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type ShownAttachment } from './threads.ts';
-import type { SessionChatTitle, SessionChatTitleSetResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
+import type { ExecutorAccessGetResult, SessionChatTitle, SessionChatTitleSetResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
 import { RpcFailure, type Handlers, type StreamSink } from './wire.ts';
 import { readDurabilityWarning, ThreadMetadataStore, threadTag, type ThreadMetadata, type ThreadOrganization } from './thread-metadata.ts';
 import { applyPendingWindowTransfer, mergeProjectSnapshots, STORAGE_CORRUPT_BACKUP_KEY, STORAGE_KEY, STORAGE_WARNING_EVENT } from './local-transfer.ts';
@@ -247,6 +247,10 @@ const executorOf = (instanceId: unknown): HohExecutor =>
   HOH_EXECUTORS.find(executor => EXECUTOR_INSTANCES[executor] === instanceId) ?? 'claude';
 const instanceOf = (executor: HohExecutor) => EXECUTOR_INSTANCES[executor];
 
+function requirePromptBinding(thread: ThreadModel) {
+  if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
+}
+
 function requireInteraction(executor: HohExecutor, interaction: unknown) {
   if (interaction !== 'plan') return;
   if (executor === 'codex') throw new Error('Plan mode for Codex is coming soon.');
@@ -259,6 +263,23 @@ const exactMode = (value: unknown): HohAccessMode | null => value === 'plan' ? '
 const effectiveSessionMode = (session: any, fallback: HohAccessMode): HohAccessMode =>
   exactMode(session?.runningRuntimeMode) ?? exactMode(session?.running)
   ?? exactMode(session?.runtimeMode) ?? exactMode(session?.mode) ?? fallback;
+
+// Leave the desktop bridge's 64-slot send queue available to the visible chat and user actions.
+const INVENTORY_READERS = 4;
+interface ListedBinding {
+  updatedAt: number;
+  confirmed: boolean;
+  openRead?: Promise<void>;
+  fallback?: ListedBinding;
+  retryAfterFailure?: boolean;
+}
+function newSessionInventory() {
+  return {
+    checks: new WeakMap<ThreadModel, ListedBinding>(),
+    queue: new Map<ThreadModel, ListedBinding>(),
+    readers: 0,
+  };
+}
 
 const PAGE = 1000;
 const TIMELINE_ROWS = 80;
@@ -339,6 +360,8 @@ export class HohHost {
   private sessionDiagnostics: { id?: string; state: string; recoveryCandidates?: { copyNumber: number; version: string; createdAt: number; formatVersion: number; sizeBytes: number }[] }[] = [];
   private sessionListFailure: string | undefined;
   private sessionInventoryGeneration = 0;
+  private sessionInventory = newSessionInventory();
+  private inventorySavePending = false;
   private readonly sessionRetryInFlight = new Map<number, Promise<void>>();
   private readonly secretaryContexts = new Map<string, { revision: string; prefix: string }>();
   private pluginAuthoringPrefixes: readonly string[] = [];
@@ -873,6 +896,19 @@ export class HohHost {
     return executor === 'kimi' ? this.kimiModelPreferences.get(threadId) : undefined;
   }
 
+  private updateModelFromBinding(thread: ThreadModel, reported: unknown) {
+    const model = this.preferredKimiModel(thread.id, thread.executor)
+      ?? (typeof reported === 'string' && reported && reported !== 'unknown' ? reported : undefined)
+      ?? (thread.executor === 'kimi' ? thread.latestKimiJournalModel() : undefined);
+    if (model) {
+      thread.model = model;
+      this.catalogPending.delete(thread.id);
+    } else if (!thread.hasConfirmedModel) {
+      thread.setDisplayModel(this.model(thread.executor));
+      if (thread.executor !== 'kimi' && !this.discoveries[thread.executor]) this.catalogPending.add(thread.id);
+    }
+  }
+
   private setThreadModel(thread: ThreadModel, model: string, options: unknown, explicit = false) {
     const changed = thread.executor === 'kimi' && model !== thread.model;
     if (thread.executor === 'kimi' && (explicit || changed)) {
@@ -991,6 +1027,12 @@ export class HohHost {
   readonly home = {
     version: () => this.homeVersion,
     subscribe: (listener: () => void) => { this.homeListeners.add(listener); return () => { this.homeListeners.delete(listener); }; },
+    entry: (threadId: string): HomeEntry | null => {
+      const thread = this.threads.get(threadId);
+      if (!thread || thread.archivedAt !== null) return null;
+      const entry = this.homeEntry(thread);
+      return thread.sideChat && entry?.request === undefined ? null : entry;
+    },
     entries: (): HomeEntry[] => [...this.threads.values()].filter(thread => thread.archivedAt === null).map(thread => this.homeEntry(thread)).filter((entry): entry is HomeEntry => entry !== null && (!this.threads.get(entry.id)?.sideChat || entry.request !== undefined)),
     // Grouped Home uses the same visible chats as Recent chats, even before their turns replay.
     projectEntries: (): HomeEntry[] => [...this.threads.values()].flatMap(thread => {
@@ -1029,7 +1071,7 @@ export class HohHost {
     /** A portable, content-only snapshot assembled from every journal page, independent of T3's bounded view. */
     exportConversation: async (threadId: string) => {
       if (typeof threadId !== 'string' || !threadId || threadId.length > 256) throw new Error('Choose a valid chat to export.');
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       if (!thread || this.threads.get(threadId) !== thread) throw new Error('This chat is no longer available. Refresh and try again.');
       if (!this.journalFor(thread).ready) throw new Error('The saved conversation history is unavailable. Reopen this chat and retry the export.');
       const messages = [...thread.searchableMessages()].reverse().map(({ role, text, createdAt }) => ({
@@ -1055,7 +1097,7 @@ export class HohHost {
     },
     /** A completed answer becomes Done only by the person's explicit action on that exact turn. */
     complete: async (threadId: string, turnOrdinal?: number) => {
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       const disposition = this.homeDispositions.get(threadId);
       const latest = thread?.home();
       const entry = latest && disposition && latest.turnOrdinal !== disposition.turnOrdinal && this.failedHomePrompts.has(threadId)
@@ -1106,7 +1148,7 @@ export class HohHost {
       const context = this.secretaryContexts.get(threadId);
       if (!context) return null;
       await this.start();
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       if (!thread || thread.archivedAt !== null || this.deletingThreads.has(threadId)
         || this.threads.get(threadId) !== thread || this.secretaryContexts.get(threadId) !== context) return null;
       const answer = thread.lastCompletedAssistantReply();
@@ -1752,7 +1794,7 @@ export class HohHost {
           if (this.stopped || processGeneration !== this.accessProcessGeneration
             || inventoryGeneration !== this.sessionInventoryGeneration) return;
         }
-        if (await this.readSessions(inventoryGeneration)) {
+        if (await this.readSessions(inventoryGeneration, undefined, answered)) {
           answered = true;
           // One follow-up scan covers an initially partial list during engine handover.
           if (attempt > 0) break;
@@ -1831,9 +1873,11 @@ export class HohHost {
     for (const threadId of this.catalogPending) {
       const thread = this.threads.get(threadId);
       if (thread?.executor !== executor) continue;
-      thread.model = this.model(executor);
       this.catalogPending.delete(threadId);
-      this.changed(threadId);
+      if (!thread.hasConfirmedModel) {
+        thread.setDisplayModel(this.model(executor));
+        this.changed(threadId);
+      }
     }
   }
 
@@ -1875,6 +1919,7 @@ export class HohHost {
     const previousEngineLost = this.engineReconnecting;
     this.engineReconnecting = false;
     const inventoryGeneration = ++this.sessionInventoryGeneration;
+    this.resetSessionInventory();
     // Inventory is independent of provider discovery and the global access read. In particular,
     // a slow CLI probe after the engine connects must not delay the authoritative welcome and rows.
     const retry = HOH_EXECUTORS.filter(executor => previousEngineLost || this.discoveryFailures[executor] !== undefined);
@@ -1918,13 +1963,18 @@ export class HohHost {
     (journal.retryTimer as any).unref?.();
   }
 
-  private async readSessions(requestGeneration = this.sessionInventoryGeneration, onInventory?: () => void): Promise<boolean> {
+  private resetSessionInventory() {
+    this.sessionInventory.queue.clear();
+    this.sessionInventory = newSessionInventory();
+  }
+
+  private async readSessions(requestGeneration = this.sessionInventoryGeneration, onInventory?: () => void, refreshBindings = true): Promise<boolean> {
+    const inventory = this.sessionInventory;
     const processGeneration = this.accessProcessGeneration;
     const isCurrent = () => !this.stopped && processGeneration === this.accessProcessGeneration
       && requestGeneration === this.sessionInventoryGeneration
       && (inventoryGeneration === undefined || inventoryGeneration >= this.latestSessionListGeneration);
     const pruneCandidates = new Map(this.threads);
-    const globalMode = this.mode ?? 'confirm';
     let sessions: any[] = [];
     let diagnostics: typeof this.sessionDiagnostics = [];
     let inventoryComplete = false;
@@ -2018,106 +2068,28 @@ export class HohHost {
       }
     }
     onInventory?.();
-    // session/list is authoritative even when an executor never answers its access query.
-    // Give immediate replies a turn to fill the first snapshot, then unblock bootstrap.
-    const bootstrapTimer: any = setTimeout(() => {
-      if (isCurrent()) {
-        this.sessionsReady();
-        this.schedulePeekToday();
+    // The headers are authoritative independently of the slower per-chat access reads.
+    for (const session of sessions) {
+      const thread = this.threads.get(session?.id);
+      if (!thread || this.deletedThreads.has(thread.id) || this.creatingEditBranches.has(thread.id)) continue;
+      const updatedAt = Number(session.updatedAt) || this.startedAt;
+      const previous = inventory.checks.get(thread);
+      if (previous?.updatedAt === updatedAt && (!refreshBindings || !previous.confirmed)) {
+        if (refreshBindings) previous.retryAfterFailure = true;
+        continue;
       }
-    }, 0);
-    bootstrapTimer?.unref?.();
-    await Promise.all(sessions.map(async session => {
-      if (typeof session?.id !== 'string' || !session.id || this.deletedThreads.has(session.id) || this.creatingEditBranches.has(session.id)) return;
-      const at = Number(session.updatedAt) || this.startedAt;
-      const createdAt = Number.isSafeInteger(session.createdAt) && session.createdAt >= 0 ? session.createdAt : at;
-      const previous = this.threads.get(session.id);
-      let executor = previous?.executor ?? this.selectedExecutor;
-      let model: string | undefined = previous?.model;
-      let mode = previous && this.sessionAccessKnown.has(session.id) ? previous.mode : globalMode;
-      let ownKnown = Boolean(previous?.bindingKnown && this.sessionAccessKnown.has(session.id));
-      let builtin = previous?.builtin ?? false;
-      let runningPlan = false;
-      let runningInteraction: T3InteractionMode | null = null;
-      const modeRevision = this.modeRevision;
-      const modeGeneration = this.modeGenerations.get(session.id) ?? 0;
-      try {
-        const own = (await this.engine.request('hoh/executor/access/get', { executor: 'codex', sessionId: session.id }))?.session;
-        const exact = exactMode(own?.runtimeMode);
-        builtin = own?.builtin === true && own?.executor == null && own?.runtimeMode == null;
-        if (own && !builtin && (!exact || !isHohExecutor(own.executor))) throw new Error('Conversation access is unavailable.');
-        if (builtin) ownKnown = false;
-        if (own && !builtin) ownKnown = true;
-        if (isHohExecutor(own?.executor)) executor = own.executor;
-        model = typeof own?.model === 'string' && own.model ? own.model : undefined;
-        if (executor === 'kimi') {
-          if (model === undefined) {
-            model = previous?.latestKimiJournalModel()
-              ?? (previous?.bindingKnown && previous.executor === executor ? previous.model : 'default');
-          } else if (previous?.bindingKnown && previous.executor === executor && previous.loaded) {
-            model = previous.model;
-          }
-        }
-        mode = effectiveSessionMode(own, mode);
-        runningPlan = own?.runningRuntimeMode === 'plan';
-        if (own?.runningRuntimeMode != null) runningInteraction = runningPlan ? 'plan' : 'default';
-      } catch {
-        if (previous) { executor = previous.executor; model = previous.model; mode = previous.mode; }
-      }
-      // Wait for an in-flight native catalog before publishing a default for an older binding.
-      if (model === undefined) {
-        if (executor !== 'claude' && this.discoveries[executor] === null) await this.discoveryInFlight[executor]?.promise;
-      }
-      model = this.preferredKimiModel(session.id, executor) ?? model ?? this.model(executor);
-
-      if (!isCurrent() || this.deletedThreads.has(session.id)) return;
-      const existing = this.threads.get(session.id);
-      if (existing) {
-        if (modeRevision !== this.modeRevision) return;
-        if ((this.modeGenerations.get(session.id) ?? 0) !== modeGeneration) return;
-        if (ownKnown) this.sessionAccessKnown.add(session.id);
-        const bindingChanged = existing.bindingKnown !== ownKnown;
-        existing.bindingKnown = ownKnown;
-        const builtinChanged = existing.builtin !== builtin;
-        existing.builtin = builtin;
-        const planChanged = runningInteraction !== null && existing.runningInteractionMode !== runningInteraction;
-        if (runningInteraction !== null) existing.setRunningInteractionMode(runningInteraction);
-        if (bindingChanged || builtinChanged || planChanged || existing.executor !== executor || existing.model !== model || existing.mode !== mode) {
-          existing.executor = executor;
-          existing.model = model;
-          existing.mode = mode;
-          inventoryChanged = true;
-          if (existing.loaded || this.shellSinks.size) this.changed(session.id);
-        }
-        return;
-      }
-      if (ownKnown) this.sessionAccessKnown.add(session.id);
-      const discovered = new ThreadModel({
-        id: session.id,
-        title: this.titles.get(session.id) ?? (typeof session.title === 'string' ? session.title : ''),
-        createdAt,
-        updatedAt: at,
-        model,
-        mode,
-        executor,
-        bindingKnown: ownKnown,
-        interactionMode: this.interactions.get(session.id),
-        projectId: this.homeOf(session.id),
-      });
-      if (runningInteraction !== null) discovered.setRunningInteractionMode(runningInteraction);
-      discovered.sideChat = this.readSideChat(session.sideChat);
-      this.applyListedTitle(discovered, session);
-      this.applyThreadMetadata(discovered);
-      this.threads.set(session.id, discovered);
-      const discovery = isFullAccessExecutor(executor) ? this.discoveries[executor]
-        : executor === 'codex' ? this.discoveries.codex : this.discoveries.claude;
-      if (executor !== 'kimi' && discovery === null) this.catalogPending.add(session.id);
-      inventoryChanged = true;
-      // During the first load the metadata is already in the forthcoming snapshot. A retry happens after that
-      // snapshot, so it needs an update for each conversation that arrived late.
-      if (this.sessionsKnown && this.shellSinks.size) this.changed(session.id);
-    }));
-    clearTimeout(bootstrapTimer);
+      const check = { updatedAt, confirmed: false };
+      inventory.checks.set(thread, check);
+      if (thread.loaded && this.threadSinks.has(thread.id)) void this.readSelectedBinding(thread);
+      else inventory.queue.set(thread, check);
+    }
+    const readers: Promise<void>[] = [];
+    while (inventory.readers < INVENTORY_READERS && inventory.queue.size) readers.push(this.readListedBindings(inventory));
+    if (!this.sessionsKnown && readers.length) {
+      let timer: ReturnType<typeof setTimeout>;
+      await Promise.race([Promise.all(readers), new Promise<void>(resolve => { timer = setTimeout(resolve, 0); })]);
+      clearTimeout(timer!);
+    }
     if (!isCurrent()) return false;
     if (inventoryChanged) this.save();
     if ([...this.threads.values()].some(thread => thread.projectId === HOH_PROJECT_ID)) this.showProject();
@@ -2128,6 +2100,149 @@ export class HohHost {
     this.schedulePeekToday();
     void this.refreshTrashEntries();
     return true;
+  }
+
+  /** An open conversation can revalidate its binding even when every inventory reader is stalled. */
+  private readSelectedBinding(thread: ThreadModel, refresh = false): Promise<void> | undefined {
+    if (this.engineReconnecting) return;
+    const inventory = this.sessionInventory;
+    const listed = inventory.checks.get(thread);
+    if (!refresh) {
+      if (listed?.confirmed) return;
+      // Chats first seen in a live notification already have a binding read and retry on launch.
+      if (!listed && (thread.bindingKnown || thread.builtin || this.notificationAccess.has(thread.id))) return;
+    }
+    if (listed?.openRead && !listed.confirmed) return listed.openRead;
+    const check: ListedBinding = { updatedAt: listed?.updatedAt ?? thread.updatedAt, confirmed: false };
+    if (listed?.retryAfterFailure) check.retryAfterFailure = true;
+    if (!thread.loaded && listed && !listed.confirmed && !listed.openRead && !inventory.queue.has(thread)) check.fallback = listed;
+    inventory.checks.set(thread, check);
+    inventory.queue.delete(thread);
+    check.openRead = this.readListedBindings(inventory, new Map([[thread, check]])).then(() => {
+      if (this.stopped || this.engineReconnecting || this.threads.get(thread.id) !== thread) return;
+      if (this.sessionInventory !== inventory) return this.readSelectedBinding(thread, true);
+      const current = inventory.checks.get(thread);
+      // A newer inventory row can replace the read a command joined. Follow it until the
+      // current row is decided, even when the previous RPC returned successfully.
+      if (current && !current.confirmed && current !== check && current !== check.fallback) return this.readSelectedBinding(thread);
+    });
+    return check.openRead;
+  }
+
+  private async readListedBindings(inventory: ReturnType<typeof newSessionInventory>, queue = inventory.queue) {
+    const background = queue === inventory.queue;
+    if (background) inventory.readers++;
+    const catalogUpdates: Promise<void>[] = [];
+    try {
+      while (!this.stopped && this.sessionInventory === inventory) {
+        const next = queue.entries().next().value;
+        if (!next) break;
+        const [thread, check] = next;
+        queue.delete(thread);
+        if (this.threads.get(thread.id) !== thread || this.deletedThreads.has(thread.id)) continue;
+        // A closed built-in chat has no stored executor binding. Only resume a selected
+        // chat so the replacement engine can identify its live agent.
+        if (!background && thread.loaded && !thread.builtin && !thread.bindingKnown && !this.resumedSessions.has(thread.id)) {
+          await this.ensureSessionResumed(thread.id, true).catch(() => undefined);
+          if (this.stopped || this.sessionInventory !== inventory || this.threads.get(thread.id) !== thread) continue;
+        }
+        const modeGeneration = this.modeGenerations.get(thread.id) ?? 0;
+        const accessRevision = this.nextSessionAccessRevision(thread.id);
+        let access: ExecutorAccessGetResult | undefined;
+        let readFailed = false;
+        try { access = await this.engine.request('hoh/executor/access/get', { executor: background ? 'codex' : thread.executor, sessionId: thread.id }); }
+        catch { readFailed = true; }
+        const own = access?.session;
+        const builtin = own?.builtin === true && own.executor == null && own.runtimeMode == null;
+        const external = isHohExecutor(own?.executor) && exactMode(own?.runtimeMode) ? own.executor : null;
+        if (!own || (!builtin && !external)) {
+          if (this.stopped || this.sessionInventory !== inventory || this.threads.get(thread.id) !== thread) continue;
+          const current = inventory.checks.get(thread);
+          if (current?.fallback === check) delete current.fallback;
+          if (current === check) {
+            const hadBinding = thread.bindingKnown || thread.builtin;
+            const needsNewProof = (thread.loaded && hadBinding) || (!background && (thread.loaded || !readFailed));
+            if (needsNewProof &&
+                (this.modeGenerations.get(thread.id) ?? 0) === modeGeneration &&
+                accessRevision >= (this.sessionAccessApplied.get(thread.id) ?? 0)) {
+              this.sessionAccessApplied.set(thread.id, accessRevision);
+              this.sessionAccessKnown.delete(thread.id);
+              if (hadBinding) {
+                this.notificationAccess.delete(thread.id);
+                thread.clearBinding();
+                this.changed(thread.id);
+              }
+            }
+            if (readFailed && check.fallback) {
+              if (check.retryAfterFailure) check.fallback.retryAfterFailure = true;
+              inventory.checks.set(thread, check.fallback);
+            } else if (check.retryAfterFailure) {
+              // The follow-up list already arrived during this read. Consume its retry once.
+              const retry = { updatedAt: check.updatedAt, confirmed: false };
+              inventory.checks.set(thread, retry);
+              inventory.queue.set(thread, retry);
+              if (!background && inventory.readers < INVENTORY_READERS) void this.readListedBindings(inventory);
+            } else inventory.checks.delete(thread);
+          }
+          continue;
+        }
+        const executor = external ?? thread.executor;
+        const explicitModel = typeof own.model === 'string' && own.model && own.model !== 'unknown' ? own.model : undefined;
+        const publish = () => {
+          const current = inventory.checks.get(thread);
+          if (current !== check) {
+            // A successful post-resume read takes precedence. If it fails, a still-current
+            // pre-resume reply can recover the session's last confirmed provider and model.
+            if (current?.fallback === check && !current.confirmed) void current.openRead?.then(publish);
+            return;
+          }
+          if (this.stopped || this.sessionInventory !== inventory || this.threads.get(thread.id) !== thread ||
+              (this.modeGenerations.get(thread.id) ?? 0) !== modeGeneration ||
+              accessRevision < (this.sessionAccessApplied.get(thread.id) ?? 0)) {
+            inventory.checks.delete(thread);
+            return;
+          }
+          const previousModel = thread.hasConfirmedModel && thread.executor === executor && thread.builtin === builtin
+            ? thread.model : undefined;
+          let confirmedModel = explicitModel ?? previousModel;
+          if (executor === 'kimi') {
+            const retained = background && explicitModel && thread.loaded ? previousModel : undefined;
+            confirmedModel = this.preferredKimiModel(thread.id, executor) ?? retained ?? explicitModel
+              ?? thread.latestKimiJournalModel() ?? previousModel;
+          }
+          const model = confirmedModel ?? (executor === 'kimi' ? 'default' : this.model(executor));
+          if (!confirmedModel && executor !== 'kimi' && !this.discoveries[executor]) this.catalogPending.add(thread.id);
+          else this.catalogPending.delete(thread.id);
+          const mode = effectiveSessionMode(own, thread.mode);
+          const runningInteraction = own.runningRuntimeMode == null ? null : own.runningRuntimeMode === 'plan' ? 'plan' : 'default';
+          check.confirmed = true;
+          delete check.fallback;
+          delete check.retryAfterFailure;
+          this.sessionAccessApplied.set(thread.id, accessRevision);
+          this.sessionAccessKnown.add(thread.id);
+          if (thread.bindingKnown !== Boolean(external) || thread.builtin !== builtin || thread.executor !== executor || thread.model !== model ||
+              thread.hasConfirmedModel !== Boolean(confirmedModel) ||
+              thread.mode !== mode || (runningInteraction !== null && thread.runningInteractionMode !== runningInteraction)) {
+            thread.bindingKnown = Boolean(external);
+            thread.builtin = builtin;
+            thread.executor = executor;
+            if (confirmedModel) thread.model = confirmedModel;
+            else thread.setDisplayModel(model);
+            thread.mode = mode;
+            if (runningInteraction !== null) thread.setRunningInteractionMode(runningInteraction);
+            if (thread.loaded || (background && this.shellSinks.size)) this.changed(thread.id);
+            else if (background) { this.inventorySavePending = true; this.scheduleFlush(); }
+          }
+        };
+        // Closed native sessions may have no stored model. Publish their provider's actual default
+        // once its probe completes, without tying up an inventory RPC slot while it runs.
+        const catalog = !explicitModel && external && external !== 'claude' && external !== 'kimi' && !this.discoveries[external]
+          ? this.discoveryInFlight[external]?.promise : undefined;
+        if (catalog && background) catalogUpdates.push(catalog.then(publish));
+        else publish();
+      }
+    } finally { if (background) inventory.readers--; }
+    await Promise.all(catalogUpdates);
   }
 
   private async refreshTrashEntries() {
@@ -2276,14 +2391,19 @@ export class HohHost {
         try {
           const generation = this.modeGenerations.get(thread.id) ?? 0;
           const processGeneration = this.accessProcessGeneration;
+          const accessRevision = this.nextSessionAccessRevision(thread.id);
           const own = (await this.engine.request('hoh/executor/access/get', { executor: thread.executor, sessionId: thread.id }))?.session;
           if (own && this.currentJournal(thread, journal) && !thread.loaded
+            && accessRevision >= (this.sessionAccessApplied.get(thread.id) ?? 0)
             && generation === (this.modeGenerations.get(thread.id) ?? 0) && processGeneration === this.accessProcessGeneration) {
             const boundMode = exactMode(own.runtimeMode);
             if (isHohExecutor(own.executor) && boundMode && (!thread.bindingKnown || thread.executor === own.executor)) {
+              const needsModel = !thread.hasConfirmedModel;
               thread.executor = own.executor;
               thread.bindingKnown = true;
               thread.builtin = false;
+              if (needsModel) this.updateModelFromBinding(thread, own.model);
+              this.sessionAccessApplied.set(thread.id, accessRevision);
               this.sessionAccessKnown.add(thread.id);
               thread.mode = effectiveSessionMode(own, thread.mode);
             }
@@ -2498,15 +2618,16 @@ export class HohHost {
       const journal = this.journalFor(thread);
       if (thread.loaded && journal.ready) return journal;
       try {
-        const joiningBeforeResume = !this.resumedSessions.has(thread.id) && journal.pending !== undefined;
+        const neededResume = !this.resumedSessions.has(thread.id);
         try { await this.ensureSessionResumed(thread.id, preserveModel); }
         catch (error) {
           if (retryable(error)) throw error;
           // Already open, or recoverable as a read-only log.
         }
+        const joinedEarlierRead = neededResume && journal.pending !== undefined;
         await this.replayJournal(thread, journal);
         // A slow read that began before resume may still have returned the pre-resume log.
-        if (joiningBeforeResume) await this.replayJournal(thread, journal);
+        if (joinedEarlierRead) await this.replayJournal(thread, journal);
         if (!this.currentJournal(thread, journal)) throw new Error('The engine changed while reading the conversation.');
         return journal;
       } catch (error) {
@@ -2520,12 +2641,15 @@ export class HohHost {
   }
 
   /** The chat's history, read once from the engine (after a restart too: the engine keeps it on disk). */
-  private async loaded(threadId: string, preserveModel = false): Promise<ThreadModel | undefined> {
+  private async loaded(threadId: string, preserveModel = false, allowCachedTimeline = false): Promise<ThreadModel | undefined> {
     const thread = this.threads.get(threadId);
     if (thread && !thread.options && this.levels.has(threadId)) thread.options = this.levels.get(threadId);
     if (!thread) return;
     if (thread.loaded) {
       if (!this.engineReconnecting && this.kimiHistoryRecovery.has(thread)) await this.recoverKimiHistory(thread);
+      const checking = this.readSelectedBinding(thread);
+      // Showing a cached journal is independent of permission checks. Commands join the live read.
+      if (checking && !allowCachedTimeline) await checking;
       return thread;
     }
     let pending = this.loading.get(threadId);
@@ -2535,29 +2659,12 @@ export class HohHost {
         if (!this.currentJournal(thread, journal)) return undefined;
         if (thread.loaded) return thread;
         thread.settleUnfinished(this.now());
-        // The model this chat is bound to (a chat that has had a turn keeps its own).
-        const modeGeneration = this.modeGenerations.get(threadId) ?? 0;
-        const access = await this.engine.request('hoh/executor/access/get', { executor: thread.executor, sessionId: threadId })
-          .catch(() => undefined);
+        await this.readSelectedBinding(thread, true);
         if (!this.currentJournal(thread, journal)) return undefined;
-        const own = (this.modeGenerations.get(threadId) ?? 0) === modeGeneration ? access?.session : undefined;
-        if (own) {
-          if (isHohExecutor(own?.executor) && exactMode(own?.runtimeMode)) {
-            thread.executor = own.executor;
-            thread.bindingKnown = true;
-            thread.builtin = false;
-            this.sessionAccessKnown.add(threadId);
-          } else if (own?.builtin === true && own.executor == null && own.runtimeMode == null) {
-            thread.builtin = true;
-            this.sessionAccessKnown.add(threadId);
-          }
-          thread.mode = effectiveSessionMode(own, thread.mode);
-          if (own.runningRuntimeMode != null) thread.setRunningInteractionMode(own.runningRuntimeMode === 'plan' ? 'plan' : 'default');
+        if (thread.executor === 'kimi' && !this.sessionInventory.checks.get(thread)?.confirmed) {
+          const knownModel = this.preferredKimiModel(threadId, thread.executor) ?? thread.latestKimiJournalModel();
+          if (knownModel) thread.model = knownModel;
         }
-        thread.model = this.preferredKimiModel(threadId, thread.executor)
-          ?? (typeof own?.model === 'string' && own.model ? own.model : undefined)
-          ?? (thread.executor === 'kimi' ? thread.latestKimiJournalModel() : undefined)
-          ?? thread.model;
         // Place the chat before publishing what its history taught us. Otherwise the first
         // `thread.updated` briefly assigns a chat with a known cwd to "No project".
         if (thread.cwd) {
@@ -2618,8 +2725,7 @@ export class HohHost {
             // executor binding. Keep that part of this successful answer.
             if (own && isHohExecutor(own.executor) && exactMode(own.runtimeMode)) {
               created.executor = own.executor; created.bindingKnown = true; created.builtin = false;
-              created.model = this.preferredKimiModel(sessionId, created.executor)
-                ?? (typeof own.model === 'string' && own.model ? own.model : created.model);
+              this.updateModelFromBinding(created, own.model);
               this.sessionAccessApplied.set(sessionId, sessionRevision); this.sessionAccessKnown.add(sessionId); this.changed(sessionId);
             }
             return;
@@ -2634,8 +2740,7 @@ export class HohHost {
           created.bindingKnown = true;
           created.builtin = false;
           if (own.runningRuntimeMode != null) created.setRunningInteractionMode(own.runningRuntimeMode === 'plan' ? 'plan' : 'default');
-          created.model = this.preferredKimiModel(sessionId, created.executor)
-            ?? (typeof own.model === 'string' && own.model ? own.model : created.model);
+          this.updateModelFromBinding(created, own.model);
           this.modeGenerations.set(sessionId, modeGeneration + 1);
           this.sessionAccessApplied.set(sessionId, sessionRevision); this.sessionAccessKnown.add(sessionId); this.modeRevision++; this.changed(sessionId);
         });
@@ -2869,6 +2974,7 @@ export class HohHost {
   /** The engine process ended: no turn of it is still running. */
   private onEngineLost() {
     this.engineReconnecting = true;
+    this.resetSessionInventory();
     for (const executor of HOH_EXECUTORS) {
       this.discoveryGeneration[executor]++;
       delete this.discoveryInFlight[executor];
@@ -2907,6 +3013,9 @@ export class HohHost {
       }
       thread.savedChatTitleSeq = -1;
       if (thread.loaded && thread.executor === 'kimi') this.kimiHistoryRecovery.add(thread);
+      const hadBinding = thread.bindingKnown || thread.builtin;
+      thread.clearBinding();
+      const hadNativeTasks = thread.clearClaudeSubagentTasks();
       const discarded = thread.executor === 'kimi' && thread.discardLostKimiPrompts();
       if (discarded || thread.running || thread.activeRunId()) {
         thread.engineRunning = false;
@@ -2914,7 +3023,7 @@ export class HohHost {
         thread.setRunningInteractionMode(null);
         thread.settleUnfinished(this.now());
         this.changed(thread.id);
-      }
+      } else if (hadBinding || hadNativeTasks) this.changed(thread.id);
     }
   }
 
@@ -2972,7 +3081,8 @@ export class HohHost {
       if (thread.loaded || this.peeked.has(id)) thread.homeProjectStats = thread.projectStats();
       if (this.syncHomeDisposition(thread)) dispositionChanged = true;
     }
-    if (ids.length || dispositionChanged) this.save();
+    if (ids.length || dispositionChanged || this.inventorySavePending) this.save();
+    this.inventorySavePending = false;
     if (this.homeDirty) { this.homeDirty = false; this.homeVersion++; for (const listener of this.homeListeners) listener(); }
     for (const id of ids) {
       const thread = this.threads.get(id);
@@ -3002,32 +3112,10 @@ export class HohHost {
   }
 
   private threadSnapshot(thread: ThreadModel, snapshotSequence = this.projectionSequence(thread), bounded = false) {
-    const projection = thread.projection();
-    if (!bounded || !thread.loaded) return { kind: 'snapshot', snapshotSequence, projection };
-    const rows = projection.visibleTurnItems;
-    const first = Math.max(0, rows.length - TIMELINE_ROWS);
-    const retainedStart = this.timelineStarts.get(thread);
-    const start = retainedStart === undefined ? first
-      : rows.findIndex(row => row.item.ordinal >= retainedStart);
-    const latestLocalTurnOrdinal = projection.turnItems.at(-1)?.ordinal ?? null;
-    if (start <= 0) return { kind: 'snapshot', snapshotSequence, projection, historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal };
-    const boundary = rows[start]!.item.ordinal;
-    this.timelineStarts.set(thread, boundary);
-
-    // Keep unanswered decisions and their controls even if a turn has a very long tool log.
-    const pending = new Set(projection.runtimeRequests.filter(request => request.status === 'pending').map(request => request.id));
-    const inWindow = (item: Item) => item.ordinal >= boundary || item.streaming === true || pending.has(item.requestId);
-    const visibleTurnItems = rows.filter(row => inWindow(row.item));
-    const turnItems = projection.turnItems.filter(inWindow);
-    const messageIds = new Set(turnItems.map(item => item.messageId));
-    return {
-      kind: 'snapshot', snapshotSequence,
-      projection: {
-        ...projection, turnItems, visibleTurnItems,
-        messages: projection.messages.filter(message => messageIds.has(message.id)),
-      },
-      historyCursor: String(boundary), hasMoreHistory: true, latestLocalTurnOrdinal,
-    };
+    if (!bounded || !thread.loaded) return { kind: 'snapshot', snapshotSequence, projection: thread.projection() };
+    const window = thread.timelineSnapshot(TIMELINE_ROWS, this.timelineStarts.get(thread));
+    if (window.historyCursor !== null) this.timelineStarts.set(thread, Number(window.historyCursor));
+    return { kind: 'snapshot', snapshotSequence, ...window };
   }
 
   /** Paint a bounded cold-start tail while the authoritative ordered replay continues in the background. */
@@ -3048,6 +3136,7 @@ export class HohHost {
           model: thread.model, mode: thread.mode, executor: thread.executor,
           bindingKnown: thread.bindingKnown, interactionMode: thread.interactionMode, projectId: thread.projectId,
         });
+        if (!thread.hasConfirmedModel) preview.setDisplayModel(thread.model);
         let previous = -1;
         for (const event of page.events) {
           if (!Number.isSafeInteger(event?.seq) || event.seq <= previous) throw new Error('Conversation history did not advance.');
@@ -3069,17 +3158,19 @@ export class HohHost {
   /** The local HTTP endpoints used by T3 to open and extend its visible timeline. */
   async readTimeline(threadId: string, beforeOrdinal?: number, throughEntryId?: string, view?: string) {
     await this.start();
-    const thread = await this.loaded(threadId);
+    const cached = this.threads.get(threadId);
+    const thread = beforeOrdinal !== undefined && cached?.loaded && !this.kimiHistoryRecovery.has(cached)
+      ? cached : await this.loaded(threadId, false, true);
     if (!thread) return undefined;
     if (beforeOrdinal === undefined) {
       const { kind: _kind, ...snapshot } = this.threadSnapshot(thread, this.projectionSequence(thread), true);
       return snapshot;
     }
-    const rows = thread.projection().visibleTurnItems;
-    const itemsForView = (items: typeof rows) => view === 'conversation'
+    const itemsForView = (items: ReturnType<ThreadModel['earlierTimeline']>['items']) => view === 'conversation'
       ? items.filter(row => row.item.type === 'user_message' || row.item.type === 'assistant_message' || row.item.type === 'proposed_plan')
       : items;
     if (throughEntryId !== undefined) {
+      const rows = thread.projection().visibleTurnItems;
       // Addressed navigation is a side window. It must not move timelineStarts:
       // that cursor belongs to the contiguous window at the live end.
       let byTarget = this.addressedHistoryCursors.get(thread);
@@ -3106,25 +3197,17 @@ export class HohHost {
         hasMoreHistory: start > 0, addressedFound: true,
       };
     }
-    const found = rows.findIndex(row => row.item.ordinal >= beforeOrdinal);
-    const end = found < 0 ? rows.length : found;
-    let start = Math.max(0, end - EARLIER_TIMELINE_ROWS);
-    // Ordinarily begin on a user message, keeping its answer and tool log with it.
-    while (start > 0 && end - start < EARLIER_TIMELINE_ROWS * 2 && rows[start]!.item.type !== 'user_message') start--;
-    const items = rows.slice(start, end);
-    const first = items[0]?.item.ordinal;
+    const page = thread.earlierTimeline(beforeOrdinal, EARLIER_TIMELINE_ROWS);
+    const first = page.items[0]?.item.ordinal;
     if (first !== undefined) this.timelineStarts.set(thread, Math.min(this.timelineStarts.get(thread) ?? beforeOrdinal, first));
-    return {
-      snapshotSequence: this.projectionSequence(thread), items: itemsForView(items),
-      nextCursor: start > 0 ? String(first) : null, hasMoreHistory: start > 0,
-    };
+    return { snapshotSequence: this.projectionSequence(thread), ...page, items: itemsForView(page.items) };
   }
 
   private async findInChat(payload: FindInput & { threadId: string }, onProgress?: (result: FindResult) => void, signal?: AbortSignal) {
     try {
       await this.start();
       signal?.throwIfAborted();
-      const [thread, search] = await Promise.all([this.loaded(payload?.threadId), loadThreadSearch()]);
+      const [thread, search] = await Promise.all([this.loaded(payload?.threadId, false, true), loadThreadSearch()]);
       signal?.throwIfAborted();
       if (!thread || this.threads.get(thread.id) !== thread || this.deletingThreads.has(thread.id)) {
         throw new Error('This chat does not exist.');
@@ -3644,6 +3727,7 @@ export class HohHost {
   private async setSessionMode(thread: ThreadModel, wanted: HohAccessMode, processGeneration: number) {
     if (this.stopped || processGeneration !== this.accessProcessGeneration) throw new Error(this.accessError ?? 'Executor access mode is unknown while the engine is unavailable.');
     this.modeRevision++;
+    this.modeGenerations.set(thread.id, (this.modeGenerations.get(thread.id) ?? 0) + 1);
     // thread.mode describes the running launch; the engine may have a different pending choice.
     // Always submit the person's choice, including a return to the currently displayed mode.
     await this.engine.request('hoh/executor/access/set', {
@@ -3661,9 +3745,11 @@ export class HohHost {
   private async refreshThreadMode(thread: ThreadModel, fallback = thread.mode) {
     const generation = this.modeGenerations.get(thread.id) ?? 0;
     const process = this.accessProcessGeneration;
+    const revision = this.nextSessionAccessRevision(thread.id);
     try {
       const own = (await this.engine.request('hoh/executor/access/get', { executor: thread.executor, sessionId: thread.id }))?.session;
-      if (this.stopped || process !== this.accessProcessGeneration || (this.modeGenerations.get(thread.id) ?? 0) !== generation) return;
+      if (this.stopped || process !== this.accessProcessGeneration || (this.modeGenerations.get(thread.id) ?? 0) !== generation ||
+          revision < (this.sessionAccessApplied.get(thread.id) ?? 0)) return;
       // A just-created SDK session may not expose its executor binding until its first prompt.
       // access/set already accepted `fallback`, and there is no running launch to contradict it.
       if (!own) {
@@ -3673,9 +3759,14 @@ export class HohHost {
       let bindingChanged = false;
       if (isHohExecutor(own.executor) && exactMode(own.runtimeMode)) {
         if (thread.bindingKnown && thread.executor !== own.executor) return;
+        this.sessionAccessApplied.set(thread.id, revision);
         bindingChanged = !thread.bindingKnown || thread.executor !== own.executor;
         thread.executor = own.executor;
         thread.bindingKnown = true;
+        if (!thread.hasConfirmedModel && typeof own.model === 'string' && own.model && own.model !== 'unknown') {
+          thread.model = this.preferredKimiModel(thread.id, thread.executor) ?? own.model;
+          bindingChanged = true;
+        }
       }
       this.sessionAccessKnown.add(thread.id);
       const actual = effectiveSessionMode(own, fallback);
@@ -3829,7 +3920,7 @@ export class HohHost {
   private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: { blocks: unknown[]; shown: ShownAttachment[]; authoringPrefix?: string }, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }) {
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
-    if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
+    requirePromptBinding(thread);
     const images = this.keptImages(attachments);
     // T3 releases the completed upload immediately after send. Promote its process-local preview
     // first, so the timeline can keep rendering it without retaining upload bytes or opening CSP.
@@ -4012,6 +4103,7 @@ export class HohHost {
     this.homeChanged();
     try {
       const thread = await this.loaded(threadId);
+      if (!this.sessionAccessKnown.has(threadId)) await this.notificationAccess.get(threadId);
       if (!thread || thread.archivedAt !== null || thread.executor !== attempt.executor) throw new Error('Open the original chat before retrying.');
       if (!this.sendAttempts.has(messageId)) return;
       if (!thread.hasJournalMessage(messageId)) {
@@ -4022,6 +4114,7 @@ export class HohHost {
           this.forgetSendAttempt(messageId);
           return;
         }
+        requirePromptBinding(thread);
         thread.prepareSendRetry(messageId);
         const result = await this.engine.request('session/prompt', {
           sessionId: threadId, messageId, contentBlocks, interactionMode, effort, serviceTier,
@@ -4817,13 +4910,12 @@ export class HohHost {
       }
     }
     await this.start();
-    // Window-owned list actions do not require opening the engine history. They remain usable
-    // while a cold conversation's history or access lookup is slow or unavailable.
-    const listAction = THREAD_ORGANIZATION_COMMANDS.has(type)
+    // List actions use shell metadata. A native child Stop uses the current process's live task handle.
+    const useInMemoryThread = type === 'subagent.stop' || THREAD_ORGANIZATION_COMMANDS.has(type)
       || ['thread.metadata.update', 'thread.pin', 'thread.unpin', 'thread.pin.reorder', 'thread.archive', 'thread.unarchive', 'thread.delete'].includes(type);
     try {
       const thread = typeof command.threadId === 'string'
-        ? listAction ? this.threads.get(command.threadId) : await this.loaded(command.threadId)
+        ? useInMemoryThread ? this.threads.get(command.threadId) : await this.loaded(command.threadId)
         : undefined;
       const needThread = () => { if (!thread) throw dispatchError(command, 'This chat does not exist.'); return thread; };
       switch (type) {
@@ -4865,18 +4957,14 @@ export class HohHost {
         case 'thread.stop': case 'run.interrupt': await this.cancel(needThread(), typeof command.runId === 'string' ? command.runId : undefined); break;
         case 'subagent.stop': {
           const target = needThread();
-          const agent = target.projection().subagents.find((entry: Record<string, any>) => entry.id === command.subagentId);
-          const ref = agent?.nativeTaskRef;
-          if (target.executor !== 'claude' || agent?.driver !== 'claudeAgent' || agent?.origin !== 'provider_native'
-            || agent.runId !== command.runId || !ref || ref.driver !== 'claudeAgent' || ref.strength !== 'strong'
-            || typeof ref.nativeId !== 'string' || typeof ref.fingerprint !== 'string'
-            || !['pending', 'running', 'waiting'].includes(agent.status)) {
+          const task = target.liveClaudeSubagentTask(command.subagentId, command.runId);
+          if (!task) {
             throw dispatchError(command, 'This Claude subagent is no longer available to stop.');
           }
           let result: any;
           try {
             result = await this.engine.request('hoh/subagent/stop', {
-              sessionId: target.id, taskId: ref.nativeId, toolUseId: ref.fingerprint,
+              sessionId: target.id, taskId: task.taskId, toolUseId: task.toolUseId,
             });
           } catch (error) {
             const message = errorText(error);
@@ -5302,7 +5390,7 @@ export class HohHost {
           const threadId = String(payload?.threadId ?? '');
           try {
             await this.start();
-            const thread = await this.loaded(threadId);
+            const thread = await this.loaded(threadId, false, true);
             const outputPage = /^full-output:(\d+)$/.exec(String(payload?.revision ?? ''));
             const item = thread && this.threads.get(threadId) === thread && !this.deletingThreads.has(threadId)
               ? thread.turnItemDetail(String(payload?.itemId ?? ''), outputPage ? Number(outputPage[1]) : undefined) : null;
@@ -5404,7 +5492,7 @@ export class HohHost {
             if (provisional && !provisional.loaded && payload?.acceptBoundedSnapshot === true) {
               this.provisionalTail(provisional, sink, () => open);
             }
-            return this.loaded(threadId);
+            return this.loaded(threadId, false, true);
           }).then(thread => {
             if (!open) return;
             // A thread that does not exist yet (a draft) gets its first snapshot when it is created.

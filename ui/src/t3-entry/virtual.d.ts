@@ -3,5 +3,7 @@ declare module 'virtual:hoh-host' {
   export const installHohHost: import('./host').InstallHohHost;
   export const tauriEngine: import('./host').TauriEngine;
 }
-// apps/web/src/bootstrap.ts T3 как есть: побочный эффект — запуск клиента.
-declare module 'virtual:t3-bootstrap' {}
+// Только контракт запуска: основной tsc не импортирует дерево веб-клиента T3.
+declare module 'virtual:t3-main' {
+  export const startup: Promise<void>;
+}

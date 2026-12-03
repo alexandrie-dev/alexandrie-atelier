@@ -20,8 +20,12 @@ export function useTallEnoughToFold(enabled = true) {
       const remPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       setTallEnough(content.offsetHeight >= FOLDED_HEIGHT_REM * 2 * remPx);
     };
-    // Measured here too: waiting for the observer would paint one unfolded frame.
-    measure();
+    // The shared observer measures after layout and flushes React updates before paint.
+    // Measuring every new row during commit forces layout while the list is still mounting.
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+      return;
+    }
     return observeResize(content, measure);
   }, [enabled]);
   return { ref, tallEnough: enabled && tallEnough };

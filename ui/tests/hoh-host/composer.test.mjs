@@ -86,7 +86,7 @@ test('Codex goal state replays with its native binding and clears when the bindi
   assert.equal(thread.shell().goal, null);
 });
 
-test('Kimi Stop invalidates only its composer and bypasses the send command lane', async () => {
+test('Kimi Stop invalidates only its composer, and both Kimi and native subagent stops bypass the send command lane', async () => {
   const { composerSendGeneration } = await built.load('composer-stop');
   const first = { current: true };
   const second = { current: true };
@@ -115,7 +115,7 @@ test('Kimi Stop invalidates only its composer and bypasses the send command lane
   assert.match(chat, /if \(immediateStop\) \+\+composerSendGeneration\(sendInFlightRef\).current;\s+const result = await interruptThreadTurn/);
   assert.match(composer, /const turnAttachmentsResult = await settlePromise[\s\S]*?if \(kimiSend && !isCurrentSend\(\)\) \{\s+discardStoppedSend\(\);\s+return;/);
   assert.match(commands, /const attachments = yield\* persistAttachments\([\s\S]*?\);\s+if \(input.isCurrentSend\?\.\(\) === false\) return yield\* Effect.interrupt/);
-  assert.match(scheduler, /execute: interruptTurn,\s+scheduler,\s+concurrency: \{\s+\.\.\.concurrency,\s+key: \(command\) => command.input.immediateStop\s+\? JSON.stringify\(\[command.environmentId, command.input.threadId, "stop"\]\)/);
+  assert.match(scheduler, /execute: interruptTurn,\s+scheduler,\s+concurrency: \{\s+\.\.\.concurrency,\s+key: \(command\) => command\.input\.immediateStop \|\| command\.input\.nativeSubagentRunId !== undefined\s+\? JSON.stringify\(\[command\.environmentId, command\.input\.threadId, "stop"\]\)\s+: concurrency\.key\(command\)/);
 });
 
 test('a picture: T3 gives the bytes, the host keeps them, the message carries them to the engine before the text', async () => {

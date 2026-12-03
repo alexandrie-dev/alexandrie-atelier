@@ -6,7 +6,7 @@
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from '@t3tools/client-runtime/state/runtime';
 import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, PlusIcon, XIcon } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { formatCount, formatTokens, formatUsd } from '@t3tools/shared/usageFormat';
 
 import { ProviderDriverKind } from '@t3tools/contracts';
@@ -46,6 +46,7 @@ type Entry = HomeEntry & { runner: HohExecutor };
 interface Home {
   version(): number; subscribe(listener: () => void): () => void; entries(): HomeEntry[]; projectEntries(): HomeEntry[]; projectTitle(id: string): string; projectKey(id: string): string;
   retrySave(): boolean;
+  entry(threadId: string): HomeEntry | null;
   answer(threadId: string, requestId: string, decision: 'accept' | 'decline'): Promise<void>;
   complete(threadId: string, turnOrdinal: number): Promise<boolean>;
 }
@@ -68,7 +69,6 @@ export function Greeting() {
   const greetingText = localized(locale, greeting(hour), hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер');
   return <span className="hoh-home__greeting">{greetingText}<span className="mt-1 block text-sm font-normal text-muted-foreground">{date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}</span></span>;
 }
-export function sameDay(a: number, b: number): boolean { return new Date(a).toDateString() === new Date(b).toDateString(); }
 export function elapsed(from: number, to: number): string {
   const minutes = Math.max(0, Math.floor((to - from) / 60_000));
   return minutes < 1 ? '<1 min' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -81,7 +81,6 @@ const REQUEST_LABELS: Record<string, string> = {
 export function requestLabel(request: { kind: string; requestKind: string | null }): string {
   return request.kind === 'question' ? 'Question' : REQUEST_LABELS[request.requestKind ?? ''] ?? 'Command approval';
 }
-const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
 
 interface View {
@@ -94,6 +93,8 @@ interface View {
 /** The executor's mark from T3's own provider set. */
 const runnerName: Record<HohExecutor, string> = { claude: 'Claude', codex: 'Codex', ...FULL_ACCESS_LABELS };
 const runnerFor = (instance: unknown): HohExecutor => isFullAccessExecutor(instance) ? instance : instance === 'codex' ? 'codex' : 'claude';
+
+const withRunner = (entry: HomeEntry): Entry => ({ ...entry, runner: runnerFor(entry.providerInstanceId) });
 
 const ExternalMark = ({ runner }: { runner: FullAccessExecutor }) => <ProviderInstanceIcon driverKind={ProviderDriverKind.make(runner)} displayName={FULL_ACCESS_LABELS[runner]} showBadge={false} iconClassName="hoh-mark" />;
 const Mark = ({ entry }: { entry: Entry }) => isFullAccessExecutor(entry.runner)
@@ -239,10 +240,15 @@ export function waitingLabel(entry: Pick<Entry, 'stopped' | 'interrupted' | 'can
 type Complete = (entry: Entry, event: MouseEvent<HTMLButtonElement>) => void;
 const CREATOR_STATES = { working: 'Working', ended: 'Inactive' };
 
-function EntryCard({ entry, view, complete, grouped, archive, archiving, completionError }: {
+function formatDoneTime(clock: Intl.DateTimeFormat, at: number): string {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? date.toString() : clock.format(date);
+}
+
+function EntryCard({ entry, view, complete, grouped, archive, archiving, completionError, doneClock }: {
   entry: Entry; view: View; complete: Complete; grouped: boolean;
   archive?(entries: Entry[], event: MouseEvent<HTMLButtonElement>): void; archiving?: boolean;
-  completionError?: string;
+  completionError?: string; doneClock?: Intl.DateTimeFormat;
 }) {
   const locale = useLocale();
   const waiting = entry.state === 'waiting';
@@ -279,7 +285,7 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
         </span>
       ) : null}
       {waiting || (entry.pluginCreator && entry.state === 'working') ? <Steps entry={entry} /> : null}
-      {!entry.pluginCreator && entry.state === 'done' && entry.doneAt !== null ? <span className="hoh-card__time">{clock(entry.doneAt)}</span> : null}
+      {doneClock && entry.doneAt !== null ? <span className="hoh-card__time">{formatDoneTime(doneClock, entry.doneAt)}</span> : null}
       {supportsHarnessTitle(entry.providerInstanceId) ? <RenameChatTitleButton className="hoh-card__rename" threadId={entry.id} title={entry.title} /> : null}
       {archive ? (
         <Button className="hoh-card__archive" variant="ghost-muted" size="icon-xs"
@@ -314,6 +320,9 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
   const [archiving, setArchiving] = useState(false);
   const expanded = pluginCreator || !view.collapsedDone.has(projectId);
   const done = entries.filter((entry) => entry.state === 'done').sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
+  const doneClock = !pluginCreator && done.length > 0
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+    : undefined;
   const sections = [
     { state: 'waiting', label: localized(locale, 'Waiting for you', 'Ожидают вас'), items: entries.filter((entry) => entry.state === 'waiting') },
     { state: 'working', label: localized(locale, 'Working', 'В работе'), items: entries.filter((entry) => entry.state === 'working') },
@@ -462,7 +471,8 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
             {items.map((entry) => (
               <EntryCard key={entry.id} entry={entry} view={view} complete={complete} grouped={projectId !== null}
                 archive={state === 'done' ? archive : undefined} archiving={archiving}
-                completionError={completionErrors.get(entry.id)} />
+                completionError={completionErrors.get(entry.id)}
+                doneClock={state === 'done' ? doneClock : undefined} />
             ))}
           </div>
         </section>
@@ -806,32 +816,34 @@ function Head({ now, busy, hasFeaturedReview }: { now: number; busy: boolean; ha
 
 export function HomeBody() {
   const host = home();
+  const locale = useLocale();
   const { archiveThread, pinThread, confirmAndUnpinThread } = useThreadActions();
   const { catalog } = useExternalUiCatalog();
   const carousel = catalog?.packages.find(item => item.homeReviewCarousel)?.homeReviewCarousel;
   const confirmThreadArchive = useClientSettings((settings) => settings.confirmThreadArchive);
   // One snapshot per change of any chat; entries are read after it.
-  useSyncExternalStore(host?.subscribe ?? (() => () => {}), host?.version ?? (() => 0));
+  const version = useSyncExternalStore(host?.subscribe ?? (() => () => {}), host?.version ?? (() => 0));
   const grouped = useSyncExternalStore(subscribeGroupAgentsByProject, getGroupAgentsByProject, () => false);
   const [collapsedDone, setCollapsedDone] = useState(() => new Set<string | null>());
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick((n) => n + 1), 15_000); return () => clearInterval(timer); }, []);
   const now = Date.now();
-  const withRunner = (entry: HomeEntry): Entry => ({
-    ...entry,
-    runner: runnerFor(entry.providerInstanceId),
-  });
-  const entries = (host?.entries() ?? []).map(withRunner);
-  const projectEntries = (grouped || carousel ? (host?.projectEntries() ?? []).map(withRunner) : [])
-    .filter(entry => carousel !== undefined || entry.parentTitle === undefined);
-  const review = carousel ? homeReviewEntries(projectEntries) : [];
-  const pinned = carousel ? projectEntries.filter(entry => entry.pinnedAt != null)
-    .sort((left, right) => (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || left.id.localeCompare(right.id)) : [];
-  const featuredIds = new Set([...review, ...pinned].map(entry => entry.id));
-  const visible = entries.filter((entry) =>
+  const today = new Date(now).toDateString();
+  const entries = useMemo(() => (host?.entries() ?? []).map(withRunner), [host, version]);
+  const hasCarousel = carousel !== undefined;
+  const projectEntries = useMemo(() =>
+    (grouped || hasCarousel ? (host?.projectEntries() ?? []).map(withRunner) : [])
+      .filter(entry => hasCarousel || entry.parentTitle === undefined),
+  [grouped, hasCarousel, host, version]);
+  const review = useMemo(() => hasCarousel ? homeReviewEntries(projectEntries) : [], [hasCarousel, projectEntries]);
+  const pinned = useMemo(() => hasCarousel ? projectEntries.filter(entry => entry.pinnedAt != null)
+    .sort((left, right) => (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || left.id.localeCompare(right.id)) : [],
+  [hasCarousel, projectEntries]);
+  const featuredIds = useMemo(() => new Set([...review, ...pinned].map(entry => entry.id)), [review, pinned]);
+  const visible = useMemo(() => entries.filter((entry) =>
     !featuredIds.has(entry.id) && (entry.state === 'working' || entry.state === 'waiting' || entry.failed ||
-    (entry.state === 'done' && entry.doneAt !== null && sameDay(entry.doneAt, now))),
-  ).sort((a, b) => b.startedAt - a.startedAt);
+    (entry.state === 'done' && entry.doneAt !== null && new Date(entry.doneAt).toDateString() === today)),
+  ).sort((a, b) => b.startedAt - a.startedAt), [entries, featuredIds, today]);
   const asking = entries.filter(entry => entry.request && !featuredIds.has(entry.id));
   const view: View = {
     host, now, collapsedDone,
@@ -846,8 +858,11 @@ export function HomeBody() {
           : `Archive all ${selected.length} chats in this Done section?`;
         if (!(await ensureLocalApi().dialogs.confirm(prompt))) return;
       }
-      const currentDone = new Map(host.entries().filter((entry) => entry.state === 'done').map((entry) => [entry.id, entry]));
-      const { unchanged: eligible, changed } = reconcileDoneArchiveSelection(selected, [...currentDone.values()]);
+      const currentDone = selected.flatMap(({ id }) => {
+        const current = host.entry(id);
+        return current?.state === 'done' ? [current] : [];
+      });
+      const { unchanged: eligible, changed } = reconcileDoneArchiveSelection(selected, currentDone);
       beforeArchive(eligible.length);
       const outcomes = await Promise.all(eligible.map(async (entry) => {
         try {

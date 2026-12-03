@@ -22,7 +22,11 @@
 @@ -353 +358 @@
 -                ? gt("Runs on {label}. Connect to it to open the thread there.", {
 +                ? gt("Runs on {label}. Connect to it to open the chat there.", {
-@@ -364,0 +370,101 @@
+@@ -360,0 +366,101 @@
++    </li>
++  );
++}
++
 +function NativeSubagentRow({
 +  agent,
 +  runtime,
@@ -120,10 +124,6 @@
 +          <TooltipPopup side="left"><T>Stop subagent</T></TooltipPopup>
 +        </Tooltip>
 +      ) : null}
-+    </li>
-+  );
-+}
-+
 @@ -400 +506 @@
 -      toastManager.add({ type: "error", title: gt("Could not open the parent thread") });
 +      toastManager.add({ type: "error", title: gt("Could not open the parent chat") });
@@ -152,19 +152,29 @@
 @@ -666,0 +779,2 @@
 +      nativeActive.length > 0 ||
 +      nativePrevious.length > 0 ||
-@@ -739 +853 @@
+@@ -739,2 +853,2 @@
 -    childThreadId: ThreadId,
+-    agent: Pick<OrchestrationV2Subagent, "id" | "threadId">,
 +    targetId: string,
++    agent: Pick<OrchestrationV2Subagent, "id" | "threadId" | "origin" | "runId">,
 @@ -743 +857 @@
 -    setStoppingId(childThreadId);
 +    setStoppingId(targetId);
-@@ -1041,0 +1156 @@
+@@ -746 +860,7 @@
+-      input: { threadId: agent.threadId, subagentId: agent.id },
++      input: {
++        threadId: agent.threadId,
++        subagentId: agent.id,
++        ...(agent.origin === "provider_native" && agent.runId !== null
++          ? { nativeSubagentRunId: agent.runId }
++          : {}),
++      },
+@@ -1041,0 +1162 @@
 +            nativeActive.length > 0 ||
-@@ -1055 +1170 @@
+@@ -1055 +1176 @@
 -                      aria-label={gt("More thread actions")}
 +                      aria-label={gt("More chat actions")}
-@@ -1093,0 +1209,21 @@
-+                    />
+@@ -1094,0 +1216,21 @@
 +                  ) : "native" in row ? (
 +                    <NativeSubagentRow
 +                      key={row.native.id}
@@ -185,3 +195,4 @@
 +                          ? () => void stopSubagent(row.native.id, row.native)
 +                          : undefined
 +                      }
++                    />

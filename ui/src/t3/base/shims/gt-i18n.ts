@@ -54,6 +54,19 @@ export function lookup(locale: string, source: string): string | undefined {
 
 // ───── ICU MessageFormat: аргументы, plural/selectordinal, select, number, date/time ─────
 
+// A translated list can contain hundreds of counts formatted with the same ICU rules.
+const pluralFormatters = new Map<string, { number: Intl.NumberFormat; rules: Intl.PluralRules }>();
+
+function getPluralFormatters(locale: string, type: Intl.PluralRuleType) {
+  const key = `${locale}:${type}`;
+  let formatters = pluralFormatters.get(key);
+  if (!formatters) {
+    formatters = { number: new Intl.NumberFormat(locale), rules: new Intl.PluralRules(locale, { type }) };
+    pluralFormatters.set(key, formatters);
+  }
+  return formatters;
+}
+
 function variable(values: Variables, name: string): unknown {
   return Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined;
 }
@@ -126,8 +139,9 @@ function formatArgument(text: string, start: number, values: Variables, locale: 
       chosen = options.get(String(value)) ?? options.get('other');
     } else {
       const n = Number(value) - offset;
-      nextPound = Number.isFinite(n) ? new Intl.NumberFormat(locale).format(n) : String(value);
-      const rule = new Intl.PluralRules(locale, { type: type === 'plural' ? 'cardinal' : 'ordinal' }).select(n);
+      const { number, rules } = getPluralFormatters(locale, type === 'plural' ? 'cardinal' : 'ordinal');
+      nextPound = Number.isFinite(n) ? number.format(n) : String(value);
+      const rule = rules.select(n);
       chosen = options.get(`=${Number(value)}`) ?? options.get(rule) ?? options.get('other');
     }
     if (chosen === undefined) return ['', end + 1];

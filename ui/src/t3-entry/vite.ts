@@ -1562,7 +1562,7 @@ const SCHEDULE_ROUTE = '\0hoh-schedule-route';
 const COMPONENT_PREFIX = '\0hoh-hidden-component:';
 const PALETTE_MODULE = '\0hoh-palette-filter';
 const VIRTUAL_HOST = 'virtual:hoh-host';
-const VIRTUAL_BOOTSTRAP = 'virtual:t3-bootstrap';
+const VIRTUAL_T3_MAIN = 'virtual:t3-main';
 const DESKTOP_UPDATE_READY = `import { DesktopUpdateReady } from ${JSON.stringify(resolve(UI, 'src/t3-entry/DesktopUpdateReady.tsx'))};\n`;
 
 function hohT3(): Plugin {
@@ -1573,8 +1573,7 @@ function hohT3(): Plugin {
     async resolveId(source, importer) {
       // Хост HoH (u3): ui/src/hoh-host/{index,tauri}.ts; пока его нет — заглушка с теми же именами.
       if (source === VIRTUAL_HOST) return existsSync(resolve(HOST, 'index.ts')) ? HOST_MODULE : HOST_STUB;
-      // Загрузчик T3 как есть: apps/web/src/bootstrap.ts (импортирует их main.tsx и показывает ошибку запуска).
-      if (source === VIRTUAL_BOOTSTRAP) return resolve(T3_WEB, 'bootstrap.ts');
+      if (source === VIRTUAL_T3_MAIN) return resolve(T3_WEB, 'main.tsx');
       if (!importer?.startsWith(T3_BASE)) return null;
       const route = /(?:^|\/)routes\/([^/]+?)(?:\.tsx)?$/.exec(source)?.[1];
       if (route === '_chat.settings.scheduled-tasks') return SCHEDULE_ROUTE;
@@ -1817,7 +1816,7 @@ function hohT3(): Plugin {
       scheduler,
       concurrency: {
         ...concurrency,
-        key: (command) => command.input.immediateStop
+        key: (command) => command.input.immediateStop || command.input.nativeSubagentRunId !== undefined
           ? JSON.stringify([command.environmentId, command.input.threadId, "stop"])
           : concurrency.key(command),
       },`,
@@ -2136,8 +2135,8 @@ export function checkHiddenComponents(web: string): void {
 }
 
 export function t3Config(): UserConfig {
-  if (!existsSync(resolve(T3_WEB, 'bootstrap.ts'))) {
-    throw new Error('нет основы T3 (src/t3/base/web/bootstrap.ts): сначала перенос u2 (scripts/t3-sync.py)');
+  if (!existsSync(resolve(T3_WEB, 'main.tsx'))) {
+    throw new Error('нет основы T3 (src/t3/base/web/main.tsx): сначала перенос u2 (scripts/t3-sync.py)');
   }
   checkHiddenRoutes(T3_WEB);
   checkHiddenComponents(T3_WEB);

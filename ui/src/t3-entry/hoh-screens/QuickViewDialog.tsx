@@ -35,7 +35,7 @@ type HomeState = 'working' | 'waiting' | 'done' | 'ended';
 interface QuickViewHome {
   version(): number;
   subscribe(listener: () => void): () => void;
-  entries(): readonly HomeEntry[];
+  entry(threadId: string): HomeEntry | null;
   complete(threadId: string, turnOrdinal: number): Promise<boolean>;
 }
 
@@ -117,7 +117,7 @@ export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
   const thread = useQuietThreadShell(threadRef);
   const home = quickViewHome();
   useSyncExternalStore(home?.subscribe ?? EMPTY_SUBSCRIBE, home?.version ?? EMPTY_VERSION);
-  const entry = home?.entries().find((item) => item.id === threadId);
+  const entry = threadId !== null ? home?.entry(threadId) : null;
   const frameState = quickViewFrameState(entry?.state, thread);
   const locale = useLocale();
   const frameStatus = localized(locale,
