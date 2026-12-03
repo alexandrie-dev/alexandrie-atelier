@@ -1,3 +1,8 @@
-// Install Atelier's desktop bridge before the T3 bootstrap starts its dynamic client import.
-import './main';
-import 'virtual:t3-bootstrap';
+import { showBootError } from '../t3/base/web/lib/bootError';
+import { installDesktopHost } from './main';
+
+// T3 captures the transport when its main module evaluates. The native platform lookup is asynchronous.
+void installDesktopHost()
+  .then(() => import('virtual:t3-main'))
+  .then(({ startup }) => startup)
+  .catch(showBootError);

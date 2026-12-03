@@ -1859,6 +1859,174 @@ test('opening a loaded chat retries failed access without blocking its history',
   } finally { release(); host.stop(); client.close(); }
 });
 
+test('reopening a built-in chat resumes its binding in the replacement engine before sending', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'reopen-builtin';
+  Object.assign(engine.seed(id, 'Built-in chat', []), { executor: undefined });
+  const request = engine.request.bind(engine);
+  const listedAfterRestart = Promise.withResolvers();
+  let replacement = false;
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) {
+      if (replacement && params.executor === 'codex') listedAfterRestart.resolve();
+      return { session: engine.open.has(id) ? { builtin: true, executor: null, runtimeMode: null } : null };
+    }
+    if (method === 'session/prompt' && params.sessionId === id) assert(engine.open.has(id));
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  const open = () => client.call('orchestration.getThreadProjection', { threadId: id });
+  try {
+    await open();
+    assert.equal(host.thread(id).builtin, true);
+    engine.setStatus('restarting');
+    engine.open.clear();
+    replacement = true;
+    const before = engine.requests.length;
+    engine.setStatus('ready');
+    await listedAfterRestart.promise;
+    await open();
+    await client.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'post-restart', threadId: id, messageId: 'reopened-message',
+      text: 'continue', attachments: [], runtimeMode: 'approval-required',
+    });
+    const methods = engine.requests.slice(before).filter(entry => entry.params.sessionId === id).map(entry => entry.method);
+    assert(methods.includes('session/resume') && methods.indexOf('session/resume') < methods.indexOf('session/prompt'));
+    assert(!methods.includes('hoh/executor/access/set'));
+    assert.equal(host.thread(id).builtin, true);
+  } finally { host.stop(); client.close(); }
+});
+
+test('a cold foreground binding survives a concurrent mode change in a different chat', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const a = Object.assign(engine.seed('cold-a', 'Cold A', []), { executor: 'claude', model: 'before', runtimeMode: 'confirm' });
+  engine.seed('warm-b', 'Warm B', []);
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  let holding = false;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (holding && method === 'hoh/executor/access/get' && params.sessionId === 'cold-a' && engine.open.has('cold-a')) {
+      entered.resolve();
+      await reply.promise;
+    }
+    return result;
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    await client.call('orchestration.getThreadProjection', { threadId: 'warm-b' });
+    assert.equal(host.thread('cold-a').loaded, false);
+    Object.assign(a, { model: 'verified-model', runtimeMode: 'full' });
+    holding = true;
+    const opening = client.call('orchestration.getThreadProjection', { threadId: 'cold-a' });
+    await entered.promise;
+    await client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId: 'mode-on-b', threadId: 'warm-b', runtimeMode: 'auto-accept-edits',
+    });
+    assert.equal(engine.sessionAccess.get('warm-b'), 'auto-accept-edits');
+    reply.resolve();
+    const { thread } = await opening;
+    assert.equal(thread.modelSelection.model, 'verified-model');
+    assert.equal(thread.runtimeMode, 'full-access');
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
+test('the final list retries a late failed binding once for a previously opened, unselected chat', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const ids = Array.from({ length: 10 }, (_, index) => 'background-' + index);
+  const stalled = new Set(ids.slice(0, 4));
+  for (const id of ids) Object.assign(engine.seed(id, id, []), { executor: 'claude', model: 'old', runtimeMode: 'confirm' });
+  const first = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const attempts = new Map();
+  const request = engine.request.bind(engine);
+  let replacement = false;
+  let lists = 0;
+  let active = 0;
+  let peak = 0;
+  engine.request = async (method, params) => {
+    if (replacement && method === 'session/list' && ++lists === 2) engine.seed('last-list-row', 'Last list', []);
+    if (!replacement || method !== 'hoh/executor/access/get' || params.executor !== 'codex' || !params.sessionId) return request(method, params);
+    const id = params.sessionId;
+    const n = (attempts.get(id) ?? 0) + 1;
+    attempts.set(id, n);
+    peak = Math.max(peak, ++active);
+    try {
+      if (stalled.has(id) && n === 1) {
+        if (id === ids[0]) first.resolve();
+        await reply.promise;
+        throw new Error('Temporary error after the last list');
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      return await request(method, params);
+    } finally { active--; }
+  };
+  const { host, client } = connect(engine, { loadRetries: 1, loadRetryMs: 5 });
+  const target = ids[0];
+  try {
+    await client.call('orchestration.getThreadProjection', { threadId: target });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot');
+    engine.setStatus('restarting');
+    engine.open.clear();
+    Object.assign(engine.store.get(target), { model: 'recovered', runtimeMode: 'full' });
+    replacement = true;
+    engine.setStatus('ready');
+    await first.promise;
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'last-list-row');
+    assert.equal(attempts.get(target), 1);
+    reply.resolve();
+    const restored = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === target && value.thread.modelSelection.model === 'recovered');
+    assert.equal(restored.thread.runtimeMode, 'full-access');
+    assert.equal(attempts.get(target), 2);
+    assert.equal(lists, 2);
+    assert(peak <= 4, 'background retries share the four inventory readers');
+    assert.equal(engine.open.has(target), false);
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
+test('reopening a known chat reads history while its access recheck is pending, and sending waits', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'known-recheck';
+  Object.assign(engine.seed(id, 'Known chat', [
+    ['user/message', { id: 'saved', source: { kind: 'user' }, content: [{ type: 'text', text: 'saved history' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'known', runtimeMode: 'confirm' });
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  let holding = false;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (holding && method === 'hoh/executor/access/get' && params.sessionId === id) {
+      entered.resolve();
+      await reply.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const original = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(original.thread.runtimeMode, 'approval-required');
+    holding = true;
+    engine.setStatus('ready');
+    await entered.promise;
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await stream.until(value => value.kind === 'synchronized');
+    const snapshot = stream.values.find(value => value.kind === 'snapshot');
+    assert(snapshot?.projection.messages.some(message => message.text === 'saved history'));
+    assert((await host.readTimeline(id)).projection.messages.some(message => message.text === 'saved history'));
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'wait-for-rights', threadId: id, messageId: 'after-check', text: 'continue', attachments: [],
+    });
+    await client.call('server.getConfig', {});
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    reply.resolve();
+    assert.equal((await send)._tag, 'Success');
+    assert(engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
 test('a late Home access read cannot override the selected chat while its folder is loading', { timeout: 5000 }, async () => {
   const engine = new FakeEngine();
   const id = 'home-access-after-open';
