@@ -247,6 +247,10 @@ const executorOf = (instanceId: unknown): HohExecutor =>
   HOH_EXECUTORS.find(executor => EXECUTOR_INSTANCES[executor] === instanceId) ?? 'claude';
 const instanceOf = (executor: HohExecutor) => EXECUTOR_INSTANCES[executor];
 
+function requirePromptBinding(thread: ThreadModel) {
+  if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
+}
+
 function requireInteraction(executor: HohExecutor, interaction: unknown) {
   if (interaction !== 'plan') return;
   if (executor === 'codex') throw new Error('Plan mode for Codex is coming soon.');
@@ -2084,7 +2088,7 @@ export class HohHost {
   }
 
   /** An open conversation can revalidate its binding even when every inventory reader is stalled. */
-  private readSelectedBinding(thread: ThreadModel, refresh = false) {
+  private readSelectedBinding(thread: ThreadModel, refresh = false): Promise<void> | undefined {
     if (this.engineReconnecting) return;
     const inventory = this.sessionInventory;
     const listed = inventory.checks.get(thread);
@@ -2096,10 +2100,17 @@ export class HohHost {
     if (listed?.openRead && !listed.confirmed) return listed.openRead;
     const check: ListedBinding = { updatedAt: listed?.updatedAt ?? thread.updatedAt, confirmed: false };
     if (listed?.retryAfterFailure) check.retryAfterFailure = true;
-    if (listed && !listed.confirmed && !listed.openRead && !inventory.queue.has(thread)) check.fallback = listed;
+    if (!thread.loaded && listed && !listed.confirmed && !listed.openRead && !inventory.queue.has(thread)) check.fallback = listed;
     inventory.checks.set(thread, check);
     inventory.queue.delete(thread);
-    check.openRead = this.readListedBindings(inventory, new Map([[thread, check]]));
+    check.openRead = this.readListedBindings(inventory, new Map([[thread, check]])).then(() => {
+      if (this.stopped || this.engineReconnecting || this.threads.get(thread.id) !== thread) return;
+      if (this.sessionInventory !== inventory) return this.readSelectedBinding(thread, true);
+      const current = inventory.checks.get(thread);
+      // A newer inventory row can replace the read a command joined. Follow it until the
+      // current row is decided, even when the previous RPC returned successfully.
+      if (current && !current.confirmed && current !== check && current !== check.fallback) return this.readSelectedBinding(thread);
+    });
     return check.openRead;
   }
 
@@ -2123,8 +2134,9 @@ export class HohHost {
         const modeGeneration = this.modeGenerations.get(thread.id) ?? 0;
         const accessRevision = this.nextSessionAccessRevision(thread.id);
         let access: ExecutorAccessGetResult | undefined;
+        let readFailed = false;
         try { access = await this.engine.request('hoh/executor/access/get', { executor: background ? 'codex' : thread.executor, sessionId: thread.id }); }
-        catch { /* The next list scan or a foreground open can retry. */ }
+        catch { readFailed = true; }
         const own = access?.session;
         const builtin = own?.builtin === true && own.executor == null && own.runtimeMode == null;
         const external = isHohExecutor(own?.executor) && exactMode(own?.runtimeMode) ? own.executor : null;
@@ -2133,15 +2145,18 @@ export class HohHost {
           const current = inventory.checks.get(thread);
           if (current?.fallback === check) delete current.fallback;
           if (current === check) {
-            if (!background && thread.loaded && (thread.bindingKnown || thread.builtin) &&
+            if (!background && (thread.loaded || !readFailed) &&
                 (this.modeGenerations.get(thread.id) ?? 0) === modeGeneration &&
                 accessRevision >= (this.sessionAccessApplied.get(thread.id) ?? 0)) {
-              thread.bindingKnown = false;
-              thread.builtin = false;
+              this.sessionAccessApplied.set(thread.id, accessRevision);
               this.sessionAccessKnown.delete(thread.id);
-              this.changed(thread.id);
+              if (thread.bindingKnown || thread.builtin) {
+                thread.bindingKnown = false;
+                thread.builtin = false;
+                this.changed(thread.id);
+              }
             }
-            if (check.fallback) {
+            if (readFailed && check.fallback) {
               if (check.retryAfterFailure) check.fallback.retryAfterFailure = true;
               inventory.checks.set(thread, check.fallback);
             } else if (check.retryAfterFailure) {
@@ -3171,7 +3186,7 @@ export class HohHost {
     try {
       await this.start();
       signal?.throwIfAborted();
-      const [thread, search] = await Promise.all([this.loaded(payload?.threadId), loadThreadSearch()]);
+      const [thread, search] = await Promise.all([this.loaded(payload?.threadId, false, true), loadThreadSearch()]);
       signal?.throwIfAborted();
       if (!thread || this.threads.get(thread.id) !== thread || this.deletingThreads.has(thread.id)) {
         throw new Error('This chat does not exist.');
@@ -3877,7 +3892,7 @@ export class HohHost {
   private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: { blocks: unknown[]; shown: ShownAttachment[]; authoringPrefix?: string }, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }) {
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
-    if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
+    requirePromptBinding(thread);
     const images = this.keptImages(attachments);
     // T3 releases the completed upload immediately after send. Promote its process-local preview
     // first, so the timeline can keep rendering it without retaining upload bytes or opening CSP.
@@ -4060,6 +4075,7 @@ export class HohHost {
     this.homeChanged();
     try {
       const thread = await this.loaded(threadId);
+      if (!this.sessionAccessKnown.has(threadId)) await this.notificationAccess.get(threadId);
       if (!thread || thread.archivedAt !== null || thread.executor !== attempt.executor) throw new Error('Open the original chat before retrying.');
       if (!this.sendAttempts.has(messageId)) return;
       if (!thread.hasJournalMessage(messageId)) {
@@ -4070,6 +4086,7 @@ export class HohHost {
           this.forgetSendAttempt(messageId);
           return;
         }
+        requirePromptBinding(thread);
         thread.prepareSendRetry(messageId);
         const result = await this.engine.request('session/prompt', {
           sessionId: threadId, messageId, contentBlocks, interactionMode, effort, serviceTier,
@@ -5350,7 +5367,7 @@ export class HohHost {
           const threadId = String(payload?.threadId ?? '');
           try {
             await this.start();
-            const thread = await this.loaded(threadId);
+            const thread = await this.loaded(threadId, false, true);
             const outputPage = /^full-output:(\d+)$/.exec(String(payload?.revision ?? ''));
             const item = thread && this.threads.get(threadId) === thread && !this.deletingThreads.has(threadId)
               ? thread.turnItemDetail(String(payload?.itemId ?? ''), outputPage ? Number(outputPage[1]) : undefined) : null;

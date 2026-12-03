@@ -2027,6 +2027,92 @@ test('reopening a known chat reads history while its access recheck is pending, 
   } finally { reply.resolve(); host.stop(); client.close(); }
 });
 
+test('a stale inventory response cannot authorize a send after the open chat fails revalidation', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'unconfirmed-send';
+  Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full' });
+  const listed = Promise.withResolvers();
+  const listedReply = Promise.withResolvers();
+  const selected = Promise.withResolvers();
+  const selectedReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let hold = false;
+  engine.request = async (method, params) => {
+    if (!hold || method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+    if (params.executor === 'codex') {
+      const old = await request(method, params);
+      listed.resolve();
+      await listedReply.promise;
+      return old;
+    }
+    selected.resolve();
+    await selectedReply.promise;
+    throw new Error('Current access is unavailable');
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.runtimeMode, 'full-access');
+    hold = true;
+    await host.home.refreshImportedSessions([id]);
+    await listed.promise;
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'stale-access', threadId: id, messageId: 'stale-msg', text: 'continue',
+    });
+    await selected.promise;
+    listedReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    selectedReply.resolve();
+    assert.notEqual((await send)._tag, 'Success');
+    assert.equal(host.thread(id).shell().runtimeMode, 'unknown');
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+  } finally { listedReply.resolve(); selectedReply.resolve(); host.stop(); client.close(); }
+});
+
+test('a send follows the latest access check when session inventory supersedes its pending read', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'superseded-send';
+  const session = Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full' });
+  const first = Promise.withResolvers();
+  const firstReply = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const secondReply = Promise.withResolvers();
+  const listedReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let hold = false;
+  let foregroundReads = 0;
+  engine.request = async (method, params) => {
+    if (!hold || method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+    if (params.executor === 'codex') return listedReply.promise;
+    if (++foregroundReads === 1) {
+      const old = await request(method, params);
+      first.resolve();
+      await firstReply.promise;
+      return old;
+    }
+    second.resolve();
+    await secondReply.promise;
+    return { session: null };
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.runtimeMode, 'full-access');
+    hold = true;
+    await host.home.refreshImportedSessions([id]);
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'changed-access', threadId: id, messageId: 'changed-msg', text: 'continue',
+    });
+    await first.promise;
+    session.updatedAt = engine.tick();
+    await host.home.refreshImportedSessions([id]);
+    firstReply.resolve();
+    assert.equal(await Promise.race([second.promise.then(() => 'recheck'), send.then(() => 'sent')]), 'recheck');
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    secondReply.resolve();
+    assert.notEqual((await send)._tag, 'Success');
+    assert.equal(host.thread(id).shell().runtimeMode, 'unknown');
+  } finally { listedReply.resolve({ session: null }); firstReply.resolve(); secondReply.resolve(); host.stop(); client.close(); }
+});
+
 test('a late Home access read cannot override the selected chat while its folder is loading', { timeout: 5000 }, async () => {
   const engine = new FakeEngine();
   const id = 'home-access-after-open';
@@ -9103,4 +9189,71 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
   } finally {
     host.stop(); client.close();
   }
+});
+
+test('a saved send waits for the current chat binding and keeps its original request after a refusal', async () => {
+  const threadId = 'saved-binding';
+  const messageId = 'pending-message';
+  const contentBlocks = [{ type: 'text', text: 'Keep my pending request' }];
+  const attempt = { threadId, messageId, text: contentBlocks[0].text, executor: 'claude', hasAttachments: false,
+    request: { contentBlocks, interactionMode: 'default' } };
+  const values = new Map([['hoh-host.send-attempts.v1', JSON.stringify([attempt])]]);
+  const engine = new FakeEngine();
+  Object.assign(engine.seed(threadId, 'Pending request', []), { executor: 'claude', model: 'claude-sonnet', runtimeMode: 'confirm' });
+  const request = engine.request.bind(engine);
+  let bound = false;
+  engine.request = (method, params) => method === 'hoh/executor/access/get' && params.sessionId === threadId && !bound
+    ? Promise.resolve({ session: null }) : request(method, params);
+  const { host, client } = connect(engine, {
+    storage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) },
+  });
+  try {
+    await host.start();
+    await assert.rejects(host.home.retrySend(threadId, messageId), /executor and access mode are unavailable/);
+    const prompts = () => engine.requests.filter(entry => entry.method === 'session/prompt');
+    assert.equal(prompts().length, 0);
+    assert.deepEqual(host.home.pendingSendAttempts(threadId).map(entry => entry.messageId), [messageId]);
+    bound = true;
+    await host.home.retrySend(threadId, messageId);
+    assert.deepEqual(prompts().map(({ params }) => [params.messageId, params.contentBlocks]), [[messageId, contentBlocks]]);
+    assert.deepEqual(host.home.pendingSendAttempts(threadId), []);
+  } finally { client.close(); host.stop(); }
+});
+
+test('warm chat search and tool output remain readable while its access check is pending', { timeout: 5000 }, async t => {
+  const threadId = 'warm-find-and-tool';
+  const engine = new FakeEngine();
+  const session = engine.seed(threadId, 'Cached conversation', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'stored-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Find the copper plate' }] }],
+    ['tool/call', { turn: 1, callId: 'inspect', name: 'custom_audit', arguments: {} }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'inspect', content: [{ type: 'text', text: 'Stored tool output' }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  Object.assign(session, { executor: 'claude', model: 'claude-sonnet', runtimeMode: 'confirm' });
+  const pending = Promise.withResolvers();
+  let hold = false;
+  let checks = 0;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+      if (!hold) return { session: null };
+      checks++;
+      await pending.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { pending.resolve(); host.stop(); client.close(); });
+  const projection = await client.call('orchestration.getThreadProjection', { threadId });
+  const itemId = projection.turnItems.find(item => item.toolName === 'custom_audit').id;
+  assert.equal(projection.thread.runtimeMode, 'unknown');
+  hold = true;
+  const [found, detail] = await Promise.all([
+    client.call('orchestration.searchThread', { threadId, query: 'copper plate' }),
+    client.call('orchestration.getTurnItem', { threadId, itemId }),
+  ]);
+  assert.equal(checks, 1);
+  assert.equal(found.match.entryId, 'msg-stored-prompt');
+  assert.equal(detail.item.output, 'Stored tool output');
 });

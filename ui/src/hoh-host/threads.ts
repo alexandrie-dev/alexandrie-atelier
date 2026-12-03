@@ -882,7 +882,7 @@ export class ThreadModel {
       .sort((a, b) => a.ordinal - b.ordinal)
       .map(item => {
         if (item.type === 'assistant_message') return text(item.text).trim();
-        const state = item.status === 'failed' ? 'failed' : item.status === 'running' || item.status === 'waiting' || item.status === 'pending' ? 'running' : 'done';
+        const state = itemIsOpen(item.status) ? 'running' : item.status === 'completed' || item.status === 'idle' ? 'done' : item.status;
         let label = text(item.toolName);
         if (item.type === 'command_execution') label = `Command: ${text(item.input)}`;
         else if (item.type === 'file_change') label = `File: ${text(item.fileName)}`;
@@ -1131,15 +1131,20 @@ export class ThreadModel {
     if (answer) answer.updatedAt = iso(at);
     const answerMessage = answer && this.messagesById.get(answer.messageId);
     if (answerMessage) answerMessage.updatedAt = at;
-    const subagents = new Set<string>();
+    const subagents = new Set<Item>();
     for (const item of this.openItems) {
       if ((item.type === 'user_message' && item.inputIntent === 'queued_turn') || this.deferredRequestIds.has(item.requestId)) continue;
       if (item.type === 'secret_request' && item.secretStatus === 'pending') item.secretStatus = 'cancelled';
       this.settleItem(item, item.type === 'assistant_message' || status === 'completed' ? 'completed' : 'interrupted', at);
-      if (isSubagentCall(item)) subagents.add(item.id);
-      if (item.parentItemId) subagents.add(item.parentItemId);
+      let agent = isSubagentCall(item) ? item : this.item(item.parentItemId);
+      while (agent && isSubagentCall(agent) && !subagents.has(agent)) {
+        subagents.add(agent);
+        agent = this.item(agent.parentItemId);
+      }
     }
-    for (const parentId of subagents) this.markSubagentChanged(parentId);
+    // A child is registered after its parent. Update from the leaves so each enclosing
+    // Task can embed its child's settled transcript even if a snapshot folded it mid-turn.
+    for (const agent of [...subagents].sort((a, b) => b.ordinal - a.ordinal)) this.markSubagentChanged(agent.id);
     for (const live of this.live.values()) this.retired.add(live.attemptId);
     for (const [attempt, noticeId] of this.streamGaps) {
       const notice = this.item(noticeId);
