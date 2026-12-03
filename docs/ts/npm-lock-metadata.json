@@ -1,7 +1,7 @@
 {
-  "lockSha256": "94916739ec5e0d1f5d2f76696d8993fcf95a12d64ce804db225e0a5a09d0d439",
+  "lockSha256": "ac6422189c7d858e9cea71bc919f08902fe0c0a7ea08dee239ff1515c9decde1",
   "registry": "https://registry.npmjs.org/",
-  "checkedAt": "2026-11-27T11:53:14.383271+00:00",
+  "checkedAt": "2026-12-03T21:45:31.604753+00:00",
   "packages": {
     "@babel/runtime": {
       "versions": {
@@ -4124,7 +4124,7 @@
     },
     "dompurify": {
       "versions": {
-        "3.4.17": {
+        "3.4.18": {
           "license": "(MPL-2.0 OR Apache-2.0)",
           "scripts": {
             "dev": "cross-env NODE_ENV=development DOMPURIFY_BUILD_TARGET=umd rolldown -w -c config/rolldown.config.js",
@@ -4159,26 +4159,26 @@
             "test:browser:install": "playwright install"
           },
           "dist": {
-            "shasum": "074bbb24eaa419535ac19ffe7f663104b0e1543d",
-            "tarball": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
+            "shasum": "82161003672c8780ad1db0335787e6aa6587e5d2",
+            "tarball": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
             "fileCount": 24,
-            "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
+            "integrity": "sha512-ofe3wI/uNm68HInABYFJYqQxRw1EaKAjNdrFVKqjUY+UZurvNd2L/HuQe097s/4RivWiZyP6tT7aoT8atjfhwg==",
             "signatures": [
               {
-                "sig": "MEUCIBL09a/FRhPiM4b3X+TFZoT/x1DfA/0MJq2cTGk7MQ27AiEAvi1PSlcki3xWeI78qMgy+sOlgQJf7HEQurhVS2+q8MI=",
+                "sig": "MEYCIQDfdsTz4AtGwLrfqt301EAPoET8sfBhw1AOLF0GHtRpswIhAO97M8WLLjt++WL/5EPQh4LnX4joMiMlAsE8rSeym5Jx",
                 "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
               },
               {
-                "sig": "MEQCIHQd4PfyWERSfyNFXtW8GM7zQouNEl8+gIMKBaoWIgMBAiBjW6IfIXg+RThMtWUn7s+khCbEzZRMhBNZ3bB307BJhQ==",
+                "sig": "MEYCIQDtoAmu2O+D4cw/5USn19W0ss2nNpwokZGhG7FyyM5EqgIhALnjEaUCsBeOwf95vjnQq/hmfjjvqASsTBbatna/5mNt",
                 "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
               }
             ],
-            "unpackedSize": 1615512
+            "unpackedSize": 1586015
           }
         }
       },
       "time": {
-        "3.4.17": "2026-10-12T12:41:28.880Z"
+        "3.4.18": "2026-11-14T14:18:25.242Z"
       }
     },
     "effect": {
