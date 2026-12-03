@@ -9,6 +9,7 @@ export interface PagePlugin {
   name: string;
   version: string;
   digest: string;
+  manifestDigest?: string;
   permissions?: string[];
   chatPanel?: { title: string; sidebarLabel: string };
   homeReviewCarousel?: { title: string };

@@ -295,8 +295,9 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
   }, [inventory, session, inventoryAttempt]);
 
   const official = (catalog?.packages ?? []).flatMap(plugin => {
+    const digest = plugin.manifestDigest ?? plugin.digest;
     const listing = listings.find(item => item.id === plugin.id &&
-      (item.digest === plugin.digest || item.previousDigests?.includes(plugin.digest)));
+      (item.digest === digest || item.previousDigests?.includes(digest)));
     if (!listing) return [];
     return [{
       source: 'official' as const,

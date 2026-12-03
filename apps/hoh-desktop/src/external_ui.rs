@@ -31,6 +31,13 @@ pub struct PagePlugin {
     name: String,
     version: String,
     digest: String,
+    // Plain UI pages use the entry digest as their local identity. Marketplace pins the manifest.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "manifestDigest"
+    )]
+    manifest_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "chatPanel")]
@@ -53,6 +60,13 @@ pub struct PagePlugin {
         rename = "secretaryChat"
     )]
     secretary_chat: Option<bool>,
+}
+
+impl PagePlugin {
+    #[cfg(target_os = "linux")]
+    fn marketplace_digest(&self) -> &str {
+        self.manifest_digest.as_deref().unwrap_or(&self.digest)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -961,6 +975,7 @@ mod linux {
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
                         permissions: permissions.clone(),
+                        manifest_digest: None,
                         chat_panel: None,
                         home_review_carousel: Some(carousel),
                         workspace_label: None,
@@ -998,6 +1013,7 @@ mod linux {
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
                         permissions: permissions.clone(),
+                        manifest_digest: None,
                         chat_panel: Some(panel),
                         home_review_carousel: None,
                         workspace_label: None,
@@ -1026,7 +1042,7 @@ mod linux {
                     [6] => Some(WorkspaceBridge::Tracker(&manifest_bytes)),
                     _ => None,
                 };
-                read_page(
+                let mut snapshot = read_page(
                     dir,
                     id,
                     manifest.version,
@@ -1035,7 +1051,14 @@ mod linux {
                     ui,
                     digest,
                     bridge,
-                )
+                )?;
+                if bridge.is_none() {
+                    snapshot.package.manifest_digest = Some(format!(
+                        "sha256:{}",
+                        hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
+                    ));
+                }
+                Ok(snapshot)
             }
             _ => Err("This package does not match a supported external UI contract.".into()),
         }
@@ -1126,6 +1149,7 @@ mod linux {
                 name: page.name,
                 version,
                 digest,
+                manifest_digest: None,
                 permissions,
                 chat_panel: None,
                 home_review_carousel: None,
@@ -1639,7 +1663,7 @@ mod linux {
                         .ok()
                         .flatten()
                         .map(|snapshot| snapshot.package)
-                        .filter(|package| package.digest == installed_digest)
+                        .filter(|package| package.marketplace_digest() == installed_digest)
                         .ok_or("The installed package changed. Refresh Plugins and try again.")?;
                     let newer =
                         semver::Version::parse(&package.version).expect("validated version");
@@ -1741,7 +1765,7 @@ mod linux {
                             );
                         }
                     };
-                    if old.digest != installed_digest {
+                    if old.marketplace_digest() != installed_digest {
                         revert_exchange(&mut keep_staging);
                         return Err(
                             "The installed package changed during the Marketplace update.".into(),

@@ -34,6 +34,15 @@ export function PluginMarketplace() {
   const heading = useRef<HTMLHeadingElement>(null);
   const installing = useRef(false);
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (!repairTarget || status !== 'ready') return;
+    const current = listings.find(item => item.id === repairTarget.id);
+    if (!current || current.commit !== repairTarget.commit || current.digest !== repairTarget.digest ||
+        current.version !== repairTarget.version || current.permissions.length !== repairTarget.permissions.length ||
+        current.permissions.some((permission, index) => permission !== repairTarget.permissions[index])) {
+      setRepairTarget(null);
+    }
+  }, [listings, status, repairTarget]);
   if (!desktop) return null;
   const canInstall = supported && status === 'ready' && catalog !== null && !catalogError;
   const checkForUpdates = () => Promise.all([refreshExternalUiCatalog(), refreshMarketplaceListings()]);
@@ -111,9 +120,10 @@ export function PluginMarketplace() {
           const readme = Object.hasOwn(readmes, plugin.id) ? readmes[plugin.id] : undefined;
           const installed = catalog?.packages.find(item => item.id === plugin.id);
           const rejected = catalog?.rejected.find(item => item.id === plugin.id);
-          const matches = installed?.version === plugin.version && installed.digest === plugin.digest;
+          const installedDigest = installed?.manifestDigest ?? installed?.digest;
+          const matches = installed?.version === plugin.version && installedDigest === plugin.digest;
           const occupied = !!installed || catalog?.rejected.some(item => item.id === plugin.id);
-          const update = installed && !matches && plugin.previousDigests?.includes(installed.digest)
+          const update = installed && !matches && installedDigest && plugin.previousDigests?.includes(installedDigest)
             ? installed : undefined;
           const currentPermissions = installed?.permissions;
           const changedPermissions = update && Array.isArray(currentPermissions)
@@ -166,7 +176,7 @@ export function PluginMarketplace() {
                         <button className="hoh-marketplace-card__install" type="button"
                           aria-label={`${action} ${plugin.name}`}
                           disabled={pending !== null || !canInstall}
-                          onClick={() => void install(plugin, update?.digest)}>
+                          onClick={() => void install(plugin, update ? installedDigest : undefined)}>
                           <ActionIcon aria-hidden="true" /> {action}
                         </button>
                         {update ? <span className="hoh-marketplace-card__installed-version">

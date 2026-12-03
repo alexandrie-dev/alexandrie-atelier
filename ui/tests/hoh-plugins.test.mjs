@@ -51,7 +51,7 @@ test('adds recognized Marketplace releases to the installed puzzle grid as the c
   assert.deepEqual([...h.nodes().find(node => node.type === 'external-ui-plugins').props.excludedPackages], [cabinet.id]);
 
   catalog.packages[0] = { id: cabinet.id, version: cabinet.version, digest: cabinet.digest };
-  catalog.packages[1] = { id: carousel.id, version: carousel.version, digest: carousel.digest };
+  catalog.packages[1] = { id: carousel.id, version: carousel.version, digest: 'sha256:entry', manifestDigest: carousel.digest };
   h.forceRender();
   assert.ok(textOf(card(cabinet.id)).includes(`v${cabinet.version}`));
   assert.ok(card(carousel.id));

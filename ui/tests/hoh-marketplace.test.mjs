@@ -38,7 +38,7 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
 
 test('discovers a new publication on open and installs it after a failed check is retried', async () => {
   const release = { ...listings[0], id: 'release-board', name: 'Release Board', version: '2.0.0' };
-  const plugin = { id: release.id, name: release.name, version: release.version, digest: release.digest };
+  const plugin = { id: release.id, name: release.name, version: release.version, digest: 'sha256:entry', manifestDigest: release.digest };
   let packages = [];
   let checks = 0;
   const calls = [];
@@ -86,7 +86,7 @@ test('shows release version and permissions before binding install to that exact
   let installedDigest;
   let installs = 0;
   const catalog = { packages: [{
-    id: 'cabinet', version: '0.0.3', digest: listings[0].previousDigests[0],
+    id: 'cabinet', version: '0.0.3', digest: 'sha256:page-entry', manifestDigest: listings[0].previousDigests[0],
     permissions: ['page', 'secretaryChat', 'storage'],
   }], rejected: [], prepared: null };
   const h = componentHarness(page, 'PluginMarketplace', mocks({
@@ -209,6 +209,29 @@ test('repairs a rejected official plugin from Marketplace after explicit permiss
   await h.click('Allow permissions and repair');
   assert.equal(calls.length, 2);
   assert.doesNotMatch(h.text(), /Repair Cabinet\?/);
+  h.unmount();
+});
+
+test('a changed repair release requires review of the newly published permissions', async () => {
+  let published = listings;
+  const modules = mocks({
+    catalog: { packages: [], rejected: [{ id: 'cabinet', reason: 'Unreadable manifest' }], prepared: null },
+    install: async () => { throw 'The Marketplace release changed'; },
+  });
+  modules['./external-ui-sdk'].useMarketplaceListings = () => ({ listings: published, status: 'ready', error: '' });
+  modules['./external-ui-sdk'].refreshMarketplaceListings = async () => {
+    published = [{ ...listings[0], version: '1.2.0', permissions: ['page'] }];
+  };
+  const h = componentHarness(page, 'PluginMarketplace', modules);
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet').props.onClick();
+  await h.settle();
+  await h.click('Allow permissions and repair');
+  assert.doesNotMatch(h.text(), /Repair Cabinet\?/);
+  assert.match(h.text(), /The Marketplace release changed/);
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet').props.onClick();
+  await h.settle();
+  assert.match(h.text(), /cabinet · v1\.2\.0/);
+  assert.doesNotMatch(h.text(), /Secretary chat —/);
   h.unmount();
 });
 

@@ -185,24 +185,26 @@ mod tests {
     fn installs_and_updates_a_release_found_only_in_the_published_catalog() {
         let profile = tempfile::tempdir().unwrap();
         let id = "release-board";
+        let script = b"export function mount(root) { root.textContent = 'Release board'; }";
+        let entry_digest = format!(
+            "sha256:{}",
+            hoh_protocol::approval::hex(&Sha256::digest(script))
+        );
         let mut previous = Vec::new();
-        for version in ["1.0.0", "1.1.0"] {
-            let permissions = vec![
-                "homeReviewCarousel".to_owned(),
-                "reviewQueue".into(),
-                "openQuickView".into(),
-            ];
+        for (version, commit) in [("1.0.0", "a".repeat(40)), ("1.1.0", "b".repeat(40))] {
+            let permissions = vec!["page".to_owned()];
             let manifest = serde_json::to_vec(&serde_json::json!({
                 "formatVersion": 2, "id": id, "version": version,
+                "ui": { "entry": "dist/ui.js" }, "digest": entry_digest,
                 "requestedPermissions": { "ui": permissions },
-                "contributes": { "ui": { "homeReviewCarousel": { "title": "Release board" } } },
-                "requires": { "services": { "ui": { "protocolVersions": [6] } } }
+                "contributes": { "ui": { "pages": [{ "id":"main", "handler":"mount", "name":"Release board" }] } },
+                "requires": { "services": { "ui": { "protocolVersions": [1] } } }
             }))
             .unwrap();
             let release = MarketplaceRelease {
                 id: id.into(),
                 version: version.into(),
-                commit: "a".repeat(40),
+                commit,
                 digest: format!(
                     "sha256:{}",
                     hoh_protocol::approval::hex(&Sha256::digest(&manifest))
@@ -226,6 +228,9 @@ mod tests {
                         assert_eq!(limit, CATALOG_MAX);
                         return Ok(feed.clone());
                     }
+                    if url == format!("{REPOSITORY}/{id}/dist/ui.js?ref={}", release.commit) {
+                        return Ok(script.to_vec());
+                    }
                     assert_eq!(
                         url,
                         format!("{REPOSITORY}/{id}/hoh-package.json?ref={}", release.commit)
@@ -235,8 +240,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(package.version, version);
-            assert_eq!(package.digest, release.digest);
-            previous.push(package.digest);
+            assert_eq!(package.digest, entry_digest);
+            assert_eq!(package.marketplace_digest(), release.digest);
+            previous.push(package.marketplace_digest().to_owned());
         }
     }
 
