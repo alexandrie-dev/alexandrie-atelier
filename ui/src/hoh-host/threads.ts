@@ -16,6 +16,7 @@ type ChatTitleKind = NonNullable<SessionListResult['sessions'][number]['chatTitl
 export const HOH_PROJECT_ID = 'hoh-project';
 export const NO_PROJECT_TITLE = 'No project';
 const NODE_ID = 'hoh-node';
+const CLAUDE_SUBAGENT_PREFIX = 'subagent-claude-';
 const INLINE_TOOL_OUTPUT_LIMIT = 8_192;
 const TOOL_DETAIL_OUTPUT_LIMIT = 131_072;
 export const TOOL_OUTPUT_PAGE_SIZE = 16_384;
@@ -297,6 +298,11 @@ export class ThreadModel {
   private runsWithoutModel = false;
   get hasConfirmedModel() { return this.modelConfirmed; }
   get model() { return this.selectedModel; }
+  /** A provider default can label the picker before the session reports the model its turns used. */
+  setDisplayModel(value: string) {
+    this.selectedModel = value;
+    this.modelConfirmed = false;
+  }
   set model(value: string) {
     this.selectedModel = value;
     this.modelConfirmed = (this.bindingKnown || this.builtin) && value !== 'unknown';
@@ -1213,6 +1219,22 @@ export class ThreadModel {
     this.running = journalRun !== undefined && latest !== run && (latest?.status === 'queued' || latest?.status === 'running' || latest?.status === 'waiting');
   }
 
+  clearClaudeSubagentTasks() {
+    const hadTasks = this.claudeNativeTasks.size > 0;
+    this.claudeNativeTasks.clear();
+    this.currentClaudeTaskLaunch = null;
+    return hadTasks;
+  }
+
+  liveClaudeSubagentTask(subagentId: unknown, runId: unknown) {
+    if (this.executor !== 'claude' || this.builtin || typeof runId !== 'string'
+      || typeof subagentId !== 'string' || !subagentId.startsWith(CLAUDE_SUBAGENT_PREFIX)) return;
+    const item = this.item(subagentId.slice(CLAUDE_SUBAGENT_PREFIX.length));
+    if (!item || item.runId !== runId || !this.rootSubagents.has(item)) return;
+    // Only a live task_started for this launch and tool call enters the map.
+    return this.claudeNativeTasks.get(item.id);
+  }
+
   private applyClaudeTaskTelemetry(data: Record<string, any>, at: number, liveEvent: boolean) {
     if (data.harness !== 'claude') return false;
     const value = record(data.record);
@@ -1297,10 +1319,7 @@ export class ThreadModel {
       const nativeSessionId = text(data.nativeSessionId) || null;
       const goalCleared = nativeSessionId !== this.nativeSessionId && this.goal !== null;
       if (nativeSessionId !== this.nativeSessionId) {
-        if (this.nativeSessionId !== nativeSessionId) {
-          this.claudeNativeTasks.clear();
-          this.currentClaudeTaskLaunch = null;
-        }
+        this.clearClaudeSubagentTasks();
         this.nativeSessionId = nativeSessionId;
         this.goal = null;
       }
@@ -1970,7 +1989,7 @@ export class ThreadModel {
       const latestChild = children.at(-1);
       const updatedAt = latestChild && latestChild.updatedAt > item.updatedAt ? latestChild.updatedAt : item.updatedAt;
       return projectNative({
-        id: 'subagent-claude-' + item.id,
+        id: CLAUDE_SUBAGENT_PREFIX + item.id,
         runId: item.runId,
         status,
         title: text(input.description).trim() || prompt.split('\n')[0].slice(0, 100) || text(input.subagent_type) || null,

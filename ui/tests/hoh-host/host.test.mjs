@@ -2486,6 +2486,48 @@ test('a late inventory response cannot replace a newer notification mode', async
   host.stop();
 });
 
+test('a later live or Home access response owns the session mode when older inventory finishes', async t => {
+  for (const source of ['live status', 'Home']) await t.test(source, async () => {
+    const engine = new FakeEngine();
+    const id = 'access-read-order';
+    const session = Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full', model: 'same-model' });
+    const listed = Promise.withResolvers();
+    const listReply = Promise.withResolvers();
+    const foreground = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let active = source === 'Home';
+    engine.request = async (method, params) => {
+      const response = await request(method, params);
+      if (active && method === 'hoh/executor/access/get' && params.sessionId === id) {
+        if (params.executor === 'codex') {
+          session.runtimeMode = 'confirm';
+          listed.resolve();
+          await listReply.promise;
+        } else foreground.resolve();
+      }
+      return response;
+    };
+    const { host, client } = connect(engine, { now: () => engine.clock, loadRetries: 0 });
+    try {
+      const shell = await client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot');
+      if (source === 'live status') {
+        await client.call('orchestration.getThreadProjection', { threadId: id });
+        active = true;
+        await host.home.refreshImportedSessions([id]);
+      }
+      await listed.promise;
+      if (source === 'live status') engine.emitStatus(id, 'idle');
+      await foreground.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+      listReply.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+    } finally { listReply.resolve(); host.stop(); client.close(); }
+  });
+});
+
 test('a failed newer inventory read does not discard a pending exact notification mode', async () => {
   const engine = new FakeEngine();
   const { client, host } = connect(engine);
@@ -9236,16 +9278,24 @@ test('cold nested tool results with the same tool name stay on their original Ta
   }
 });
 
-test('Claude subagent stop binds two live telemetry identities and rejects foreign or completed tasks', async () => {
+test('Claude subagent stop binds two live telemetry identities and rejects foreign or completed tasks', { timeout: 5000 }, async () => {
   const engine = new FakeEngine();
   const id = 'claude-native-stop';
   engine.seed(id, 'Claude native stop', [
     ['plugin:external-harness/session', { harness: 'claude', nativeSessionId: 'native-session' }],
   ]);
   const stopCalls = [];
+  const accessStarted = Promise.withResolvers();
+  const accessResult = Promise.withResolvers();
+  let holdAccess = false;
   const request = engine.request.bind(engine);
   engine.request = async (method, params) => {
     if (method === 'hoh/subagent/stop') { stopCalls.push(structuredClone(params)); return { stopped: true }; }
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) {
+      if (!holdAccess) return { session: null };
+      accessStarted.resolve();
+      return accessResult.promise;
+    }
     return request(method, params);
   };
   const { host, client } = connect(engine);
@@ -9257,7 +9307,7 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     },
   });
   const subagentId = (callId) => `subagent-claude-item-tool-1:${callId}`;
-  const dispatchStop = (callId, runId = 'run-msg-msg-stop') => host.dispatch({
+  const dispatchStop = (callId, runId = 'run-msg-msg-stop') => client.call('orchestration.dispatchCommand', {
     type: 'subagent.stop', commandId: `stop-${callId}`, threadId: id, runId, subagentId: subagentId(callId),
   });
   try {
@@ -9277,9 +9327,18 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     engine.emitEvent(id, 'plugin:hoh-external-harness/telemetry', telemetry('task-beta', 'toolu-beta'));
     engine.emitEvent(id, 'plugin:hoh-external-harness/telemetry', telemetry('task-foreign', 'toolu-foreign'));
     await tick(5);
+    holdAccess = true;
+    const projection = client.call('orchestration.getThreadProjection', { threadId: id });
+    await accessStarted.promise;
+    const alpha = dispatchStop('toolu-alpha');
+    // Let the wire deliver the command while an authoritative projection still awaits access.
+    await tick();
+    assert.equal(stopCalls.length, 1, 'child Stop reaches the engine before the access read resolves');
+    await alpha;
     await assert.rejects(dispatchStop('toolu-foreign'), /no longer available to stop/);
-    await dispatchStop('toolu-alpha');
     await dispatchStop('toolu-beta');
+    accessResult.resolve({ session: null });
+    await projection;
     assert.deepEqual(stopCalls, [
       { sessionId: id, taskId: 'task-alpha', toolUseId: 'toolu-alpha' },
       { sessionId: id, taskId: 'task-beta', toolUseId: 'toolu-beta' },
@@ -9294,7 +9353,11 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     for (const event of engine.store.get(id).events) replay.applyEvent(event);
     assert.equal(replay.projection().subagents.find(agent => agent.id === subagentId('toolu-beta')).nativeTaskRef, null,
       'replayed active telemetry does not restore process control');
+    engine.setStatus('restarting');
+    await assert.rejects(dispatchStop('toolu-beta'), /no longer available to stop/);
+    assert.equal(stopCalls.length, 2, 'a previous engine launch cannot authorize a child Stop');
   } finally {
+    accessResult.resolve({ session: null });
     host.stop(); client.close();
   }
 });
@@ -9370,3 +9433,122 @@ test('warm chat search, tool output, export and Mark Done work while its access 
   assert.equal(exported.messages.at(-1).text, 'The result is ready');
   assert.equal(completed, true);
 });
+
+test('closed chat catalog defaults leave usage unassigned until the resumed session reports its own model', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'catalog-preview';
+  Object.assign(engine.seed(id, 'Chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'resumed-B', runtimeMode: 'confirm' });
+  engine.discovery.models = [{ id: 'catalog-A', displayName: 'Catalog A', isDefault: true }];
+  const catalog = Promise.withResolvers();
+  const followup = Promise.withResolvers();
+  const homeRead = Promise.withResolvers();
+  const inventoryRead = Promise.withResolvers();
+  let lists = 0;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/list' && ++lists === 2) await followup.promise;
+    if (method === 'hoh/executor/discover' && params.executor === 'claude') await catalog.promise;
+    const result = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.sessionId === id && !engine.open.has(id)) {
+      if (params.executor === 'codex') {
+        if (lists === 1) return { ...result, session: null };
+        inventoryRead.resolve();
+      } else homeRead.resolve();
+      return { ...result, session: { ...result.session, model: undefined } };
+    }
+    return result;
+  };
+  const { host, client } = connect(engine, { loadRetries: 1, loadRetryMs: 1 });
+  const runModels = () => [...host.thread(id).usageTurns()].map(turn => turn.model);
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await homeRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(runModels(), ['unknown']);
+    followup.resolve();
+    await inventoryRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(runModels(), ['unknown'], 'an inventory binding without a per-session model');
+    catalog.resolve();
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.modelSelection.model === 'catalog-A');
+    assert.equal(engine.open.has(id), false);
+    assert.deepEqual(runModels(), ['unknown'], 'a catalog model is only the display choice');
+    const opened = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(opened.thread.modelSelection.model, 'resumed-B');
+    assert.equal(opened.runs[0].modelSelection.model, 'resumed-B');
+    assert.equal(opened.providerTurns[0].model, 'resumed-B');
+    assert.deepEqual(runModels(), ['resumed-B']);
+  } finally { followup.resolve(); catalog.resolve(); host.stop(); client.close(); }
+});
+
+test('a late Home binding without a per-chat model keeps the closed chat catalog display', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'home-catalog';
+  Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'confirm' });
+  const homeRead = Promise.withResolvers();
+  const homeReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === id && params.executor === 'claude') {
+      homeRead.resolve();
+      await homeReply.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await homeRead.promise;
+    const thread = host.thread(id);
+    assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+    homeReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+    assert.equal(thread.hasConfirmedModel, false);
+    assert.equal(engine.open.has(id), false);
+    client.interrupt(shell);
+  } finally { homeReply.resolve(); host.stop(); client.close(); }
+});
+
+for (const launchBeforeBinding of [false, true]) {
+  test(`a new live chat without a reported model attributes usage only after model discovery (launch before binding: ${launchBeforeBinding})`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const id = 'live-missing-model';
+    const firstRead = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let reads = 0;
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'hoh/executor/access/get' && params.sessionId === id && ++reads === 1) {
+        firstRead.resolve();
+        await reply.promise;
+      }
+      return result;
+    };
+    const { host, client } = connect(engine, { loadRetries: 0 });
+    try {
+      await client.call('server.getConfig', {});
+      const session = Object.assign(engine.seed(id, 'Live chat', []), { executor: 'claude', runtimeMode: 'confirm' });
+      engine.emitEvent(id, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] });
+      await firstRead.promise;
+      if (launchBeforeBinding) engine.emitEvent(id, 'plugin:external-harness/launch', { runtimeMode: 'confirm', interactionMode: 'default' });
+      reply.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      engine.emitEvent(id, 'turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } });
+      const thread = host.thread(id);
+      assert.equal(thread.bindingKnown, true);
+      assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+      assert.deepEqual([...thread.usageTurns()].map(turn => turn.model), ['unknown']);
+      session.model = 'verified-live-B';
+      engine.emitStatus(id, 'idle');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual([...thread.usageTurns()].map(turn => turn.model), ['verified-live-B']);
+    } finally { reply.resolve(); host.stop(); client.close(); }
+  });
+}

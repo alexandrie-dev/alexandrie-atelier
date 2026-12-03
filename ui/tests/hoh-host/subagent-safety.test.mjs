@@ -14,7 +14,8 @@ const [relationships, commands, workLog, tooltip, navigation] = await Promise.al
 test('provider-native cancellation requires a strong supported child identity', () => {
   assert.match(relationships, /agent\.driver === "claudeAgent"/);
   assert.match(relationships, /agent\.nativeTaskRef\?\.strength === "strong"/);
-  assert.match(relationships, /input: \{ threadId: agent\.threadId, subagentId: agent\.id \}/);
+  assert.match(relationships, /threadId: agent\.threadId,\s*subagentId: agent\.id,/);
+  assert.match(relationships, /agent\.origin === "provider_native" && agent\.runId !== null\s*\? \{ nativeSubagentRunId: agent\.runId \}/);
 });
 
 test('the exact child command does not fall back to cancelling its parent run', () => {

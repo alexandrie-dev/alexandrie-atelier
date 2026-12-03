@@ -896,6 +896,19 @@ export class HohHost {
     return executor === 'kimi' ? this.kimiModelPreferences.get(threadId) : undefined;
   }
 
+  private updateModelFromBinding(thread: ThreadModel, reported: unknown) {
+    const model = this.preferredKimiModel(thread.id, thread.executor)
+      ?? (typeof reported === 'string' && reported && reported !== 'unknown' ? reported : undefined)
+      ?? (thread.executor === 'kimi' ? thread.latestKimiJournalModel() : undefined);
+    if (model) {
+      thread.model = model;
+      this.catalogPending.delete(thread.id);
+    } else if (!thread.hasConfirmedModel) {
+      thread.setDisplayModel(this.model(thread.executor));
+      if (thread.executor !== 'kimi' && !this.discoveries[thread.executor]) this.catalogPending.add(thread.id);
+    }
+  }
+
   private setThreadModel(thread: ThreadModel, model: string, options: unknown, explicit = false) {
     const changed = thread.executor === 'kimi' && model !== thread.model;
     if (thread.executor === 'kimi' && (explicit || changed)) {
@@ -1860,9 +1873,11 @@ export class HohHost {
     for (const threadId of this.catalogPending) {
       const thread = this.threads.get(threadId);
       if (thread?.executor !== executor) continue;
-      thread.model = this.model(executor);
       this.catalogPending.delete(threadId);
-      this.changed(threadId);
+      if (!thread.hasConfirmedModel) {
+        thread.setDisplayModel(this.model(executor));
+        this.changed(threadId);
+      }
     }
   }
 
@@ -2172,7 +2187,7 @@ export class HohHost {
           continue;
         }
         const executor = external ?? thread.executor;
-        const explicitModel = typeof own.model === 'string' && own.model ? own.model : undefined;
+        const explicitModel = typeof own.model === 'string' && own.model && own.model !== 'unknown' ? own.model : undefined;
         const publish = () => {
           const current = inventory.checks.get(thread);
           if (current !== check) {
@@ -2187,17 +2202,16 @@ export class HohHost {
             inventory.checks.delete(thread);
             return;
           }
-          let model = explicitModel;
+          const previousModel = thread.hasConfirmedModel && thread.executor === executor && thread.builtin === builtin
+            ? thread.model : undefined;
+          let confirmedModel = explicitModel ?? previousModel;
           if (executor === 'kimi') {
-            if (background && explicitModel && thread.loaded && thread.executor === executor && thread.bindingKnown) {
-              model = thread.model;
-            }
-            model = this.preferredKimiModel(thread.id, executor) ?? model ?? thread.latestKimiJournalModel()
-              ?? (thread.bindingKnown && thread.executor === executor ? thread.model : 'default');
-          } else {
-            model ??= !background && thread.hasConfirmedModel && thread.executor === executor ? thread.model : this.model(executor);
+            const retained = background && explicitModel && thread.loaded ? previousModel : undefined;
+            confirmedModel = this.preferredKimiModel(thread.id, executor) ?? retained ?? explicitModel
+              ?? thread.latestKimiJournalModel() ?? previousModel;
           }
-          if (!explicitModel && executor !== 'kimi' && !this.discoveries[executor]) this.catalogPending.add(thread.id);
+          const model = confirmedModel ?? (executor === 'kimi' ? 'default' : this.model(executor));
+          if (!confirmedModel && executor !== 'kimi' && !this.discoveries[executor]) this.catalogPending.add(thread.id);
           else this.catalogPending.delete(thread.id);
           const mode = effectiveSessionMode(own, thread.mode);
           const runningInteraction = own.runningRuntimeMode == null ? null : own.runningRuntimeMode === 'plan' ? 'plan' : 'default';
@@ -2207,12 +2221,13 @@ export class HohHost {
           this.sessionAccessApplied.set(thread.id, accessRevision);
           this.sessionAccessKnown.add(thread.id);
           if (thread.bindingKnown !== Boolean(external) || thread.builtin !== builtin || thread.executor !== executor || thread.model !== model ||
-              (!thread.hasConfirmedModel && model !== 'unknown') ||
+              thread.hasConfirmedModel !== Boolean(confirmedModel) ||
               thread.mode !== mode || (runningInteraction !== null && thread.runningInteractionMode !== runningInteraction)) {
             thread.bindingKnown = Boolean(external);
             thread.builtin = builtin;
             thread.executor = executor;
-            thread.model = model;
+            if (confirmedModel) thread.model = confirmedModel;
+            else thread.setDisplayModel(model);
             thread.mode = mode;
             if (runningInteraction !== null) thread.setRunningInteractionMode(runningInteraction);
             if (thread.loaded || (background && this.shellSinks.size)) this.changed(thread.id);
@@ -2387,10 +2402,8 @@ export class HohHost {
               thread.executor = own.executor;
               thread.bindingKnown = true;
               thread.builtin = false;
-              if (needsModel) {
-                thread.model = this.preferredKimiModel(thread.id, thread.executor)
-                  ?? (typeof own.model === 'string' && own.model ? own.model : 'unknown');
-              }
+              if (needsModel) this.updateModelFromBinding(thread, own.model);
+              this.sessionAccessApplied.set(thread.id, accessRevision);
               this.sessionAccessKnown.add(thread.id);
               thread.mode = effectiveSessionMode(own, thread.mode);
             }
@@ -2649,7 +2662,8 @@ export class HohHost {
         await this.readSelectedBinding(thread, true);
         if (!this.currentJournal(thread, journal)) return undefined;
         if (thread.executor === 'kimi' && !this.sessionInventory.checks.get(thread)?.confirmed) {
-          thread.model = this.preferredKimiModel(threadId, thread.executor) ?? thread.latestKimiJournalModel() ?? thread.model;
+          const knownModel = this.preferredKimiModel(threadId, thread.executor) ?? thread.latestKimiJournalModel();
+          if (knownModel) thread.model = knownModel;
         }
         // Place the chat before publishing what its history taught us. Otherwise the first
         // `thread.updated` briefly assigns a chat with a known cwd to "No project".
@@ -2711,8 +2725,7 @@ export class HohHost {
             // executor binding. Keep that part of this successful answer.
             if (own && isHohExecutor(own.executor) && exactMode(own.runtimeMode)) {
               created.executor = own.executor; created.bindingKnown = true; created.builtin = false;
-              created.model = this.preferredKimiModel(sessionId, created.executor)
-                ?? (typeof own.model === 'string' && own.model ? own.model : created.model);
+              this.updateModelFromBinding(created, own.model);
               this.sessionAccessApplied.set(sessionId, sessionRevision); this.sessionAccessKnown.add(sessionId); this.changed(sessionId);
             }
             return;
@@ -2727,8 +2740,7 @@ export class HohHost {
           created.bindingKnown = true;
           created.builtin = false;
           if (own.runningRuntimeMode != null) created.setRunningInteractionMode(own.runningRuntimeMode === 'plan' ? 'plan' : 'default');
-          created.model = this.preferredKimiModel(sessionId, created.executor)
-            ?? (typeof own.model === 'string' && own.model ? own.model : created.model);
+          this.updateModelFromBinding(created, own.model);
           this.modeGenerations.set(sessionId, modeGeneration + 1);
           this.sessionAccessApplied.set(sessionId, sessionRevision); this.sessionAccessKnown.add(sessionId); this.modeRevision++; this.changed(sessionId);
         });
@@ -3003,6 +3015,7 @@ export class HohHost {
       if (thread.loaded && thread.executor === 'kimi') this.kimiHistoryRecovery.add(thread);
       const hadBinding = thread.bindingKnown || thread.builtin;
       thread.clearBinding();
+      const hadNativeTasks = thread.clearClaudeSubagentTasks();
       const discarded = thread.executor === 'kimi' && thread.discardLostKimiPrompts();
       if (discarded || thread.running || thread.activeRunId()) {
         thread.engineRunning = false;
@@ -3010,7 +3023,7 @@ export class HohHost {
         thread.setRunningInteractionMode(null);
         thread.settleUnfinished(this.now());
         this.changed(thread.id);
-      } else if (hadBinding) this.changed(thread.id);
+      } else if (hadBinding || hadNativeTasks) this.changed(thread.id);
     }
   }
 
@@ -3123,6 +3136,7 @@ export class HohHost {
           model: thread.model, mode: thread.mode, executor: thread.executor,
           bindingKnown: thread.bindingKnown, interactionMode: thread.interactionMode, projectId: thread.projectId,
         });
+        if (!thread.hasConfirmedModel) preview.setDisplayModel(thread.model);
         let previous = -1;
         for (const event of page.events) {
           if (!Number.isSafeInteger(event?.seq) || event.seq <= previous) throw new Error('Conversation history did not advance.');
@@ -3731,9 +3745,11 @@ export class HohHost {
   private async refreshThreadMode(thread: ThreadModel, fallback = thread.mode) {
     const generation = this.modeGenerations.get(thread.id) ?? 0;
     const process = this.accessProcessGeneration;
+    const revision = this.nextSessionAccessRevision(thread.id);
     try {
       const own = (await this.engine.request('hoh/executor/access/get', { executor: thread.executor, sessionId: thread.id }))?.session;
-      if (this.stopped || process !== this.accessProcessGeneration || (this.modeGenerations.get(thread.id) ?? 0) !== generation) return;
+      if (this.stopped || process !== this.accessProcessGeneration || (this.modeGenerations.get(thread.id) ?? 0) !== generation ||
+          revision < (this.sessionAccessApplied.get(thread.id) ?? 0)) return;
       // A just-created SDK session may not expose its executor binding until its first prompt.
       // access/set already accepted `fallback`, and there is no running launch to contradict it.
       if (!own) {
@@ -3743,6 +3759,7 @@ export class HohHost {
       let bindingChanged = false;
       if (isHohExecutor(own.executor) && exactMode(own.runtimeMode)) {
         if (thread.bindingKnown && thread.executor !== own.executor) return;
+        this.sessionAccessApplied.set(thread.id, revision);
         bindingChanged = !thread.bindingKnown || thread.executor !== own.executor;
         thread.executor = own.executor;
         thread.bindingKnown = true;
@@ -4893,13 +4910,12 @@ export class HohHost {
       }
     }
     await this.start();
-    // Window-owned list actions do not require opening the engine history. They remain usable
-    // while a cold conversation's history or access lookup is slow or unavailable.
-    const listAction = THREAD_ORGANIZATION_COMMANDS.has(type)
+    // List actions use shell metadata. A native child Stop uses the current process's live task handle.
+    const useInMemoryThread = type === 'subagent.stop' || THREAD_ORGANIZATION_COMMANDS.has(type)
       || ['thread.metadata.update', 'thread.pin', 'thread.unpin', 'thread.pin.reorder', 'thread.archive', 'thread.unarchive', 'thread.delete'].includes(type);
     try {
       const thread = typeof command.threadId === 'string'
-        ? listAction ? this.threads.get(command.threadId) : await this.loaded(command.threadId)
+        ? useInMemoryThread ? this.threads.get(command.threadId) : await this.loaded(command.threadId)
         : undefined;
       const needThread = () => { if (!thread) throw dispatchError(command, 'This chat does not exist.'); return thread; };
       switch (type) {
@@ -4941,18 +4957,14 @@ export class HohHost {
         case 'thread.stop': case 'run.interrupt': await this.cancel(needThread(), typeof command.runId === 'string' ? command.runId : undefined); break;
         case 'subagent.stop': {
           const target = needThread();
-          const agent = target.projection().subagents.find((entry: Record<string, any>) => entry.id === command.subagentId);
-          const ref = agent?.nativeTaskRef;
-          if (target.executor !== 'claude' || agent?.driver !== 'claudeAgent' || agent?.origin !== 'provider_native'
-            || agent.runId !== command.runId || !ref || ref.driver !== 'claudeAgent' || ref.strength !== 'strong'
-            || typeof ref.nativeId !== 'string' || typeof ref.fingerprint !== 'string'
-            || !['pending', 'running', 'waiting'].includes(agent.status)) {
+          const task = target.liveClaudeSubagentTask(command.subagentId, command.runId);
+          if (!task) {
             throw dispatchError(command, 'This Claude subagent is no longer available to stop.');
           }
           let result: any;
           try {
             result = await this.engine.request('hoh/subagent/stop', {
-              sessionId: target.id, taskId: ref.nativeId, toolUseId: ref.fingerprint,
+              sessionId: target.id, taskId: task.taskId, toolUseId: task.toolUseId,
             });
           } catch (error) {
             const message = errorText(error);

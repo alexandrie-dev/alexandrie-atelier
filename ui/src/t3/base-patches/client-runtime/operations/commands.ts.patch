@@ -1,8 +1,17 @@
 --- a/client-runtime/operations/commands.ts
 +++ b/client-runtime/operations/commands.ts
-@@ -842,0 +843,2 @@
+@@ -208,0 +209 @@
++  readonly nativeSubagentRunId?: RunId;
+@@ -842,0 +844,3 @@
 +        runtimeMode: input.runtimeMode,
 +        interactionMode: input.interactionMode,
-@@ -871,0 +874,2 @@
++        ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
+@@ -871,0 +876,2 @@
 +      runtimeMode: input.runtimeMode,
 +      interactionMode: input.interactionMode,
+@@ -890,2 +896,3 @@
+-    const projection = yield* getProjection(input.threadId);
+-    const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
++    const subagent = input.nativeSubagentRunId === undefined
++      ? (yield* getProjection(input.threadId)).subagents.find((agent) => agent.id === input.subagentId)
++      : { id: input.subagentId, origin: "provider_native" as const, runId: input.nativeSubagentRunId };

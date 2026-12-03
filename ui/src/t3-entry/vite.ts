@@ -1816,7 +1816,7 @@ function hohT3(): Plugin {
       scheduler,
       concurrency: {
         ...concurrency,
-        key: (command) => command.input.immediateStop
+        key: (command) => command.input.immediateStop || command.input.nativeSubagentRunId !== undefined
           ? JSON.stringify([command.environmentId, command.input.threadId, "stop"])
           : concurrency.key(command),
       },`,

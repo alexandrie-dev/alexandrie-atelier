@@ -36,6 +36,7 @@
     "web/components/chat/ProviderModelPicker.tsx",
     "web/components/chat/SkillInlineText.tsx",
     "web/components/chat/ThreadDetailsPanel.tsx",
+    "web/components/chat/ThreadRelationshipsControl.tsx",
     "web/components/chat/V2ItemInspector.tsx",
     "web/components/chat/runtimeModeConfig.ts",
     "web/components/chat/turnDetailAnnouncement.ts",
