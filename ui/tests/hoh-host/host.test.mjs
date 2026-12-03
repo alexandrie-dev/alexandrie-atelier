@@ -1730,7 +1730,12 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
   const engine = new FakeEngine();
   const blockers = ['slow-1', 'slow-2', 'slow-3', 'slow-4'];
   for (const id of blockers) engine.seed(id, id, []);
-  const selected = Object.assign(engine.seed('selected', 'Selected', []), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const selected = Object.assign(engine.seed('selected', 'Selected', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'selected-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['plugin:hoh/context-usage', { usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
   const reopened = Object.assign(engine.seed('reopened', 'Reopened', []), { executor: 'claude', model: 'old', runtimeMode: 'full' });
   const request = engine.request.bind(engine);
   const stalled = new Set();
@@ -1751,6 +1756,10 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     const stream = await client.stream('orchestration.subscribeThread', { threadId: 'selected', requestCompletionMarker: true });
     await stream.until(value => value.kind === 'snapshot' && value.projection.thread.modelSelection.model === 'old');
     await stream.until(value => value.kind === 'synchronized');
+    const history = await client.call('orchestration.getThreadProjection', { threadId: 'selected' });
+    assert.equal(history.runs[0].modelSelection.model, 'old');
+    assert.equal(history.providerTurns[0].model, 'old');
+    assert.equal([...host.thread('selected').usageTurns()][0].model, 'old');
     const open = () => client.call('orchestration.getThreadProjection', { threadId: 'reopened' });
     assert.equal((await open()).thread.modelSelection.model, 'old');
 
@@ -1762,6 +1771,7 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     engine.setStatus('ready');
     const updated = await stream.until(value => value.kind === 'snapshot' && value.projection.thread.modelSelection.model === 'mounted-model');
     assert.equal(updated.projection.thread.runtimeMode, 'approval-required');
+    assert.equal(updated.projection.runs[0].modelSelection.model, 'old', 'changing the selected model does not relabel past runs');
     assert.deepEqual([...stalled], blockers);
     const clicked = (await open()).thread;
     assert.deepEqual(clicked.modelSelection, { instanceId: 'codex', model: 'reopened-model' });
@@ -1794,6 +1804,44 @@ test('a late inventory read cannot restore older permissions after opening a col
     assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
     assert.equal(host.thread(id).shell().modelSelection.model, 'after');
   } finally { host.stop(); client.close(); release(); }
+});
+
+test('a failed background access refresh on a loaded unmounted chat requires fresh proof before sending', async t => {
+  for (const builtin of [true, false]) await t.test(builtin ? 'built-in' : 'external', async () => {
+    const engine = new FakeEngine();
+    const id = 'unmounted-access';
+    engine.seed(id, 'Chat', []);
+    const request = engine.request.bind(engine);
+    let unavailable = false;
+    let rechecks = 0;
+    engine.request = async (method, params) => {
+      if (method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+      if (unavailable) {
+        rechecks++;
+        if (!builtin) throw new Error('temporarily unavailable');
+        return { session: null };
+      }
+      return builtin ? { session: { builtin: true } } : request(method, params);
+    };
+    const { host, client } = connect(engine, { loadRetries: 0 });
+    try {
+      await client.call('orchestration.getThreadProjection', { threadId: id });
+      assert.equal(host.thread(id).builtin, builtin);
+      assert.equal(host.thread(id).bindingKnown, !builtin);
+      unavailable = true;
+      await host.home.refreshImportedSessions([id]);
+      await new Promise(resolve => setImmediate(resolve));
+      const before = rechecks;
+      assert(before > 0);
+      const send = await client.request('orchestration.dispatchCommand', {
+        type: 'message.dispatch', commandId: 'denied', threadId: id, messageId: 'denied', text: 'continue',
+      });
+      assert.notEqual(send._tag, 'Success');
+      assert(rechecks > before);
+      assert.equal(host.thread(id).builtin || host.thread(id).bindingKnown, false);
+      assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    } finally { host.stop(); client.close(); }
+  });
 });
 
 test('a loaded chat with unknown access sends its history once and resumes at the same sequence', async () => {
@@ -9220,7 +9268,7 @@ test('a saved send waits for the current chat binding and keeps its original req
   } finally { client.close(); host.stop(); }
 });
 
-test('warm chat search and tool output remain readable while its access check is pending', { timeout: 5000 }, async t => {
+test('warm chat search, tool output, export and Mark Done work while its access check is pending', { timeout: 5000 }, async t => {
   const threadId = 'warm-find-and-tool';
   const engine = new FakeEngine();
   const session = engine.seed(threadId, 'Cached conversation', [
@@ -9228,6 +9276,7 @@ test('warm chat search and tool output remain readable while its access check is
     ['user/message', { id: 'stored-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Find the copper plate' }] }],
     ['tool/call', { turn: 1, callId: 'inspect', name: 'custom_audit', arguments: {} }],
     ['tool/result', { turn: 1, message: { toolCallId: 'inspect', content: [{ type: 'text', text: 'Stored tool output' }] } }],
+    ['assistant/message', { turn: 1, message: { id: 'answer', content: [{ type: 'text', text: 'The result is ready' }] } }],
     ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
   ]);
   Object.assign(session, { executor: 'claude', model: 'claude-sonnet', runtimeMode: 'confirm' });
@@ -9249,11 +9298,15 @@ test('warm chat search and tool output remain readable while its access check is
   const itemId = projection.turnItems.find(item => item.toolName === 'custom_audit').id;
   assert.equal(projection.thread.runtimeMode, 'unknown');
   hold = true;
-  const [found, detail] = await Promise.all([
+  const [found, detail, exported, completed] = await Promise.all([
     client.call('orchestration.searchThread', { threadId, query: 'copper plate' }),
     client.call('orchestration.getTurnItem', { threadId, itemId }),
+    host.home.exportConversation(threadId),
+    host.home.complete(threadId, 1),
   ]);
   assert.equal(checks, 1);
   assert.equal(found.match.entryId, 'msg-stored-prompt');
   assert.equal(detail.item.output, 'Stored tool output');
+  assert.equal(exported.messages.at(-1).text, 'The result is ready');
+  assert.equal(completed, true);
 });

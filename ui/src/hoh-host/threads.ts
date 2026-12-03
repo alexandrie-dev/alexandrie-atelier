@@ -124,7 +124,7 @@ function readGoal(value: unknown): Goal | null {
   const pauseReason = text(data.pauseReason).trim();
   return { objective, status, ...(pauseReason ? { pauseReason } : {}), tokensUsed: usage(data.tokensUsed), tokenBudget: usage(data.tokenBudget), timeUsedSeconds: usage(data.timeUsedSeconds) };
 }
-interface Run { id: string; ordinal: number; model: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
+interface Run { id: string; ordinal: number; model?: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
 /** Items are appended in ordinal order. Removed transient rows can leave gaps. */
 function firstAtOrdinal(items: readonly Item[], ordinal: number) {
@@ -292,7 +292,16 @@ export class ThreadModel {
   composerTitleSeed?: string;
   createdAt: number;
   updatedAt: number;
-  model: string;
+  private selectedModel: string;
+  get model() { return this.selectedModel; }
+  set model(value: string) {
+    // History can be replayed before the first binding arrives. Fill only missing
+    // run models once, preserving models recorded by individual journal turns.
+    if (this.selectedModel === 'unknown' && value !== 'unknown') {
+      for (const run of this.runs) run.model ??= value;
+    }
+    this.selectedModel = value;
+  }
   mode: HohAccessMode;
   executor: HohExecutor;
   bindingKnown: boolean;
@@ -435,7 +444,7 @@ export class ThreadModel {
     this.automaticTitlePending = seed.automaticTitle ?? (!this.title.trim() || /^(?:new chat|new thread)$/i.test(this.title.trim()));
     this.createdAt = seed.createdAt;
     this.updatedAt = seed.updatedAt ?? seed.createdAt;
-    this.model = seed.model;
+    this.selectedModel = seed.model;
     this.mode = seed.mode;
     this.executor = seed.executor ?? 'claude';
     this.bindingKnown = seed.bindingKnown ?? true;
@@ -757,7 +766,8 @@ export class ThreadModel {
         previous.completedAt = this.inferredEnd(previous, at);
       }
     }
-    const run: Run = { id: 'run-' + messageId, ordinal: this.runs.length + 1, model: this.model, userMessageId: messageId, status: queued ? 'queued' : 'running', requestedAt: at, startedAt: queued ? null : at, completedAt: null };
+    const model = !this.bindingKnown && this.model === 'unknown' ? undefined : this.model;
+    const run: Run = { id: 'run-' + messageId, ordinal: this.runs.length + 1, model, userMessageId: messageId, status: queued ? 'queued' : 'running', requestedAt: at, startedAt: queued ? null : at, completedAt: null };
     this.runs.push(run);
     this.runsById.set(run.id, run);
     // A stream notification can precede the durable user message that creates its run.
@@ -1910,7 +1920,7 @@ export class ThreadModel {
   *usageTurns() {
     if (!this.bindingKnown) return;
     for (const run of this.runs) {
-      if (run.tokenUsage) yield { model: run.model, usage: run.tokenUsage, cacheCreationTokens: run.cacheCreationTokens ?? 0 };
+      if (run.tokenUsage) yield { model: run.model ?? 'unknown', usage: run.tokenUsage, cacheCreationTokens: run.cacheCreationTokens ?? 0 };
     }
   }
 
@@ -2042,7 +2052,7 @@ export class ThreadModel {
       },
       runs: this.runs.map(run => ({
         id: run.id, threadId: this.id, ordinal: run.ordinal, providerInstanceId: this.instanceId(),
-        modelSelection: { instanceId: this.instanceId(), model: run.model }, providerThreadId: null, userMessageId: run.userMessageId,
+        modelSelection: { instanceId: this.instanceId(), model: run.model ?? 'unknown' }, providerThreadId: null, userMessageId: run.userMessageId,
         rootNodeId: null, activeAttemptId: null, status: run.status, requestedAt: iso(run.requestedAt),
         startedAt: run.startedAt === null ? null : iso(run.startedAt), completedAt: run.completedAt === null ? null : iso(run.completedAt),
         checkpointId: null, contextHandoffId: null,
@@ -2051,7 +2061,7 @@ export class ThreadModel {
       providerTurns: this.runs.filter(run => run.tokenUsage).map(run => ({
         id: 'provider-turn-' + run.id, providerThreadId: 'hoh-' + this.id, nodeId: NODE_ID, runAttemptId: null,
         nativeTurnRef: null, ordinal: run.ordinal, status: run.status === 'waiting' ? 'running' : run.status, startedAt: run.startedAt === null ? null : iso(run.startedAt),
-        completedAt: run.completedAt === null ? null : iso(run.completedAt), tokenUsage: { ...run.tokenUsage! }, model: run.model,
+        completedAt: run.completedAt === null ? null : iso(run.completedAt), tokenUsage: { ...run.tokenUsage! }, model: run.model ?? 'unknown',
       })),
       runtimeRequests: this.requests.filter(request => request.kind !== 'secret').map(request => ({
         id: request.id, nodeId: NODE_ID, providerTurnId: null, nativeRequestRef: null, kind: request.kind, status: request.status,

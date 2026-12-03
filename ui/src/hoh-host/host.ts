@@ -1058,7 +1058,7 @@ export class HohHost {
     /** A portable, content-only snapshot assembled from every journal page, independent of T3's bounded view. */
     exportConversation: async (threadId: string) => {
       if (typeof threadId !== 'string' || !threadId || threadId.length > 256) throw new Error('Choose a valid chat to export.');
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       if (!thread || this.threads.get(threadId) !== thread) throw new Error('This chat is no longer available. Refresh and try again.');
       if (!this.journalFor(thread).ready) throw new Error('The saved conversation history is unavailable. Reopen this chat and retry the export.');
       const messages = [...thread.searchableMessages()].reverse().map(({ role, text, createdAt }) => ({
@@ -1084,7 +1084,7 @@ export class HohHost {
     },
     /** A completed answer becomes Done only by the person's explicit action on that exact turn. */
     complete: async (threadId: string, turnOrdinal?: number) => {
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       const disposition = this.homeDispositions.get(threadId);
       const latest = thread?.home();
       const entry = latest && disposition && latest.turnOrdinal !== disposition.turnOrdinal && this.failedHomePrompts.has(threadId)
@@ -1135,7 +1135,7 @@ export class HohHost {
       const context = this.secretaryContexts.get(threadId);
       if (!context) return null;
       await this.start();
-      const thread = await this.loaded(threadId);
+      const thread = await this.loaded(threadId, false, true);
       if (!thread || thread.archivedAt !== null || this.deletingThreads.has(threadId)
         || this.threads.get(threadId) !== thread || this.secretaryContexts.get(threadId) !== context) return null;
       const answer = thread.lastCompletedAssistantReply();
@@ -2145,12 +2145,15 @@ export class HohHost {
           const current = inventory.checks.get(thread);
           if (current?.fallback === check) delete current.fallback;
           if (current === check) {
-            if (!background && (thread.loaded || !readFailed) &&
+            const hadBinding = thread.bindingKnown || thread.builtin;
+            const needsNewProof = (thread.loaded && hadBinding) || (!background && (thread.loaded || !readFailed));
+            if (needsNewProof &&
                 (this.modeGenerations.get(thread.id) ?? 0) === modeGeneration &&
                 accessRevision >= (this.sessionAccessApplied.get(thread.id) ?? 0)) {
               this.sessionAccessApplied.set(thread.id, accessRevision);
               this.sessionAccessKnown.delete(thread.id);
-              if (thread.bindingKnown || thread.builtin) {
+              if (hadBinding) {
+                this.notificationAccess.delete(thread.id);
                 thread.bindingKnown = false;
                 thread.builtin = false;
                 this.changed(thread.id);
