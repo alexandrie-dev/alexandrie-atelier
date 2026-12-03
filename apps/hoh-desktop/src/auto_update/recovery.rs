@@ -202,7 +202,6 @@ impl Recovery {
         let staged_bundle = staging.join(package.install_dir);
         fs::rename(package.staged_in(&unpacked)?, &staged_bundle)?;
         fs::remove_dir_all(unpacked)?;
-        fs::remove_file(staging.join(package.asset_name()))?;
         let candidate = package.open_lease(&staged_bundle)?;
         candidate.try_lock()?;
         sync_tree(&staged_bundle)?;
@@ -676,7 +675,6 @@ mod tests {
         }
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(staging.join(package.asset_name()), b"archive").unwrap();
         (installed, staging)
     }
 }
