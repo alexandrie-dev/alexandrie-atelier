@@ -247,7 +247,12 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
   const locale = useLocale();
   const waiting = entry.state === 'waiting';
   const compact = !waiting && !entry.pluginCreator;
-  const subagents = entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null;
+  const subagents = entry.agents.length > 0 ? (
+    <div className="hoh-subs">
+      <span className="hoh-subs__label">{localized(locale, 'Subagents', 'Субагенты')}</span>
+      {entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}
+    </div>
+  ) : null;
   const project = waiting && !grouped && !entry.pluginCreator ? projectLabel(entry.projectId, view.where(entry)) : null;
   const label = waiting
     ? localized(locale, waitingLabel(entry), entry.stopped ? 'Остановлен' : entry.interrupted ? 'Прерван' : entry.canComplete ? 'Готов к проверке' : 'Ожидает вашего ответа')

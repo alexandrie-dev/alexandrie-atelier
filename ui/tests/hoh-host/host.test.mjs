@@ -5999,9 +5999,10 @@ test('Codex subagents update the parent projection and replay from the journal',
   assert(live.subagents.every(agent => agent.startedAt && agent.completedAt === null));
   host.flush();
   assert.deepEqual(host.home.entries().find(entry => entry.id === id).agents.map(agent => [agent.name, agent.state]), [
-    ['Backend Protocol', 'working'], ['/root/frontend_chat', 'working'],
+    ['Backend Protocol', 'working'], ['Frontend chat', 'working'],
   ], 'Home shows native Codex agents while the parent turn is still running');
 
+  update({ id: 'cx-b', prompt: 'Проверить окно чата\nПодробности поручения' });
   update({ id: 'cx-a', status: 'completed', result: 'Schema checked' });
   const liveResult = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents[0]?.status === 'completed')).projection;
   assert.equal(liveResult.runs[0].status, 'running');
@@ -6021,7 +6022,7 @@ test('Codex subagents update the parent projection and replay from the journal',
   assert.equal(settled.runs[0].status, 'completed');
   host.flush();
   assert.deepEqual(host.home.entries().find(entry => entry.id === id).agents.map(agent => [agent.name, agent.state, agent.result]), [
-    ['Backend Protocol', 'done', 'Schema checked'], ['/root/frontend_chat', 'failed', 'Task failed'],
+    ['Backend Protocol', 'done', 'Schema checked'], ['Проверить окно чата', 'failed', 'Task failed'],
   ], 'Home keeps exact Codex outcomes and complete reports after the parent answer');
   assert.deepEqual(settled.messages.map(message => message.text), ['Review the protocol']);
   client.close();

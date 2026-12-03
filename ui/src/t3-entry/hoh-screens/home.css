@@ -500,6 +500,7 @@ html.dark[data-theme-id='hoh'] [data-hoh-home-review] + .chat-composer-lane [dat
 .hoh-tick { width: 12px; height: 12px; flex-shrink: 0; color: var(--success-foreground, var(--primary)); }
 .hoh-tick[data-failed] { color: var(--destructive-foreground, var(--warning)); }
 .hoh-subs { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--border); padding-top: 8px; }
+.hoh-subs__label { color: var(--muted-foreground); font-size: 0.6875rem; font-weight: 600; }
 .hoh-sub { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; min-width: 0; }
 .hoh-sub__copy { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .hoh-sub__name, .hoh-sub__step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

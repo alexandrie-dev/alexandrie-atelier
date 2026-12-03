@@ -91,6 +91,17 @@ interface NativeSubagent {
   updatedAt: string;
 }
 
+function codexHomeAgentName(agent: NativeSubagent): string {
+  const title = agent.title;
+  if (title && !title.startsWith('/root/')) return title;
+
+  const assignment = agent.prompt.split('\n', 1)[0].trim();
+  if (assignment) return assignment;
+
+  const leaf = title?.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g, ' ').trim();
+  return leaf ? leaf.charAt(0).toUpperCase() + leaf.slice(1) : 'Codex agent';
+}
+
 type RunStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'failed' | 'cancelled';
 interface TokenUsage { usedTokens: number; maxTokens?: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; updatedAt: string }
 const GOAL_STATUSES = ['active', 'paused', 'blocked', 'usage_limited', 'budget_limited', 'complete'] as const;
@@ -2011,7 +2022,7 @@ export class ThreadModel {
         : agent.status === 'failed' ? 'failed'
         : agent.status === 'interrupted' || agent.status === 'cancelled' ? 'interrupted' : 'done';
       agents.push({
-        id: agent.id, name: agent.title || agent.prompt.split('\n')[0] || 'Codex agent', kind: 'Codex', state,
+        id: agent.id, name: codexHomeAgentName(agent), kind: 'Codex', state,
         startedAt: Date.parse(agent.startedAt), doneAt: itemIsOpen(agent.status) ? null : Date.parse(agent.completedAt ?? agent.updatedAt),
         currentStep: itemIsOpen(agent.status) ? agent.result?.slice(0, 160) ?? null : null,
         result: agent.result,
