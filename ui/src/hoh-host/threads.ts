@@ -295,6 +295,7 @@ export class ThreadModel {
   private selectedModel: string;
   private modelConfirmed: boolean;
   private runsWithoutModel = false;
+  get hasConfirmedModel() { return this.modelConfirmed; }
   get model() { return this.selectedModel; }
   set model(value: string) {
     this.selectedModel = value;

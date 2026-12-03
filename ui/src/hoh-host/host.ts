@@ -2195,7 +2195,7 @@ export class HohHost {
             model = this.preferredKimiModel(thread.id, executor) ?? model ?? thread.latestKimiJournalModel()
               ?? (thread.bindingKnown && thread.executor === executor ? thread.model : 'default');
           } else {
-            model ??= !background && thread.bindingKnown && thread.executor === executor ? thread.model : this.model(executor);
+            model ??= !background && thread.hasConfirmedModel && thread.executor === executor ? thread.model : this.model(executor);
           }
           if (!explicitModel && executor !== 'kimi' && !this.discoveries[executor]) this.catalogPending.add(thread.id);
           else this.catalogPending.delete(thread.id);
@@ -2207,6 +2207,7 @@ export class HohHost {
           this.sessionAccessApplied.set(thread.id, accessRevision);
           this.sessionAccessKnown.add(thread.id);
           if (thread.bindingKnown !== Boolean(external) || thread.builtin !== builtin || thread.executor !== executor || thread.model !== model ||
+              (!thread.hasConfirmedModel && model !== 'unknown') ||
               thread.mode !== mode || (runningInteraction !== null && thread.runningInteractionMode !== runningInteraction)) {
             thread.bindingKnown = Boolean(external);
             thread.builtin = builtin;
@@ -2382,7 +2383,7 @@ export class HohHost {
             && generation === (this.modeGenerations.get(thread.id) ?? 0) && processGeneration === this.accessProcessGeneration) {
             const boundMode = exactMode(own.runtimeMode);
             if (isHohExecutor(own.executor) && boundMode && (!thread.bindingKnown || thread.executor === own.executor)) {
-              const needsModel = !thread.bindingKnown || thread.model === 'unknown';
+              const needsModel = !thread.hasConfirmedModel;
               thread.executor = own.executor;
               thread.bindingKnown = true;
               thread.builtin = false;
@@ -3745,6 +3746,10 @@ export class HohHost {
         bindingChanged = !thread.bindingKnown || thread.executor !== own.executor;
         thread.executor = own.executor;
         thread.bindingKnown = true;
+        if (!thread.hasConfirmedModel && typeof own.model === 'string' && own.model && own.model !== 'unknown') {
+          thread.model = this.preferredKimiModel(thread.id, thread.executor) ?? own.model;
+          bindingChanged = true;
+        }
       }
       this.sessionAccessKnown.add(thread.id);
       const actual = effectiveSessionMode(own, fallback);

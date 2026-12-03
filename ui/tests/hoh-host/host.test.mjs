@@ -1741,7 +1741,7 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
   ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
   const cached = JSON.stringify({ version: 2, sessions: [{
-    id: 'reopened', title: 'Reopened', createdAt: reopened.createdAt, updatedAt: reopened.updatedAt, model: 'cached-before-other-window', executor: 'claude',
+    id: 'reopened', title: 'Reopened', createdAt: reopened.updatedAt, updatedAt: reopened.updatedAt, model: 'cached-before-other-window', executor: 'claude',
   }] });
   const storage = { getItem: key => key === mod.host.STORAGE_KEY ? cached : null, setItem() {} };
   const request = engine.request.bind(engine);
@@ -1825,6 +1825,45 @@ test('a provider binding without a verified model leaves journal runs open to la
     thread.model = 'next-choice';
     assert.equal(thread.projection().runs[0].modelSelection.model, 'verified-B');
   }
+});
+
+test('a live status confirms the matching cached model before journal replay and usage attribution', async () => {
+  const engine = new FakeEngine();
+  const id = 'cached-status-before-journal';
+  const session = Object.assign(engine.seed(id, 'Chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'model-A', runtimeMode: 'confirm' });
+  const cached = JSON.stringify({ version: 2, sessions: [{
+    id, title: 'Chat', createdAt: session.updatedAt, updatedAt: session.updatedAt, executor: 'claude', model: 'model-A', mode: 'confirm',
+  }] });
+  const storage = { getItem: key => key === mod.host.STORAGE_KEY ? cached : null, setItem() {} };
+  const inventory = Promise.withResolvers();
+  const statusRead = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/list') await inventory.promise;
+    const reply = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) statusRead.resolve();
+    return reply;
+  };
+  const { host, client } = connect(engine, { storage, loadRetries: 0 });
+  try {
+    await client.call('server.getConfig', {});
+    assert.equal(host.thread(id).model, 'model-A');
+    assert.equal(host.thread(id).bindingKnown, false);
+    engine.emitStatus(id, 'idle');
+    await statusRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.thread(id).bindingKnown, true);
+    const snapshot = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(snapshot.runs[0].modelSelection.model, 'model-A');
+    assert.equal(snapshot.providerTurns[0].model, 'model-A');
+    host.thread(id).model = 'model-B';
+    assert.equal([...host.thread(id).usageTurns()][0].model, 'model-A');
+  } finally { inventory.resolve(); host.stop(); client.close(); }
 });
 
 test('a failed background access refresh on a loaded unmounted chat requires fresh proof before sending', async t => {
