@@ -572,13 +572,13 @@ pub async fn open_external_ui_plugin(
 }
 
 #[tauri::command]
-pub fn reply_external_ui_secretary(
+pub async fn reply_external_ui_secretary(
     window: WebviewWindow,
     workspace_id: u32,
     request_id: u32,
     value: Option<String>,
     error: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     ensure_main(&window)?;
     if workspace_id == 0
         || request_id == 0
@@ -591,10 +591,21 @@ pub fn reply_external_ui_secretary(
         return Err("Invalid Cabinet chat reply.".into());
     }
     #[cfg(target_os = "linux")]
-    window
-        .run_on_main_thread(move || linux::reply_secretary(workspace_id, request_id, value, error))
-        .map_err(|_| "The Cabinet could not receive the chat reply.".to_owned())?;
-    Ok(())
+    {
+        let (send, mut receive) = tauri::async_runtime::channel(1);
+        window
+            .run_on_main_thread(move || {
+                let accepted = linux::reply_secretary(workspace_id, request_id, value, error);
+                let _ = send.try_send(accepted);
+            })
+            .map_err(|_| "The Cabinet could not receive the chat reply.")?;
+        receive
+            .recv()
+            .await
+            .ok_or_else(|| "The Cabinet closed before receiving the chat reply.".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(false)
 }
 
 #[tauri::command]
@@ -2083,16 +2094,17 @@ mod linux {
         request_id: u32,
         value: Option<String>,
         error: Option<String>,
-    ) {
+    ) -> bool {
         WORKSPACE.with_borrow(|workspace| {
             if let Some(page) = workspace
                 .as_ref()
                 .and_then(|workspace| workspace.page.as_ref())
                 && let Some(bridge) = &page.secretary_chat
             {
-                bridge.reply(&page.view, workspace_id, request_id, value, error);
+                return bridge.reply(&page.view, workspace_id, request_id, value, error);
             }
-        });
+            false
+        })
     }
 
     pub(super) fn layout_workspace(

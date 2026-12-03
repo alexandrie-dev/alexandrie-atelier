@@ -74,6 +74,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
     const mutation = new MutationObserver(schedule);
     const workspaceId = ++workspaceSequence;
     const channel = new Channel<SecretaryChatEvent>();
+    let latestRequestId = 0;
     channel.onmessage = event => {
       if (!active) return;
       if (event.type === 'mountFailed') {
@@ -83,9 +84,12 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
         return;
       }
       if (event.type !== 'secretaryChat' || !event.requestId || !event.action) return;
+      latestRequestId = event.requestId;
+      const isCurrent = () => active && latestRequestId === event.requestId;
       const chat = secretaryRef.current;
+      let accepted = false;
       const reply = (result: { value: string | null } | { error: string }) => {
-        if (active) return invoke('reply_external_ui_secretary', {
+        if (isCurrent()) return invoke<boolean>('reply_external_ui_secretary', {
           workspaceId, requestId: event.requestId, ...result,
         });
       };
@@ -95,11 +99,18 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
           return;
         }
         if (!event.input) throw new Error('Не передан контекст кабинета.');
-        const target = await chat.prepare(id, event.input, () => active);
-        if (!target) return;
-        await reply({ value: null });
-        if (active) await chat.open(target);
+        await chat.open(id, event.input, isCurrent, async () => {
+          accepted = await reply({ value: null }) === true;
+          return accepted;
+        });
       })().catch(failure => {
+        if (!isCurrent()) return;
+        if (accepted) {
+          mountFailed = true;
+          onError(failure);
+          schedule();
+          return;
+        }
         void reply({ error: externalUiError(failure, 'Не удалось открыть чат секретаря.') })
           ?.catch(onError);
       });
