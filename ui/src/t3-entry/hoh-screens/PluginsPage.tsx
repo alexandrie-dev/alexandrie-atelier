@@ -4,8 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { PluginInventoryItem } from '../../hoh-host/plugin-inventory';
 import { EntityLogo, entityText, pluginEntity } from './plugin-entities';
 import { ExternalUiPluginRemove, ExternalUiPlugins, openInstalledUiPlugin } from './ExternalUiPlugins';
-import { externalUiError, useExternalUiCatalog, type PagePlugin } from './external-ui-sdk';
-import listings from './marketplace/official.json';
+import { externalUiError, useExternalUiCatalog, useMarketplaceListings, type PagePlugin } from './external-ui-sdk';
 import { pages } from './pages';
 import './plugins.css';
 
@@ -239,6 +238,7 @@ function OfficialPluginDetail({ plugin, title, description, artwork, backRef, on
 
 export function PluginsPage({ inventory, session }: { inventory?: Inventory; session?: string } = {}) {
   const { desktop, catalog } = useExternalUiCatalog();
+  const { listings } = useMarketplaceListings(desktop && catalog !== null);
   const [plugins, setPlugins] = useState<PluginInventoryItem[] | null>(null);
   const [error, setError] = useState('');
   const [inventoryAttempt, setInventoryAttempt] = useState(0);

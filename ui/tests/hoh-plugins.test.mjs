@@ -8,12 +8,12 @@ const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginsPa
 const creatorPage = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginCreatorPage.tsx');
 const creatorCss = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/plugin-creator.css');
 const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
+const useMarketplaceListings = () => ({ listings });
 const pageMocks = {
   './ExternalUiPlugins': {
     ExternalUiPlugins: 'external-ui-plugins', ExternalUiPluginRemove: 'remove-external-ui-plugin',
   },
-  './marketplace/official.json': { __esModule: true, default: listings },
-  './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: false, catalog: null }) },
+  './external-ui-sdk': { useMarketplaceListings, useExternalUiCatalog: () => ({ desktop: false, catalog: null }) },
 };
 
 test('Sidebar pages give focus to their headings once when mounted', () => {
@@ -34,14 +34,15 @@ test('Plugin Creator has a themed keyboard focus ring and wraps submission contr
 });
 
 test('adds recognized Marketplace releases to the installed puzzle grid as the catalog changes', async () => {
-  const [cabinet, carousel] = listings;
+  const [cabinet] = listings;
+  const carousel = { ...listings[1], id: 'new-carousel', name: 'New Carousel' };
   const catalog = { packages: [
     { id: cabinet.id, version: '0.0.3', digest: cabinet.previousDigests[0] },
     { id: carousel.id, version: carousel.version, digest: 'sha256:local-copy' },
   ] };
   const h = componentHarness(page, 'PluginsPage', {
     ...pageMocks,
-    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+    './external-ui-sdk': { useMarketplaceListings: () => ({ listings: [cabinet, carousel] }), useExternalUiCatalog: () => ({ desktop: true, catalog }) },
   }, { inventory: { list: async () => [] } });
   await h.settle();
   const card = id => h.nodes().find(node => node.props['data-plugin-id'] === id);
@@ -65,7 +66,7 @@ test('counts and filters external plugins while counting each official release o
   ], rejected: [], prepared: null };
   const h = componentHarness(page, 'PluginsPage', {
     ...pageMocks,
-    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+    './external-ui-sdk': { useMarketplaceListings, useExternalUiCatalog: () => ({ desktop: true, catalog }) },
   }, { inventory: { list: async () => [] } });
   await h.settle();
   assert.match(h.text(), /2 installed/);
@@ -84,7 +85,7 @@ test('opens Marketplace from the installed plugins page', async () => {
   const h = componentHarness(page, 'PluginsPage', {
     ...pageMocks,
     './pages': { pages: { open: name => opened.push(name) } },
-    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog: { packages: [], rejected: [] } }) },
+    './external-ui-sdk': { useMarketplaceListings, useExternalUiCatalog: () => ({ desktop: true, catalog: { packages: [], rejected: [] } }) },
   }, { inventory: { list: async () => [] } });
   await h.settle();
   h.nodes().find(node => node.props.className === 'hoh-plugins__marketplace').props.onClick();
@@ -154,7 +155,7 @@ test('reports inventory failure instead of claiming the plugin list is empty', a
   const h = componentHarness(page, 'PluginsPage', {
     ...pageMocks,
     './pages': { pages: { open: name => opened.push(name) } },
-    './external-ui-sdk': { useExternalUiCatalog: () => ({ desktop: true, catalog }) },
+    './external-ui-sdk': { useMarketplaceListings, useExternalUiCatalog: () => ({ desktop: true, catalog }) },
   }, { inventory: { list: async () => { attempts++; if (attempts === 1) throw new Error('offline'); return []; } } });
   await h.settle();
   assert.match(h.text(), /Could not load the built-in plugin inventory/);

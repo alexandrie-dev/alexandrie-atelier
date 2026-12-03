@@ -267,6 +267,12 @@
           "markdownDescription": "Enables the list_external_ui_plugins command without any pre-configured scope."
         },
         {
+          "description": "Enables the list_marketplace_plugins command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-marketplace-plugins",
+          "markdownDescription": "Enables the list_marketplace_plugins command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_external_ui_plugin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-external-ui-plugin",
@@ -481,6 +487,12 @@
           "type": "string",
           "const": "deny-list-external-ui-plugins",
           "markdownDescription": "Denies the list_external_ui_plugins command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_marketplace_plugins command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-marketplace-plugins",
+          "markdownDescription": "Denies the list_marketplace_plugins command without any pre-configured scope."
         },
         {
           "description": "Denies the open_external_ui_plugin command without any pre-configured scope.",

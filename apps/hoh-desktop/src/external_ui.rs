@@ -65,6 +65,20 @@ pub struct MarketplaceRelease {
     pub(super) permissions: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplaceListing {
+    id: String,
+    name: String,
+    description: String,
+    version: String,
+    commit: String,
+    digest: String,
+    permissions: Vec<String>,
+    #[serde(default)]
+    previous_digests: Vec<String>,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceBounds {
@@ -373,6 +387,21 @@ pub async fn rollback_external_ui_plugin(
 
 #[cfg(target_os = "linux")]
 mod marketplace;
+
+#[tauri::command]
+pub async fn list_marketplace_plugins(
+    window: WebviewWindow,
+) -> Result<Vec<MarketplaceListing>, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(marketplace::list)
+            .await
+            .map_err(|_| "The Marketplace update check was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+}
 
 #[tauri::command]
 pub async fn install_marketplace_plugin(

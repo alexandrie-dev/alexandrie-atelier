@@ -38,6 +38,7 @@ fn main() {
             "preview_external_ui_plugin",
             "confirm_external_ui_replacement",
             "rollback_external_ui_plugin",
+            "list_marketplace_plugins",
             "install_marketplace_plugin",
             "remove_external_ui_plugin",
             "remove_rejected_external_ui_plugin",

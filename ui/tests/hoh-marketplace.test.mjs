@@ -23,6 +23,8 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
       externalUiError: failure => String(failure),
       installMarketplacePlugin: install,
       refreshExternalUiCatalog: refresh,
+      refreshMarketplaceListings: async () => {},
+      useMarketplaceListings: () => ({ listings, status: 'ready', error: '' }),
       useExternalUiCatalog: () => ({ desktop: true, catalog, error }),
     },
     './marketplace/official.json': { __esModule: true, default: listings },
@@ -33,6 +35,51 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
     './pages': { pages: { open() {} } },
   };
 }
+
+test('discovers a new publication on open and installs it after a failed check is retried', async () => {
+  const release = { ...listings[0], id: 'release-board', name: 'Release Board', version: '2.0.0' };
+  const plugin = { id: release.id, name: release.name, version: release.version, digest: release.digest };
+  let packages = [];
+  let checks = 0;
+  const calls = [];
+  const modules = mocks();
+  delete modules['./external-ui-sdk'];
+  modules['@tauri-apps/api/core'] = { invoke: async (command, args) => {
+    if (command === 'list_marketplace_plugins') {
+      if (++checks === 1) throw new Error('GitHub unavailable');
+      return [release];
+    }
+    if (command === 'install_marketplace_plugin') {
+      calls.push(args);
+      packages = [plugin];
+      return { package: plugin, catalog: { packages, rejected: [], prepared: null } };
+    }
+    assert.equal(command, 'list_external_ui_plugins');
+    return { packages, rejected: [], prepared: null };
+  } };
+  const h = componentHarness(page, 'PluginMarketplace', modules, {}, { __TAURI_INTERNALS__: {} });
+  await h.settle();
+  h.forceRender();
+  assert.match(h.text(), /GitHub unavailable/);
+  assert.ok(h.nodes().find(node => node.props['aria-label'] === 'Install Cabinet').disabled);
+  h.nodes().find(node => node.type === 'button' && textOf(node).includes('Check for updates')).props.onClick();
+  await h.settle();
+  h.forceRender();
+  assert.equal(checks, 2);
+  assert.doesNotMatch(h.text(), /GitHub unavailable|Review Carousel/);
+  assert.ok(!h.nodes().some(node => node.type === 'img'));
+  const install = h.nodes().find(node => node.props['aria-label'] === 'Install Release Board');
+  assert.ok(install && !install.disabled);
+  install.props.onClick();
+  install.props.onClick();
+  await h.settle();
+  h.forceRender();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].release.commit, release.commit);
+  assert.equal(calls[0].release.version, '2.0.0');
+  assert.ok(h.nodes().some(node => node.props.role === 'status' && textOf(node).includes('Installed')));
+  h.unmount();
+});
 
 test('shows release version and permissions before binding install to that exact release', async () => {
   let selected;
@@ -128,7 +175,7 @@ test('repairs a rejected official plugin from Marketplace after explicit permiss
   assert.match(h.text(), /Repair Cabinet\?/);
   assert.match(h.text(), /Review the requested access and confirm/);
   assert.match(h.text(), /Storage — saves data in the current Atelier profile/);
-  assert.match(h.text(), /Report preview — opens Cabinet reports inside Atelier/);
+  assert.match(h.text(), /Report preview — opens reports inside Atelier/);
   assert.equal(calls.length, 0, 'opening the confirmation does not install or approve permissions');
 
   await h.click('Allow permissions and repair');

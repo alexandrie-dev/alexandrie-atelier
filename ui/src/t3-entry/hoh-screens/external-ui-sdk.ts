@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { HomeEntry } from '../../hoh-host/threads';
 import { createPanelQueueDelivery } from './panel-queue-delivery.mjs';
+import bundledListings from './marketplace/official.json';
 
 export interface PagePlugin {
   id: string;
@@ -102,6 +103,50 @@ export interface MarketplaceRelease {
   commit: string;
   digest: string;
   permissions: string[];
+}
+
+export interface MarketplaceListing extends MarketplaceRelease {
+  name: string;
+  description: string;
+  previousDigests?: string[];
+}
+
+interface MarketplaceCatalog {
+  listings: MarketplaceListing[];
+  status: 'initial' | 'checking' | 'ready' | 'error';
+  error: string;
+}
+
+let marketplace: MarketplaceCatalog = { listings: bundledListings, status: 'initial', error: '' };
+let marketplaceRequest: Promise<void> | undefined;
+const marketplaceListeners = new Set<() => void>();
+const readMarketplace = () => marketplace;
+function subscribeMarketplace(listener: () => void) {
+  marketplaceListeners.add(listener);
+  return () => { marketplaceListeners.delete(listener); };
+}
+function publishMarketplace(state: MarketplaceCatalog) {
+  marketplace = state;
+  for (const listener of marketplaceListeners) listener();
+}
+
+export function refreshMarketplaceListings() {
+  if (marketplaceRequest) return marketplaceRequest;
+  marketplaceRequest = invoke<MarketplaceListing[]>('list_marketplace_plugins')
+    .then(listings => publishMarketplace({ listings, status: 'ready', error: '' }))
+    .catch(error => publishMarketplace({
+      ...marketplace, status: 'error',
+      error: externalUiError(error, 'Could not check the Marketplace on GitHub.'),
+    }))
+    .finally(() => { marketplaceRequest = undefined; });
+  publishMarketplace({ ...marketplace, status: 'checking', error: '' });
+  return marketplaceRequest;
+}
+
+export function useMarketplaceListings(enabled: boolean) {
+  const state = useSyncExternalStore(subscribeMarketplace, readMarketplace, readMarketplace);
+  useEffect(() => { if (enabled) void refreshMarketplaceListings(); }, [enabled]);
+  return state;
 }
 
 export async function installMarketplacePlugin(
