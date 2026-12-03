@@ -297,6 +297,18 @@
           "markdownDescription": "Enables the open_update_releases command without any pre-configured scope."
         },
         {
+          "description": "Enables the pi_setup_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pi-setup-read",
+          "markdownDescription": "Enables the pi_setup_read command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pi_setup_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pi-setup-save",
+          "markdownDescription": "Enables the pi_setup_save command without any pre-configured scope."
+        },
+        {
           "description": "Enables the pick_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-pick-folder",
@@ -565,6 +577,18 @@
           "type": "string",
           "const": "deny-open-update-releases",
           "markdownDescription": "Denies the open_update_releases command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pi_setup_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pi-setup-read",
+          "markdownDescription": "Denies the pi_setup_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pi_setup_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pi-setup-save",
+          "markdownDescription": "Denies the pi_setup_save command without any pre-configured scope."
         },
         {
           "description": "Denies the pick_folder command without any pre-configured scope.",

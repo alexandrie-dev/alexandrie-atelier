@@ -297,6 +297,18 @@
           "markdownDescription": "Enables the preview_html command without any pre-configured scope."
         },
         {
+          "description": "Enables the pi_setup_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pi-setup-read",
+          "markdownDescription": "Enables the pi_setup_read command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pi_setup_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pi-setup-save",
+          "markdownDescription": "Enables the pi_setup_save command without any pre-configured scope."
+        },
+        {
           "description": "Enables the project_available_editors command without any pre-configured scope.",
           "type": "string",
           "const": "allow-project-available-editors",
@@ -565,6 +577,18 @@
           "type": "string",
           "const": "deny-reply-external-ui-secretary",
           "markdownDescription": "Denies the reply_external_ui_secretary command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pi_setup_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pi-setup-read",
+          "markdownDescription": "Denies the pi_setup_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pi_setup_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pi-setup-save",
+          "markdownDescription": "Denies the pi_setup_save command without any pre-configured scope."
         },
         {
           "description": "Denies the store_chat_secret command without any pre-configured scope.",

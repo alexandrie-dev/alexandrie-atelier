@@ -14,6 +14,8 @@ pub mod git_workspace;
 pub mod image_asset;
 #[cfg(feature = "desktop")]
 pub mod native;
+#[cfg(feature = "desktop")]
+mod pi_setup;
 pub mod opener;
 #[cfg(feature = "desktop")]
 mod platform;

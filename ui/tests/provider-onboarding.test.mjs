@@ -52,6 +52,7 @@ test('Kimi login recovery is explicit and retry refreshes only that provider', a
 
   const welcome = await readFile(new URL('../src/t3/base/web/components/onboarding/WelcomePage.tsx', import.meta.url), 'utf8');
   const overlaid = welcomeProviderActions(welcome, '/hoh/ProviderSetup.tsx');
+  assert.ok(overlaid.includes('if (provider.driver === "pi" && provider.installed) return settingsAction(gt("Configure Pi"));'));
   assert.match(overlaid, /state === "signIn" && provider\.installed && provider\.driver === "kimi"/);
 });
 

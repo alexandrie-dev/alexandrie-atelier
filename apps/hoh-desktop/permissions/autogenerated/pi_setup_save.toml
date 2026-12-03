@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pi-setup-save"
+description = "Enables the pi_setup_save command without any pre-configured scope."
+commands.allow = ["pi_setup_save"]
+
+[[permission]]
+identifier = "deny-pi-setup-save"
+description = "Denies the pi_setup_save command without any pre-configured scope."
+commands.deny = ["pi_setup_save"]

@@ -44,23 +44,30 @@ fn uses_env_node(program: &Path) -> bool {
     )
 }
 
-fn fallback_nvm_path(
+fn fallback_node_path(
     program: &Path,
     path: &OsStr,
     nvm_dir: Option<&Path>,
     data_home: Option<&Path>,
+    user_data: Option<&Path>,
 ) -> Option<String> {
-    // The launcher prepends its private runtime itself when the installer provides one.
-    if is_managed_launcher(program) {
-        if data_home.is_some_and(|dir| {
-            dir.is_absolute() && is_executable(&dir.join("pi-node/current/bin/node"))
-        }) {
-            return None;
+    let managed_bin = if is_managed_launcher(program) {
+        let runtime = Path::new("pi-node/current/bin");
+        if data_home
+            .is_some_and(|dir| dir.is_absolute() && is_executable(&dir.join(runtime).join("node")))
+        {
+            return None; // The launcher already puts its private runtime first.
         }
-    } else if !uses_env_node(program) {
+        // Atelier can relocate XDG_DATA_HOME while the installer's Node stays in ~/.local/share.
+        user_data
+            .map(|dir| dir.join(runtime))
+            .filter(|dir| is_executable(&dir.join("node")))
+    } else if uses_env_node(program) {
+        None
+    } else {
         return None;
-    }
-    let node_bin = nvm_bin(nvm_dir, |_| true)?;
+    };
+    let node_bin = managed_bin.or_else(|| nvm_bin(nvm_dir, |_| true))?;
     let path_dirs = || std::env::split_paths(path);
     if path_dirs()
         .find(|dir| is_executable(&dir.join("node")))
@@ -77,7 +84,6 @@ fn fallback_nvm_path(
     .ok()
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn configured_dir(var: &str, relative: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
@@ -85,21 +91,19 @@ pub(super) fn configured_dir(var: &str, relative: &str) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(relative)))
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn prepare_nvm_retry(spec: &mut hoh_external_harness::ProcessSpec) -> bool {
+pub(super) fn prepare_node_retry(spec: &mut hoh_external_harness::ProcessSpec) -> bool {
     let nvm_dir = configured_dir("NVM_DIR", ".nvm");
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let user_data = std::env::home_dir().map(|home| home.join(".local/share"));
+    let data_home = configured_dir("XDG_DATA_HOME", ".local/share");
     let Some((_, path)) = spec.env.iter_mut().find(|(key, _)| key == "PATH") else {
         return false;
     };
-    let Some(retry_path) = fallback_nvm_path(
+    let Some(retry_path) = fallback_node_path(
         &spec.program,
         OsStr::new(path),
         nvm_dir.as_deref(),
         data_home.as_deref(),
+        user_data.as_deref(),
     ) else {
         return false;
     };
@@ -107,7 +111,7 @@ pub(super) fn prepare_nvm_retry(spec: &mut hoh_external_harness::ProcessSpec) ->
     true
 }
 
-/// Finder does not source a login shell. Resolve the CLI and its runtime before setting the
+/// Desktop launchers do not source a login shell. Resolve the CLI and its runtime before setting the
 /// subprocess working directory, so the version probe and the chat cannot pick different CLIs.
 pub(super) fn launch(
     executable: &Path,
@@ -269,7 +273,7 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         command(&old.join("node"));
         let inherited = std::env::join_paths([old, global]).unwrap();
-        let retry = fallback_nvm_path(&program, &inherited, Some(&nvm), None).unwrap();
+        let retry = fallback_node_path(&program, &inherited, Some(&nvm), None, None).unwrap();
         assert_eq!(std::env::split_paths(&retry).next(), Some(node));
     }
 
@@ -299,26 +303,44 @@ mod tests {
                 launch(Path::new("pi"), dir.as_os_str(), Some(&agent), Some(&nvm));
             assert_eq!(&program, expected_pi);
             assert_eq!(path.as_str(), dir.to_str().unwrap());
-            let retry = fallback_nvm_path(&program, OsStr::new(&path), Some(&nvm), None).unwrap();
+            let retry =
+                fallback_node_path(&program, OsStr::new(&path), Some(&nvm), None, None).unwrap();
             assert_eq!(
                 std::env::split_paths(&retry).next().as_ref(),
                 Some(&node_bin)
             );
-            assert!(fallback_nvm_path(&program, OsStr::new(&retry), Some(&nvm), None).is_none());
+            assert!(
+                fallback_node_path(&program, OsStr::new(&retry), Some(&nvm), None, None).is_none()
+            );
         }
 
         let data = home.path().join("data");
         let private_node = data.join("pi-node/current/bin/node");
         fs::create_dir_all(private_node.parent().unwrap()).unwrap();
         command(&private_node);
-        assert!(fallback_nvm_path(&pi, system.as_os_str(), Some(&nvm), Some(&data)).is_none());
+        assert!(
+            fallback_node_path(&pi, system.as_os_str(), Some(&nvm), Some(&data), None).is_none()
+        );
+        let private_profile = home.path().join("atelier-data");
+        let retry = fallback_node_path(
+            &pi,
+            system.as_os_str(),
+            None,
+            Some(&private_profile),
+            Some(&data),
+        )
+        .unwrap();
+        assert_eq!(
+            std::env::split_paths(&retry).next(),
+            Some(data.join("pi-node/current/bin"))
+        );
 
         command(&system.join("node"));
         let path = std::env::join_paths([links.clone(), system.clone()]).unwrap();
         let (program, resolved_path) = launch(Path::new("pi"), &path, Some(&agent), Some(&nvm));
         assert_eq!(program, pi_link);
         assert_eq!(resolved_path.as_str(), path.to_str().unwrap());
-        let retry = fallback_nvm_path(&program, &path, Some(&nvm), None).unwrap();
+        let retry = fallback_node_path(&program, &path, Some(&nvm), None, None).unwrap();
         let paths: Vec<_> = std::env::split_paths(&retry).collect();
         assert_eq!(paths, [node_bin, links, system]);
     }

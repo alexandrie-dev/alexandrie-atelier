@@ -216,7 +216,7 @@ const CARD_ANCHORS = [
   ['!driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0 ? (', 'false ? ('],
   ['      <SettingsSection\n        title={gt("Environment")}', '      {false ? <SettingsSection\n        title={gt("Environment")}'],
   ['      </SettingsSection>\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (', '      </SettingsSection> : null}\n      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? ('],
-  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      <HohProviderSetup provider={liveProvider} environmentId={environmentId} readOnly={readOnly} />\n      {liveProvider?.availability === "available" ? (\n        <SettingsSection title={gt("Models")}>'],
+  ['      {driverOption !== undefined ? (\n        <SettingsSection title={gt("Models")}>', '      {liveProvider?.driver === "pi" && projectOverride ? null : <HohProviderSetup provider={liveProvider} environmentId={environmentId} readOnly={readOnly || (liveProvider?.driver === "pi" && !canWriteSettings)} />}\n      {liveProvider?.availability === "available" ? (\n        <SettingsSection title={gt("Models")}>'],
   ['                Model preferences and custom models are saved on the selected environment and shared\n                across connected devices.', '                Choose which models appear in the model picker and which to mark as favorites.'],
   ['              canManageCustomModels={!readOnly}', '              canManageCustomModels={false}'],
 ] as const;

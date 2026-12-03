@@ -11,6 +11,8 @@ import {
   resolveOnboardingProviderInstallCommand,
   resolveOnboardingProviderLoginCommand,
 } from '~/onboarding/providerReadiness.logic';
+import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
+import { PiSetup } from './PiSetup';
 import { copySetupInstruction, retryProviderSetupCheck, setupActionLabel } from './provider-setup.logic';
 
 export function ProviderSetup({
@@ -27,7 +29,14 @@ export function ProviderSetup({
   const environmentId = requestedEnvironmentId ?? primaryEnvironmentId;
   const environment = useEnvironment(environmentId);
   const settings: ServerSettings | undefined = environment?.serverConfig?.settings;
-  if (!provider || !environment || !settings || provider.status === 'ready') return null;
+  if (!provider || !environment || !settings) return null;
+  if (provider.driver === 'pi' && provider.installed && environment.environmentId === HOH_ENVIRONMENT_ID) {
+    return <SettingsSection title={gt('Setup')}>
+      <SettingsRow title={gt('Pi configuration')} description={gt('Manage provider API keys, custom models, and defaults for new Pi sessions.')}
+        control={<PiSetup provider={provider} environmentId={environment.environmentId} readOnly={readOnly} />} />
+    </SettingsSection>;
+  }
+  if (provider.status === 'ready') return null;
   if (!provider.installed && provider.status === 'warning') return null;
   const { driver } = provider;
   if (driver !== 'claudeAgent' && driver !== 'codex' && driver !== 'pi' && driver !== 'kimi') return null;
@@ -52,7 +61,7 @@ export function ProviderSetup({
       ? 'pi'
       : driver === 'kimi'
         ? 'kimi login'
-      : resolveOnboardingProviderLoginCommand(provider, settings, platform);
+        : resolveOnboardingProviderLoginCommand(provider, settings, platform);
 
   return (
     <ProviderCliInstructions

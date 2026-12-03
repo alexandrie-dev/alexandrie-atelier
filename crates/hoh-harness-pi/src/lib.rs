@@ -26,8 +26,8 @@ use tokio::sync::RwLock;
 
 use session::PiSession;
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
-mod macos;
+#[cfg(unix)]
+mod unix;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 // Older Pi releases rescan partial JSONL frames and can stall on large image prompts.
@@ -133,11 +133,11 @@ impl PiHarness {
     async fn version(spec: &mut ProcessSpec) -> HarnessResult<Version> {
         tokio::time::timeout(TIMEOUT, async {
             let result = Self::read_version(spec).await;
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             if result
                 .as_ref()
                 .is_err_and(|error| error.code == code::HARNESS)
-                && macos::prepare_nvm_retry(spec)
+                && unix::prepare_node_retry(spec)
             {
                 return Self::read_version(spec).await;
             }
@@ -205,12 +205,12 @@ impl PiHarness {
     }
 
     fn launch(&self) -> HarnessResult<(PathBuf, Vec<(String, String)>)> {
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            let agent_dir = macos::configured_dir("PI_CODING_AGENT_DIR", ".pi/agent");
-            let nvm_dir = macos::configured_dir("NVM_DIR", ".nvm");
-            let (program, path) = macos::launch(
+            let agent_dir = unix::configured_dir("PI_CODING_AGENT_DIR", ".pi/agent");
+            let nvm_dir = unix::configured_dir("NVM_DIR", ".nvm");
+            let (program, path) = unix::launch(
                 &self.executable,
                 &path,
                 agent_dir.as_deref(),
@@ -225,7 +225,7 @@ impl PiHarness {
                 .map(|program| (program, Vec::new()))
                 .ok_or_else(|| HarnessFailure::new(code::NOT_INSTALLED, INSTALL))
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(unix, windows)))]
         Ok((self.executable.clone(), Vec::new()))
     }
 
@@ -378,7 +378,7 @@ impl PiHarness {
         match Self::models(spec).await {
             Ok(models) if models.is_empty() => {
                 found.detail = Some(
-                    "Pi has no available models. Run pi in a terminal to configure a provider."
+                    "Pi has no available models. Open Settings → Providers → Pi Agent to configure a provider."
                         .into(),
                 );
             }

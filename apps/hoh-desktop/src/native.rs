@@ -28,7 +28,7 @@ struct ModelRouteUndo {
     model: Option<Vec<u8>>,
 }
 
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -2388,6 +2388,29 @@ fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
         return Err("This local chat action is available to the main Atelier window only.".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn pi_setup_read(
+    window: tauri::WebviewWindow,
+) -> Result<crate::pi_setup::Profile, String> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| crate::pi_setup::read(&crate::pi_setup::agent_dir()?))
+        .await
+        .map_err(|_| "Could not read the Pi profile.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn pi_setup_save(
+    window: tauri::WebviewWindow,
+    change: crate::pi_setup::Change,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::pi_setup::save(&crate::pi_setup::agent_dir()?, change)
+    })
+    .await
+    .map_err(|_| "Could not save the Pi profile.".to_owned())?
 }
 
 #[tauri::command]

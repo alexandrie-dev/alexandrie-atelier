@@ -11,7 +11,8 @@ export function welcomeProviderActions(code: string, setupComponentPath: string)
   const from = code.indexOf('    // Settings updates a broken CLI');
   const to = code.indexOf('\n  };', from);
   if (from < 0 || to < 0) throw new Error('WelcomePage.tsx: missing provider setup actions');
-  let next = code.slice(0, from) + `    const manualSetup = !provider.installed && (state === "install" || state === "attention")
+  let next = code.slice(0, from) + `    if (provider.driver === "pi" && provider.installed) return settingsAction(gt("Configure Pi"));
+    const manualSetup = !provider.installed && (state === "install" || state === "attention")
       && (isInstallableDriver(provider.driver) || provider.driver === "pi");
     const retryClaude = state === "attention" && provider.installed
       && provider.driver === "claudeAgent" && provider.auth.status === "unknown";

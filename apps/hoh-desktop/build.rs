@@ -14,6 +14,8 @@ fn main() {
             "subscribe_engine_notifications",
             "pick_folder",
             "save_chat_export",
+            "pi_setup_read",
+            "pi_setup_save",
             "select_cli_profile",
             "scan_cli_profile",
             "import_cli_sessions",
