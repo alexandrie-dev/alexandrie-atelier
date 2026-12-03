@@ -15,6 +15,38 @@
     },
     "hasMore": {
       "type": "boolean"
+    },
+    "fragment": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "totalBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "offset",
+        "totalBytes",
+        "text"
+      ]
     }
   },
   "required": [

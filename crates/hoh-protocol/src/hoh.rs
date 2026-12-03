@@ -210,8 +210,26 @@ optional!(SessionEventsParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     tail: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    fragment_offset: Option<usize>,
     limit: u32,
 });
+optional!(SessionEventFragment {
+    seq: u64,
+    offset: usize,
+    total_bytes: usize,
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    sha256: Option<String>,
+});
+impl SessionEventFragment {
+    pub fn checksum(json: &str) -> String {
+        use sha2::{Digest, Sha256};
+        crate::approval::hex(&Sha256::digest(json.as_bytes()))
+    }
+}
 optional!(SessionEventsResult {
     events: Vec<SessionEvent>,
     next_seq: i64,
@@ -221,6 +239,9 @@ optional!(SessionEventsResult {
         deserialize_with = "crate::present"
     )]
     has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    fragment: Option<SessionEventFragment>,
 });
 object!(SessionForkForEditParams {
     session_id: String,

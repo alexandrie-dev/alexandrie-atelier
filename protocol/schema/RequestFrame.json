@@ -1821,6 +1821,11 @@
         "tail": {
           "type": "boolean"
         },
+        "fragmentOffset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
         "limit": {
           "type": "integer",
           "format": "uint32",

@@ -331,9 +331,9 @@ export type SessionEvent = { "type": string; "seq": number; "time": number; "dat
 
 export type SessionEventNotification = { "sessionId": string; "event": SessionEvent; };
 
-export type SessionEventsParams = { "sessionId": string; "afterSeq"?: number; "tail"?: boolean; "limit": number; };
+export type SessionEventsParams = { "sessionId": string; "afterSeq"?: number; "tail"?: boolean; "fragmentOffset"?: number; "limit": number; };
 
-export type SessionEventsResult = { "events": Array<SessionEvent>; "nextSeq": number; "hasMore"?: boolean; };
+export type SessionEventsResult = { "events": Array<SessionEvent>; "nextSeq": number; "hasMore"?: boolean; "fragment"?: { "seq": number; "offset": number; "totalBytes": number; "text": string; "sha256"?: string; }; };
 
 export type SessionForkForEditParams = { "sessionId": string; "messageId": string; "targetSessionId": string; };
 

@@ -1,4 +1,6 @@
 //! Process supervision and replaceable, frame-level transport. No window has raw transport access.
+mod history;
+
 use hoh_protocol::{
     framing,
     transport::{FrameReader, FrameWriter, Incoming},
@@ -385,6 +387,21 @@ impl Engine {
     }
     /// Like `request`; `on_send` learns the generation and JSON-RPC id of this very request.
     pub fn request_with(
+        &self,
+        method: &str,
+        params: Value,
+        on_send: Option<OnSend>,
+    ) -> Result<Value, String> {
+        if method == "session/events" && params.get("fragmentOffset").is_none() {
+            let mut on_send = on_send;
+            return history::read(params, |page| {
+                self.request_frame(method, page, on_send.take())
+            });
+        }
+        self.request_frame(method, params, on_send)
+    }
+
+    fn request_frame(
         &self,
         method: &str,
         params: Value,
