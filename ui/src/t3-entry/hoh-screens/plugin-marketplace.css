@@ -46,7 +46,7 @@
 
 .hoh-marketplace-card {
   display: grid;
-  grid-row: span 2;
+  grid-row: span 3;
   grid-template-rows: subgrid;
   row-gap: 0;
   min-width: 0;

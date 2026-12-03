@@ -12,7 +12,6 @@ import {
   rollbackExternalUiPlugin, useExternalUiCatalog, type MarketplaceRelease, type PagePlugin, type ReplacementPreview,
 } from './external-ui-sdk';
 import { pages, workspacePage } from './pages';
-import officialListings from './marketplace/official.json';
 import './external-ui-plugins.css';
 
 export async function openInstalledUiPlugin(item: PagePlugin) {
@@ -93,7 +92,7 @@ export function ExternalUiPluginRemove({ plugin, disabled = false }: { plugin: P
   );
 }
 
-function RejectedPluginRemove({ id, reason, knownRelease }: { id: string; reason: string; knownRelease?: MarketplaceRelease }) {
+function RejectedPluginRemove({ id, reason, knownRelease }: { id: string; reason: string; knownRelease?: MarketplaceRelease | null }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -129,7 +128,8 @@ function RejectedPluginRemove({ id, reason, knownRelease }: { id: string; reason
       <p>{reason}</p>
       {knownRelease
         ? <button type="button" disabled={pending} onClick={() => { setError(''); setRepairReview(true); }}>{pending ? 'Repairing…' : 'Repair'}</button>
-        : <p role="note">Atelier cannot verify a repair package for this third-party plugin. Ask its publisher for a corrected package, then use Install from folder.</p>}
+        : knownRelease === null ? <button type="button" onClick={() => pages.open('plugin-marketplace')}>Check Marketplace for a repair</button>
+          : <p role="note">Atelier cannot verify a repair package for this third-party plugin. Ask its publisher for a corrected package, then use Install from folder.</p>}
       {error && <p role="alert">{error}</p>}
       <button type="button" onClick={() => { setError(''); setOpen(true); }}>Remove unavailable plugin</button>
       {repairReview && knownRelease && !permissionReview && <AlertDialog open onOpenChange={next => {
@@ -192,7 +192,9 @@ function RejectedPluginRemove({ id, reason, knownRelease }: { id: string; reason
   );
 }
 
-export function ExternalUiPlugins({ excludedPackages, query = '' }: { excludedPackages: ReadonlySet<string>; query?: string }) {
+export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
+  excludedPackages: ReadonlySet<string>; query?: string; releases: MarketplaceRelease[] | null;
+}) {
   const { desktop, catalog, error } = useExternalUiCatalog();
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState<string | null>(null);
@@ -399,12 +401,12 @@ export function ExternalUiPlugins({ excludedPackages, query = '' }: { excludedPa
             ))}
           </ul>}
           {catalog.rejected.length > 0 && <ul aria-label="Unavailable external plugins">
-            {catalog.rejected.map(item => (
-              <li key={item.id}><div><strong>{item.id}</strong>
-                <RejectedPluginRemove id={item.id} reason={item.reason}
-                  knownRelease={officialListings.find(listing => listing.id === item.id)} />
-              </div></li>
-            ))}
+            {catalog.rejected.map(item => {
+              const release = releases ? releases.find(listing => listing.id === item.id) : null;
+              return <li key={item.id}><div><strong>{item.id}</strong>
+                <RejectedPluginRemove key={release?.digest} id={item.id} reason={item.reason} knownRelease={release} />
+              </div></li>;
+            })}
           </ul>}
         </>
       )}

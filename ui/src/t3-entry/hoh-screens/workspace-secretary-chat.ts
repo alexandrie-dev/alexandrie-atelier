@@ -6,7 +6,7 @@ import { useScratchProject } from '~/hooks/useScratchProject';
 import { newDraftId, newThreadId } from '~/lib/utils';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import {
-  isSecretaryThreadId, SECRETARY_THREAD_PREFIX, type SecretaryChatInput,
+  isSecretaryThreadId, secretaryPromptPrefix, SECRETARY_THREAD_PREFIX, type SecretaryChatInput,
 } from '../../hoh-host/secretary-chat';
 import { pages } from './pages';
 
@@ -23,7 +23,7 @@ interface Binding {
   threadId: ThreadId;
 }
 
-type ChatTarget = { draftId: DraftId } | { threadId: ThreadId };
+type ChatTarget = { threadId: ThreadId } | (Binding & { newProject?: ReturnType<typeof scopeProjectRef> });
 const currentBindings = new Map<string, Binding>();
 const environmentId = EnvironmentId.make(HOH_ENVIRONMENT_ID);
 const bindingKey = (packageId: string) => `hoh:workspace-secretary:v1:${packageId}`;
@@ -56,44 +56,48 @@ export function useWorkspaceSecretaryChat() {
   const navigate = useNavigate();
   const scratch = useScratchProject();
 
-  return {
-    async prepare(packageId: string, input: SecretaryChatInput, isCurrent: () => boolean): Promise<ChatTarget | undefined> {
-      const api = secretaryApi();
-      const binding = readBinding(packageId);
-      if (binding) {
-        if (await api.hasThread(binding.threadId)) {
-          if (!isCurrent()) return;
-          api.bind(binding.threadId, input);
-          return { threadId: binding.threadId };
-        }
-        if (!isCurrent()) return;
-        const draft = useComposerDraftStore.getState().getDraftSession(binding.draftId);
-        if (draft?.threadId === binding.threadId && !draft.promotedTo) {
-          api.bind(binding.threadId, input);
-          return { draftId: binding.draftId };
-        }
-      }
-
-      const project = await scratch.openScratchProject(environmentId);
+  async function findTarget(packageId: string, isCurrent: () => boolean): Promise<ChatTarget | undefined> {
+    const binding = readBinding(packageId);
+    if (binding) {
+      if (await secretaryApi().hasThread(binding.threadId)) return { threadId: binding.threadId };
       if (!isCurrent()) return;
-      if (!project) throw new Error('Не удалось открыть чат секретаря.');
-      const draftId = newDraftId();
-      const threadId = ThreadId.make(SECRETARY_THREAD_PREFIX + newThreadId());
-      const store = useComposerDraftStore.getState();
-      api.bind(threadId, input);
-      // Keep the secretary away from the scratch project's ordinary draft slot.
-      store.setLogicalProjectDraftThreadId(bindingKey(packageId), scopeProjectRef(project.environmentId, project.id), draftId, {
-        threadId, envMode: 'local',
-      });
-      store.applyStickyState(draftId);
-      saveBinding(packageId, { draftId, threadId });
-      return { draftId };
-    },
-    async open(target: ChatTarget) {
-      if ('threadId' in target) {
-        await navigate({ to: '/$environmentId/$threadId', params: { environmentId, threadId: target.threadId } });
-      } else {
+      const draft = useComposerDraftStore.getState().getDraftSession(binding.draftId);
+      if (draft?.threadId === binding.threadId && !draft.promotedTo) return binding;
+    }
+
+    const project = await scratch.openScratchProject(environmentId);
+    if (!isCurrent()) return;
+    if (!project) throw new Error('Не удалось открыть чат секретаря.');
+    return {
+      threadId: ThreadId.make(SECRETARY_THREAD_PREFIX + newThreadId()), draftId: newDraftId(),
+      newProject: scopeProjectRef(project.environmentId, project.id),
+    };
+  }
+
+  return {
+    async open(packageId: string, input: SecretaryChatInput, isCurrent: () => boolean, accept: () => Promise<boolean>) {
+      const api = secretaryApi();
+      // Report an invalid request to the plugin while the native reply is still pending.
+      secretaryPromptPrefix(input);
+      const target = await findTarget(packageId, isCurrent);
+      if (!target || !isCurrent()) return;
+      const accepted = await accept();
+      if (!accepted || !isCurrent()) return;
+
+      api.bind(target.threadId, input);
+      if ('draftId' in target) {
+        if (target.newProject) {
+          const store = useComposerDraftStore.getState();
+          // Keep the secretary away from the scratch project's ordinary draft slot.
+          store.setLogicalProjectDraftThreadId(bindingKey(packageId), target.newProject, target.draftId, {
+            threadId: target.threadId, envMode: 'local',
+          });
+          store.applyStickyState(target.draftId);
+          saveBinding(packageId, { draftId: target.draftId, threadId: target.threadId });
+        }
         await navigate({ to: '/draft/$draftId', params: { draftId: target.draftId } });
+      } else {
+        await navigate({ to: '/$environmentId/$threadId', params: { environmentId, threadId: target.threadId } });
       }
       pages.close();
     },

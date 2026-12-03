@@ -253,6 +253,7 @@ fn main() {
             hoh_desktop::external_ui::preview_external_ui_plugin,
             hoh_desktop::external_ui::confirm_external_ui_replacement,
             hoh_desktop::external_ui::rollback_external_ui_plugin,
+            hoh_desktop::external_ui::list_marketplace_plugins,
             hoh_desktop::external_ui::install_marketplace_plugin,
             hoh_desktop::external_ui::remove_external_ui_plugin,
             hoh_desktop::external_ui::remove_rejected_external_ui_plugin,

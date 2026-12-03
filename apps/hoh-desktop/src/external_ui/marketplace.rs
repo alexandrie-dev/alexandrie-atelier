@@ -1,23 +1,56 @@
-use super::{MarketplaceRelease, PagePlugin, linux};
+use super::{MarketplaceListing, MarketplaceRelease, PagePlugin, linux};
 use linux::InstallMode;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 const REPOSITORY: &str = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents";
-const CATALOG: &str =
-    include_str!("../../../../ui/src/t3-entry/hoh-screens/marketplace/official.json");
+const CATALOG_URL: &str = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents/marketplace.json?ref=marketplace";
+const CATALOG_MAX: u64 = 256 * 1024;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Listing {
-    id: String,
-    version: String,
-    commit: String,
-    digest: String,
-    permissions: Vec<String>,
-    #[serde(default)]
-    previous_digests: Vec<String>,
+fn valid_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn valid_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|hash| valid_hex(hash, 64))
+}
+
+fn read_listings(
+    download: &mut impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<Vec<MarketplaceListing>, String> {
+    let bytes = download(CATALOG_URL, CATALOG_MAX).map_err(
+        |_| "Could not check the Marketplace on GitHub. Try again when GitHub is reachable.",
+    )?;
+    let invalid = "The published Marketplace catalog is invalid.";
+    let listings: Vec<MarketplaceListing> = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    let mut ids = HashSet::new();
+    for item in &listings {
+        if !linux::valid_id(&item.id)
+            || !ids.insert(&item.id)
+            || item.name.trim().is_empty()
+            || semver::Version::parse(&item.version).is_err()
+            || !valid_hex(&item.commit, 40)
+            || !valid_digest(&item.digest)
+            || !item
+                .previous_digests
+                .iter()
+                .all(|old| valid_digest(old) && old != &item.digest)
+        {
+            return Err(invalid.into());
+        }
+    }
+    Ok(listings)
+}
+
+pub(super) fn list() -> Result<Vec<MarketplaceListing>, String> {
+    read_listings(&mut |url, limit| {
+        crate::auto_update::download_github_plugin_file(url, limit, &mut None)
+    })
 }
 
 pub(super) fn install(
@@ -46,12 +79,11 @@ fn install_with(
     approved_permissions: &[String],
     mut download: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<PagePlugin, String> {
-    let listings: Vec<Listing> = serde_json::from_str(CATALOG)
-        .map_err(|_| "The official marketplace catalog is invalid.")?;
-    let listing = listings
+    // Re-read the publication at click time so withdrawn or changed releases cannot be installed.
+    let listing = read_listings(&mut download)?
         .into_iter()
         .find(|listing| listing.id == release.id)
-        .ok_or("This plugin is not in the official marketplace.")?;
+        .ok_or("This plugin is no longer in the Marketplace. Check for updates.")?;
     if listing.version != release.version
         || listing.commit != release.commit
         || listing.digest != release.digest
@@ -131,9 +163,11 @@ fn install_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const CATALOG: &str =
+        include_str!("../../../../ui/src/t3-entry/hoh-screens/marketplace/official.json");
 
     fn release(id: &str) -> MarketplaceRelease {
-        let listing = serde_json::from_str::<Vec<Listing>>(CATALOG)
+        let listing = serde_json::from_str::<Vec<MarketplaceListing>>(CATALOG)
             .unwrap()
             .into_iter()
             .find(|listing| listing.id == id)
@@ -148,6 +182,100 @@ mod tests {
     }
 
     #[test]
+    fn installs_and_updates_a_release_found_only_in_the_published_catalog() {
+        let profile = tempfile::tempdir().unwrap();
+        let id = "release-board";
+        let script = b"export function mount(root) { root.textContent = 'Release board'; }";
+        let entry_digest = format!(
+            "sha256:{}",
+            hoh_protocol::approval::hex(&Sha256::digest(script))
+        );
+        let mut previous = Vec::new();
+        for (version, commit) in [("1.0.0", "a".repeat(40)), ("1.1.0", "b".repeat(40))] {
+            let permissions = vec!["page".to_owned()];
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "formatVersion": 2, "id": id, "version": version,
+                "ui": { "entry": "dist/ui.js" }, "digest": entry_digest,
+                "requestedPermissions": { "ui": permissions },
+                "contributes": { "ui": { "pages": [{ "id":"main", "handler":"mount", "name":"Release board" }] } },
+                "requires": { "services": { "ui": { "protocolVersions": [1] } } }
+            }))
+            .unwrap();
+            let release = MarketplaceRelease {
+                id: id.into(),
+                version: version.into(),
+                commit,
+                digest: format!(
+                    "sha256:{}",
+                    hoh_protocol::approval::hex(&Sha256::digest(&manifest))
+                ),
+                permissions,
+            };
+            let feed = serde_json::to_vec(&serde_json::json!([{
+                "id": id, "name": "Release board", "description": "Releases",
+                "version": version, "digest": release.digest, "commit": release.commit,
+                "permissions": release.permissions, "previousDigests": previous,
+            }]))
+            .unwrap();
+            let package = install_with(
+                profile.path(),
+                &release,
+                previous.first().map(String::as_str),
+                false,
+                &[],
+                |url, limit| {
+                    if url == CATALOG_URL {
+                        assert_eq!(limit, CATALOG_MAX);
+                        return Ok(feed.clone());
+                    }
+                    if url == format!("{REPOSITORY}/{id}/dist/ui.js?ref={}", release.commit) {
+                        return Ok(script.to_vec());
+                    }
+                    assert_eq!(
+                        url,
+                        format!("{REPOSITORY}/{id}/hoh-package.json?ref={}", release.commit)
+                    );
+                    Ok(manifest.clone())
+                },
+            )
+            .unwrap();
+            assert_eq!(package.version, version);
+            assert_eq!(package.digest, entry_digest);
+            assert_eq!(package.marketplace_digest(), release.digest);
+            previous.push(package.marketplace_digest().to_owned());
+        }
+    }
+
+    #[test]
+    fn a_changed_or_unavailable_publication_stops_before_downloading_any_package() {
+        let profile = tempfile::tempdir().unwrap();
+        let selected = release("cabinet");
+        let mut reverted: Vec<MarketplaceListing> = serde_json::from_str(CATALOG).unwrap();
+        reverted[0].version = "0.0.4".into();
+        reverted[0].digest = reverted[0].previous_digests.pop().unwrap();
+        let mut invalid: Vec<MarketplaceListing> = serde_json::from_str(CATALOG).unwrap();
+        invalid[0].commit = "main".into();
+        for response in [
+            Err("offline".to_owned()),
+            Ok(b"[]".to_vec()),
+            Ok(serde_json::to_vec(&reverted).unwrap()),
+            Ok(serde_json::to_vec(&invalid).unwrap()),
+        ] {
+            let mut fetches = 0;
+            assert!(
+                install_with(profile.path(), &selected, None, false, &[], |url, _| {
+                    assert_eq!(url, CATALOG_URL);
+                    fetches += 1;
+                    response.clone()
+                })
+                .is_err()
+            );
+            assert_eq!(fetches, 1);
+        }
+        assert!(!profile.path().join("external_plugins").exists());
+    }
+
+    #[test]
     fn downloads_only_the_selected_packages_runtime_files() {
         for (id, manifest, entry) in [
             (
@@ -155,8 +283,8 @@ mod tests {
                 r#"{
   "formatVersion": 2,
   "id": "cabinet",
-  "version": "0.0.4",
-  "digest": "sha256:993a00e7fdebc8ede7620fb894442158b1e01ed4d0cb0eb74685beb9324785f0",
+  "version": "0.0.5",
+  "digest": "sha256:6762b4ec86b28cf120db5b69cb2bc4d15312e0419cd88b7c260070897ba00ecb",
   "ui": {
     "entry": "dist/ui.js"
   },
@@ -221,13 +349,16 @@ mod tests {
             let release = release(id);
             let mut urls = Vec::new();
             let result = install_with(profile.path(), &release, None, false, &[], |url, _limit| {
+                if url == CATALOG_URL {
+                    return Ok(CATALOG.as_bytes().to_vec());
+                }
                 urls.push(url.to_owned());
                 if urls.len() == 1 {
                     return Ok(manifest.to_vec());
                 }
                 Ok(b"changed script".to_vec())
             });
-            let listing: Listing = serde_json::from_str::<Vec<Listing>>(CATALOG)
+            let listing = serde_json::from_str::<Vec<MarketplaceListing>>(CATALOG)
                 .unwrap()
                 .into_iter()
                 .find(|listing| listing.id == id)
@@ -252,7 +383,10 @@ mod tests {
     fn stops_before_installing_unknown_or_modified_packages() {
         let profile = tempfile::tempdir().unwrap();
         let mut calls = 0;
-        let mut download = |_: &str, _: u64| {
+        let mut download = |url: &str, _: u64| {
+            if url == CATALOG_URL {
+                return Ok(CATALOG.as_bytes().to_vec());
+            }
             calls += 1;
             Ok(Vec::new())
         };

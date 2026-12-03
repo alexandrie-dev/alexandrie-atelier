@@ -206,6 +206,19 @@ impl Bridge {
         }
     }
 
+    fn take_reply(&self, id: u32, request_id: u32, has_value: bool) -> Option<u32> {
+        let pending = self.pending.get()?;
+        if self.id.get() != id
+            || pending.request_id != request_id
+            || pending.started.elapsed() >= REPLY_WINDOW
+            || (pending.action == Action::OpenChat && has_value)
+        {
+            return None;
+        }
+        self.pending.set(None);
+        Some(pending.page_request_id)
+    }
+
     pub(super) fn reply(
         &self,
         view: &WebView,
@@ -213,23 +226,12 @@ impl Bridge {
         request_id: u32,
         value: Option<String>,
         error: Option<String>,
-    ) {
-        if self.id.get() != id {
-            return;
-        }
-        if let Some(pending) = self.pending.get()
-            && pending.request_id == request_id
-            && pending.started.elapsed() < REPLY_WINDOW
-            && (pending.action == Action::GetProposal || value.is_none())
-        {
-            self.pending.set(None);
-            publish(
-                view,
-                pending.page_request_id,
-                value.as_deref(),
-                error.as_deref(),
-            );
-        }
+    ) -> bool {
+        let Some(page_request_id) = self.take_reply(id, request_id, value.is_some()) else {
+            return false;
+        };
+        publish(view, page_request_id, value.as_deref(), error.as_deref());
+        true
     }
 }
 
@@ -305,6 +307,30 @@ pub(super) fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_current_unexpired_reply_can_open_chat() {
+        let bridge = Bridge::new(1, Channel::new(|_| Ok(())));
+        let request = Pending {
+            request_id: 7,
+            page_request_id: 22,
+            action: Action::OpenChat,
+            started: Instant::now() - REPLY_WINDOW,
+        };
+        bridge.pending.set(Some(request));
+        assert_eq!(bridge.take_reply(1, 7, false), None);
+
+        bridge.pending.set(Some(Pending {
+            request_id: 8,
+            started: Instant::now(),
+            ..request
+        }));
+        assert_eq!(bridge.take_reply(1, 7, false), None);
+        assert_eq!(bridge.take_reply(2, 8, false), None);
+        assert_eq!(bridge.take_reply(1, 8, true), None);
+        assert_eq!(bridge.take_reply(1, 8, false), Some(22));
+        assert_eq!(bridge.take_reply(1, 8, false), None);
+    }
 
     #[test]
     fn only_the_two_scoped_operations_are_forwarded() {

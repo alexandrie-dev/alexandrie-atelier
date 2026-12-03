@@ -31,6 +31,13 @@ pub struct PagePlugin {
     name: String,
     version: String,
     digest: String,
+    // Plain UI pages use the entry digest as their local identity. Marketplace pins the manifest.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "manifestDigest"
+    )]
+    manifest_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "chatPanel")]
@@ -55,6 +62,13 @@ pub struct PagePlugin {
     secretary_chat: Option<bool>,
 }
 
+impl PagePlugin {
+    #[cfg(target_os = "linux")]
+    fn marketplace_digest(&self) -> &str {
+        self.manifest_digest.as_deref().unwrap_or(&self.digest)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketplaceRelease {
@@ -63,6 +77,20 @@ pub struct MarketplaceRelease {
     pub(super) commit: String,
     pub(super) digest: String,
     pub(super) permissions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplaceListing {
+    id: String,
+    name: String,
+    description: String,
+    version: String,
+    commit: String,
+    digest: String,
+    permissions: Vec<String>,
+    #[serde(default)]
+    previous_digests: Vec<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -375,6 +403,21 @@ pub async fn rollback_external_ui_plugin(
 mod marketplace;
 
 #[tauri::command]
+pub async fn list_marketplace_plugins(
+    window: WebviewWindow,
+) -> Result<Vec<MarketplaceListing>, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(marketplace::list)
+            .await
+            .map_err(|_| "The Marketplace update check was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+}
+
+#[tauri::command]
 pub async fn install_marketplace_plugin(
     window: WebviewWindow,
     release: MarketplaceRelease,
@@ -572,13 +615,13 @@ pub async fn open_external_ui_plugin(
 }
 
 #[tauri::command]
-pub fn reply_external_ui_secretary(
+pub async fn reply_external_ui_secretary(
     window: WebviewWindow,
     workspace_id: u32,
     request_id: u32,
     value: Option<String>,
     error: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     ensure_main(&window)?;
     if workspace_id == 0
         || request_id == 0
@@ -591,10 +634,21 @@ pub fn reply_external_ui_secretary(
         return Err("Invalid Cabinet chat reply.".into());
     }
     #[cfg(target_os = "linux")]
-    window
-        .run_on_main_thread(move || linux::reply_secretary(workspace_id, request_id, value, error))
-        .map_err(|_| "The Cabinet could not receive the chat reply.".to_owned())?;
-    Ok(())
+    {
+        let (send, mut receive) = tauri::async_runtime::channel(1);
+        window
+            .run_on_main_thread(move || {
+                let accepted = linux::reply_secretary(workspace_id, request_id, value, error);
+                let _ = send.try_send(accepted);
+            })
+            .map_err(|_| "The Cabinet could not receive the chat reply.")?;
+        receive
+            .recv()
+            .await
+            .ok_or_else(|| "The Cabinet closed before receiving the chat reply.".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(false)
 }
 
 #[tauri::command]
@@ -766,13 +820,24 @@ mod linux {
     pub(super) struct Snapshot {
         package: PagePlugin,
         script: String,
-        secretary: bool,
+        secretary_model: bool,
         tracker: bool,
     }
 
     impl Snapshot {
         pub(super) fn is_workspace_page(&self) -> bool {
             self.package.workspace_label.is_some()
+        }
+
+        fn secretary_chat_bridge(
+            &self,
+            channel: Option<(u32, Channel<secretary_chat::WorkspaceEvent>)>,
+        ) -> Option<Rc<secretary_chat::Bridge>> {
+            let (id, events) = channel?;
+            self.package
+                .secretary_chat
+                .unwrap_or(false)
+                .then(|| secretary_chat::Bridge::new(id, events))
         }
     }
 
@@ -910,13 +975,14 @@ mod linux {
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
                         permissions: permissions.clone(),
+                        manifest_digest: None,
                         chat_panel: None,
                         home_review_carousel: Some(carousel),
                         workspace_label: None,
                         secretary_chat: None,
                     },
                     script: String::new(),
-                    secretary: false,
+                    secretary_model: false,
                     tracker: false,
                 })
             }
@@ -947,13 +1013,14 @@ mod linux {
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
                         ),
                         permissions: permissions.clone(),
+                        manifest_digest: None,
                         chat_panel: Some(panel),
                         home_review_carousel: None,
                         workspace_label: None,
                         secretary_chat: None,
                     },
                     script: format!("{script}\n{}", include_str!("external_ui_panel.js")),
-                    secretary: false,
+                    secretary_model: false,
                     tracker: false,
                 })
             }
@@ -975,7 +1042,7 @@ mod linux {
                     [6] => Some(WorkspaceBridge::Tracker(&manifest_bytes)),
                     _ => None,
                 };
-                read_page(
+                let mut snapshot = read_page(
                     dir,
                     id,
                     manifest.version,
@@ -984,7 +1051,14 @@ mod linux {
                     ui,
                     digest,
                     bridge,
-                )
+                )?;
+                if bridge.is_none() {
+                    snapshot.package.manifest_digest = Some(format!(
+                        "sha256:{}",
+                        hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
+                    ));
+                }
+                Ok(snapshot)
             }
             _ => Err("This package does not match a supported external UI contract.".into()),
         }
@@ -1075,6 +1149,7 @@ mod linux {
                 name: page.name,
                 version,
                 digest,
+                manifest_digest: None,
                 permissions,
                 chat_panel: None,
                 home_review_carousel: None,
@@ -1086,7 +1161,7 @@ mod linux {
                 .then_some(true),
             },
             script: format!("{source}\n{mount}"),
-            secretary: matches!(bridge, Some(WorkspaceBridge::Model(_))),
+            secretary_model: matches!(bridge, Some(WorkspaceBridge::Model(_))),
             tracker: matches!(bridge, Some(WorkspaceBridge::Tracker(_))),
         })
     }
@@ -1588,7 +1663,7 @@ mod linux {
                         .ok()
                         .flatten()
                         .map(|snapshot| snapshot.package)
-                        .filter(|package| package.digest == installed_digest)
+                        .filter(|package| package.marketplace_digest() == installed_digest)
                         .ok_or("The installed package changed. Refresh Plugins and try again.")?;
                     let newer =
                         semver::Version::parse(&package.version).expect("validated version");
@@ -1690,7 +1765,7 @@ mod linux {
                             );
                         }
                     };
-                    if old.digest != installed_digest {
+                    if old.marketplace_digest() != installed_digest {
                         revert_exchange(&mut keep_staging);
                         return Err(
                             "The installed package changed during the Marketplace update.".into(),
@@ -1873,7 +1948,7 @@ mod linux {
                 }
                 return Ok(());
             }
-            let secretary_engine = if snapshot.secretary {
+            let secretary_engine = if snapshot.secretary_model {
                 Some(engine.ok_or("The HoH model bridge is unavailable.")?)
             } else {
                 None
@@ -1882,11 +1957,7 @@ mod linux {
                 failed: Cell::new(false),
                 events: RefCell::new(channel.as_ref().map(|(_, events)| events.clone())),
             });
-            let secretary_chat = if snapshot.secretary {
-                channel.map(|(id, events)| secretary_chat::Bridge::new(id, events))
-            } else {
-                None
-            };
+            let secretary_chat = snapshot.secretary_chat_bridge(channel);
             let tracker = snapshot
                 .tracker
                 .then(|| tracker::Bridge::new(profile.to_owned(), snapshot.package.id.clone()));
@@ -2076,16 +2147,17 @@ mod linux {
         request_id: u32,
         value: Option<String>,
         error: Option<String>,
-    ) {
+    ) -> bool {
         WORKSPACE.with_borrow(|workspace| {
             if let Some(page) = workspace
                 .as_ref()
                 .and_then(|workspace| workspace.page.as_ref())
                 && let Some(bridge) = &page.secretary_chat
             {
-                bridge.reply(&page.view, workspace_id, request_id, value, error);
+                return bridge.reply(&page.view, workspace_id, request_id, value, error);
             }
-        });
+            false
+        })
     }
 
     pub(super) fn layout_workspace(
@@ -2734,6 +2806,12 @@ mod linux {
         use super::*;
         use std::os::unix::fs::symlink;
 
+        fn has_workspace_chat_bridge(snapshot: &Snapshot) -> bool {
+            snapshot
+                .secretary_chat_bridge(Some((1, Channel::new(|_| Ok(())))))
+                .is_some()
+        }
+
         struct Profile(PathBuf);
 
         impl Profile {
@@ -3133,7 +3211,8 @@ mod linux {
             assert_eq!(page.secretary_chat, Some(true));
             let snapshot = open(&profile.0, &page).unwrap();
             assert!(snapshot.tracker);
-            assert!(!snapshot.secretary);
+            assert!(!snapshot.secretary_model);
+            assert!(has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.script.contains("hohWorkspaceTracker"));
 
             manifest["requestedPermissions"]["ui"] =
@@ -3199,12 +3278,9 @@ mod linux {
             let page = catalog(&profile.0).unwrap().packages.pop().unwrap();
             assert_eq!(page.secretary_chat, Some(true));
             assert_ne!(Some(page.digest.as_str()), manifest["digest"].as_str());
-            assert!(
-                open(&profile.0, &page)
-                    .unwrap()
-                    .script
-                    .contains("hohSecretaryChat")
-            );
+            let snapshot = open(&profile.0, &page).unwrap();
+            assert!(snapshot.script.contains("hohSecretaryChat"));
+            assert!(has_workspace_chat_bridge(&snapshot));
 
             manifest["requestedPermissions"]["ui"] = serde_json::json!(["secretaryChat", "page"]);
             fs::write(&path, manifest.to_string()).unwrap();
@@ -3241,7 +3317,7 @@ mod linux {
             .unwrap();
             fs::write(&path, manifest.to_string()).unwrap();
             let v1 = catalog(&profile.0).unwrap().packages.pop().unwrap();
-            assert!(!open(&profile.0, &v1).unwrap().secretary);
+            assert!(!open(&profile.0, &v1).unwrap().secretary_model);
 
             manifest["requestedPermissions"]["ui"] = serde_json::json!(["page", "secretary"]);
             fs::write(&path, manifest.to_string()).unwrap();
@@ -3251,7 +3327,8 @@ mod linux {
             fs::write(&path, manifest.to_string()).unwrap();
             let v4 = catalog(&profile.0).unwrap().packages.pop().unwrap();
             let snapshot = open(&profile.0, &v4).unwrap();
-            assert!(snapshot.secretary);
+            assert!(snapshot.secretary_model);
+            assert!(!has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.is_workspace_page());
             assert!(snapshot.script.contains("hohSecretaryPropose"));
             assert_ne!(v1.digest, v4.digest);
