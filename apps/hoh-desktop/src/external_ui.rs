@@ -766,13 +766,24 @@ mod linux {
     pub(super) struct Snapshot {
         package: PagePlugin,
         script: String,
-        secretary: bool,
+        secretary_model: bool,
         tracker: bool,
     }
 
     impl Snapshot {
         pub(super) fn is_workspace_page(&self) -> bool {
             self.package.workspace_label.is_some()
+        }
+
+        fn secretary_chat_bridge(
+            &self,
+            channel: Option<(u32, Channel<secretary_chat::WorkspaceEvent>)>,
+        ) -> Option<Rc<secretary_chat::Bridge>> {
+            let (id, events) = channel?;
+            self.package
+                .secretary_chat
+                .unwrap_or(false)
+                .then(|| secretary_chat::Bridge::new(id, events))
         }
     }
 
@@ -916,7 +927,7 @@ mod linux {
                         secretary_chat: None,
                     },
                     script: String::new(),
-                    secretary: false,
+                    secretary_model: false,
                     tracker: false,
                 })
             }
@@ -953,7 +964,7 @@ mod linux {
                         secretary_chat: None,
                     },
                     script: format!("{script}\n{}", include_str!("external_ui_panel.js")),
-                    secretary: false,
+                    secretary_model: false,
                     tracker: false,
                 })
             }
@@ -1086,7 +1097,7 @@ mod linux {
                 .then_some(true),
             },
             script: format!("{source}\n{mount}"),
-            secretary: matches!(bridge, Some(WorkspaceBridge::Model(_))),
+            secretary_model: matches!(bridge, Some(WorkspaceBridge::Model(_))),
             tracker: matches!(bridge, Some(WorkspaceBridge::Tracker(_))),
         })
     }
@@ -1873,7 +1884,7 @@ mod linux {
                 }
                 return Ok(());
             }
-            let secretary_engine = if snapshot.secretary {
+            let secretary_engine = if snapshot.secretary_model {
                 Some(engine.ok_or("The HoH model bridge is unavailable.")?)
             } else {
                 None
@@ -1882,11 +1893,7 @@ mod linux {
                 failed: Cell::new(false),
                 events: RefCell::new(channel.as_ref().map(|(_, events)| events.clone())),
             });
-            let secretary_chat = if snapshot.secretary {
-                channel.map(|(id, events)| secretary_chat::Bridge::new(id, events))
-            } else {
-                None
-            };
+            let secretary_chat = snapshot.secretary_chat_bridge(channel);
             let tracker = snapshot
                 .tracker
                 .then(|| tracker::Bridge::new(profile.to_owned(), snapshot.package.id.clone()));
@@ -2734,6 +2741,12 @@ mod linux {
         use super::*;
         use std::os::unix::fs::symlink;
 
+        fn has_workspace_chat_bridge(snapshot: &Snapshot) -> bool {
+            snapshot
+                .secretary_chat_bridge(Some((1, Channel::new(|_| Ok(())))))
+                .is_some()
+        }
+
         struct Profile(PathBuf);
 
         impl Profile {
@@ -3133,7 +3146,8 @@ mod linux {
             assert_eq!(page.secretary_chat, Some(true));
             let snapshot = open(&profile.0, &page).unwrap();
             assert!(snapshot.tracker);
-            assert!(!snapshot.secretary);
+            assert!(!snapshot.secretary_model);
+            assert!(has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.script.contains("hohWorkspaceTracker"));
 
             manifest["requestedPermissions"]["ui"] =
@@ -3199,12 +3213,9 @@ mod linux {
             let page = catalog(&profile.0).unwrap().packages.pop().unwrap();
             assert_eq!(page.secretary_chat, Some(true));
             assert_ne!(Some(page.digest.as_str()), manifest["digest"].as_str());
-            assert!(
-                open(&profile.0, &page)
-                    .unwrap()
-                    .script
-                    .contains("hohSecretaryChat")
-            );
+            let snapshot = open(&profile.0, &page).unwrap();
+            assert!(snapshot.script.contains("hohSecretaryChat"));
+            assert!(has_workspace_chat_bridge(&snapshot));
 
             manifest["requestedPermissions"]["ui"] = serde_json::json!(["secretaryChat", "page"]);
             fs::write(&path, manifest.to_string()).unwrap();
@@ -3241,7 +3252,7 @@ mod linux {
             .unwrap();
             fs::write(&path, manifest.to_string()).unwrap();
             let v1 = catalog(&profile.0).unwrap().packages.pop().unwrap();
-            assert!(!open(&profile.0, &v1).unwrap().secretary);
+            assert!(!open(&profile.0, &v1).unwrap().secretary_model);
 
             manifest["requestedPermissions"]["ui"] = serde_json::json!(["page", "secretary"]);
             fs::write(&path, manifest.to_string()).unwrap();
@@ -3251,7 +3262,8 @@ mod linux {
             fs::write(&path, manifest.to_string()).unwrap();
             let v4 = catalog(&profile.0).unwrap().packages.pop().unwrap();
             let snapshot = open(&profile.0, &v4).unwrap();
-            assert!(snapshot.secretary);
+            assert!(snapshot.secretary_model);
+            assert!(!has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.is_workspace_page());
             assert!(snapshot.script.contains("hohSecretaryPropose"));
             assert_ne!(v1.digest, v4.digest);
