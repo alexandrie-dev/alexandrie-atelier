@@ -155,8 +155,8 @@ mod tests {
                 r#"{
   "formatVersion": 2,
   "id": "cabinet",
-  "version": "0.0.4",
-  "digest": "sha256:993a00e7fdebc8ede7620fb894442158b1e01ed4d0cb0eb74685beb9324785f0",
+  "version": "0.0.5",
+  "digest": "sha256:6762b4ec86b28cf120db5b69cb2bc4d15312e0419cd88b7c260070897ba00ecb",
   "ui": {
     "entry": "dist/ui.js"
   },

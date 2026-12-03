@@ -51,7 +51,7 @@ test('shows release version and permissions before binding install to that exact
     },
   }));
   await h.settle();
-  assert.match(h.text(), /v0\.0\.4/);
+  assert.ok(h.text().includes('v' + listings[0].version));
   assert.match(h.text(), /Secretary chat — uses Atelier’s native chat/);
   assert.match(h.text(), /Storage — saves data in the current Atelier profile/);
   assert.match(h.text(), /Added: Report preview/);
@@ -62,10 +62,31 @@ test('shows release version and permissions before binding install to that exact
   await h.settle();
   assert.equal(installs, 1);
   assert.equal(selected.id, 'cabinet');
-  assert.equal(selected.version, '0.0.4');
+  assert.equal(selected.version, listings[0].version);
   assert.equal(selected.digest, listings[0].digest);
   assert.deepEqual(selected.permissions, ['page', 'secretaryChat', 'storage', 'reportPreview']);
   assert.equal(installedDigest, listings[0].previousDigests[0]);
+  h.unmount();
+});
+
+test('offers an update to installed Cabinet 0.0.4 with its existing permissions', async () => {
+  const installed = {
+    id: 'cabinet', version: '0.0.4', digest: 'sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f',
+    permissions: ['page', 'secretaryChat', 'storage', 'reportPreview'],
+  };
+  let update;
+  const h = componentHarness(page, 'PluginMarketplace', mocks({
+    catalog: { packages: [installed], rejected: [], prepared: null },
+    install: async (release, digest) => { update = { release, digest }; },
+  }));
+  await h.settle();
+  const button = h.nodes().find(node => node.props['aria-label'] === 'Update Cabinet');
+  assert.ok(button && !button.props.disabled);
+  button.props.onClick();
+  await h.settle();
+  assert.equal(update.digest, installed.digest);
+  assert.equal(update.release.digest, listings[0].digest);
+  assert.deepEqual(update.release.permissions, installed.permissions);
   h.unmount();
 });
 
