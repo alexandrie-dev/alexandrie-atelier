@@ -9,7 +9,7 @@ use std::{
             process::CommandExt,
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -17,13 +17,18 @@ const FIRST_NON_STDIO_FD: RawFd = 3;
 
 pub(super) struct InstanceLock(File);
 
-fn open_lock() -> io::Result<File> {
+pub(super) fn state_directory() -> io::Result<PathBuf> {
     let home = std::env::home_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory unavailable"))?;
     #[cfg(target_os = "linux")]
     let directory = home.join(".local/state/local.hoh.desktop");
     #[cfg(target_os = "macos")]
     let directory = home.join("Library/Application Support/local.hoh.desktop");
+    Ok(directory)
+}
+
+fn open_lock() -> io::Result<File> {
+    let directory = state_directory()?;
     fs::create_dir_all(&directory)?;
     OpenOptions::new()
         .read(true)

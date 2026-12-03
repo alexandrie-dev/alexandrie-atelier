@@ -30,7 +30,7 @@ function updateMessage(state: UpdateState): string {
     case 'manualUpdateAvailable':
       return manualUpdateMessage(state.version);
     case 'macosPreviewAvailable':
-      return `Atelier ${state.version.split('-')[0]} Preview is available for macOS. Download it and replace Atelier in Applications; your data stays in its existing folder.`;
+      return `Atelier ${state.version.split('-')[0]} Preview is available for macOS. Quit Atelier and replace Atelier.app in Applications with the downloaded Preview. Your data stays in its existing folder.`;
     case 'downloading':
       return state.receivedBytes !== undefined && state.totalBytes !== undefined
         ? `Downloading Atelier ${state.version}: ${formatBytes(state.receivedBytes)} of ${formatBytes(state.totalBytes)}.`
@@ -92,7 +92,7 @@ export function SidebarUpdateButton() {
           <DialogHeader>
             <DialogTitle>Update Atelier</DialogTitle>
             <DialogDescription aria-live="polite">{updateMessage(state)}</DialogDescription>
-            {state.kind === 'error' && state.details ? (
+            {(state.kind === 'error' || state.kind === 'rolledBack') && state.details ? (
               <details className="text-sm">
                 <summary>Technical details</summary>
                 <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words">{state.details}</pre>
@@ -101,6 +101,16 @@ export function SidebarUpdateButton() {
             {linkFailed ? <p className="text-sm" role="alert">Could not open GitHub in your browser.</p> : null}
           </DialogHeader>
           <DialogFooter>
+            {(state.kind === 'rolledBack' || (state.kind === 'error' && state.version)) && (
+              <Button type="button" variant="outline" onClick={() => void checkForUpdate()}>
+                Check for updates
+              </Button>
+            )}
+            {state.kind === 'rolledBack' && (
+              <Button type="button" variant="outline" onClick={openReleases}>
+                GitHub Releases <ArrowUpRightIcon aria-hidden />
+              </Button>
+            )}
             {state.kind === 'available' ? (
               <Button type="button" onClick={() => void installUpdate()}>
                 Install and restart
@@ -139,5 +149,5 @@ function formatBytes(bytes: number): string {
 function manualUpdateMessage(version: string): string {
   return /Mac/i.test(navigator.platform)
     ? `Atelier ${version} is available. Download the macOS package, quit Atelier, and replace Atelier.app in Applications. Your data stays in its existing folder.`
-    : `Atelier ${version} is available. Download the Linux package, extract it, and replace the existing Atelier bundle. Your data stays in its existing folder.`;
+    : `Atelier ${version} is available. Quit Atelier and extract the Linux package into a new folder. Keep the previous folder if you added files there. Your chats and settings stay in their existing folder.`;
 }

@@ -119,29 +119,37 @@ impl Recovery {
         })
     }
 
-    pub(super) fn check_exchange_permissions(installed: &Path, staged: &Path) -> io::Result<()> {
+    pub(super) fn check_exchange_permissions(
+        installed: &Path,
+        staged: Option<&Path>,
+    ) -> io::Result<()> {
         let directory = parent(installed)?;
-        for (path, mode) in [
-            (directory, libc::R_OK | libc::W_OK | libc::X_OK),
-            #[cfg(target_os = "linux")]
-            (staged, libc::W_OK),
-        ] {
+        let check_access = |path: &Path, mode| {
             let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
             if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) } < 0
             {
                 return Err(io::Error::last_os_error());
             }
+            Ok(())
+        };
+        check_access(directory, libc::R_OK | libc::W_OK | libc::X_OK)?;
+        #[cfg(target_os = "linux")]
+        if let Some(staged) = staged {
+            check_access(staged, libc::W_OK)?;
         }
         let metadata = directory.metadata()?;
         let sticky = u64::from(metadata.mode()) & u64::from(libc::S_ISVTX) != 0;
         let user = unsafe { libc::geteuid() };
         for path in [
-            installed.to_owned(),
-            staged.to_owned(),
-            sibling_path(installed, ROLLBACK_SUFFIX)?,
-            sibling_path(installed, BACKUP_SUFFIX)?,
-        ] {
-            if let Some(entry) = directory_metadata(&path)?
+            Some(installed),
+            staged,
+            Some(sibling_path(installed, ROLLBACK_SUFFIX)?.as_path()),
+            Some(sibling_path(installed, BACKUP_SUFFIX)?.as_path()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(entry) = directory_metadata(path)?
                 && sticky
                 && user != 0
                 && user != metadata.uid()
@@ -602,6 +610,20 @@ mod tests {
     }
 
     #[test]
+    fn read_only_parent_is_detected_before_staging_exists() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let installed = parent.path().join("Atelier.app");
+        fs::create_dir(&installed).unwrap();
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = Recovery::check_exchange_permissions(&installed, None);
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn recovery_exchanges_sibling_bundles_without_widening_modes() {
         let parent = tempfile::tempdir().unwrap();
         fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o2775)).unwrap();
@@ -614,7 +636,7 @@ mod tests {
         let (installed, staging) = prepare_update(parent.path(), package);
         let candidate = package.staged_in(&staging.join("unpacked")).unwrap();
 
-        Recovery::check_exchange_permissions(&installed, &candidate).unwrap();
+        Recovery::check_exchange_permissions(&installed, Some(&candidate)).unwrap();
         let previous = installed.metadata().unwrap().ino();
         let (published, _next) = Recovery::publish(&installed, &staging, package).unwrap();
         assert_eq!(published.backup().parent(), installed.parent());
@@ -628,6 +650,26 @@ mod tests {
         assert_eq!(installed.metadata().unwrap().ino(), previous);
         reopened.finish(package).unwrap();
         assert!(!published.backup().exists());
+    }
+
+    #[test]
+    fn opening_a_journal_before_the_candidate_move_preserves_the_installation() {
+        let parent = tempfile::tempdir().unwrap();
+        let package =
+            super::super::package_for(std::env::consts::OS, std::env::consts::ARCH).unwrap();
+        let (installed, staging) = prepare_update(parent.path(), package);
+        let previous = installed.metadata().unwrap().ino();
+        let (published, _candidate) = Recovery::publish(&installed, &staging, package).unwrap();
+
+        // Recreate the durable state between journal publication and the sibling rename.
+        let nested = published.directory.join(package.install_dir);
+        fs::rename(published.backup(), &nested).unwrap();
+        let reopened = Recovery::open(&installed, package).unwrap().unwrap();
+        assert_eq!(reopened.backup(), nested);
+        assert!(!reopened.is_swapped(&installed).unwrap());
+        reopened.finish(package).unwrap();
+        assert_eq!(installed.metadata().unwrap().ino(), previous);
+        assert!(Recovery::open(&installed, package).unwrap().is_none());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use super::{
 use crate::engine::{Connector, ProcessConfig};
 use semver::Version;
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File, TryLockError},
     io::{self, Read, Write},
@@ -36,6 +37,7 @@ const WORKER: &str = "--hoh-update-worker";
 const CANDIDATE: &str = "--hoh-update-candidate-fd";
 const RECOVERED: &str = "--hoh-update-recovered";
 const RECOVER_UPDATE: &str = "--hoh-recover-update";
+const ROLLBACK_REASON: &str = "HOH_UPDATE_ROLLBACK_REASON";
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const START_STABILITY: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,7 +64,7 @@ pub struct Installation {
     lease: Option<File>,
     job: Mutex<Job>,
     readiness: Option<Arc<CandidateReadiness>>,
-    recovered: Mutex<bool>,
+    recovered: Mutex<Option<String>>,
 }
 
 struct CandidateReadiness {
@@ -70,7 +72,27 @@ struct CandidateReadiness {
     recovery: Recovery,
     engine_status: File,
     phase: Mutex<CandidatePhase>,
-    ui: Mutex<Option<(u32, Instant)>>,
+    ui: Mutex<ReadyViews>,
+}
+
+// A settings modal and the chat underneath it can both report a painted view.
+#[derive(Default)]
+struct ReadyViews(HashMap<u32, Instant>);
+
+impl ReadyViews {
+    fn report(&mut self, view: u32, ready: bool, now: Instant) {
+        if ready {
+            self.0.entry(view).or_insert(now);
+        } else {
+            self.0.remove(&view);
+        }
+    }
+
+    fn stable_with_engine(&self, engine_ready_at: Instant) -> bool {
+        self.0
+            .values()
+            .any(|ui_ready_at| engine_ready_at.max(*ui_ready_at).elapsed() >= START_STABILITY)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +103,37 @@ enum CandidatePhase {
     Committed,
     Quitting,
     Aborted,
+}
+
+/// Internal processes may still hold the exclusive installation lease when startup fails.
+/// A modal dialog here would block the parent or keep a future launch locked out.
+pub fn report_helper_error(mode: Option<&OsStr>, error: &str) -> bool {
+    let mode = mode.and_then(OsStr::to_str);
+    #[cfg(target_os = "macos")]
+    if mode == Some(ENGINE_BOOTSTRAP) {
+        eprintln!("{error}");
+        return true;
+    }
+    if !matches!(mode, Some(WORKER | CANDIDATE | ENGINE_GUARD)) {
+        return false;
+    }
+    eprintln!("{error}");
+    if mode == Some(WORKER) {
+        // The old window has closed and Finder has no terminal to show the error.
+        let record = || -> io::Result<()> {
+            let directory = super::instance::state_directory()?;
+            fs::create_dir_all(&directory)?;
+            let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+            writeln!(file, "{error}")?;
+            file.as_file().sync_all()?;
+            file.persist(directory.join("last-update-error.log"))?;
+            Ok(())
+        };
+        if let Err(log_error) = record() {
+            eprintln!("Could not record the update error ({log_error}).");
+        }
+    }
+    true
 }
 
 fn monitor_worker(mut lifecycle: &UnixStream, phase: &Mutex<CandidatePhase>) -> bool {
@@ -105,7 +158,7 @@ fn monitor_worker(mut lifecycle: &UnixStream, phase: &Mutex<CandidatePhase>) -> 
     }
 }
 
-fn update_gate(installed: &Path) -> io::Result<File> {
+pub(super) fn update_gate(installed: &Path) -> io::Result<File> {
     let path = sibling_path(installed, "-update.lock")?;
     let gate = match open_regular_file(&path) {
         Ok(gate) => gate,
@@ -205,7 +258,9 @@ impl Installation {
             lease: None,
             job: Mutex::default(),
             readiness: None,
-            recovered: Mutex::new(recovered),
+            recovered: Mutex::new(
+                recovered.then(|| std::env::var(ROLLBACK_REASON).unwrap_or_default()),
+            ),
         };
         let Some((package, installed)) = package.zip(installed) else {
             if recovery_requested {
@@ -324,13 +379,11 @@ impl Installation {
         matches!(std::mem::take(&mut *job), Job::Cancelling)
     }
 
-    pub(super) fn take_recovered(&self) -> bool {
-        std::mem::take(
-            &mut *self
-                .recovered
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        )
+    pub(super) fn take_recovered(&self) -> Option<String> {
+        self.recovered
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     pub(super) fn handoff(
@@ -339,6 +392,7 @@ impl Installation {
         installed: &Path,
         staging: tempfile::TempDir,
         package: Package,
+        gate: File,
     ) -> Result<(), String> {
         let mut job = self.job.lock().unwrap_or_else(|error| error.into_inner());
         if matches!(*job, Job::Cancelling) {
@@ -358,14 +412,6 @@ impl Installation {
             .as_ref()
             .ok_or("The HoH installation is read-only.")?;
         let error_message = |error| format!("Could not prepare the HoH restart ({error}).");
-        // Serialize upgrades to exclusive mode. On some systems try_lock releases the old shared lock.
-        let gate = update_gate(installed).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                "Another HoH process is applying an update.".into()
-            } else {
-                error_message(error)
-            }
-        })?;
         if Recovery::open(installed, package)
             .map_err(error_message)?
             .is_some()
@@ -387,7 +433,7 @@ impl Installation {
             check_lease(package, installed, lease)?;
             Recovery::check_exchange_permissions(
                 installed,
-                &package.staged_in(&staging.path().join("unpacked"))?,
+                Some(&package.staged_in(&staging.path().join("unpacked"))?),
             )?;
             let (until_exit, parent) = UnixStream::pair()?;
             let launch_args = current_launch_args();
@@ -457,11 +503,7 @@ impl Installation {
                 .ui
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if ready {
-                *ui = Some((view, Instant::now()));
-            } else if ui.is_some_and(|(active, _)| active == view) {
-                *ui = None;
-            }
+            ui.report(view, ready, Instant::now());
         }
     }
 
@@ -470,7 +512,7 @@ impl Installation {
             *readiness
                 .ui
                 .lock()
-                .unwrap_or_else(|error| error.into_inner()) = None;
+                .unwrap_or_else(|error| error.into_inner()) = ReadyViews::default();
         }
     }
 
@@ -491,9 +533,7 @@ impl Installation {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let confirmed = generation.filter(|(_, engine_ready_at)| {
-                ui.is_some_and(|(_, ui_ready_at)| {
-                    (*engine_ready_at).max(ui_ready_at).elapsed() >= START_STABILITY
-                }) && transport.confirm_running()
+                ui.stable_with_engine(*engine_ready_at) && transport.confirm_running()
             });
             let reply = confirmed
                 .map_or(0, |(generation, _)| generation)
@@ -548,14 +588,14 @@ fn inherited_lease() -> io::Result<File> {
     Ok(lease)
 }
 
-fn launch(
+fn launch_command(
     instance: &InstanceLock,
     executable: &Path,
     mode: &str,
     lifecycle: Option<&UnixStream>,
     args: &[OsString],
     lease: &File,
-) -> io::Result<Child> {
+) -> io::Result<std::process::Command> {
     let mut command = instance.restart_command(executable, mode)?;
     if let Some(lifecycle) = lifecycle {
         pass_fd(&mut command, lifecycle)?;
@@ -563,13 +603,12 @@ fn launch(
     command
         .args(args)
         .stdin(Stdio::from(lease.try_clone()?))
-        .stdout(Stdio::null())
-        .spawn()
+        .stdout(Stdio::null());
+    Ok(command)
 }
 
 enum StartupOutcome {
     Ready,
-    Failed,
     UserQuit,
 }
 
@@ -582,7 +621,15 @@ fn await_ready(child: &mut Child, lifecycle: &mut UnixStream) -> io::Result<Star
     lifecycle.write_all(&[CHECK_READY])?;
     while Instant::now() < deadline {
         match lifecycle.read(&mut reply[received..]) {
-            Ok(0) => break,
+            Ok(0) => {
+                let message = match child.try_wait()? {
+                    Some(status) => {
+                        format!("The updated Atelier exited before startup completed ({status}).")
+                    }
+                    None => "The updated Atelier closed its startup connection.".into(),
+                };
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message));
+            }
             Ok(count) => received += count,
             Err(error)
                 if matches!(
@@ -596,8 +643,10 @@ fn await_ready(child: &mut Child, lifecycle: &mut UnixStream) -> io::Result<Star
         if received == reply.len() && u64::from_be_bytes(reply) == USER_QUIT {
             return Ok(StartupOutcome::UserQuit);
         }
-        if child.try_wait()?.is_some() {
-            break;
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "The updated Atelier exited before startup completed ({status})."
+            )));
         }
         if received == reply.len() {
             if u64::from_be_bytes(reply) != 0 {
@@ -608,7 +657,13 @@ fn await_ready(child: &mut Child, lifecycle: &mut UnixStream) -> io::Result<Star
             received = 0;
         }
     }
-    Ok(StartupOutcome::Failed)
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "The updated Atelier did not confirm engine and window readiness within {} seconds.",
+            START_TIMEOUT.as_secs()
+        ),
+    ))
 }
 
 fn stop_candidate(
@@ -706,7 +761,14 @@ fn recover_pending(
         let lease = &backup;
         #[cfg(target_os = "linux")]
         let lease = legacy_leases.as_ref().map_or(lease, |leases| &leases[1]);
-        restart_previous(package, installed, &current_launch_args(), instance, lease)?;
+        restart_previous(
+            package,
+            installed,
+            &current_launch_args(),
+            instance,
+            lease,
+            "The previous update was interrupted before it was committed.",
+        )?;
     } else {
         active.lock_shared()?;
     }
@@ -714,10 +776,12 @@ fn recover_pending(
 }
 
 pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> io::Result<()> {
-    let path = installed
-        .parent()
+    let mut name = installed
+        .file_name()
         .ok_or(io::ErrorKind::InvalidInput)?
-        .join("hoh-recover-update");
+        .to_os_string();
+    name.push("-recover-update");
+    let path = installed.with_file_name(name);
     let backup = sibling_path(installed, "-rollback-bundle")?;
     let backup_name = backup
         .file_name()
@@ -738,7 +802,7 @@ pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> i
             (&mut existing)
                 .take((contents.len() + 1) as u64)
                 .read_to_end(&mut existing_contents)?;
-            if existing.metadata()?.permissions().mode() & 0o777 != 0o700
+            if existing.metadata()?.permissions().mode() & 0o777 != 0o755
                 || existing_contents != contents.as_bytes()
             {
                 return Err(io::Error::new(
@@ -752,7 +816,7 @@ pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> i
             let temporary = tempfile::NamedTempFile::new_in(parent)?;
             temporary
                 .as_file()
-                .set_permissions(fs::Permissions::from_mode(0o700))?;
+                .set_permissions(fs::Permissions::from_mode(0o755))?;
             temporary.as_file().write_all(contents.as_bytes())?;
             temporary.as_file().sync_all()?;
             match temporary.persist_noclobber(&path) {
@@ -763,7 +827,7 @@ pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> i
                     (&mut existing)
                         .take((contents.len() + 1) as u64)
                         .read_to_end(&mut existing_contents)?;
-                    if existing.metadata()?.permissions().mode() & 0o777 != 0o700
+                    if existing.metadata()?.permissions().mode() & 0o777 != 0o755
                         || existing_contents != contents.as_bytes()
                     {
                         return Err(io::Error::new(
@@ -786,10 +850,13 @@ fn restart_previous(
     args: &[OsString],
     instance: &InstanceLock,
     lease: &File,
+    reason: &str,
 ) -> io::Result<()> {
     let executable = installed.join(package.binary_dir).join("hoh-desktop");
     lease.lock_shared()?;
-    launch(instance, &executable, RECOVERED, None, args, lease)?;
+    launch_command(instance, &executable, RECOVERED, None, args, lease)?
+        .env(ROLLBACK_REASON, reason)
+        .spawn()?;
     Ok(())
 }
 
@@ -817,26 +884,51 @@ fn worker(
     if let Err(error) = publish_recovery_launcher(installed, package) {
         eprintln!("HoH could not prepare the recovery launcher: {error}");
         let _ = fs::remove_dir_all(staging);
-        return restart_previous(package, installed, args, instance, &lease);
+        return restart_previous(
+            package,
+            installed,
+            args,
+            instance,
+            &lease,
+            &format!("Could not prepare the recovery launcher ({error})."),
+        );
     }
     let (recovery, candidate) = match Recovery::publish(installed, staging, package) {
         Ok(prepared) => prepared,
         Err(error) => {
             eprintln!("HoH could not prepare the update recovery directory: {error}");
             let _ = fs::remove_dir_all(staging);
-            return restart_previous(package, installed, args, instance, &lease);
+            return restart_previous(
+                package,
+                installed,
+                args,
+                instance,
+                &lease,
+                &format!("Could not prepare the update recovery directory ({error})."),
+            );
         }
     };
     let executable = installed.join(package.binary_dir).join("hoh-desktop");
     if let Err(error) = recovery.install_candidate(installed) {
         eprintln!("HoH could not replace the installation: {error}");
         let _ = recovery.finish(package);
-        return restart_previous(package, installed, args, instance, &lease);
+        return restart_previous(
+            package,
+            installed,
+            args,
+            instance,
+            &lease,
+            &format!("Could not replace the installation ({error})."),
+        );
     }
     let mut user_quit = false;
-    if recovery.sync_exchange(installed).is_ok()
-        && let Ok((mut lifecycle, candidate_end)) = UnixStream::pair()
-        && let Ok(mut child) = launch(
+    let start = || -> Result<_, String> {
+        recovery
+            .sync_exchange(installed)
+            .map_err(|error| format!("Could not sync the updated installation ({error})."))?;
+        let (lifecycle, candidate_end) = UnixStream::pair()
+            .map_err(|error| format!("Could not create the startup connection ({error})."))?;
+        let child = launch_command(
             instance,
             &executable,
             CANDIDATE,
@@ -844,24 +936,32 @@ fn worker(
             args,
             &candidate,
         )
-    {
-        drop(candidate_end);
-        match await_ready(&mut child, &mut lifecycle) {
-            Ok(StartupOutcome::Ready) => match recovery.commit() {
-                Ok(()) => {
-                    candidate.lock_shared()?;
-                    lifecycle.write_all(&[COMMIT_COMPLETE])?;
-                    return recovery.finish(package);
+        .and_then(|mut command| command.spawn())
+        .map_err(|error| format!("Could not start the updated Atelier ({error})."))?;
+        Ok((child, lifecycle))
+    };
+    let reason = match start() {
+        Err(reason) => reason,
+        Ok((mut child, mut lifecycle)) => {
+            let reason = match await_ready(&mut child, &mut lifecycle) {
+                Ok(StartupOutcome::Ready) => match recovery.commit() {
+                    Ok(()) => {
+                        candidate.lock_shared()?;
+                        lifecycle.write_all(&[COMMIT_COMPLETE])?;
+                        return recovery.finish(package);
+                    }
+                    Err(error) => format!("Could not commit the updated installation ({error})."),
+                },
+                Ok(StartupOutcome::UserQuit) => {
+                    user_quit = true;
+                    String::new()
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => eprintln!("HoH could not commit the updated installation: {error}"),
-            },
-            Ok(StartupOutcome::UserQuit) => user_quit = true,
-            Ok(StartupOutcome::Failed) => {}
-            Err(error) => eprintln!("HoH could not confirm the updated installation: {error}"),
+                Err(error) => format!("Could not confirm startup of the updated Atelier: {error}"),
+            };
+            stop_candidate(&mut child, &mut lifecycle, &recovery)?;
+            reason
         }
-        stop_candidate(&mut child, &mut lifecycle, &recovery)?;
-    }
+    };
     match recovery.decision()? {
         Decision::Committed => {
             return Err(io::Error::other("the update commit could not be confirmed"));
@@ -874,7 +974,7 @@ fn worker(
         .sync_exchange(installed)
         .and_then(|()| recovery.finish(package));
     if !user_quit {
-        restart_previous(package, installed, args, instance, &lease)?;
+        restart_previous(package, installed, args, instance, &lease, &reason)?;
     }
     result
 }
@@ -951,6 +1051,24 @@ fn confirm_child_group_stopped(child: &mut Child) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn downloader_keeps_the_gate_if_the_initiating_process_releases_its_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("Atelier.app");
+        let gate = update_gate(&installed).unwrap();
+        let mut downloader = std::process::Command::new("/bin/cat");
+        downloader.stdin(Stdio::piped()).stdout(Stdio::null());
+        super::super::instance::inherit_fd(&mut downloader, &gate).unwrap();
+        let mut child = downloader.spawn().unwrap();
+        drop(downloader);
+        drop(gate);
+        let competing = update_gate(&installed);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(competing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(update_gate(&installed).is_ok());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn recovery_launcher_points_only_to_the_sibling_validated_backup() {
@@ -961,10 +1079,10 @@ mod tests {
 
         publish_recovery_launcher(&installed, package).unwrap();
 
-        let launcher = parent.path().join("hoh-recover-update");
+        let launcher = parent.path().join("app-recover-update");
         let metadata = fs::symlink_metadata(&launcher).unwrap();
         assert!(metadata.is_file());
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
         let script = fs::read_to_string(launcher).unwrap();
         let backup = sibling_path(&installed, "-rollback-bundle").unwrap();
         assert!(script.contains(&format!(
@@ -973,6 +1091,56 @@ mod tests {
         )));
         assert!(script.contains("--hoh-recover-update"));
         assert!(script.contains("[ \"$#\" -eq 0 ]"));
+    }
+
+    #[test]
+    fn renamed_installation_gets_its_own_recovery_launcher() {
+        let parent = tempfile::tempdir().unwrap();
+        let package = package_for("macos", "aarch64").unwrap();
+        let preview = parent.path().join("Atelier Preview.app");
+        let installed = parent.path().join("Atelier.app");
+        fs::create_dir(&preview).unwrap();
+        publish_recovery_launcher(&preview, package).unwrap();
+        fs::rename(&preview, &installed).unwrap();
+        // Keep the generic helper installed by older releases intact.
+        fs::write(parent.path().join("hoh-recover-update"), b"legacy").unwrap();
+        publish_recovery_launcher(&installed, package).unwrap();
+        let first = fs::read(parent.path().join("Atelier Preview.app-recover-update")).unwrap();
+        let second = fs::read(parent.path().join("Atelier.app-recover-update")).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            fs::read(parent.path().join("hoh-recover-update")).unwrap(),
+            b"legacy"
+        );
+    }
+
+    #[test]
+    fn closing_a_newly_painted_modal_preserves_the_ready_chat() {
+        let now = Instant::now();
+        let initial = now - START_STABILITY;
+        let mut views = ReadyViews::default();
+        views.report(1, true, initial);
+        views.report(2, true, now);
+        views.report(2, false, now);
+        assert!(views.stable_with_engine(initial));
+        views.report(1, false, now);
+        assert!(!views.stable_with_engine(initial));
+    }
+
+    #[test]
+    fn readiness_reports_a_closed_connection_before_commit() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        let (mut worker, candidate) = UnixStream::pair().unwrap();
+        candidate.shutdown(Shutdown::Write).unwrap();
+        let Err(error) = await_ready(&mut child, &mut worker) else {
+            panic!("exited candidate was accepted")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("7"));
     }
 
     #[test]

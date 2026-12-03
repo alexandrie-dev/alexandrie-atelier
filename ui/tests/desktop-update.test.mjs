@@ -94,7 +94,7 @@ test('switching a non-Preview Mac installation to Preview opens its release', as
 
 test('a manual update opens the release for the selected version', async () => {
   const commands = [];
-  const available = { kind: 'manualUpdateAvailable', version: '0.1.9' };
+  const available = { kind: 'manualUpdateAvailable', version: '0.1.9+rebuild', tag: '0.1.9+rebuild' };
   const modules = {
     '@tauri-apps/api/core': {
       invoke(command, args) {
@@ -111,23 +111,24 @@ test('a manual update opens the release for the selected version', async () => {
   await controls.openUpdateReleases();
   assert.deepEqual(commands, [
     { command: 'check_for_update', args: undefined },
-    { command: 'open_update_releases', args: { version: available.version } },
+    { command: 'open_update_releases', args: { version: available.version, tag: available.tag } },
   ]);
 });
 
 test('retry resumes the selected update version without checking for a release again', async () => {
   const commands = [];
   let installCount = 0;
-  const available = { kind: 'available', version: '0.1.8' };
+  const available = { kind: 'available', version: '0.1.8', tag: '0.1.8' };
   const modules = {
     '@tauri-apps/api/core': {
       isTauri: () => true,
-      Channel: class {},
+      Channel: class { constructor(onmessage) { this.onmessage = onmessage; } },
       invoke(command, args) {
         commands.push({ command, args });
         if (command === 'check_for_update') return Promise.resolve(available);
         installCount += 1;
         assert.equal(args.expectedVersion, available.version);
+        assert.equal(args.expectedTag, available.tag);
         return installCount === 1
           ? Promise.reject('HoH update transfer interrupted')
           : Promise.resolve({ kind: 'restarting', version: available.version });
@@ -143,12 +144,64 @@ test('retry resumes the selected update version without checking for a release a
   assert.deepEqual(controls.desktopUpdate.getState(), {
     kind: 'error',
     version: available.version,
+    tag: available.tag,
     message: `Atelier could not install version ${available.version}. Retry the update.`,
     details: 'Atelier update transfer interrupted',
   });
+  commands.at(-1).args.onProgress.onmessage({ kind: 'downloading', version: available.version });
+  assert.equal(controls.desktopUpdate.getState().kind, 'error');
   await controls.retryUpdate();
+  commands.at(-1).args.onProgress.onmessage({ kind: 'installing', version: available.version });
   assert.deepEqual(controls.desktopUpdate.getState(), { kind: 'restarting', version: available.version });
   assert.deepEqual(commands.map(({ command }) => command), [
     'check_for_update', 'auto_update', 'auto_update',
   ]);
+});
+
+test('after an offline startup check, reconnect discovers an update without installing it', async () => {
+  const commands = [];
+  let online;
+  let tick;
+  let rejectCheck;
+  let nextCheck = () => new Promise((_, reject) => { rejectCheck = reject; });
+  const modules = {
+    '@tauri-apps/api/core': {
+      isTauri: () => true,
+      invoke(command) {
+        commands.push(command);
+        return nextCheck();
+      },
+    },
+    'zustand/vanilla': { createStore },
+  };
+  const controls = {};
+  Function('exports', 'require', 'window', compiled)(controls, id => modules[id], {
+    addEventListener(event, listener) { if (event === 'online') online = listener; },
+    setInterval(callback) { tick = callback; },
+  });
+
+  controls.startUpdateChecks();
+  online(); // Reconnection races with the original offline request.
+  const available = { kind: 'available', version: '0.1.9' };
+  nextCheck = () => Promise.resolve(available);
+  rejectCheck('Connection unavailable');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(controls.desktopUpdate.getState(), available);
+  nextCheck = () => Promise.reject('Temporary network failure');
+  tick();
+  await Promise.resolve();
+  assert.deepEqual(controls.desktopUpdate.getState(), available);
+  assert.deepEqual(commands, ['check_for_update', 'check_for_update', 'check_for_update']);
+
+  for (const pending of [
+    { kind: 'rolledBack', version: '0.1.7', details: 'Window did not start' },
+    { kind: 'error', version: '0.1.8', message: 'Transfer interrupted' },
+  ]) {
+    controls.desktopUpdate.setState(pending, true);
+    tick();
+    online();
+    assert.deepEqual(controls.desktopUpdate.getState(), pending);
+    assert.equal(commands.length, 3);
+  }
 });

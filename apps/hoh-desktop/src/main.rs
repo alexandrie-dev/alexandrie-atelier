@@ -15,7 +15,7 @@ fn startup_notice(error: &str) -> (&'static str, String) {
     } else {
         let error = error.replace("HoH", "Atelier");
         format!(
-            "Atelier could not finish starting or recover an interrupted update.\n\n{error}\n\nKeep this installation folder unchanged. If Atelier opens, retry safe recovery with hoh-desktop --hoh-recover-update. If this binary will not start and ./hoh-recover-update is present beside the installation, run it from that folder. If the launcher is absent or recovery fails, include this message when asking for help."
+            "Atelier could not finish starting or recover an interrupted update.\n\n{error}\n\nKeep this installation folder unchanged. If Atelier opens, retry safe recovery with hoh-desktop --hoh-recover-update. If this binary will not start, run the recovery launcher beside your installation: ./app-recover-update for Linux or ./Atelier.app-recover-update for macOS. A renamed installation uses its own name followed by -recover-update. Older releases use ./hoh-recover-update. If the launcher is absent or recovery fails, include this message when asking for help."
         )
     };
     (title, message)
@@ -201,7 +201,12 @@ fn main() {
             Ok(Some(installation)) => builder.manage(installation),
             Ok(None) => return,
             Err(error) => {
-                show_startup_error(&error);
+                if !hoh_desktop::auto_update::report_helper_error(
+                    std::env::args_os().nth(1).as_deref(),
+                    &error,
+                ) {
+                    show_startup_error(&error);
+                }
                 std::process::exit(1);
             }
         };

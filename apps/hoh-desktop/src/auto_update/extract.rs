@@ -30,9 +30,17 @@ fn extractor_shutdown_error(error: io::Error) -> StagingError {
     ))
 }
 
-fn extractor_wait_error(error: ChildWaitError) -> StagingError {
+fn interrupted(cancelled: bool) -> StagingError {
+    if cancelled {
+        "The update was cancelled.".into()
+    } else {
+        "The package extraction took too long.".into()
+    }
+}
+
+fn extractor_wait_error(error: ChildWaitError, cancelled: bool) -> StagingError {
     match error {
-        ChildWaitError::Interrupted => wait_error(io::ErrorKind::Interrupted.into()).into(),
+        ChildWaitError::Interrupted => interrupted(cancelled),
         ChildWaitError::ShutdownUnconfirmed(error) => extractor_shutdown_error(error),
     }
 }
@@ -117,7 +125,6 @@ fn extractor(archive: &Path, staging: &Path, flags: &str) -> Command {
         "--no-fflags",
         "--no-mac-metadata",
     ]);
-    #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
             libc::umask(0o022);
@@ -127,7 +134,6 @@ fn extractor(archive: &Path, staging: &Path, flags: &str) -> Command {
     command
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn preserve_access_modes(installed: &Path, staged: &Path) -> io::Result<()> {
     use std::{
         fs,
@@ -242,13 +248,15 @@ pub(super) fn extract(
             stop_child_group(&mut preview).map_err(extractor_shutdown_error)?;
             return Err(if error.kind() == io::ErrorKind::FileTooLarge {
                 size_error.into()
+            } else if error.kind() == io::ErrorKind::Interrupted && stopped() {
+                interrupted(cancelled())
             } else {
                 wait_error(error).into()
             });
         }
     };
     if !wait_for_child_group(&mut preview, stopped)
-        .map_err(extractor_wait_error)?
+        .map_err(|error| extractor_wait_error(error, cancelled()))?
         .success()
     {
         return Err(unpack_error.into());
@@ -262,10 +270,42 @@ pub(super) fn extract(
         .spawn()
         .map_err(start_error)?;
     if !wait_for_child_group(&mut child, stopped)
-        .map_err(extractor_wait_error)?
+        .map_err(|error| extractor_wait_error(error, cancelled()))?
         .success()
     {
         return Err(unpack_error.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_preserves_shared_and_private_bundle_access() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("installed.app");
+        let staged = root.path().join("staged.app");
+        let executable = Path::new("Contents/MacOS/hoh-desktop");
+        for (bundle, mode) in [(&installed, 0o750), (&staged, 0o700)] {
+            fs::create_dir_all(bundle.join(executable).parent().unwrap()).unwrap();
+            fs::write(bundle.join(executable), b"program").unwrap();
+            fs::set_permissions(bundle, fs::Permissions::from_mode(mode)).unwrap();
+            fs::set_permissions(bundle.join(executable), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        preserve_access_modes(&installed, &staged).unwrap();
+        for path in [&staged, &staged.join(executable)] {
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+        }
+    }
+
+    #[test]
+    fn user_cancellation_and_timeout_report_separate_extraction_errors() {
+        for (cancelled, expected) in [(true, "cancelled"), (false, "too long")] {
+            let error = extractor_wait_error(ChildWaitError::Interrupted, cancelled);
+            assert!(matches!(error, StagingError::Failed(message) if message.contains(expected)));
+        }
+    }
 }
