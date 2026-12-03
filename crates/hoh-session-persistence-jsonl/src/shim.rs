@@ -4,7 +4,14 @@ use hoh_session::{SessionEvent, SessionHeader, SessionLogOffset, SessionSeq};
 use hoh_session_format::{session_format_count, session_format_safe_integer};
 use hoh_session_persistence::SessionFormatUnsupportedError;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
+
+static KNOWN_EVENT_TYPES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    hoh_session::KNOWN_SESSION_EVENT_TYPES
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect()
+});
 
 fn count(v: &Value, label: &str) -> Result<u64> {
     Ok(session_format_count(v, label)?)
@@ -209,23 +216,18 @@ pub(crate) fn assert_relationships(
             })
             .collect::<Result<Vec<_>>>()?,
     };
-    let known = hoh_session::KNOWN_SESSION_EVENT_TYPES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    hoh_session_format_v3_to_v4::assert_released_v4_relationships(&artifact, &known)?;
+    hoh_session_format_v3_to_v4::assert_released_v4_relationships(&artifact, &KNOWN_EVENT_TYPES)?;
     Ok(())
 }
 pub(crate) fn assert_row_admission(row: &Value) -> Result<()> {
-    let known = hoh_session::KNOWN_SESSION_EVENT_TYPES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    hoh_session_format_v3_to_v4::assert_v4_row_admission(row, Some(&known)).map_err(|e| {
-        if e.is_unsupported_migration() {
-            Box::new(SessionFormatUnsupportedError::new(e.to_string(), None)) as hoh_error::BoxError
-        } else {
-            Box::new(e)
-        }
-    })
+    hoh_session_format_v3_to_v4::assert_v4_row_admission(row, Some(&KNOWN_EVENT_TYPES)).map_err(
+        |e| {
+            if e.is_unsupported_migration() {
+                Box::new(SessionFormatUnsupportedError::new(e.to_string(), None))
+                    as hoh_error::BoxError
+            } else {
+                Box::new(e)
+            }
+        },
+    )
 }

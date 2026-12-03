@@ -213,11 +213,9 @@ pub struct ScannerCheckpoint {
     pub event_count: SessionLogOffset,
 }
 pub struct SessionLogScanner {
-    meta: SessionHeader,
-    events: Vec<SessionEvent>,
+    scan: SessionLogScan,
     fragments: Vec<u8>,
     input_bytes: usize,
-    committed_bytes: usize,
     event_line: u64,
     issue: Option<hoh_error::SharedError>,
     finished: bool,
@@ -266,11 +264,14 @@ impl SessionLogScanner {
         let meta = shim::decode_header(&parsed)
             .map_err(|_| error("corrupt session log: first line is not a session header"))?;
         Ok(Self {
-            meta,
-            events: vec![],
+            scan: SessionLogScan {
+                meta,
+                inherited_event_count: SessionLogOffset::default(),
+                events: vec![],
+                committed_bytes: header_record.len(),
+            },
             fragments: vec![],
             input_bytes: header_record.len(),
-            committed_bytes: header_record.len(),
             event_line: 0,
             issue: None,
             finished: false,
@@ -288,9 +289,14 @@ impl SessionLogScanner {
             if byte != b'\n' {
                 continue;
             }
-            self.fragments.extend_from_slice(&chunk[offset..index]);
-            let line = std::mem::take(&mut self.fragments);
-            self.consume(&line, start + index + 1)?;
+            let part = &chunk[offset..index];
+            if self.fragments.is_empty() {
+                self.consume(part, start + index + 1)?;
+            } else {
+                let mut line = std::mem::take(&mut self.fragments);
+                line.extend_from_slice(part);
+                self.consume(&line, start + index + 1)?;
+            }
             offset = index + 1;
         }
         self.fragments.extend_from_slice(&chunk[offset..]);
@@ -299,20 +305,26 @@ impl SessionLogScanner {
     pub fn checkpoint(&self) -> Result<ScannerCheckpoint> {
         Ok(ScannerCheckpoint {
             input_bytes: self.input_bytes,
-            committed_bytes: self.committed_bytes,
-            event_count: SessionLogOffset::new(self.events.len() as u64)?,
+            committed_bytes: self.scan.committed_bytes,
+            event_count: SessionLogOffset::new(self.scan.events.len() as u64)?,
         })
     }
-    pub fn finish(&mut self) -> Result<SessionLogScan> {
+    fn validate_complete(&mut self) -> Result<()> {
         self.finished = true;
-        let inherited = shim::inherited_cut(&self.meta, &self.events)?;
-        shim::assert_relationships(&self.meta, &self.events, inherited)?;
-        Ok(SessionLogScan {
-            meta: self.meta.clone(),
-            inherited_event_count: inherited,
-            events: self.events.clone(),
-            committed_bytes: self.committed_bytes,
-        })
+        self.scan.inherited_event_count = shim::inherited_cut(&self.scan.meta, &self.scan.events)?;
+        shim::assert_relationships(
+            &self.scan.meta,
+            &self.scan.events,
+            self.scan.inherited_event_count,
+        )
+    }
+    pub fn finish(&mut self) -> Result<SessionLogScan> {
+        self.validate_complete()?;
+        Ok(self.scan.clone())
+    }
+    pub(crate) fn into_scan(mut self) -> Result<SessionLogScan> {
+        self.validate_complete()?;
+        Ok(self.scan)
     }
     fn consume(&mut self, line: &[u8], end_byte: usize) -> Result<()> {
         self.event_line += 1;
@@ -341,26 +353,26 @@ impl SessionLogScanner {
                 Ok(())
             };
         }
-        let event = match shim::decode_event(decoded, self.events.len() as u64, self.event_line - 1)
-        {
-            Ok(event) => event,
-            Err(failure) => {
-                let issue = cause(
-                    format!(
-                        "corrupt session log: invalid committed event at line {}: {failure}",
-                        self.event_line
-                    ),
-                    failure,
-                );
-                if self.recovery == SessionFormatRecovery::Strict || terminal {
-                    return Err(issue);
+        let event =
+            match shim::decode_event(decoded, self.scan.events.len() as u64, self.event_line - 1) {
+                Ok(event) => event,
+                Err(failure) => {
+                    let issue = cause(
+                        format!(
+                            "corrupt session log: invalid committed event at line {}: {failure}",
+                            self.event_line
+                        ),
+                        failure,
+                    );
+                    if self.recovery == SessionFormatRecovery::Strict || terminal {
+                        return Err(issue);
+                    }
+                    self.issue = Some(hoh_error::SharedError::new(issue));
+                    return Ok(());
                 }
-                self.issue = Some(hoh_error::SharedError::new(issue));
-                return Ok(());
-            }
-        };
-        self.events.push(event);
-        self.committed_bytes = end_byte;
+            };
+        self.scan.events.push(event);
+        self.scan.committed_bytes = end_byte;
         Ok(())
     }
 }
@@ -372,5 +384,5 @@ pub fn scan_log(buffer: &[u8]) -> Result<SessionLogScan> {
     let mut scanner =
         SessionLogScanner::new(&buffer[..=header_end], SessionFormatRecovery::Recoverable)?;
     scanner.write(&buffer[header_end + 1..])?;
-    scanner.finish()
+    scanner.into_scan()
 }

@@ -126,6 +126,18 @@ function readGoal(value: unknown): Goal | null {
 }
 interface Run { id: string; ordinal: number; model: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
+/** Items are appended in ordinal order. Removed transient rows can leave gaps. */
+function firstAtOrdinal(items: readonly Item[], ordinal: number) {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (items[mid].ordinal < ordinal) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 /** A picture of a message as T3 lists it (`ChatImageAttachment`): its bytes went to the engine, not into the thread. */
 export interface ShownAttachment { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number }
 interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[] }
@@ -336,7 +348,9 @@ export class ThreadModel {
   private readonly claudeNativeTasks = new Map<string, { taskId: string; toolUseId: string; runId: string | null }>();
   private currentClaudeTaskLaunch: string | null = null;
   private readonly openItems = new Set<Item>();
-  private visibleItems = 0;
+  private readonly rootItems: Item[] = [];
+  private readonly rootSubagents = new Set<Item>();
+  private readonly changedSubagents = new Set<Item>();
   private readonly messages: Message[] = [];
   private readonly messagesById = new Map<string, Message>();
   private userMessages = 0;
@@ -476,8 +490,10 @@ export class ThreadModel {
     this.items.push(item);
     if (!this.itemsById.has(item.id)) this.itemsById.set(item.id, item);
     if (itemIsOpen(item.status)) this.openItems.add(item);
-    if (item.parentItemId == null) this.visibleItems++;
-    else {
+    if (item.parentItemId == null) {
+      this.rootItems.push(item);
+      if (isSubagentCall(item)) this.rootSubagents.add(item);
+    } else {
       let children = this.childrenByParent.get(item.parentItemId);
       if (!children) this.childrenByParent.set(item.parentItemId, children = new Set());
       children.add(item);
@@ -494,7 +510,10 @@ export class ThreadModel {
   }
 
   private removeItem(item: Item) {
-    this.items.splice(this.items.indexOf(item), 1);
+    const parent = this.item(item.parentItemId);
+    if (parent && this.changedSubagents.delete(parent)) this.refreshSubagent(parent);
+    this.changedSubagents.delete(item);
+    this.items.splice(firstAtOrdinal(this.items, item.ordinal), 1);
     if (this.itemsById.get(item.id) === item) {
       const next = this.items.find(candidate => candidate.id === item.id);
       if (next) this.itemsById.set(item.id, next);
@@ -502,8 +521,10 @@ export class ThreadModel {
     }
     this.openItems.delete(item);
     if (item.runId !== null) this.itemsByRun.get(item.runId)?.delete(item);
-    if (item.parentItemId == null) this.visibleItems--;
-    else this.childrenByParent.get(item.parentItemId)?.delete(item);
+    if (item.parentItemId == null) {
+      this.rootItems.splice(firstAtOrdinal(this.rootItems, item.ordinal), 1);
+      this.rootSubagents.delete(item);
+    } else this.childrenByParent.get(item.parentItemId)?.delete(item);
   }
 
   private addMessage(message: Message) {
@@ -765,7 +786,7 @@ export class ThreadModel {
     const existing = this.item(id);
     if (!value) {
       if (existing) this.removeItem(existing);
-      if (parentItemId) this.refreshSubagent(parentItemId);
+      if (parentItemId) this.markSubagentChanged(parentItemId);
       return;
     }
     const msgId = 'msg-a-' + messageId;
@@ -784,7 +805,7 @@ export class ThreadModel {
       else this.addMessage(message);
       this.messageJournal.set(message, journal);
     }
-    if (parentItemId) this.refreshSubagent(parentItemId);
+    if (parentItemId) this.markSubagentChanged(parentItemId);
   }
 
   private assistantReasoning(key: string, messageId: string, value: string, at: number, parentItemId: string | null, runId: string | null) {
@@ -840,11 +861,24 @@ export class ThreadModel {
     return visibleSubagentResult(childMessages.join('\n\n'));
   }
 
-  /** Fold native child items into the output of T3's ordinary expandable Agent/Task tool row. */
-  private refreshSubagent(parentItemId: string) {
+  private markSubagentChanged(parentItemId: string) {
     const parent = this.item(parentItemId);
-    if (!parent || !isSubagentCall(parent)) return;
-    const sections = [...(this.childrenByParent.get(parentItemId) ?? [])]
+    if (!parent || !isSubagentCall(parent) || this.changedSubagents.has(parent)) return;
+    if (this.changedSubagents.size) {
+      // A nested Task's output can be embedded in its parent's output. Fold either end of
+      // that link in event order, even when nobody read a snapshot between the two changes.
+      const outer = this.item(parent.parentItemId);
+      if (outer && this.changedSubagents.delete(outer)) this.refreshSubagent(outer);
+      for (const child of this.childrenByParent.get(parent.id) ?? []) {
+        if (this.changedSubagents.delete(child)) this.refreshSubagent(child);
+      }
+    }
+    this.changedSubagents.add(parent);
+  }
+
+  /** Fold a burst of child events once, when a timeline reader needs their transcript. */
+  private refreshSubagent(parent: Item) {
+    const sections = [...(this.childrenByParent.get(parent.id) ?? [])]
       .sort((a, b) => a.ordinal - b.ordinal)
       .map(item => {
         if (item.type === 'assistant_message') return text(item.text).trim();
@@ -937,7 +971,7 @@ export class ThreadModel {
     this.calls.set(callId, id);
     this.toolInputs.set(rawId, { name, args, itemId: id });
     this.addItem(item);
-    if (parentItemId) this.refreshSubagent(parentItemId);
+    if (parentItemId) this.markSubagentChanged(parentItemId);
   }
 
   private toolResult(message: Record<string, any>, turn: unknown, at: number) {
@@ -968,8 +1002,8 @@ export class ThreadModel {
     }
     if (item.parentItemId) item.subagentOutput = output;
     this.settleItem(item, failed ? 'failed' : 'completed', at);
-    if (isSubagentCall(item)) this.refreshSubagent(item.id);
-    if (item.parentItemId) this.refreshSubagent(item.parentItemId);
+    if (isSubagentCall(item)) this.markSubagentChanged(item.id);
+    if (item.parentItemId) this.markSubagentChanged(item.parentItemId);
   }
 
   private backgroundJobRegistered(data: Record<string, any>, at: number, runId: string | null) {
@@ -1105,7 +1139,7 @@ export class ThreadModel {
       if (isSubagentCall(item)) subagents.add(item.id);
       if (item.parentItemId) subagents.add(item.parentItemId);
     }
-    for (const parentId of subagents) this.refreshSubagent(parentId);
+    for (const parentId of subagents) this.markSubagentChanged(parentId);
     for (const live of this.live.values()) this.retired.add(live.attemptId);
     for (const [attempt, noticeId] of this.streamGaps) {
       const notice = this.item(noticeId);
@@ -1822,8 +1856,7 @@ export class ThreadModel {
   /** A stable view of searchable timeline rows, including those outside the current page. */
   searchableTimeline(): SearchableTurnItem[] {
     const searchable: SearchableTurnItem[] = [];
-    for (const item of this.items) {
-      if (item.parentItemId !== null) continue;
+    for (const item of this.rootItems) {
       if (item.type === 'proposed_plan') {
         searchable.push({ entryId: item.id, runId: item.runId, role: 'plan', text: text(item.markdown) });
       } else if (item.type === 'user_message' || item.type === 'assistant_message') {
@@ -1850,6 +1883,7 @@ export class ThreadModel {
   turnItemDetail(itemId: string, outputOffset?: number): Item | null {
     const item = this.item(itemId);
     if (!item) return null;
+    if (this.changedSubagents.delete(item)) this.refreshSubagent(item);
     const fullOutput = this.fullToolOutputs.get(itemId);
     if (outputOffset !== undefined && fullOutput !== undefined) {
       const offset = Math.min(Math.max(0, Math.floor(outputOffset)), Math.max(0, fullOutput.length - 1));
@@ -1899,7 +1933,7 @@ export class ThreadModel {
     });
     const codex = [...this.codexSubagents.values()].map(agent => projectNative(agent, 'codex'));
     if (this.executor !== 'claude') return codex;
-    const claude = this.items.filter(item => item.parentItemId === null && isSubagentCall(item)).map(item => {
+    const claude = [...this.rootSubagents].map(item => {
       const input = record(item.input);
       const prompt = text(input.prompt).trim().slice(0, 4_096);
       const children = [...(this.childrenByParent.get(item.id) ?? [])];
@@ -1924,11 +1958,69 @@ export class ThreadModel {
     return [...codex, ...claude];
   }
 
-  projection() {
+  private timelineItems() {
+    for (const parent of this.changedSubagents) this.refreshSubagent(parent);
+    this.changedSubagents.clear();
+    const hidden = new Set<string>();
+    if (this.executor === 'codex') {
+      for (const request of this.requests) {
+        if (request.status !== 'pending') continue;
+        const detail = this.approvalDetails.get(request.id);
+        if (detail?.requestKind === 'command' && detail.itemId) hidden.add(detail.itemId);
+      }
+    }
+    return {
+      items: hidden.size ? this.items.filter(item => !hidden.has(item.id)) : this.items,
+      roots: hidden.size ? this.rootItems.filter(item => !hidden.has(item.id)) : this.rootItems,
+    };
+  }
+
+  private timelineRow(item: Item, position: number) {
+    return { position, visibility: 'local', sourceThreadId: this.id, sourceItemId: item.id, item: this.wireTurnItem(item) };
+  }
+
+  earlierTimeline(beforeOrdinal: number, limit: number) {
+    const { roots } = this.timelineItems();
+    const end = firstAtOrdinal(roots, beforeOrdinal);
+    let start = Math.max(0, end - limit);
+    // Ordinarily begin on a user message, keeping its answer and tool log with it.
+    while (start > 0 && end - start < limit * 2 && roots[start].type !== 'user_message') start--;
+    const items = roots.slice(start, end).map((item, index) => this.timelineRow(item, start + index));
+    return { items, nextCursor: start > 0 ? String(roots[start].ordinal) : null, hasMoreHistory: start > 0 };
+  }
+
+  projection() { return this.timelineSnapshot().projection; }
+
+  timelineSnapshot(limit = Infinity, retainedOrdinal?: number) {
+    const { items, roots } = this.timelineItems();
+    const start = retainedOrdinal === undefined ? Math.max(0, roots.length - limit) : firstAtOrdinal(roots, retainedOrdinal);
+    const latestLocalTurnOrdinal = items.at(-1)?.ordinal ?? null;
+    if (start === 0 || start === roots.length) {
+      const rows = roots.map((item, position) => this.timelineRow(item, position));
+      return {
+        projection: this.project(items, rows, this.messages), historyCursor: null,
+        hasMoreHistory: false, latestLocalTurnOrdinal,
+      };
+    }
+
+    const boundary = roots[start].ordinal;
+    // A running stream or unanswered decision keeps its row even outside the requested window.
+    const pending = new Set(this.requests.filter(request => request.status === 'pending' && request.kind !== 'secret').map(request => request.id));
+    const retained = [...this.openItems].filter(item => item.ordinal < boundary && (item.streaming === true || pending.has(item.requestId)))
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const windowItems = retained.concat(items.slice(firstAtOrdinal(items, boundary)));
+    const messageIds = new Set(windowItems.map(item => item.messageId));
+    const rows = retained.filter(item => item.parentItemId === null).map(item => this.timelineRow(item, firstAtOrdinal(roots, item.ordinal)));
+    for (let index = start; index < roots.length; index++) rows.push(this.timelineRow(roots[index], index));
+    return {
+      projection: this.project(windowItems, rows, this.messages.filter(message => messageIds.has(message.id))),
+      historyCursor: String(boundary), hasMoreHistory: true, latestLocalTurnOrdinal,
+    };
+  }
+
+  /** `OrchestrationV2ThreadProjection`, encoded with its visible rows already selected. */
+  private project(items: readonly Item[], visibleTurnItems: ReturnType<ThreadModel['timelineRow']>[], messages: readonly Message[]) {
     const updatedAt = iso(this.updatedAt);
-    const pendingCommands = new Set(this.executor === 'codex' ? this.requests.filter(request => request.status === 'pending').map(request => this.approvalDetails.get(request.id)).filter(detail => detail?.requestKind === 'command' && detail.itemId).map(detail => detail!.itemId!) : []);
-    const projectedItems = this.items.filter(item => !pendingCommands.has(item.id));
-    const visibleItems = projectedItems.filter(item => item.parentItemId === null);
     return {
       thread: {
         createdBy: 'user', creationSource: 'web',
@@ -1962,17 +2054,17 @@ export class ThreadModel {
         createdAt: iso(request.createdAt), resolvedAt: request.resolvedAt === null ? null : iso(request.resolvedAt),
         ...(request.decision ? { decision: request.decision } : {}), ...(request.answers ? { answers: request.answers } : {}),
       })),
-      messages: this.messages.map(message => ({
+      messages: messages.map(message => ({
         createdBy: message.role === 'user' ? 'user' : 'agent', creationSource: message.role === 'user' ? 'web' : 'provider',
         id: message.id, threadId: this.id, runId: message.runId, nodeId: null, role: message.role, text: message.text,
         attachments: message.attachments ?? [], streaming: message.streaming, createdAt: iso(message.createdAt), updatedAt: iso(message.updatedAt),
       })),
       plans: this.plans.map(plan => ({ ...plan })),
-      turnItems: projectedItems.map(item => this.wireTurnItem(item)),
+      turnItems: items.map(item => this.wireTurnItem(item)),
       checkpointScopes: [], checkpoints: [], contextHandoffs: [], contextTransfers: [],
       // Native subagent items stay in turnItems for state and attribution, while T3 displays their folded
       // transcript inside the expandable Agent/Task row instead of duplicating them in the root timeline.
-      visibleTurnItems: visibleItems.map((item, position) => ({ position, visibility: 'local', sourceThreadId: this.id, sourceItemId: item.id, item: this.wireTurnItem(item) })),
+      visibleTurnItems,
       updatedAt,
     };
   }
@@ -2082,7 +2174,7 @@ export class ThreadModel {
       latestUserMessageAt: lastUser ? iso(lastUser.createdAt) : this.loaded ? null : iso(this.updatedAt),
       hasActionableProposedPlan: this.plans.some(plan => plan.kind === 'proposed_plan' && plan.status === 'active'),
       goal: this.goal,
-      itemCount: this.items.length, visibleItemCount: this.visibleItems,
+      itemCount: this.items.length, visibleItemCount: this.rootItems.length,
       createdAt: iso(this.createdAt), updatedAt: iso(this.updatedAt),
       pinnedAt: this.pinnedAt === null ? null : iso(this.pinnedAt), pinOrderKey: this.pinOrderKey,
       archivedAt: nullableIso(this.archivedAt), deletedAt: null,

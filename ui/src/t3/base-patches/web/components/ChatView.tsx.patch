@@ -1,18 +1,30 @@
 --- a/web/components/ChatView.tsx
 +++ b/web/components/ChatView.tsx
-@@ -111,0 +112 @@
+@@ -50 +49,0 @@
+-import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+@@ -111,0 +111 @@
 +  retryEnvironmentThreadSubscription,
-@@ -204 +204,0 @@
+@@ -129,0 +130,2 @@
++  lazy,
++  Suspense,
+@@ -204 +205,0 @@
 -import { ComposerContextPermissions } from "./ComposerContextPermissions";
-@@ -282,0 +283 @@
+@@ -282,0 +284 @@
 +  useThreadError,
-@@ -345 +346 @@
+@@ -345 +347 @@
 -import { resolveThreadSyncPhase } from "../threadSync";
 +import { resolveThreadSyncPhase, resolveThreadSyncView } from "../threadSync";
-@@ -494 +495 @@
+@@ -409,0 +412,6 @@
++const RightPanelSurfaceContent = lazy(() =>
++  import("./chat/RightPanelSurfaceContent").then(({ RightPanelSurfaceContent }) => ({
++    default: RightPanelSurfaceContent,
++  })),
++);
++
+@@ -494 +502 @@
 -    label: "load earlier thread history",
 +    label: "load earlier chat history",
-@@ -546,0 +548,7 @@
+@@ -546,0 +555,7 @@
 +  const threadSyncError = useThreadError(routeThreadDetailRef);
 +  const threadSyncView = resolveThreadSyncView({
 +    detailExists: serverProjection !== null,
@@ -20,30 +32,30 @@
 +    status: threadStatus,
 +    error: threadSyncError,
 +  });
-@@ -550,0 +559 @@
+@@ -550,0 +566 @@
 +    error: threadSyncError,
-@@ -570,0 +580 @@
+@@ -570,0 +587 @@
 +      historyCursor: serverThreadHistory.historyCursor,
-@@ -572,0 +583,4 @@
+@@ -572,0 +590,4 @@
 +      windowTarget: serverThreadHistory.windowTarget,
 +      windowHasMore: serverThreadHistory.windowHasMore,
 +      windowLoading: serverThreadHistory.windowLoading,
 +      windowError: serverThreadHistory.windowError,
-@@ -574 +588 @@
+@@ -574 +595 @@
 -        void loadEarlierThreadHistory({
 +        return loadEarlierThreadHistory({
-@@ -926 +940 @@
+@@ -926 +947 @@
 -      const title = sideChatParent?.title ?? gt("Parent thread");
 +      const title = sideChatParent?.title ?? gt("Parent chat");
-@@ -942 +956 @@
+@@ -942 +963 @@
 -        title: parentSubagentThread?.title ?? gt("Parent thread"),
 +        title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -977 +991 @@
+@@ -977 +998 @@
 -          title: parentSubagentThread?.title ?? gt("Parent thread"),
 +          title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -995,0 +1010 @@
+@@ -995,0 +1017 @@
 +    activeThread?.runtimeMode === "unknown" ? "unknown" :
-@@ -1518,0 +1534,8 @@
+@@ -1518,0 +1541,8 @@
 +  // Optimistic sends can render before the provider run summary. A fallback
 +  // Thinking there would immediately regress to Starting once the summary arrives.
 +  const hohActiveRun = activeActivityRun && ["preparing", "starting", "running", "waiting"].includes(activeActivityRun.status) ? activeActivityRun.runId : null;
@@ -52,7 +64,7 @@
 +    ((hohActiveRun !== null && item.runId === hohActiveRun) || (item.runId === null && item.status === "running")),
 +  ) || (hohActiveRun !== null && (serverProjection?.messages ?? []).some((message) => message.role === "assistant" && message.runId === hohActiveRun));
 +  const hohStartingLabel = isWorking && !hohHasResponse ? "Starting" : null;
-@@ -1641,0 +1665,9 @@
+@@ -1641,0 +1672,9 @@
 +  const [projectNewChatDraft, setProjectNewChatDraft] = useState<string | null>(() => {
 +    try { return sessionStorage.getItem("hoh-project-new-chat"); } catch { return null; }
 +  });
@@ -62,43 +74,43 @@
 +    return () => window.removeEventListener("hoh-project-new-chat", onProjectNewChat);
 +  }, []);
 +  const isProjectNewChat = draftId !== null && draftId === projectNewChatDraft;
-@@ -1649 +1681 @@
+@@ -1649 +1688 @@
 -    draftHeroDockRequested,
 +    draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
-@@ -1872 +1904 @@
+@@ -1872 +1911 @@
 -  const onInterrupt = async () => {
 +  const onInterrupt = async (): Promise<boolean> => {
-@@ -1877 +1909 @@
+@@ -1877 +1916 @@
 -      return;
 +      return false;
-@@ -1880 +1912 @@
+@@ -1880 +1919 @@
 -      input: { threadId: activeThread.id },
 +      input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
-@@ -1887,0 +1920 @@
+@@ -1887,0 +1927 @@
 +      return false;
-@@ -1888,0 +1922 @@
+@@ -1888,0 +1929 @@
 +    return result._tag === "Success";
-@@ -1915 +1949 @@
+@@ -1915 +1956 @@
 -      throw new Error(gt("Messages from apps need a started thread."));
 +      throw new Error(gt("Messages from apps need a started chat."));
-@@ -2453,0 +2488,4 @@
+@@ -2453,0 +2495,4 @@
 +  const [standaloneCommandProvider, setStandaloneCommandProvider] = useState<{
 +    readonly threadKey: string;
 +    readonly available: boolean;
 +  } | null>(null);
-@@ -2487,0 +2526,5 @@
+@@ -2487,0 +2533,5 @@
 +    isSendBusy,
 +    goalCommandProviderAvailable:
 +      composerMounted && standaloneCommandProvider?.threadKey === routeThreadKey
 +        ? standaloneCommandProvider.available
 +        : null,
-@@ -2876 +2919 @@
+@@ -2876 +2926 @@
 -        ? gt("Subagent threads cannot start side chats.")
 +        ? gt("Subagent chats cannot start side chats.")
-@@ -2888 +2931 @@
+@@ -2888 +2938 @@
 -                ? gt("Available once the thread's worktree is set up.")
 +                ? gt("Available once the chat's worktree is set up.")
-@@ -3162 +3205,9 @@
+@@ -3162 +3212,9 @@
 -  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
 +  const shownThreadSyncError = activeEnvironmentUnavailable || !isServerThread
 +    ? null
@@ -109,39 +121,39 @@
 +  const retryThreadSync = shownThreadSyncError
 +    ? () => { retryEnvironmentThreadSubscription(environmentId, threadId); }
 +    : null;
-@@ -3164 +3215,2 @@
+@@ -3164 +3222,2 @@
 -    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
 +    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null
 +    || shownThreadSyncError !== null;
-@@ -3209,0 +3262,2 @@
+@@ -3209,0 +3269,2 @@
 +          syncError={shownThreadSyncError}
 +          onRetrySync={retryThreadSync}
-@@ -3419,0 +3474 @@
+@@ -3419,0 +3481 @@
 +              draftId={isServerThread || isSendBusy || backgroundSubmissionPending ? null : draftId}
-@@ -3422,0 +3478 @@
+@@ -3422,0 +3485 @@
 +              workspaceRoot={activeWorkspaceRoot ?? null}
-@@ -3431,0 +3488,5 @@
+@@ -3431,0 +3495,5 @@
 +            {activeThread.runtimeMode === "unknown" ? (
 +              <span role="status" className="shrink-0 text-xs text-muted-foreground" data-hoh-unknown-access>
 +                {activeThread.modelSelection.instanceId === "unknown" ? <>Executor: <strong>Unknown</strong> · </> : null}Access: <strong>Unknown</strong>
 +              </span>
 +            ) : null}
-@@ -3514 +3575 @@
+@@ -3514 +3582 @@
 -                    activeActivityRun?.providerStartingLabelMsg
 +                    hohHasResponse ? null : activeActivityRun?.providerStartingLabelMsg
-@@ -3516 +3577 @@
+@@ -3516 +3584 @@
 -                      : null
 +                      : hohStartingLabel
-@@ -3677,0 +3739,3 @@
+@@ -3677,0 +3746,3 @@
 +                                onStandaloneCommandProviderAvailableChange={
 +                                  activeThreadShell?.goal ? setStandaloneCommandProvider : undefined
 +                                }
-@@ -3719 +3783 @@
+@@ -3719 +3790 @@
 -                                    ? gt("This connection cannot change threads.")
 +                                    ? gt("This connection cannot change chats.")
-@@ -3760,0 +3825 @@
+@@ -3760,0 +3832 @@
 +                                currentRuntimeMode={activeRunningTurnId ? activeThread?.runtimeMode : undefined}
-@@ -3879,14 +3943,0 @@
+@@ -3879,14 +3950,0 @@
 -                                  {...(isServerThread
 -                                    ? {}
 -                                    : {
@@ -156,11 +168,14 @@
 -                                          />
 -                                        ),
 -                                      })}
-@@ -3937 +3988 @@
+@@ -3937 +3995 @@
 -                <ThreadDetailsPanel
 +                {isServerThread || isProjectNewChat ? <ThreadDetailsPanel
-@@ -4000,0 +4052 @@
+@@ -4000,0 +4059 @@
 +                  projection={serverProjection}
-@@ -4007 +4059 @@
+@@ -4007 +4066 @@
 -                />
 +                /> : null}
+@@ -4097 +4156 @@
+-          {rightPanelContent}
++          <Suspense fallback={null}>{rightPanelContent}</Suspense>

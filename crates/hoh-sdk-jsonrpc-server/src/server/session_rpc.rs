@@ -29,6 +29,7 @@ use hoh_session_persistence::{
     SessionPersistenceService,
 };
 use hoh_working_directory::{WORKING_DIRECTORY_CHANGE, WorkingDirectoryKey};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -109,9 +110,7 @@ fn bounded_session_events_page(
         if offset != 0 {
             return Err(type_error("The requested history event has changed."));
         }
-        events.push(serde_json::from_value::<hoh_protocol::SessionEvent>(
-            event.as_value().clone(),
-        )?);
+        events.push(hoh_protocol::SessionEvent::deserialize(event.as_value())?);
         event_bytes += added;
     }
     if tail {
@@ -1214,6 +1213,8 @@ mod session_events_page_tests {
             "seq": seq,
             "time": seq,
             "data": data,
+            "ignorable": true,
+            "pluginMetadata": {"ordinal": seq, "labels": ["α", "β"]},
         })))
     }
 
@@ -1236,6 +1237,7 @@ mod session_events_page_tests {
         ];
         let (first, more) = page(&log, 0, 1000, false).unwrap();
         assert_eq!(first.iter().map(|event| event.seq).collect::<Vec<_>>(), [0]);
+        assert_eq!(&serde_json::to_value(&first[0]).unwrap(), log[0].as_value());
         assert!(more, "a short page stopped at the byte bound");
         assert!(
             first

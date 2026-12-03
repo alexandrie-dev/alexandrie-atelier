@@ -1,46 +1,177 @@
 --- a/web/components/chat/MessagesTimeline.tsx
 +++ b/web/components/chat/MessagesTimeline.tsx
-@@ -65,0 +66 @@
+@@ -13 +12,0 @@
+-import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
+@@ -65,0 +65 @@
 +  ChevronUpIcon,
-@@ -104,0 +106 @@
+@@ -84 +83,0 @@
+-  resolveTimelineMinimapHasPersistentGutter,
+@@ -86 +84,0 @@
+-  isTimelineMinimapTurnVisible,
+@@ -88 +85,0 @@
+-  resolveTimelineMinimapHitStripWidth,
+@@ -105,3 +102,2 @@
+-
+-import { forwardWheelToTimeline } from "./timelineMinimapWheel";
+-import { TimelineMinimap } from "./TimelineMinimap";
 +import { Button } from "../ui/button";
-@@ -135 +137 @@
++
+@@ -135 +131 @@
 -import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 +import { resolveTimelineRestoreAnchor, startTimelinePositionRestore } from "./useTimelinePositionRestore";
-@@ -217,0 +220 @@
+@@ -217,0 +214 @@
 +  readonly historyCursor?: string | null;
-@@ -220 +223,5 @@
+@@ -220 +217,5 @@
 -  readonly onLoadEarlier: (throughEntryId?: string) => void;
 +  readonly windowTarget?: string | null;
 +  readonly windowHasMore?: boolean;
 +  readonly windowLoading?: boolean;
 +  readonly windowError?: string | null;
 +  readonly onLoadEarlier: (throughEntryId?: string) => Promise<unknown> | unknown;
-@@ -238,0 +246,2 @@
+@@ -238,0 +240,2 @@
 +  /** A saved message is being fetched in its addressed history window before position restore. */
 +  deferPositionRestore?: boolean;
-@@ -358,0 +368 @@
+@@ -358,0 +362 @@
 +  deferPositionRestore = false,
-@@ -426,0 +437 @@
+@@ -426,0 +431 @@
 +  const find = useContext(ThreadFindTimelineContext);
-@@ -783 +794 @@
+@@ -486 +490,0 @@
+-  const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
+@@ -779,2 +783,4 @@
+-  const minimapItems = deriveTimelineMinimapItems(rows);
+-  const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
++  const turnRowIndices = rows.reduce<number[]>((indices, row, index) => {
++    if (row.kind === "message" && row.message.role === "user") indices.push(index);
++    return indices;
++  }, []);
+@@ -783 +789 @@
 -      ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
 +      ? (resolveTimelineRestoreAnchor(rows, rememberedPosition)?.index ?? -1)
-@@ -802 +813 @@
+@@ -802 +808 @@
 -  const restoreReady = restoringThreadPosition && rows.length > 0;
 +  const restoreReady = restoringThreadPosition && rows.length > 0 && !deferPositionRestore;
-@@ -1011 +1022,2 @@
+@@ -860 +865,0 @@
+-  const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
+@@ -891,3 +896,2 @@
+-  const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
+-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
+-  const [minimapAtEnd, setMinimapAtEnd] = useState(false);
++  const [currentTurnIndex, setCurrentTurnIndex] = useState<number | null>(null);
++  const [turnNavigationAtEnd, setTurnNavigationAtEnd] = useState(false);
+@@ -922 +926 @@
+-  const refreshMinimap = useStableCallback(() => {
++  const refreshTurnNavigation = useStableCallback(() => {
+@@ -925 +929 @@
+-    if (!state || minimapItems.length === 0) {
++    if (!state || turnRowIndices.length < 2) {
+@@ -942,16 +946 @@
+-    const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
+-    for (const [index, item] of minimapItems.entries()) {
+-      const strip = minimapStripMap.get(item.id);
+-      const inView = isTimelineMinimapTurnVisible(
+-        item.rowIndex,
+-        minimapItems[index + 1]?.rowIndex,
+-        visibleRange.start,
+-        visibleRange.end,
+-      );
+-      const next = inView ? "true" : "false";
+-      // Avoid dirtying style state on every scroll tick for unchanged strips.
+-      if (strip && strip.dataset.inView !== next) {
+-        strip.dataset.inView = next;
+-      }
+-    }
+-    // Ignore rows ending within the offset minimap navigation leaves above its target, or
++    // Ignore rows ending within the offset turn navigation leaves above its target, or
+@@ -968 +957 @@
+-      rowIndices: minimapRowIndices,
++      rowIndices: turnRowIndices,
+@@ -970 +959 @@
+-    setMinimapCurrentIndex((current) =>
++    setCurrentTurnIndex((current) =>
+@@ -974 +963 @@
+-    setMinimapAtEnd(
++    setTurnNavigationAtEnd(
+@@ -980,3 +969,3 @@
+-  const minimapRefreshFrameRef = useRef<number | null>(null);
+-  const scheduleMinimapRefresh = useStableCallback(() => {
+-    if (minimapRefreshFrameRef.current !== null) return;
++  const turnNavigationFrameRef = useRef<number | null>(null);
++  const scheduleTurnNavigationRefresh = useStableCallback(() => {
++    if (turnRowIndices.length < 2 || turnNavigationFrameRef.current !== null) return;
+@@ -984,3 +973,3 @@
+-    minimapRefreshFrameRef.current = requestAnimationFrame(() => {
+-      minimapRefreshFrameRef.current = null;
+-      refreshMinimap();
++    turnNavigationFrameRef.current = requestAnimationFrame(() => {
++      turnNavigationFrameRef.current = null;
++      refreshTurnNavigation();
+@@ -990 +979 @@
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the minimap skips refreshes until the restore commits, and the restore can land without a scroll event
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- turn navigation skips refreshes until the restore commits, and the restore can land without a scroll event
+@@ -992,2 +981,2 @@
+-    if (!restoringThreadPosition) scheduleMinimapRefresh();
+-  }, [restoringThreadPosition, scheduleMinimapRefresh]);
++    if (!restoringThreadPosition) scheduleTurnNavigationRefresh();
++  }, [restoringThreadPosition, scheduleTurnNavigationRefresh]);
+@@ -1011 +1000,3 @@
 -      if (row && element) {
 +      if (index !== undefined && row && element) {
-+        const fallbackRowId = minimapItems.findLast((item) => item.rowIndex <= index)?.id;
-@@ -1013,0 +1026 @@
++        const fallbackIndex = turnRowIndices.findLast((turnIndex) => turnIndex <= index);
++        const fallbackRowId = fallbackIndex === undefined ? undefined : rows[fallbackIndex]?.id;
+@@ -1013,0 +1005 @@
 +          ...(fallbackRowId === undefined ? {} : { fallbackRowId }),
-@@ -1015 +1027,0 @@
+@@ -1015 +1006,0 @@
 -          scrollOffset: element.scrollTop,
-@@ -1237 +1249 @@
+@@ -1045 +1036 @@
+-    scheduleMinimapRefresh();
++    scheduleTurnNavigationRefresh();
+@@ -1048,14 +1038,0 @@
+-  const measureTimelineGutter = (viewportElement: HTMLElement) => {
+-    const viewportWidth = viewportElement.getBoundingClientRect().width;
+-    const contentWidth =
+-      viewportElement.querySelector<HTMLElement>("[data-timeline-root]")?.getBoundingClientRect()
+-        .width ?? viewportWidth;
+-    const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(
+-      viewportWidth,
+-      contentWidth,
+-    );
+-    setMinimapHasPersistentGutter((current) =>
+-      current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
+-    );
+-    setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth, contentWidth));
+-  };
+@@ -1072,14 +1048,0 @@
+-  // The content lane only changes width with the viewport or the chat width
+-  // setting, never with streamed content; measuring per content frame would
+-  // force a layout on every chunk.
+-  const measuredLaneWidthRef = useRef<number | null>(null);
+-  const observeLaneWidth = (lane: HTMLDivElement | null) => {
+-    if (!lane) return;
+-    return observeResize(lane, (entries) => {
+-      const width = entries.at(-1)?.contentRect.width;
+-      if (width === undefined || width === measuredLaneWidthRef.current) return;
+-      measuredLaneWidthRef.current = width;
+-      const viewportElement = lane.closest<HTMLElement>("[data-assistant-citation-viewport]");
+-      if (viewportElement) measureTimelineGutter(viewportElement);
+-    });
+-  };
+@@ -1089,4 +1052 @@
+-    const stopObserving = observeResize(viewportElement, () => {
+-      measureTimelineGutter(viewportElement);
+-      scheduleMinimapRefresh();
+-    });
++    const stopObserving = observeResize(viewportElement, scheduleTurnNavigationRefresh);
+@@ -1237 +1197 @@
 -              : { actionLabel: gt("Open parent thread"), onAction: parentThreadLink.open })}
 +              : { actionLabel: gt("Open parent chat"), onAction: parentThreadLink.open })}
-@@ -1333 +1345,10 @@
+@@ -1305,3 +1265,3 @@
+-      if (minimapRefreshFrameRef.current !== null) {
+-        cancelAnimationFrame(minimapRefreshFrameRef.current);
+-        minimapRefreshFrameRef.current = null;
++      if (turnNavigationFrameRef.current !== null) {
++        cancelAnimationFrame(turnNavigationFrameRef.current);
++        turnNavigationFrameRef.current = null;
+@@ -1333 +1293,10 @@
 -    historyControls,
 +    ...(historyControls ? { historyControls } : {}),
 +    ...(find
@@ -52,18 +183,42 @@
 +          setHistoryWindowEntryId: find.setHistoryWindowEntryId,
 +        }
 +      : {}),
-@@ -1502,0 +1524,41 @@
-+            {minimapItems.length > 1 ? (() => {
-+              const current = minimapCurrentIndex ?? (minimapAtEnd ? minimapItems.length - 1 : 0);
+@@ -1374 +1342,0 @@
+-          ref={observeLaneWidth}
+@@ -1407,5 +1374,0 @@
+-
+-  const forwardMinimapWheel = (event: WheelEvent) => {
+-    const scrollNode = listRef.current?.getScrollableNode();
+-    if (scrollNode) forwardWheelToTimeline(event, scrollNode);
+-  };
+@@ -1491,2 +1454,2 @@
+-              onItemSizeChanged={scheduleMinimapRefresh}
+-              onMetricsChange={scheduleMinimapRefresh}
++              onItemSizeChanged={scheduleTurnNavigationRefresh}
++              onMetricsChange={scheduleTurnNavigationRefresh}
+@@ -1503,9 +1466,5 @@
+-            <TimelineMinimap
+-              items={minimapItems}
+-              hasPersistentGutter={minimapHasPersistentGutter}
+-              hitStripWidth={minimapHitStripWidth}
+-              currentIndex={minimapCurrentIndex}
+-              atEnd={minimapAtEnd}
+-              stripMap={minimapStripMap}
+-              onWheel={forwardMinimapWheel}
+-              onSelect={(item) => {
++            {turnRowIndices.length > 1 ? (() => {
++              const current = currentTurnIndex ?? (turnNavigationAtEnd ? turnRowIndices.length - 1 : 0);
 +              const navigateTo = (turnIndex: number) => {
-+                const item = minimapItems[turnIndex];
-+                if (!item) return;
-+                navigateTimeline();
-+                void listRef.current?.scrollToIndex({
-+                  index: item.rowIndex,
++                const rowIndex = turnRowIndices[turnIndex];
++                if (rowIndex === undefined) return;
+@@ -1514,2 +1473,2 @@
+-                  index: item.rowIndex,
+-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
++                  index: rowIndex,
 +                  animated: !prefersReducedMotion,
-+                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-+                });
+@@ -1518,2 +1477,30 @@
+-              }}
+-            />
 +              };
 +              return (
 +                <div
@@ -84,7 +239,7 @@
 +                  <Button
 +                    aria-label={gt("Next turn")}
 +                    title={gt("Next turn")}
-+                    disabled={current >= minimapItems.length - 1}
++                    disabled={turnNavigationAtEnd || current >= turnRowIndices.length - 1}
 +                    size="icon-xs"
 +                    variant="ghost-muted"
 +                    onClick={() => navigateTo(current + 1)}
@@ -94,11 +249,11 @@
 +                </div>
 +              );
 +            })() : null}
-@@ -1718,0 +1781 @@
+@@ -1718,0 +1706 @@
 +  const find = useContext(ThreadFindTimelineContext);
-@@ -1868 +1931 @@
+@@ -1868 +1856 @@
 -        <button
 +        {row.hasDetails === false ? <span className="px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">{row.label}</span> : <button
-@@ -1885 +1948 @@
+@@ -1885 +1873 @@
 -        </button>
 +        </button>}

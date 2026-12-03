@@ -627,19 +627,20 @@ describe("MessagesTimeline messages", () => {
     ]).flat();
     await using screen = await renderTimeline(entries, props);
     const viewport = props.listRef.current!.getScrollableNode()!;
-    const strips = () => [
-      ...screen.container.querySelectorAll<HTMLElement>("[data-minimap-strip]"),
-    ];
+    const messageIsVisible = (id: string) => {
+      const row = screen.container.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      if (!row) return false;
+      const bounds = row.getBoundingClientRect();
+      const clip = viewport.getBoundingClientRect();
+      return bounds.bottom > clip.top && bounds.top < clip.bottom;
+    };
     // Several final turns share the last screen, so the current turn is not the last one.
     await vi.waitFor(() => {
       expect(viewport.scrollTop).toBeGreaterThan(0);
       expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
-      expect(strips()[0]?.dataset.inView).toBe("false");
-      expect(
-        strips()
-          .slice(-2)
-          .map((strip) => strip.dataset.inView),
-      ).toEqual(["true", "true"]);
+      expect(messageIsVisible("user-0")).toBe(false);
+      expect(messageIsVisible("user-14")).toBe(true);
+      expect(messageIsVisible("user-15")).toBe(true);
       expect(screen.button("Previous turn")).not.toBeDisabled();
     });
 
@@ -649,7 +650,10 @@ describe("MessagesTimeline messages", () => {
     await vi.waitFor(() => expect(screen.button("Next turn")).not.toBeDisabled());
     // Legend keeps its initial end anchor until a scroll leaves the end, and re-pins on resize.
     viewport.scrollTop = 0;
-    await vi.waitFor(() => expect(strips()[0]?.dataset.inView).toBe("true"));
+    await vi.waitFor(() => {
+      expect(messageIsVisible("user-0")).toBe(true);
+      expect(screen.button("Previous turn")).toBeDisabled();
+    });
 
     // Shrinking a detached viewport moves the bottom away without a scroll event.
     await screen.rerender(
@@ -834,7 +838,6 @@ describe("MessagesTimeline messages", () => {
     try {
       await using screen = await renderTimeline(entries, props);
       const viewport = props.listRef.current!.getScrollableNode()!;
-      const strips = () => [...screen.container.querySelectorAll("[data-minimap-strip]")];
       const turnAtTop = () =>
         userIds.find((id) => {
           const row = screen.container.querySelector(`[data-message-id="${id}"]`);
@@ -845,7 +848,10 @@ describe("MessagesTimeline messages", () => {
       await act(() => {
         void props.listRef.current!.scrollToIndex({ index: 0, animated: false });
       });
-      await vi.waitFor(() => expect(strips()[0]?.getAttribute("data-in-view")).toBe("true"));
+      await vi.waitFor(() => {
+        expect(turnAtTop()).toBe(userIds[0]);
+        expect(screen.button("Previous turn")).toBeDisabled();
+      });
 
       // Clicks again while the view has not moved, as a user would.
       for (const id of userIds.slice(1)) {

@@ -193,16 +193,20 @@ pub(crate) fn assert_envelope(e: &SessionEvent, index: usize) -> Result<()> {
     }
     Ok(())
 }
-pub fn adopt_session_event(event: SessionEvent) -> Result<SessionEvent> {
+pub fn validate_session_event(event: &SessionEvent) -> Result<()> {
     let subject = format!(
         "session event at seq {}",
         js_field(event.as_value().get("seq"))
     );
-    validate_session_event_data(&event, &subject)?;
-    validate_surface_metadata(&event)?;
-    assert_message_event_shape(&event, &subject)?;
+    validate_session_event_data(event, &subject)?;
+    validate_surface_metadata(event)?;
+    assert_message_event_shape(event, &subject)
+}
+pub fn adopt_session_event(event: SessionEvent) -> Result<SessionEvent> {
+    validate_session_event(&event)?;
     Ok(event)
 }
 pub fn snapshot_session_event(event: &SessionEvent) -> Result<SessionEvent> {
-    adopt_session_event(event.clone())
+    validate_session_event(event)?;
+    Ok(event.clone())
 }

@@ -1,0 +1,17 @@
+--- a/web/routes/_chat.settings.appearance.tsx
++++ b/web/routes/_chat.settings.appearance.tsx
+@@ -1,7 +1 @@
+-import { createFileRoute } from "@tanstack/react-router";
+-
+-import { AppearanceSettingsPanel } from "../components/settings/AppearanceSettingsPanel";
+-
+-function SettingsAppearanceRoute() {
+-  return <AppearanceSettingsPanel />;
+-}
++import { createFileRoute, lazyRouteComponent } from "@tanstack/react-router";
+@@ -10 +4,4 @@
+-  component: SettingsAppearanceRoute,
++  component: lazyRouteComponent(
++    () => import("../components/settings/AppearanceSettingsPanel"),
++    "AppearanceSettingsPanel",
++  ),

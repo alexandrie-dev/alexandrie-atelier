@@ -1,7 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-
-import { UsagePage } from "../components/usage/UsagePage";
+import { createFileRoute, lazyRouteComponent } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_chat/usage")({
-  component: UsagePage,
+  component: lazyRouteComponent(() => import("../components/usage/UsagePage"), "UsagePage"),
 });

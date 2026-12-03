@@ -1465,7 +1465,7 @@ impl JsonlSessionPersistence {
             return Ok(memo);
         }
         let current = crate::generation::read_stable_with(&self.0.fs, path, signal).await?;
-        let parsed = self.decode_bytes(&current.bytes, signal).await;
+        let parsed = self.decode_bytes(current.bytes, signal).await;
         let (scan, torn, recovered) = match parsed {
             Ok(scan) => scan,
             Err(failure) => {
@@ -1508,53 +1508,50 @@ impl JsonlSessionPersistence {
     }
     pub(crate) async fn decode_bytes(
         &self,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         signal: Option<&AbortSignal>,
     ) -> Result<(SessionLogScan, Option<u64>, Vec<SessionEvent>)> {
         check(signal)?;
         if self.1 == JsonlCompression::None {
-            let scan = scan_log(bytes)?;
+            let scan = scan_log(&bytes)?;
             let torn = (scan.committed_bytes < bytes.len()).then_some(scan.committed_bytes as u64);
             check(signal)?;
             return Ok((scan, torn, vec![]));
         }
-        let frames = scan_zstd_frames(bytes, None)?;
-        if frames.frames.is_empty() {
-            return Err(error("empty or header-less Zstandard session log"));
-        }
-        let mut scanner = None;
-        let mut deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
-        for (index, frame) in frames.frames.iter().enumerate() {
+        let frames = scan_zstd_frames(&bytes, None)?;
+        let bytes = Arc::new(bytes);
+        let mut scanner: Option<SessionLogScanner> = None;
+        // A journal can contain thousands of tiny frames. Reuse a decoder within each
+        // batch and bound the work left in the blocking pool if the reader goes away.
+        const FRAMES_PER_BATCH: usize = 64;
+        for batch in frames.frames.chunks(FRAMES_PER_BATCH) {
             check(signal)?;
-            let plaintext = decompress_zstd_frame(&bytes[frame.start..frame.end])
-                .await
-                .map_err(|e| {
-                    cause(
-                        format!(
-                            "corrupt Zstandard session log: frame at byte {} failed validation",
-                            frame.start
-                        ),
-                        e,
-                    )
-                })?;
-            if index == 0 {
-                assert_header_frame(&plaintext)?;
-                scanner = Some(SessionLogScanner::new(
-                    &plaintext,
-                    hoh_session_format::SessionFormatRecovery::Recoverable,
-                )?);
-            } else {
-                scanner
-                    .as_mut()
-                    .ok_or_else(|| error("empty or header-less Zstandard session log"))?
-                    .write(&plaintext)?;
-            }
-            if index + 1 < frames.frames.len() && tokio::time::Instant::now() >= deadline {
-                tokio::task::yield_now().await;
-                check(signal)?;
-                deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
-            }
+            let batch = batch.to_vec();
+            let source = bytes.clone();
+            let signal = signal.cloned();
+            scanner = tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut decoder = ZstdFrameDecoder::with_chunk_size(64 * 1024);
+                let mut frames = decoder.decode(&source, &batch)?;
+                loop {
+                    check(signal.as_ref())?;
+                    let Some(plaintext) = frames.next().transpose()? else {
+                        break;
+                    };
+                    if let Some(scanner) = &mut scanner {
+                        scanner.write(&plaintext)?;
+                    } else {
+                        assert_header_frame(&plaintext)?;
+                        scanner = Some(SessionLogScanner::new(
+                            &plaintext,
+                            hoh_session_format::SessionFormatRecovery::Recoverable,
+                        )?);
+                    }
+                }
+                Ok(scanner)
+            })
+            .await??;
         }
+        check(signal)?;
         let mut scanner =
             scanner.ok_or_else(|| error("empty or header-less Zstandard session log"))?;
         let checkpoint = scanner.checkpoint()?;
@@ -1569,11 +1566,11 @@ impl JsonlSessionPersistence {
                 .unwrap_or_default();
             check(signal)?;
             scanner.write(&recovered)?;
-            let scan = scanner.finish()?;
+            let scan = scanner.into_scan()?;
             let tail = scan.events[checkpoint.event_count.get() as usize..].to_vec();
             Ok((scan, Some(torn as u64), tail))
         } else {
-            Ok((scanner.finish()?, None, vec![]))
+            Ok((scanner.into_scan()?, None, vec![]))
         }
     }
     async fn acquire_lease(

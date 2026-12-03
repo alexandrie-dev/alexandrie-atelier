@@ -5,7 +5,7 @@ pub async fn read_zstd_prefix(
     bytes: &[u8],
     signal: Option<&hoh_timeout::AbortSignal>,
 ) -> crate::Result<crate::format::SessionLogScan> {
-    Ok(backend.decode_bytes(bytes, signal).await?.0)
+    Ok(backend.decode_bytes(bytes.to_vec(), signal).await?.0)
 }
 pub async fn create_jsonl_test_backend(
     ctx: &hoh_kernel::Context,

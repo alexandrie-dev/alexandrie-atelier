@@ -70,4 +70,3 @@ hidden.textContent += '\nhtml:root { --workspace-topbar-height: 40px; }';
 document.head.append(hidden);
 installGridCheck();
 if (import.meta.env.VITE_HOH_GRID_OVERLAY === '1') void import('./grid/overlay').then(({ installGridOverlay }) => installGridOverlay());
-void import('virtual:t3-bootstrap');

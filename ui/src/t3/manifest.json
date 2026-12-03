@@ -183,9 +183,13 @@
       "web/components/T3AppIcon.tsx": "значок приложения T3 не берём: на его месте эмблема HoH; файл T3 ссылается на картинку вне apps/web/src"
     },
     "patched": {
+      "web/components/ProjectFavicon.tsx": "значок встроенной папки чатов доступен до загрузки каталога произвольных значков",
+      "web/components/chat/useTallEnoughToFold.ts": "высота сворачиваемых сообщений проверяется общей подпиской после раскладки",
+      "web/routes/_chat.settings.appearance.tsx": "редактор оформления загружается при переходе",
+      "web/routes/_chat.usage.tsx": "экран статистики загружается при переходе",
       "contracts/orchestrationV2.ts": "режим доступа закрепляется за отправляемым сообщением; подробности шага несут счётчик усечения и результат поиска; paused goals include their reason; provider-native child rows link to their exact parent work item",
       "client-runtime/operations/commands.ts": "режим композера сопровождает каждое отправленное и поставленное в очередь сообщение",
-      "web/components/ChatView.tsx": "текущий режим хода показан отдельно; ошибка истории ленты объяснена и повторяется вручную; отдельное адресное окно истории",
+      "web/components/ChatView.tsx": "текущий режим хода показан отдельно; ошибка истории ленты объяснена и повторяется вручную; отдельное адресное окно истории; закрытая панель инструментов загружается при открытии",
       "web/components/onboarding/FirstRunGate.tsx": "экран ожидания Atelier до первой готовой истории",
       "web/components/chat/ChatHeader.tsx": "состояние доверия к настройкам папки и действие подтверждения окна",
       "contracts/assets.ts": "превью изображений: локальные Blob URL разрешены контрактом assets.createUrl без сетевого источника в CSP; отказ нативной политики несёт ограниченную безопасную причину",
@@ -265,7 +269,7 @@
       "contracts/managedPolicy.ts": "неизвестный режим разговора отображается до ответа движка",
       "client-runtime/contractLabels.ts": "неизвестный лимит прав не повышает доступ",
       "web/components/auth/ConnectAgentSurface.logic.ts": "неизвестный лимит прав не повышает доступ",
-      "web/components/chat/MessagesTimeline.tsx": "длительность короткого хода показана как текст; сохраняется устойчивое сообщение для возврата к ходу; навигация и paging адресного окна истории",
+      "web/components/chat/MessagesTimeline.tsx": "длительность короткого хода показана как текст; сохраняется устойчивое сообщение для возврата к ходу; навигация и paging адресного окна истории; кнопки перехода между ходами отслеживают только индексы строк без построения скрытой мини-карты",
       "web/components/chat/timelineScrollAnchoring.ts": "помнит идентификатор запасного сообщения вместо общего смещения прокрутки",
       "web/components/chat/useTimelinePositionRestore.ts": "при исчезновении раскрытой группы восстанавливает позицию её хода",
       "web/hooks/useSidebarProjectGroups.ts": "скрывает Chats без чатов",
