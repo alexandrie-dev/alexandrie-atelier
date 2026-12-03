@@ -2154,8 +2154,7 @@ export class HohHost {
               this.sessionAccessKnown.delete(thread.id);
               if (hadBinding) {
                 this.notificationAccess.delete(thread.id);
-                thread.bindingKnown = false;
-                thread.builtin = false;
+                thread.clearBinding();
                 this.changed(thread.id);
               }
             }
@@ -2383,9 +2382,14 @@ export class HohHost {
             && generation === (this.modeGenerations.get(thread.id) ?? 0) && processGeneration === this.accessProcessGeneration) {
             const boundMode = exactMode(own.runtimeMode);
             if (isHohExecutor(own.executor) && boundMode && (!thread.bindingKnown || thread.executor === own.executor)) {
+              const needsModel = !thread.bindingKnown || thread.model === 'unknown';
               thread.executor = own.executor;
               thread.bindingKnown = true;
               thread.builtin = false;
+              if (needsModel) {
+                thread.model = this.preferredKimiModel(thread.id, thread.executor)
+                  ?? (typeof own.model === 'string' && own.model ? own.model : 'unknown');
+              }
               this.sessionAccessKnown.add(thread.id);
               thread.mode = effectiveSessionMode(own, thread.mode);
             }
@@ -2997,8 +3001,7 @@ export class HohHost {
       thread.savedChatTitleSeq = -1;
       if (thread.loaded && thread.executor === 'kimi') this.kimiHistoryRecovery.add(thread);
       const hadBinding = thread.bindingKnown || thread.builtin;
-      thread.bindingKnown = false;
-      thread.builtin = false;
+      thread.clearBinding();
       const discarded = thread.executor === 'kimi' && thread.discardLostKimiPrompts();
       if (discarded || thread.running || thread.activeRunId()) {
         thread.engineRunning = false;

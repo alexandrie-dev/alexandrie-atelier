@@ -293,14 +293,18 @@ export class ThreadModel {
   createdAt: number;
   updatedAt: number;
   private selectedModel: string;
+  private modelConfirmed: boolean;
+  private runsWithoutModel = false;
   get model() { return this.selectedModel; }
   set model(value: string) {
+    this.selectedModel = value;
+    this.modelConfirmed = (this.bindingKnown || this.builtin) && value !== 'unknown';
     // History can be replayed before the first binding arrives. Fill only missing
     // run models once, preserving models recorded by individual journal turns.
-    if (this.selectedModel === 'unknown' && value !== 'unknown') {
+    if (this.modelConfirmed && this.runsWithoutModel) {
       for (const run of this.runs) run.model ??= value;
+      this.runsWithoutModel = false;
     }
-    this.selectedModel = value;
   }
   mode: HohAccessMode;
   executor: HohExecutor;
@@ -308,6 +312,11 @@ export class ThreadModel {
   sideChat: SessionSideChat | undefined;
   /** The engine explicitly reported a built-in agent rather than an external executor. */
   builtin = false;
+  clearBinding() {
+    this.bindingKnown = false;
+    this.builtin = false;
+    this.modelConfirmed = false;
+  }
   /** Durable `approval/asked` can arrive before the native `approval.pending`; keep its exact id. */
   private readonly approvalDetails = new Map<string, { requestKind: string; prompt?: string; itemId?: string }>();
   interactionMode: T3InteractionMode;
@@ -448,6 +457,7 @@ export class ThreadModel {
     this.mode = seed.mode;
     this.executor = seed.executor ?? 'claude';
     this.bindingKnown = seed.bindingKnown ?? true;
+    this.modelConfirmed = this.bindingKnown && seed.model !== 'unknown';
     this.interactionMode = this.executor !== 'claude' ? 'default' : seed.interactionMode ?? 'default';
     this.projectId = seed.projectId ?? HOH_PROJECT_ID;
   }
@@ -766,7 +776,8 @@ export class ThreadModel {
         previous.completedAt = this.inferredEnd(previous, at);
       }
     }
-    const model = !this.bindingKnown && this.model === 'unknown' ? undefined : this.model;
+    const model = this.modelConfirmed ? this.model : undefined;
+    if (model === undefined) this.runsWithoutModel = true;
     const run: Run = { id: 'run-' + messageId, ordinal: this.runs.length + 1, model, userMessageId: messageId, status: queued ? 'queued' : 'running', requestedAt: at, startedAt: queued ? null : at, completedAt: null };
     this.runs.push(run);
     this.runsById.set(run.id, run);

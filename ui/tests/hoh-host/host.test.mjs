@@ -1736,7 +1736,14 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     ['plugin:hoh/context-usage', { usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
     ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
   ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
-  const reopened = Object.assign(engine.seed('reopened', 'Reopened', []), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const reopened = Object.assign(engine.seed('reopened', 'Reopened', [
+    ['user/message', { id: 'later-run', source: { kind: 'user' }, content: [{ type: 'text', text: 'Started in another window' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const cached = JSON.stringify({ version: 2, sessions: [{
+    id: 'reopened', title: 'Reopened', createdAt: reopened.createdAt, updatedAt: reopened.updatedAt, model: 'cached-before-other-window', executor: 'claude',
+  }] });
+  const storage = { getItem: key => key === mod.host.STORAGE_KEY ? cached : null, setItem() {} };
   const request = engine.request.bind(engine);
   const stalled = new Set();
   let release;
@@ -1748,7 +1755,7 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     }
     return request(method, params);
   };
-  const { host, client } = connect(engine, { loadRetries: 0 });
+  const { host, client } = connect(engine, { loadRetries: 0, storage });
   try {
     const shell = await client.stream('orchestration.subscribeShell', {});
     await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 6);
@@ -1761,7 +1768,9 @@ test('opening a chat and rechecking mounted and reopened chats bypass four stall
     assert.equal(history.providerTurns[0].model, 'old');
     assert.equal([...host.thread('selected').usageTurns()][0].model, 'old');
     const open = () => client.call('orchestration.getThreadProjection', { threadId: 'reopened' });
-    assert.equal((await open()).thread.modelSelection.model, 'old');
+    const fromCache = await open();
+    assert.equal(fromCache.thread.modelSelection.model, 'old');
+    assert.equal(fromCache.runs[0].modelSelection.model, 'old', 'a restored sidebar model cannot label new journal turns');
 
     engine.setStatus('restarting');
     assert.equal(host.thread('selected').shell().runtimeMode, 'unknown');
@@ -1804,6 +1813,18 @@ test('a late inventory read cannot restore older permissions after opening a col
     assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
     assert.equal(host.thread(id).shell().modelSelection.model, 'after');
   } finally { host.stop(); client.close(); release(); }
+});
+
+test('a provider binding without a verified model leaves journal runs open to later model discovery', () => {
+  for (const cachedModel of ['unknown', 'cached-A']) {
+    const thread = new mod.threads.ThreadModel({ id: 'scheduled', createdAt: 1, model: cachedModel, mode: 'confirm', bindingKnown: false });
+    thread.bindingKnown = true;
+    thread.sendLocal('scheduled-prompt', 'A turn from another window', 2);
+    thread.model = 'verified-B';
+    assert.equal(thread.projection().runs[0].modelSelection.model, 'verified-B');
+    thread.model = 'next-choice';
+    assert.equal(thread.projection().runs[0].modelSelection.model, 'verified-B');
+  }
 });
 
 test('a failed background access refresh on a loaded unmounted chat requires fresh proof before sending', async t => {
