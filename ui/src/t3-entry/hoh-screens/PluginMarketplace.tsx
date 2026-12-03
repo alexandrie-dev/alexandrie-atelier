@@ -36,6 +36,7 @@ export function PluginMarketplace() {
   useEffect(() => { heading.current?.focus(); }, []);
   if (!desktop) return null;
   const canInstall = supported && status === 'ready' && catalog !== null && !catalogError;
+  const checkForUpdates = () => Promise.all([refreshExternalUiCatalog(), refreshMarketplaceListings()]);
 
   const install = async (release: MarketplaceListing, installedDigest?: string, repairRejected = false) => {
     if (installing.current || !canInstall) return;
@@ -53,7 +54,7 @@ export function PluginMarketplace() {
           ? 'The plugin could not be updated. Try again.'
           : 'The plugin could not be installed. Try again.'),
       });
-      void refreshMarketplaceListings();
+      void checkForUpdates();
     } finally {
       installing.current = false;
       setPending(null);
@@ -62,7 +63,7 @@ export function PluginMarketplace() {
 
   const retryCatalog = async () => {
     setRetrying(true);
-    try { await refreshExternalUiCatalog(); }
+    try { await checkForUpdates(); }
     finally { setRetrying(false); }
   };
 
@@ -87,7 +88,7 @@ export function PluginMarketplace() {
         <h1 className="hoh-plugins__title" id="hoh-marketplace-heading" tabIndex={-1} ref={heading}>Marketplace</h1>
         <div className="hoh-plugins__catalog-actions">
           {supported ? <button className="hoh-plugins__marketplace" type="button"
-            disabled={status === 'checking' || pending !== null} onClick={() => void refreshMarketplaceListings()}>
+            disabled={status === 'checking' || pending !== null} onClick={() => void checkForUpdates()}>
             <RefreshCw aria-hidden="true" /> {status === 'checking' ? 'Checking…' : 'Check for updates'}
           </button> : null}
           <a className="hoh-marketplace__source" href={repository} target="_blank" rel="noopener noreferrer">
@@ -97,6 +98,7 @@ export function PluginMarketplace() {
       </header>
       {platform && !supported ? <p className="hoh-marketplace__notice">Installation is available in Atelier for Linux.</p> : null}
       {marketplaceError && supported ? <p className="hoh-marketplace__notice" role="alert">{marketplaceError}</p> : null}
+      {failure && !listings.some(plugin => plugin.id === failure.id) ? <p className="hoh-marketplace__notice" role="alert">{failure.message}</p> : null}
       {catalogError ? <div className="hoh-marketplace__catalog-error" role="alert">
         <p>{catalogError}</p>
         <button type="button" disabled={retrying} onClick={() => void retryCatalog()}>

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { PluginInventoryItem } from '../../hoh-host/plugin-inventory';
 import { EntityLogo, entityText, pluginEntity } from './plugin-entities';
 import { ExternalUiPluginRemove, ExternalUiPlugins, openInstalledUiPlugin } from './ExternalUiPlugins';
-import { externalUiError, useExternalUiCatalog, useMarketplaceListings, type PagePlugin } from './external-ui-sdk';
+import { externalUiError, rollbackExternalUiPlugin, useExternalUiCatalog, useMarketplaceListings, type PagePlugin } from './external-ui-sdk';
 import { pages } from './pages';
 import './plugins.css';
 
@@ -183,15 +183,17 @@ function PluginDetail({ plugin, session, backRef, onBack }: PluginDetailProps) {
   );
 }
 
-function OfficialPluginDetail({ plugin, title, description, artwork, backRef, onBack }: {
+function OfficialPluginDetail({ plugin, title, description, artwork, backRef, onBack, canRollback }: {
   plugin: PagePlugin;
   title: string;
   description: string;
   artwork: ReactNode;
+  canRollback: boolean;
   backRef: Ref<HTMLButtonElement>;
   onBack(): void;
 }) {
   const [opening, setOpening] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   const open = async () => {
     setOpening(true);
@@ -219,10 +221,18 @@ function OfficialPluginDetail({ plugin, title, description, artwork, backRef, on
               <span className="hoh-plugin-version">v{plugin.version}</span>
               {plugin.homeReviewCarousel ? <span className="hoh-plugin-detail__kind">Shown on Home</span>
                 : plugin.chatPanel ? <span className="hoh-plugin-detail__kind">Open from Workspace</span>
-                : <button className="hoh-plugin-source" type="button" disabled={opening} onClick={() => void open()}>
+                : <button className="hoh-plugin-source" type="button" disabled={opening || restoring} onClick={() => void open()}>
                   {opening ? 'Opening…' : 'Open'} <ArrowUpRight aria-hidden="true" />
                 </button>}
-              <ExternalUiPluginRemove plugin={plugin} />
+              {canRollback ? <button className="hoh-plugin-source" type="button" disabled={opening || restoring}
+                onClick={() => {
+                  setRestoring(true);
+                  setError('');
+                  void rollbackExternalUiPlugin(plugin)
+                    .catch(failure => setError(externalUiError(failure, 'The previous plugin version could not be restored.')))
+                    .finally(() => setRestoring(false));
+                }}>{restoring ? 'Restoring…' : 'Restore previous version'}</button> : null}
+              <ExternalUiPluginRemove plugin={plugin} disabled={restoring} />
             </div>
           </div>
         </div>
@@ -238,7 +248,7 @@ function OfficialPluginDetail({ plugin, title, description, artwork, backRef, on
 
 export function PluginsPage({ inventory, session }: { inventory?: Inventory; session?: string } = {}) {
   const { desktop, catalog } = useExternalUiCatalog();
-  const { listings } = useMarketplaceListings(desktop && catalog !== null);
+  const { listings, status: marketplaceStatus } = useMarketplaceListings(desktop && catalog !== null);
   const [plugins, setPlugins] = useState<PluginInventoryItem[] | null>(null);
   const [error, setError] = useState('');
   const [inventoryAttempt, setInventoryAttempt] = useState(0);
@@ -336,7 +346,8 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
         <button type="button" onClick={() => { setError(''); setInventoryAttempt(attempt => attempt + 1); }}>Retry inventory</button>
       </p> : null}
       {selected?.source === 'official' ? (
-        <OfficialPluginDetail {...selected} backRef={back} onBack={backToList} />
+        <OfficialPluginDetail {...selected} backRef={back} onBack={backToList}
+          canRollback={catalog?.rollbackAvailable?.includes(selected.plugin.id) ?? false} />
       ) : selected ? (
         <PluginDetail plugin={selected.plugin} session={session} backRef={back} onBack={backToList} />
       ) : (
@@ -403,7 +414,8 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
               ) : null}
             </section>
           ) : null}
-          <ExternalUiPlugins excludedPackages={officialIds} query={filter} />
+          <ExternalUiPlugins excludedPackages={officialIds} query={filter}
+            releases={marketplaceStatus === 'ready' ? listings : null} />
         </>
       )}
     </main>
