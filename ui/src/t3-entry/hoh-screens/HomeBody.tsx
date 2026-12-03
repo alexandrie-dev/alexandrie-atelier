@@ -246,6 +246,8 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
 }) {
   const locale = useLocale();
   const waiting = entry.state === 'waiting';
+  const compact = !waiting && !entry.pluginCreator;
+  const subagents = entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null;
   const project = waiting && !grouped && !entry.pluginCreator ? projectLabel(entry.projectId, view.where(entry)) : null;
   const label = waiting
     ? localized(locale, waitingLabel(entry), entry.stopped ? 'Остановлен' : entry.interrupted ? 'Прерван' : entry.canComplete ? 'Готов к проверке' : 'Ожидает вашего ответа')
@@ -257,7 +259,7 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
       {entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
       <span className="hoh-card__title">{entry.title}</span>
       {project ? <span className="hoh-card__where">{project}</span> : null}
-      {entry.agents.length > 0 ? <span className="hoh-subs">{entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}</span> : null}
+      {compact ? null : subagents}
       {label ? (
         <span className="hoh-card__state">
           <b>{label}</b>
@@ -281,6 +283,7 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
           <ArchiveIcon aria-hidden />
         </Button>
       ) : null}
+      {compact ? subagents : null}
     </article>
   );
 }

@@ -366,6 +366,9 @@ html.dark[data-theme-id='hoh'] [data-hoh-home-review] + .chat-composer-lane [dat
   flex-direction: row; align-items: center; min-height: 42px; padding: 8px 12px; border-radius: var(--radius-lg);
   border-color: color-mix(in srgb, var(--glow) 24%, var(--border)); background: var(--card); box-shadow: none;
 }
+.hoh-home__cards--compact .hoh-card:has(> .hoh-subs) { flex-wrap: wrap; }
+.hoh-home__cards--compact .hoh-card:has(> .hoh-subs) > .hoh-card__title { flex: 1 1 4rem; }
+.hoh-home__cards--compact .hoh-card > .hoh-subs { flex-basis: 100%; min-width: 0; }
 .hoh-home__cards--compact .hoh-card:hover {
   border-color: color-mix(in srgb, var(--glow) 64%, var(--border));
   background: color-mix(in srgb, var(--card) 92%, var(--glow));
