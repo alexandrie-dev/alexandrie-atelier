@@ -184,6 +184,20 @@ Conversation excerpts, oldest first, as JSON:
 ${JSON.stringify(excerpts)}`;
 }
 
+/** Remove presentation formatting only from fresh model output, before validation. */
+export function generatedTitleCandidate(value: unknown): string {
+  if (typeof value !== 'string' || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return '';
+  const stripPeriod = (text: string) => text.trim().replace(/[.。]$/u, '').trimEnd();
+  let title = stripPeriod(value);
+  for (const [open, close] of [['«', '»'], ['“', '”'], ['„', '“'], ['"', '"'], ["'", "'"], ['**', '**'], ['`', '`']]) {
+    if (title.startsWith(open) && title.endsWith(close)) {
+      title = stripPeriod(title.slice(open.length, -close.length));
+      break;
+    }
+  }
+  return shortGeneratedTitle(title.replace(/\p{Zs}+/gu, ' '), MAX_NEW_TITLE_WORDS);
+}
+
 export function shortGeneratedTitle(value: unknown, maxWords = MAX_TITLE_WORDS): string {
   if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) return '';
   const title = value.trim().replace(/ +/g, ' ');

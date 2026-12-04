@@ -28,7 +28,7 @@ import {
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
-import { ChatTitleContextUnavailable, isPhotoOnlyTitleContext, MAX_NEW_TITLE_WORDS, openingChatTitle, photoChatFallbackTitle, shortGeneratedTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
+import { ChatTitleContextUnavailable, generatedTitleCandidate, isPhotoOnlyTitleContext, openingChatTitle, photoChatFallbackTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
 import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
@@ -4453,21 +4453,25 @@ export class HohHost {
   }
 
   private async requestGeneratedTitle(
-    thread: ThreadModel, messages: readonly ChatTitleMessage[], cancellationId: string, baseline?: string,
+    thread: ThreadModel, messages: readonly ChatTitleMessage[], cancellationId: string, current: () => boolean, baseline?: string,
   ): Promise<string | null> {
     if (!messages.length) return null;
     const photoOnly = isPhotoOnlyTitleContext(messages);
     if (photoOnly && !messages.some(message => message.role === 'assistant')) return null;
-    const response = await this.engine.request('hoh/executor/title/generate', {
-      executor: thread.builtin ? 'builtin' : thread.executor,
-      sessionId: thread.id,
-      prompt: titleGenerationPrompt(messages, baseline),
-      cancellationId,
-    });
-    if (response?.title === '') return null;
-    const title = shortGeneratedTitle(response?.title, MAX_NEW_TITLE_WORDS);
-    if (!title) throw new Error('The harness did not return a valid chat title.');
-    return title;
+    const prompt = titleGenerationPrompt(messages, baseline);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await this.engine.request('hoh/executor/title/generate', {
+        executor: thread.builtin ? 'builtin' : thread.executor,
+        sessionId: thread.id,
+        prompt: attempt === 0 ? prompt : 'Your previous title was unusable. Return a specific 2–3 word title with no commentary.\n' + prompt,
+        cancellationId,
+      });
+      if (response?.title === '') return null;
+      const title = generatedTitleCandidate(response?.title);
+      if (title) return title;
+      if (typeof response?.title !== 'string' || !current()) break;
+    }
+    throw new Error('The harness did not return a valid chat title.');
   }
 
   private generateTitle(thread: ThreadModel, automatic: boolean, context?: readonly ChatTitleMessage[]): Promise<string> {
@@ -4516,7 +4520,7 @@ export class HohHost {
       }
       const baseline = thread.titleText();
       const expectedSeq = !automatic && thread.savedChatTitleSeq >= 0 ? thread.savedChatTitleSeq : undefined;
-      const generate = () => this.requestGeneratedTitle(thread, messages, cancellationId, automatic ? undefined : baseline);
+      const generate = () => this.requestGeneratedTitle(thread, messages, cancellationId, current, automatic ? undefined : baseline);
       const routeSeq = thread.latestCodexTitleRouteSeq;
       const recentlyCompleted = routeSeq < 0 && thread.lastLiveTitleCompletionAt !== undefined
         && this.now() - thread.lastLiveTitleCompletionAt < CODEX_TITLE_ROUTE_WAIT_MS;
@@ -4549,7 +4553,7 @@ export class HohHost {
         if (!current()) throw new Error('The title request was superseded.');
         if (turn.outcome?.reason === 'completed') {
           messages = thread.titleContext(turn.outcome.seq);
-          title = await this.requestGeneratedTitle(thread, messages, cancellationId, baseline);
+          title = await this.requestGeneratedTitle(thread, messages, cancellationId, current, baseline);
         }
       }
       if (title === null && isPhotoOnlyTitleContext(messages)) {
