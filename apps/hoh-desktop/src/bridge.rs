@@ -16,6 +16,7 @@ pub const WINDOW_METHODS: &[&str] = &[
     "session/quarantine",
     "session/events",
     "session/fork-for-edit",
+    "session/attachment/read",
     "session/fork-side-chat",
     "session/chat-title/set",
     "session/cancel",

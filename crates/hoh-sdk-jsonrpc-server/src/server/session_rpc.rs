@@ -273,7 +273,7 @@ fn edit_boundary<'a>(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "image")
+        .filter(|block| matches!(block["type"].as_str(), Some("image" | "file")))
         .cloned()
         .collect();
     Ok((prefix, attachments))

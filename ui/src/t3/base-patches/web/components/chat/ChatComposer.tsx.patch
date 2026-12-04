@@ -53,24 +53,20 @@
 @@ -959,0 +995,2 @@
 +        (piNeedsFullAccess ? gt("Choose Full access in the composer to use Pi Agent.") : null) ??
 +        (codexModeUnavailable ? gt("Choose a permission mode allowed by your Codex policy.") : null) ??
-@@ -1205 +1242,2 @@
--    fileStagingLimit !== null &&
-+    // HoH (ui/T3-MAP.md): Claude accepts image uploads even though generic file staging is absent.
-+    supportsAttachmentUploads &&
-@@ -1267 +1305 @@
+@@ -1267 +1304 @@
 -    ? gt("Resume thread")
 +    ? gt("Resume chat")
-@@ -1405 +1443,2 @@
+@@ -1405 +1442,2 @@
 -    attachmentTargetKeyRef,
 +    isCurrentAttachmentTarget: (key) =>
 +      composerMountedRef.current && attachmentTargetKeyRef.current === key,
-@@ -2520,0 +2560,5 @@
+@@ -2520,0 +2559,5 @@
 +      currentRuntimeMode={props.currentRuntimeMode}
 +      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true}
 +      planActive={(composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan"}
 +      currentPlanActive={props.currentRuntimeMode !== undefined && activeThread?.interactionMode === "plan"}
 +      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan" ? "default" : "plan")}
-@@ -2523 +2567,29 @@
+@@ -2523 +2566,29 @@
 -      handleRuntimeModeChange={handleRuntimeModeChange}
 +      handleRuntimeModeChange={(mode) => {
 +        if (mode === "full-access" && (routeKind === "draft" ? composerDraft.runtimeMode : runtimeMode) !== "full-access") {
@@ -101,32 +97,32 @@
 +        setComposerDraftInteractionMode(composerDraftTarget, "default");
 +        handleRuntimeModeChange(mode);
 +      }}
-@@ -2909 +2981 @@
+@@ -2909 +2980 @@
 -        title: gt("Loading thread context…"),
 +        title: gt("Loading chat context…"),
-@@ -2949 +3021 @@
+@@ -2949 +3020 @@
 -          title: gt("Unable to read the dropped thread"),
 +          title: gt("Unable to read the dropped chat"),
-@@ -2953 +3025 @@
+@@ -2953 +3024 @@
 -              ? gt("This thread exceeds the attachment size limit. Try a shorter thread.")
 +              ? gt("This chat exceeds the attachment size limit. Try a shorter chat.")
-@@ -2998 +3070 @@
+@@ -2998 +3069 @@
 -          title: gt("Unable to add thread"),
 +          title: gt("Unable to add chat"),
-@@ -3031 +3103 @@
+@@ -3031 +3102 @@
 -    void onInterrupt();
 +    return onInterrupt();
-@@ -3304,3 +3376 @@
+@@ -3304,3 +3375 @@
 -        providerAvailable:
 -          multipleModelSelections !== null ||
 -          (!noProviderAvailable && providerSendBlockReason === null),
 +        providerAvailable,
-@@ -3367,2 +3437 @@
+@@ -3367,2 +3436 @@
 -      noProviderAvailable,
 -      providerSendBlockReason,
 +      providerAvailable,
-@@ -3742 +3811 @@
+@@ -3742 +3810 @@
 -                            ? gt("Choose a project above to start a thread")
 +                            ? gt("Choose a project above to start a chat")
-@@ -3889,0 +3959 @@
+@@ -3889,0 +3958 @@
 +                          recordingLimitSeconds={VOICE_RECORDING_LIMIT_SECONDS}

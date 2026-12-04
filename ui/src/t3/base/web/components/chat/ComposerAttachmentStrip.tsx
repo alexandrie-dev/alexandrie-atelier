@@ -746,8 +746,6 @@ export function ComposerAttachButton({
         ref={inputRef}
         type="file"
         multiple
-        // HoH (ui/T3-MAP.md): the host and Claude accept pictures, not generic file attachments.
-        accept="image/gif,image/jpeg,image/png,image/webp"
         className="hidden"
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? []);
@@ -769,7 +767,7 @@ export function ComposerAttachButton({
               size="icon-sm"
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => inputRef.current?.click()}
-              aria-label={gt("Attach images (up to 10 MiB each)")}
+              aria-label={gt("Attach files")}
             />
           }
         >
@@ -777,7 +775,7 @@ export function ComposerAttachButton({
           <PaperclipIcon className="translate-y-px" />
         </TooltipTrigger>
         <TooltipPopup>
-          <T>Attach images (up to 10 MiB each)</T>
+          <T>Attach files</T>
         </TooltipPopup>
       </Tooltip>
     </>

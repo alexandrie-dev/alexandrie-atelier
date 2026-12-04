@@ -116,8 +116,8 @@ const CSP_ALLOWED = {
   'img-src': ["'self'", 'data:', 'blob:'],
   // blob: — видео, прочитанное через нативный мост при открытии ссылки из чата.
   'media-src': ["'self'", 'blob:'],
-  // только мост Tauri к хосту HoH (ui/src/hoh-host); http://hoh.local и ws://hoh.local отвечает хост в странице, в сеть не уходят.
-  'connect-src': ['ipc:', 'http://ipc.localhost'],
+  // Мост Tauri и локальные Blob URL вложений, которые читает просмотрщик файлов.
+  'connect-src': ['ipc:', 'http://ipc.localhost', 'blob:'],
   'object-src': ["'none'"],
   'frame-src': ["'none'", 'hoh-preview:'],
   'base-uri': ["'none'"],

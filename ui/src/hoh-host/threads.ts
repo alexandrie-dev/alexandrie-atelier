@@ -3,6 +3,7 @@
 // `OrchestrationV2ThreadShell` (packages/contracts/src/orchestrationV2.ts), in their encoded JSON form.
 // One user message is one run; answers, tool steps, permission requests and questions are turn items.
 import { EXECUTOR_INSTANCES, runtimeModeOf, type HohAccessMode, type HohExecutor, type T3InteractionMode } from './config.ts';
+import { journalFiles, type ShownFile } from './composer.ts';
 import type { EngineQuestion } from './engine.ts';
 import { providerFailure } from './errors.ts';
 import { isAttachmentBootstrapTitle, selectTitleMessages, shortGeneratedTitle, titleSource, type ChatTitleMessage } from './chat-title.ts';
@@ -139,8 +140,25 @@ function firstAtOrdinal(items: readonly Item[], ordinal: number) {
   return low;
 }
 
-/** A picture of a message as T3 lists it (`ChatImageAttachment`): its bytes went to the engine, not into the thread. */
-export interface ShownAttachment { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number }
+/** Attachment metadata used by the T3 timeline. */
+export type ShownAttachment = ShownFile | { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number };
+
+function attachmentProjection(attachments: readonly ShownAttachment[]) {
+  const records = attachments.flatMap(attachment =>
+    attachment.type === 'file' && attachment.contextId ? [{
+      version: 1, kind: 'file', contextId: attachment.contextId, label: attachment.name.slice(0, 200),
+      attachmentId: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
+    }] : [],
+  );
+  return {
+    attachments: attachments.map(attachment => {
+      if (attachment.type === 'image') return attachment;
+      const { contextId: _contextId, ...file } = attachment;
+      return file;
+    }),
+    ...(records.length ? { context: { version: 1, records } } : {}),
+  };
+}
 interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[] }
 interface JournalTurn {
   id: unknown;
@@ -701,7 +719,7 @@ export class ThreadModel {
   }
 
   /** A user message from the engine: a new run starts with it, unless it is the echo of one sent from T3. */
-  private userMessage(engineId: string, value: string, at: number, startsTurn = false) {
+  private userMessage(engineId: string, value: string, at: number, startsTurn = false, files: ShownFile[] = []) {
     const start = this.pendingTurnStart;
     this.pendingTurnStart = null;
     const known = this.echoed.get(engineId);
@@ -717,6 +735,14 @@ export class ThreadModel {
     }
     const run = this.runsById.get('run-' + messageId);
     if (run) {
+      if (files.length) {
+        const message = this.messagesById.get(messageId);
+        if (message) {
+          message.attachments = [...(message.attachments ?? []).filter(attachment => attachment.type === 'image'), ...files];
+          const item = this.item('item-' + messageId);
+          if (item) Object.assign(item, attachmentProjection(message.attachments));
+        }
+      }
       if (this.pendingStartJournal?.run === run) this.pendingStartJournal = null;
       const sendFailure = this.item('item-error-' + messageId);
       if (sendFailure && engineId === messageId) {
@@ -748,7 +774,7 @@ export class ThreadModel {
     const hasSavedSend = typeof saved === 'number' && Number.isFinite(saved) && saved > 0 && saved <= at;
     // Legacy journals have no local send time. The user message event is the
     // earliest durable evidence of this particular prompt.
-    this.addUserMessage(messageId, value, hasSavedSend ? saved : at);
+    this.addUserMessage(messageId, value, hasSavedSend ? saved : at, files);
     const replayedRun = this.currentRun()!;
     replayedRun.lastJournalAt = at;
     if (hasSavedSend) {
@@ -795,7 +821,7 @@ export class ThreadModel {
     this.addMessage({ id: messageId, runId: run.id, role: 'user', text: value, streaming: false, createdAt: at, updatedAt: at, ...(attachments.length ? { attachments } : {}) });
     this.addItem({
       ...this.base('item-' + messageId, 'user_message', queued ? 'pending' : 'completed', at, run.id),
-      createdBy: 'user', creationSource: 'web', messageId, inputIntent: queued ? 'queued_turn' : 'turn_start', text: value, attachments,
+      createdBy: 'user', creationSource: 'web', messageId, inputIntent: queued ? 'queued_turn' : 'turn_start', text: value, ...attachmentProjection(attachments),
     });
     this.running = true;
   }
@@ -1403,12 +1429,12 @@ export class ThreadModel {
         for (const message of Array.isArray(data.inserted) ? data.inserted : []) {
           const inserted = record(message);
           if (inserted.source?.kind !== 'user' || !text(inserted.id)) continue;
-          this.userMessage(text(inserted.id), contentText(inserted.content), at);
+          this.userMessage(text(inserted.id), contentText(inserted.content), at, false, journalFiles(inserted.content).map(({ file }) => file));
         }
         break;
       case 'user/message': {
         if (data.source?.kind !== 'user' || !text(data.id)) return false;
-        const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null);
+        const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null, journalFiles(data.content).map(({ file }) => file));
         if (run) {
           const message = this.messagesById.get(run.userMessageId);
           if (message) {
@@ -2112,7 +2138,7 @@ export class ThreadModel {
       messages: messages.map(message => ({
         createdBy: message.role === 'user' ? 'user' : 'agent', creationSource: message.role === 'user' ? 'web' : 'provider',
         id: message.id, threadId: this.id, runId: message.runId, nodeId: null, role: message.role, text: message.text,
-        attachments: message.attachments ?? [], streaming: message.streaming, createdAt: iso(message.createdAt), updatedAt: iso(message.updatedAt),
+        ...attachmentProjection(message.attachments ?? []), streaming: message.streaming, createdAt: iso(message.createdAt), updatedAt: iso(message.updatedAt),
       })),
       plans: this.plans.map(plan => ({ ...plan })),
       turnItems: items.map(item => this.wireTurnItem(item)),

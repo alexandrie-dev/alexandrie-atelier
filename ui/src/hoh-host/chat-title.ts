@@ -1,4 +1,4 @@
-import { stripImageContextReferences } from './composer.ts';
+import { stripAttachmentContextReferences } from './composer.ts';
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, isAttachmentOnlyBootstrapPrompt } from '../t3/base/shared/composerContextReferences.ts';
 import { truncate } from '../t3/base/shared/String.ts';
 
@@ -47,7 +47,7 @@ function isTitleFiller(value: string): boolean {
 }
 
 export function titleSource(prompt: string, limit = MAX_PROMPT_LENGTH): string {
-  const source = stripImageContextReferences(prompt)
+  const source = stripAttachmentContextReferences(prompt)
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ')
     .trim();
   return isAttachmentOnlyBootstrapPrompt(source) ? '' : boundExcerpt(source, limit);
