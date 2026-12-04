@@ -3129,6 +3129,20 @@ test('explicit Codex title generation retries within the same request when the r
   assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
 });
 
+test('regeneration just after turn completion waits for the first Codex route after a refusal', async t => {
+  const { host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const result = host.chatTitles.rename(threadId);
+  void result.catch(() => {});
+  await tick(0);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await result, 'Codex Chat Titles');
+});
+
 test('a Codex title requested during the first turn waits for its own route until the user renames the chat', async t => {
   for (const action of ['route confirmed', 'turn completes first', 'user enters a title']) {
     await t.test(action, async t => {
@@ -9780,4 +9794,40 @@ test('a late Codex binding starts the pending automatic title after the first tu
   assert.equal(host.thread(threadId).bindingKnown, true);
   assert.deepEqual(attempts, ['codex']);
   assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Workspace selection' });
+});
+
+test('manual chat title generation joins the pending binding lookup of a newly discovered chat', async t => {
+  const threadId = 'manual-title-pending-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const lookup = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  const executors = [];
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+      lookup.resolve();
+      await binding.promise;
+    }
+    if (method === 'hoh/executor/title/generate') {
+      executors.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  await lookup.promise;
+
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.deepEqual(executors, []);
+  binding.resolve();
+  assert.equal(await rename, 'Workspace selection');
+  assert.deepEqual(executors, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
 });

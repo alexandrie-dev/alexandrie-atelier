@@ -282,6 +282,7 @@ function newSessionInventory() {
 }
 
 const PAGE = 1000;
+const CODEX_TITLE_ROUTE_WAIT_MS = 2000;
 const TIMELINE_ROWS = 80;
 const EARLIER_TIMELINE_ROWS = 160;
 // Resume cursors are local to the current document. Do not recycle one if the host is re-created in it.
@@ -2840,6 +2841,7 @@ export class HohHost {
             if (waiting?.for === 'turn') waiting.wake();
           }
           if (!replaying && thread.latestTitleCompletionSeq !== previousTitleCompletion) {
+            thread.lastLiveTitleCompletionAt = at;
             this.maybeGenerateAutomaticTitle(thread);
           }
         }
@@ -4485,7 +4487,10 @@ export class HohHost {
     let message: string | undefined;
     const result: Promise<string> = Promise.resolve().then(async () => {
       if (!current()) throw new Error('The title request was superseded.');
-      if (!automatic) await this.loaded(thread.id, true);
+      if (!automatic) {
+        await this.loaded(thread.id, true);
+        if (current() && !thread.bindingKnown && !thread.builtin) await this.notificationAccess.get(thread.id);
+      }
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
@@ -4513,6 +4518,8 @@ export class HohHost {
       const expectedSeq = !automatic && thread.savedChatTitleSeq >= 0 ? thread.savedChatTitleSeq : undefined;
       const generate = () => this.requestGeneratedTitle(thread, messages, cancellationId, automatic ? undefined : baseline);
       const routeSeq = thread.latestCodexTitleRouteSeq;
+      const recentlyCompleted = routeSeq < 0 && thread.lastLiveTitleCompletionAt !== undefined
+        && this.now() - thread.lastLiveTitleCompletionAt < CODEX_TITLE_ROUTE_WAIT_MS;
       let title = await generate().catch(async error => {
         if (hostFailure(error).code !== 'chat-title-route-unavailable') throw error;
         if (automatic) {
@@ -4520,10 +4527,11 @@ export class HohHost {
           return null;
         }
         if (thread.executor !== 'codex' || !current()) throw error;
-        if (turn && (!turn.outcome || turn.outcome.reason === 'completed') && thread.latestCodexTitleRouteSeq === routeSeq) {
+        const canReceiveRoute = turn ? !turn.outcome || turn.outcome.reason === 'completed' : recentlyCompleted;
+        if (canReceiveRoute && thread.latestCodexTitleRouteSeq === routeSeq) {
           // Let a route record from the active launch arrive even if its turn finishes first.
           await new Promise<void>(resolve => {
-            const timeout = setTimeout(resolve, 2000);
+            const timeout = setTimeout(resolve, CODEX_TITLE_ROUTE_WAIT_MS);
             request.waiting = { for: 'route', wake: () => { clearTimeout(timeout); resolve(); } };
           });
           delete request.waiting;

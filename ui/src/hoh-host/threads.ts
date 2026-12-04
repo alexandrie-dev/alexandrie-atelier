@@ -287,6 +287,7 @@ export class ThreadModel {
   title: string;
   automaticTitlePending: boolean;
   latestTitleCompletionSeq = -1;
+  lastLiveTitleCompletionAt?: number;
   latestCodexTitleRouteSeq = -1;
   savedChatTitleKind?: ChatTitleKind;
   savedChatTitleSeq = -1;
