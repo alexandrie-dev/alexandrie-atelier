@@ -287,6 +287,7 @@ export class ThreadModel {
   title: string;
   automaticTitlePending: boolean;
   latestTitleCompletionSeq = -1;
+  latestCodexTitleRouteSeq = -1;
   savedChatTitleKind?: ChatTitleKind;
   savedChatTitleSeq = -1;
   pendingTitleBeforeJournal?: string;
@@ -1364,7 +1365,14 @@ export class ThreadModel {
       this.automaticTitlePending = false;
       return true;
     }
-    if (event.type === 'plugin:external-harness/title-route' || event.type === 'plugin:hoh-window/chat-title') return false;
+    if (event.type === 'plugin:external-harness/title-route') {
+      // A fork can contain its parent's records. Only our own record signals readiness.
+      if (data.sessionId === this.id && data.executor === 'codex') {
+        this.latestCodexTitleRouteSeq = Math.max(this.latestCodexTitleRouteSeq, seq);
+      }
+      return false;
+    }
+    if (event.type === 'plugin:hoh-window/chat-title') return false;
     const turn = this.journalTurn;
     const kimiJournal = this.isKimiJournal();
     const kimiTurnEnd = event.type === 'turn/end' && kimiJournal;

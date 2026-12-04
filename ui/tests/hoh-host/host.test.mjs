@@ -3041,6 +3041,139 @@ test('sparkle reports an unavailable Codex route and keeps the original title un
   }
 });
 
+async function codexTitleTurn(t, { automatic = true, completed = true } = {}) {
+  const engine = new FakeEngine();
+  const threadId = 'codex-title-readiness';
+  const model = 'gpt-6-sol';
+  const request = engine.request.bind(engine);
+  const attempts = [];
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/title/generate') return request(method, params);
+    assert.equal(params.sessionId, threadId);
+    assert.equal(params.executor, 'codex');
+    const attempt = Promise.withResolvers();
+    attempts.push(attempt);
+    return attempt.promise;
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const opening = 'Fix the chat title after Codex starts';
+  await client.call('orchestration.launchThread', {
+    commandId: 'launch', threadId, projectId: 'hoh-project', title: opening, generateTitle: automatic,
+    modelSelection: { instanceId: 'codex', model }, runtimeMode: 'approval-required',
+    initialMessage: { messageId: 'first', text: opening, attachments: [] },
+  });
+  if (completed) await finishTitleTurn(engine, threadId);
+  else await tick(5); // Deliver the accepted user message while its first turn is still running.
+  const recordRoute = (sessionId = threadId) => engine.emitEvent(threadId, 'plugin:external-harness/title-route', {
+    sessionId, executor: 'codex', model, fingerprint: Array(32).fill(7),
+  });
+  return { engine, host, client, threadId, attempts, recordRoute };
+}
+
+test('a late verified Codex route retries the pending automatic chat title', async t => {
+  for (const timing of ['after the refusal', 'during the request']) {
+    await t.test(timing, async t => {
+      const { engine, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+      assert.equal(attempts.length, 1);
+      if (timing === 'during the request') recordRoute();
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      if (timing === 'after the refusal') {
+        assert.equal(attempts.length, 1);
+        assert.equal(engine.store.get(threadId).chatTitle.kind, 'pending');
+        recordRoute();
+        await tick(0);
+      }
+      assert.equal(attempts.length, 2);
+      attempts[1].resolve({ title: 'Codex Chat Titles' });
+      await tick(0);
+      assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'automatic', title: 'Codex Chat Titles' });
+    });
+  }
+});
+
+test('replaying the same Codex route cannot retry a refused title again or replace a manual name', async t => {
+  const { engine, client, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  const route = recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  engine.notify('session.event', { sessionId: threadId, event: route });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.metadata.update', commandId: 'manual-title', threadId, title: 'My title',
+  });
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My title' });
+});
+
+test('explicit Codex title generation retries within the same request when the route becomes ready', async t => {
+  const { engine, host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.equal(attempts.length, 1);
+  recordRoute();
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await rename, 'Codex Chat Titles');
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+});
+
+test('a Codex title requested during the first turn waits for its own route until the user renames the chat', async t => {
+  for (const action of ['route confirmed', 'turn completes first', 'user enters a title']) {
+    await t.test(action, async t => {
+      const { engine, host, client, threadId, attempts, recordRoute } = await codexTitleTurn(t, {
+        automatic: false, completed: false,
+      });
+      let settled = false;
+      const rename = host.chatTitles.rename(threadId);
+      void rename.then(() => { settled = true; }, () => { settled = true; });
+      await tick(0);
+      assert.equal(attempts.length, 1);
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      recordRoute('parent-session');
+      await tick(0);
+      assert.equal(attempts.length, 1, 'a route inherited from the parent does not belong to this chat');
+      assert.equal(settled, false);
+      if (action === 'user enters a title') {
+        await client.call('orchestration.dispatchCommand', {
+          type: 'thread.metadata.update', commandId: 'type-a-name', threadId, title: 'My chosen title',
+        });
+        await tick(0);
+        assert.equal(settled, true);
+      }
+      if (action === 'turn completes first') {
+        engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+        await tick(0);
+        assert.equal(settled, false);
+      }
+      recordRoute();
+      await tick(0);
+      if (action !== 'user enters a title') {
+        assert.equal(attempts.length, 2);
+        attempts[1].resolve({ title: 'Codex Chat Titles' });
+        assert.equal(await rename, 'Codex Chat Titles');
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+      } else {
+        await rename;
+        assert.equal(attempts.length, 1);
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My chosen title' });
+      }
+    });
+  }
+});
+
 test('a photo without a caption gets a title from its completed reply', async t => {
   const scenarios = [
     { name: 'automatic', automatic: true },
@@ -9613,3 +9746,38 @@ for (const launchBeforeBinding of [false, true]) {
     } finally { reply.resolve(); host.stop(); client.close(); }
   });
 }
+
+test('a late Codex binding starts the pending automatic title after the first turn completes', async t => {
+  const threadId = 'late-codex-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const attempts = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) await binding.promise;
+    if (method === 'hoh/executor/title/generate') {
+      attempts.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  await request('session/chat-title/set', { sessionId: threadId, chatTitle: { kind: 'pending', title: 'Check the workspace selection' } });
+  engine.emitEvent(threadId, 'user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, false);
+  assert.deepEqual(attempts, []);
+
+  binding.resolve();
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, true);
+  assert.deepEqual(attempts, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Workspace selection' });
+});
