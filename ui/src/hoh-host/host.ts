@@ -282,6 +282,7 @@ function newSessionInventory() {
 }
 
 const PAGE = 1000;
+const CODEX_TITLE_ROUTE_WAIT_MS = 2000;
 const TIMELINE_ROWS = 80;
 const EARLIER_TIMELINE_ROWS = 160;
 // Resume cursors are local to the current document. Do not recycle one if the host is re-created in it.
@@ -301,7 +302,7 @@ interface ChatTitleRequest {
   automatic: boolean;
   cancellationId: string;
   result: Promise<string>;
-  wake?: () => void;
+  waiting?: { for: 'turn' | 'route'; wake: () => void };
 }
 
 interface JournalRead {
@@ -2223,6 +2224,7 @@ export class HohHost {
           if (thread.bindingKnown !== Boolean(external) || thread.builtin !== builtin || thread.executor !== executor || thread.model !== model ||
               thread.hasConfirmedModel !== Boolean(confirmedModel) ||
               thread.mode !== mode || (runningInteraction !== null && thread.runningInteractionMode !== runningInteraction)) {
+            const codexBindingArrived = !thread.bindingKnown && external === 'codex';
             thread.bindingKnown = Boolean(external);
             thread.builtin = builtin;
             thread.executor = executor;
@@ -2232,6 +2234,7 @@ export class HohHost {
             if (runningInteraction !== null) thread.setRunningInteractionMode(runningInteraction);
             if (thread.loaded || (background && this.shellSinks.size)) this.changed(thread.id);
             else if (background) { this.inventorySavePending = true; this.scheduleFlush(); }
+            if (codexBindingArrived) this.maybeGenerateAutomaticTitle(thread);
           }
         };
         // Closed native sessions may have no stored model. Publish their provider's actual default
@@ -2746,7 +2749,9 @@ export class HohHost {
         });
       // Retain the promise, including a failure, so sending cannot use a guessed mode.
       this.notificationAccess.set(sessionId, access);
-      void access.catch(() => {});
+      void access.then(() => {
+        if (created.bindingKnown && created.executor === 'codex') this.maybeGenerateAutomaticTitle(created);
+      }).catch(() => {});
       this.showProject();
     }
     return thread;
@@ -2819,6 +2824,7 @@ export class HohHost {
       case 'session.event': {
         const thread = this.threadFor(params.sessionId);
         const previousTitleCompletion = thread?.latestTitleCompletionSeq;
+        const previousTitleRoute = thread?.latestCodexTitleRouteSeq;
         const acceptEngineTitle = eventType === 'session/title' && this.autoTitlesEnabled && thread?.builtin
           && this.canApplyEngineTitle(thread);
         if (thread?.applyEvent(params.event, acceptEngineTitle, true)) {
@@ -2830,10 +2836,19 @@ export class HohHost {
           if (eventType === 'turn/end') this.rememberConfirmedStop(thread);
           if (!replaying && !thread.loaded && !this.peeked.has(thread.id)) this.schedulePeekToday();
           this.changed(thread.id);
-          if (eventType === 'turn/end') this.titleRequests.get(thread.id)?.wake?.();
+          if (eventType === 'turn/end') {
+            const waiting = this.titleRequests.get(thread.id)?.waiting;
+            if (waiting?.for === 'turn') waiting.wake();
+          }
           if (!replaying && thread.latestTitleCompletionSeq !== previousTitleCompletion) {
+            thread.lastLiveTitleCompletionAt = at;
             this.maybeGenerateAutomaticTitle(thread);
           }
+        }
+        if (!replaying && thread && thread.latestCodexTitleRouteSeq !== previousTitleRoute) {
+          const waiting = this.titleRequests.get(thread.id)?.waiting;
+          if (waiting?.for === 'route') waiting.wake();
+          this.maybeGenerateAutomaticTitle(thread);
         }
         if (thread && params.event?.type === 'plugin:external-harness/launch') {
           const runningPlan = params.event?.data?.runtimeMode === 'plan';
@@ -2983,7 +2998,7 @@ export class HohHost {
     this.accessGeneration++;
     this.accessProcessGeneration++;
     this.latestSessionListGeneration = 0;
-    for (const request of this.titleRequests.values()) request.wake?.();
+    for (const request of this.titleRequests.values()) request.waiting?.wake();
     this.resumedSessions.clear();
     this.resumingSessions.clear();
     this.loading.clear();
@@ -3756,6 +3771,7 @@ export class HohHost {
         if (thread.mode !== fallback) { thread.mode = fallback; this.changed(thread.id); }
         return;
       }
+      const hadBinding = thread.bindingKnown;
       let bindingChanged = false;
       if (isHohExecutor(own.executor) && exactMode(own.runtimeMode)) {
         if (thread.bindingKnown && thread.executor !== own.executor) return;
@@ -3774,6 +3790,7 @@ export class HohHost {
       const planChanged = thread.runningInteractionMode !== runningInteraction;
       thread.setRunningInteractionMode(runningInteraction);
       if (thread.mode !== actual || planChanged || bindingChanged) { thread.mode = actual; this.changed(thread.id); }
+      if (!hadBinding && thread.bindingKnown && thread.executor === 'codex') this.maybeGenerateAutomaticTitle(thread);
     } catch { /* keep the last engine-reported value until the bridge answers again */ }
   }
 
@@ -4381,7 +4398,7 @@ export class HohHost {
   private discardTitleRequest(threadId: string, cancelAutomatic = false) {
     const request = this.titleRequests.get(threadId);
     this.titleRequests.delete(threadId);
-    request?.wake?.();
+    request?.waiting?.wake();
     if (request && (!request.automatic || cancelAutomatic)) {
       const cancellation = this.cancelExecutorTitle(request.cancellationId);
       void cancellation.catch(() => {});
@@ -4466,6 +4483,7 @@ export class HohHost {
       : newCancellationId();
     const regeneration = automatic ? null : thread.titleRegeneration;
     const titleCompletionSeq = thread.latestTitleCompletionSeq;
+    let declinedRouteSeq: number | undefined;
     const processGeneration = this.accessProcessGeneration;
     const current = (): boolean => processGeneration === this.accessProcessGeneration
       && this.titleRequests.get(thread.id) === request && this.titleThreadAvailable(thread);
@@ -4473,7 +4491,10 @@ export class HohHost {
     let message: string | undefined;
     const result: Promise<string> = Promise.resolve().then(async () => {
       if (!current()) throw new Error('The title request was superseded.');
-      if (!automatic) await this.loaded(thread.id, true);
+      if (!automatic) {
+        await this.loaded(thread.id, true);
+        if (current() && !thread.bindingKnown && !thread.builtin) await this.notificationAccess.get(thread.id);
+      }
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
       if (!thread.builtin && !supportsHarnessTitle(thread.executor)) {
@@ -4499,16 +4520,34 @@ export class HohHost {
       }
       const baseline = thread.titleText();
       const expectedSeq = !automatic && thread.savedChatTitleSeq >= 0 ? thread.savedChatTitleSeq : undefined;
-      let title = await this.requestGeneratedTitle(thread, messages, cancellationId, current, automatic ? undefined : baseline)
-        .catch(error => {
-          if (automatic && hostFailure(error).code === 'chat-title-route-unavailable') return null;
-          throw error;
-        });
+      const generate = () => this.requestGeneratedTitle(thread, messages, cancellationId, current, automatic ? undefined : baseline);
+      const routeSeq = thread.latestCodexTitleRouteSeq;
+      const recentlyCompleted = routeSeq < 0 && thread.lastLiveTitleCompletionAt !== undefined
+        && this.now() - thread.lastLiveTitleCompletionAt < CODEX_TITLE_ROUTE_WAIT_MS;
+      let title = await generate().catch(async error => {
+        if (hostFailure(error).code !== 'chat-title-route-unavailable') throw error;
+        if (automatic) {
+          declinedRouteSeq = routeSeq;
+          return null;
+        }
+        if (thread.executor !== 'codex' || !current()) throw error;
+        const canReceiveRoute = turn ? !turn.outcome || turn.outcome.reason === 'completed' : recentlyCompleted;
+        if (canReceiveRoute && thread.latestCodexTitleRouteSeq === routeSeq) {
+          // Let a route record from the active launch arrive even if its turn finishes first.
+          await new Promise<void>(resolve => {
+            const timeout = setTimeout(resolve, CODEX_TITLE_ROUTE_WAIT_MS);
+            request.waiting = { for: 'route', wake: () => { clearTimeout(timeout); resolve(); } };
+          });
+          delete request.waiting;
+        }
+        if (!current() || thread.latestCodexTitleRouteSeq <= routeSeq) throw error;
+        return generate();
+      });
       if (title === null && turn) {
         // A screenshot can carry the subject of the user's request. The completed reply supplies it as text.
         if (current() && !turn.outcome && thread.activeTitleTurn() === turn) {
-          await new Promise<void>(resolve => { request.wake = resolve; });
-          delete request.wake;
+          await new Promise<void>(resolve => { request.waiting = { for: 'turn', wake: resolve }; });
+          delete request.waiting;
         }
         if (this.titleRequests.get(thread.id) !== request) return thread.titleText();
         if (!current()) throw new Error('The title request was superseded.');
@@ -4535,13 +4574,17 @@ export class HohHost {
       }
       return title;
     }).catch(error => {
+      if (regeneration && this.titleRequests.get(thread.id) !== request && hostFailure(error).code === 'chat-title-route-unavailable') {
+        return thread.titleText();
+      }
       status = 'failed';
       message = errorText(error);
       throw error;
     }).finally(() => {
       if (this.titleRequests.get(thread.id) !== request) return;
       const retry = automatic && status === 'failed' && current()
-        && thread.latestTitleCompletionSeq > titleCompletionSeq;
+        && (thread.latestTitleCompletionSeq > titleCompletionSeq
+          || declinedRouteSeq !== undefined && thread.latestCodexTitleRouteSeq > declinedRouteSeq);
       this.titleRequests.delete(thread.id);
       if (regeneration) {
         thread.titleRegeneration = null;
