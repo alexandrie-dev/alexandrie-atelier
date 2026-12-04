@@ -18,7 +18,7 @@ interface Props {
   title: string;
   autoOpen: boolean;
   openSource?: (() => void) | undefined;
-  file: (openPreview: () => void, openSource?: () => void) => ReactNode;
+  file?: ((openPreview: () => void, openSource?: () => void) => ReactNode) | undefined;
 }
 
 export function HtmlDocument({ sessionId, path, title, autoOpen, openSource, file }: Props) {
@@ -120,7 +120,7 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, openSource, fil
 
   return (
     <span className="hoh-html-document">
-      {(!autoOpen || !url) && file(open, openSource)}
+      {(!autoOpen || !url) && file?.(open, openSource)}
       {!url && busy && <span className="hoh-html-loading" role="status"><T>Loading HTML…</T></span>}
       {url && (
         <span
@@ -170,9 +170,11 @@ export function HtmlDocument({ sessionId, path, title, autoOpen, openSource, fil
                 {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
               </Button>
             )}
-            <Button type="button" size="icon-xs" variant="glass" aria-label={closeLabel} title={closeLabel} onClick={dismiss}>
-              <XIcon />
-            </Button>
+            {file && (
+              <Button type="button" size="icon-xs" variant="glass" aria-label={closeLabel} title={closeLabel} onClick={dismiss}>
+                <XIcon />
+              </Button>
+            )}
           </span>
           {expired && (
             <span className="hoh-html-error" role="alert">
