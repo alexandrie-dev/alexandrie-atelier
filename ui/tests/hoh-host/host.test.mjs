@@ -3592,10 +3592,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const rejected = assert.rejects(retry, /valid chat title/);
   await tick(5);
   titleRequests[4].resolve({ title: 'Исправление ошибки' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Исправление ошибки' });
   await rejected;
   assert.equal((await projection('explicit-name')).thread.title, 'Недоступность кабинета CEO');
 
   for (const [id, message, modelTitle, expected] of [
+    ['formatted-title', 'Настрой лицо в MetaHuman', '«Лицо в MetaHuman».', 'Лицо в MetaHuman'],
     ['named-object', 'Делаю плагин «OpenSearch»', 'Плагин OpenSearch', 'Плагин OpenSearch'],
     ['named-dotnet', 'Update project ".NET"', 'Update .NET', 'Update .NET'],
     ['named-cpp', 'Fix module "C++"', 'C++ Module', 'C++ Module'],
@@ -3618,10 +3621,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   }
 
   await launch('english-noun-phrase', 'Review login redirect behavior');
-  const longEnglishTitle = assert.rejects(settings.rename('english-noun-phrase'), /valid chat title/);
+  const longEnglishTitle = settings.rename('english-noun-phrase');
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Login Redirect After Password Reset' });
-  await longEnglishTitle;
+  await tick(5);
+  assert.match(titleRequests.at(-1).params.prompt, /previous title was unusable/);
+  titleRequests.at(-1).resolve({ title: 'Login redirect loop' });
+  assert.equal(await longEnglishTitle, 'Login redirect loop');
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
   await tick(5);
@@ -3651,10 +3657,14 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const contextual = assert.rejects(settings.rename('current-subject'), /valid chat title/);
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'OldSubject' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'OldSubject' });
   await contextual;
 
   const unrelated = settings.rename('current-subject');
   const invalidName = assert.rejects(unrelated, /valid chat title/);
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await invalidName;
