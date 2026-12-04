@@ -11,6 +11,7 @@ const dist = resolve(tmp, 'dist');
 const viteCache = resolve(tmp, 'vite-cache');
 const origin = 'http://atelier-fixture.local';
 const vite = resolve(ui, 'node_modules/vite/bin/vite.js');
+const htmlLayout = await readFile(resolve(ui, '../apps/hoh-desktop/src/html_preview/layout.html'), 'utf8');
 const build = spawnSync(process.execPath, [vite, 'build', '--configLoader', 'runner', '--config', resolve(ui, 'tests/preview-followthrough.vite.config.mjs'), '--mode', 't3', '--outDir', dist], {
   cwd: ui,
   encoding: 'utf8',
@@ -57,6 +58,13 @@ try {
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.hostname !== 'atelier-fixture.local') return route.abort();
+    if (url.pathname === '/visual.html') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><style>body{margin:0}main{height:180px}main.grown{height:420px}</style>
+          <main><button type="button" onclick="this.parentElement.classList.toggle('grown')">Resize visual</button></main>${htmlLayout}`,
+      });
+    }
     if (url.pathname === '/synthetic.png') {
       const revision = url.searchParams.get('revision');
       pngRequests.push(revision);
@@ -81,6 +89,7 @@ try {
   await frame.evaluate((element) => {
     window.dispatchEvent(new MessageEvent('message', {
       data: 'hoh-preview-unavailable',
+      origin: 'null',
       source: element.contentWindow,
     }));
   });
@@ -91,7 +100,26 @@ try {
   await page.getByRole('button', { name: 'Reload preview' }).click();
   await page.waitForFunction(() => /b{48}$/.test(document.querySelector('iframe')?.getAttribute('src') ?? ''));
   await expired.waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Open HTML preview' }).count(), 0);
+  assert.equal(await frame.getAttribute('sandbox'), 'allow-scripts');
+
+  // Load the real native layout bridge in an opaque sandbox via the fixture origin.
+  await frame.evaluate((element) => { element.src = '/visual.html'; });
+  const visual = frame.contentFrame().getByRole('button', { name: 'Resize visual' });
+  await visual.waitFor();
+  await page.waitForFunction(() => document.querySelector('iframe').style.height === '180px');
+  const visualFrame = await (await frame.elementHandle()).contentFrame();
+  await visualFrame.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--background') !== '');
+  await visual.click();
+  await page.waitForFunction(() => document.querySelector('iframe').style.height === '420px');
+  await page.getByRole('button', { name: 'Open full screen' }).click();
+  await page.getByRole('dialog', { name: 'result.html' }).waitFor();
+  assert.equal(await visual.evaluate((button) => button.parentElement.classList.contains('grown')), true);
+  await visual.press('Escape');
+  await page.getByRole('dialog', { name: 'result.html' }).waitFor({ state: 'hidden' });
+  await visual.click();
+  await page.waitForFunction(() => document.querySelector('iframe').style.height === '180px');
+  await page.getByRole('button', { name: 'Close preview', exact: true }).click();
 
   await page.getByRole('button', { name: 'Use oversized HTML' }).click();
   await page.getByRole('button', { name: 'Open HTML preview' }).click();
@@ -121,7 +149,7 @@ try {
   assert.notDeepEqual(before, after, 'refresh displays the replacement synthetic PNG bytes');
   assert.deepEqual(pngRequests, ['0', '1'], 'refresh increments the synthetic file revision');
   assert.deepEqual(errors, []);
-  console.log('passed: expired HTML reload, 2 MiB HTML limit and source action, Quick View file selection then full-chat transition, and synthetic PNG byte/revision refresh');
+  console.log('passed: inline HTML fit, theme, fullscreen, expired HTML reload, 2 MiB HTML limit and source action, Quick View file selection then full-chat transition, and synthetic PNG byte/revision refresh');
 } finally {
   if (browser) await browser.close();
   await rm(tmp, { recursive: true, force: true });

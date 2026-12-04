@@ -1129,7 +1129,7 @@ function localVideoLifetime(code: string): string {
   ]);
 }
 
-/** Local HTML links open in chat. An assistant can explicitly request an inline card. */
+/** Local HTML links open in chat. Marked assistant links render automatically. */
 function markdownHtml(code: string): string {
   const preview = resolve(UI, 'src/t3-entry/preview/HtmlDocument.tsx');
   const config = resolve(HOST, 'config.ts');
@@ -1150,7 +1150,7 @@ function markdownHtml(code: string): string {
       return <HohHtmlDocument key={threadRef.threadId + ":" + fileLinkMeta.filePath} sessionId={threadRef.threadId}
         path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
         autoOpen={showHtmlPreview && renderInsights && !isStreaming}
-        openSource={() => { if (panelPath) openFileInPanel(fileLinkMeta, panelPath); }} file={renderChip} />;
+        openSource={panelPath ? () => openFileInPanel(fileLinkMeta, panelPath) : undefined} file={renderChip} />;
     }
     return renderChip();
   };
