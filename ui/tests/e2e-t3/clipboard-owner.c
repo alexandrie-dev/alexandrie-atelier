@@ -40,13 +40,19 @@ int main(int argc, char **argv)
         fputs(text, stdout);
         g_free(text);
         return 0;
-    } else if (argc == 3 && g_str_equal(argv[1], "--observed-text")) {
+    } else if (argc == 3 && (g_str_equal(argv[1], "--observed-text") ||
+                              g_str_equal(argv[1], "--observed-text-file"))) {
+        gchar *source = argv[2];
+        if (g_str_equal(argv[1], "--observed-text-file") &&
+            !g_file_get_contents(argv[2], &source, NULL, NULL))
+            return 1;
+
         GtkTargetList *list = gtk_target_list_new(NULL, 0);
         gtk_target_list_add_text_targets(list, 0);
         gint count;
         GtkTargetEntry *formats = gtk_target_table_new_from_list(list, &count);
         gboolean assigned = gtk_clipboard_set_with_data(
-            clipboard, formats, count, provide_text, NULL, argv[2]);
+            clipboard, formats, count, provide_text, NULL, source);
         gtk_target_table_free(formats, count);
         gtk_target_list_unref(list);
         if (!assigned)

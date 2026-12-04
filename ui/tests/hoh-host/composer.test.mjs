@@ -255,7 +255,7 @@ test('a picture too big, of another type, or not what it says is refused with T3
     [upload({ dataUrl: `data:image/jpeg;base64,${PNG}` }), /invalid image payload/],
     [upload({ sizeBytes: PNG_BYTES + 1 }), /size does not match its payload/],
     [upload({ dataUrl: 'data:image/png;base64,%%%%' }), /not valid base64/],
-    [{ ...upload(), type: 'file' }, /does not support file attachments/],
+    [{ ...upload(), type: 'file' }, /through the upload endpoint/],
   ];
   for (const [attachment, message] of cases) {
     const refused = await client.request('assets.persistChatAttachments', { threadId: 't', messageId: 'm', attachments: [attachment] });
@@ -267,7 +267,7 @@ test('a picture too big, of another type, or not what it says is refused with T3
   // A file T3 staged elsewhere, or a picture never given here, is not sent.
   await newThread(client, 'chat-file');
   const file = await client.request('orchestration.dispatchCommand', dispatch('chat-file', 'm-f', 'read it', [{ type: 'file', id: 'f-1', name: 'a.txt', mimeType: 'text/plain', sizeBytes: 3 }]));
-  assert.match(failureOf(file).message, /does not support file attachments/);
+  assert.match(failureOf(file).message, /The attachment a.txt is no longer here/);
   assert.equal(sent(engine, 'session/prompt').length, 0);
 });
 
@@ -524,7 +524,7 @@ test('a picture T3 uploads: an address for it, its bytes there, the message carr
   assert.equal(failureOf(lost)._tag, 'AssetAttachmentNotFoundError');
   // T3's server refusals for what cannot be a picture for Claude.
   for (const [fields, words] of [
-    [{ type: 'file', name: 'report.pdf', mimeType: 'application/pdf' }, /does not support file attachments/],
+    [{ type: 'file', name: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 50 * 1024 * 1024 + 1 }, /too large to attach: a file can be up to 50 MiB/],
     [{ name: 'logo.svg', mimeType: 'image/svg+xml' }, /'logo.svg' is not a supported image type/],
     [{ name: 'huge.png', sizeBytes: 10 * 1024 * 1024 + 1 }, /'huge.png' is too large to attach/],
   ]) {
@@ -553,13 +553,55 @@ test('a picture T3 uploads: an address for it, its bytes there, the message carr
   await assert.rejects(fetch(reminted.relativeUrl));
 });
 
+test('a pasted file keeps its byte count, text chip, and original bytes after reopening the chat', async () => {
+  const engine = new FakeEngine();
+  const { host, client } = connect(engine);
+  const bytes = Buffer.from('Большой текст\n'.repeat(50_000));
+  const mimeType = 'text/plain;charset=utf-8';
+  const id = 'file-thread';
+  const format = { type: 'file', name: 'pasted-text.txt', mimeType, sizeBytes: bytes.length };
+  const upload = await client.call('attachments.createUploadUrl', format);
+  const attachment = { ...format, id: upload.attachmentId, source: { _tag: 'pasted-text' } };
+  const result = await host.receiveUpload(upload.relativeUrl, mimeType, new Blob([bytes]));
+  assert.equal(result.status, 204);
+  await newThread(client, id);
+  const context = { version: 1, records: [{ kind: 'file', contextId: 'file_draft', attachmentId: attachment.id }] };
+  const text = '[pasted-text.txt](t3-context://v1/file/file_draft) Кратко перескажи.';
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await client.call('orchestration.dispatchCommand', { ...dispatch(id, 'paste-1', text, [attachment]), context });
+  const matchMessage = projection => projection?.messages?.find(message => message.text === text);
+  await stream.until(frame => matchMessage(frame.projection));
+  const prompt = sent(engine, 'session/prompt').at(-1).params.contentBlocks;
+  assert.equal(prompt[0].data, bytes.toString('base64'));
+  assert.deepEqual(prompt[0].display, { id: attachment.id, mimeType, pastedText: true, contextId: 'file_draft' });
+  assert.equal(prompt[1].text, text);
+  await tick(20);
+  await client.call('attachments.delete', { attachmentId: attachment.id });
+  host.stop();
+  client.close();
+
+  const reopened = connect(engine);
+  try {
+    const history = await reopened.host.readTimeline(id);
+    const message = matchMessage(history.projection);
+    assert.deepEqual(message.attachments, [attachment]);
+    assert.equal(message.context.records[0].contextId, 'file_draft');
+    const { relativeUrl } = await reopened.client.call('assets.createUrl', { resource: { _tag: 'attachment', attachmentId: attachment.id } });
+    assert.deepEqual(Buffer.from(await (await fetch(relativeUrl)).arrayBuffer()), bytes);
+    assert.deepEqual(sent(engine, 'session/attachment/read').map(request => request.params.offset), [0, 1024 * 1024]);
+  } finally {
+    reopened.host.stop();
+    reopened.client.close();
+  }
+});
+
 test('message limits are independent from the host-wide memory guard for other drafts', () => {
-  const { uploadSlot, MAX_TOTAL_IMAGE_BYTES, MAX_ATTACHMENTS, MAX_KEPT_IMAGE_BYTES, MAX_KEPT_ATTACHMENTS } = mod.composer;
+  const { uploadSlot, MAX_TOTAL_IMAGE_BYTES, MAX_ATTACHMENTS, MAX_KEPT_ATTACHMENT_BYTES, MAX_KEPT_ATTACHMENTS } = mod.composer;
   const input = { name: 'red.png', mimeType: 'image/png', sizeBytes: PNG_BYTES };
   assert(uploadSlot(input, { count: MAX_ATTACHMENTS, bytes: MAX_TOTAL_IMAGE_BYTES }, 1).slot,
     'one draft at its shared message limit must not consume another draft\'s budget');
-  assert.match(uploadSlot(input, { count: MAX_KEPT_ATTACHMENTS, bytes: 0 }, 1).error, /too many unsent pictures/);
-  assert.match(uploadSlot(input, { count: 0, bytes: MAX_KEPT_IMAGE_BYTES }, 1).error, /too many unsent picture data/);
+  assert.match(uploadSlot(input, { count: MAX_KEPT_ATTACHMENTS, bytes: 0 }, 1).error, /too many unsent attachments/);
+  assert.match(uploadSlot(input, { count: 0, bytes: MAX_KEPT_ATTACHMENT_BYTES }, 1).error, /too many unsent attachments/);
 });
 
 test('an external image snapshot requires confirmation and is confined to its chat and exact path', async () => {

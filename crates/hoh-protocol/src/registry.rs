@@ -108,6 +108,8 @@ pub enum Request {
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
+    #[serde(rename = "session/attachment/read")]
+    SessionAttachmentRead(SessionAttachmentReadParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
     #[serde(rename = "session/chat-title/set")]
@@ -257,6 +259,7 @@ impl Request {
             Self::SessionRecoveryRestore(_) => "session/recovery/restore",
             Self::SessionEvents(_) => "session/events",
             Self::SessionForkForEdit(_) => "session/fork-for-edit",
+            Self::SessionAttachmentRead(_) => "session/attachment/read",
             Self::SessionForkSideChat(_) => "session/fork-side-chat",
             Self::SessionChatTitleSet(_) => "session/chat-title/set",
             Self::SessionCancel(_) => "session/cancel",
@@ -380,6 +383,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     "session/recovery/restore",
     "session/events",
     "session/fork-for-edit",
+    "session/attachment/read",
     "session/fork-side-chat",
     "session/chat-title/set",
     "session/cancel",
@@ -488,6 +492,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "session/recovery/restore" => admit::<SessionRecoveryRestoreParams>(value),
         "session/events" => admit::<SessionEventsParams>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditParams>(value),
+        "session/attachment/read" => admit::<SessionAttachmentReadParams>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatParams>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetParams>(value),
         "session/cancel" | "session/delete" => admit::<SessionIdParams>(value),
@@ -594,6 +599,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "session/recovery/restore" => admit::<SessionRecoveryRestoreResult>(value),
         "session/events" => admit::<SessionEventsResult>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditResult>(value),
+        "session/attachment/read" => admit::<SessionAttachmentReadResult>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatResult>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetResult>(value),
         "session/cancel" | "session/delete" => admit::<Empty>(value),
@@ -913,6 +919,18 @@ pub fn schemas() -> Vec<(String, Value)> {
             .unwrap()
             .insert("x-method".into(), Value::String("session/events".into()));
         schemas.push(("SessionEventsResult".into(), schema));
+    }
+    schemas.push((
+        "SessionAttachmentReadParams".into(),
+        serde_json::to_value(schema_for!(SessionAttachmentReadParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionAttachmentReadResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/attachment/read".into()),
+        );
+        schemas.push(("SessionAttachmentReadResult".into(), schema));
     }
     schemas.push((
         "SessionForkForEditParams".into(),
@@ -1643,6 +1661,8 @@ enum RequestDecode {
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
+    #[serde(rename = "session/attachment/read")]
+    SessionAttachmentRead(SessionAttachmentReadParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
     #[serde(rename = "session/chat-title/set")]

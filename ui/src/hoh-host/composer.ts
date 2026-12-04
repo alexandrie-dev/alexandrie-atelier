@@ -7,17 +7,20 @@ import type { HohExecutor } from './config.ts';
 
 /** T3's send-turn limits (packages/contracts/src/chatAttachment.ts). */
 export const MAX_ATTACHMENTS = 100;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_TOTAL_FILE_BYTES = 80 * 1024 * 1024;
+export const FILE_CHUNK_BYTES = 1024 * 1024;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
 /** Host-wide memory guard for uploads held across independent chat drafts. */
 export const MAX_KEPT_ATTACHMENTS = 200;
-export const MAX_KEPT_IMAGE_BYTES = 256 * 1024 * 1024;
+export const MAX_KEPT_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_CHARS = 14_000_000;
 /** The picture types Claude takes (`PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`); the engine's store takes the same four. */
 export const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
 
 /** A picture the window gave, kept until its message goes to the engine (which keeps its own copy). */
-export interface KeptImage { readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number; readonly data: string }
+export interface KeptImage { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number; readonly data: string }
 
 /** The decoded size of canonical base64, or null when it is not canonical base64. */
 function base64Bytes(data: string): number | null {
@@ -39,7 +42,7 @@ export function readUploads(attachments: unknown, newId: () => string): { images
   for (const entry of list) {
     const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 255) : 'image';
     const mimeType = typeof entry?.mimeType === 'string' ? entry.mimeType.trim().toLowerCase() : '';
-    if (entry?.type !== 'image') return { error: 'This server does not support file attachments.' };
+    if (entry?.type !== 'image') return { error: 'Files must be attached through the upload endpoint.' };
     if (!IMAGE_TYPES.has(mimeType)) return { error: `'${name}' is not a supported image type. Attach GIF, JPEG, PNG, or WebP images.` };
     const sizeBytes = entry.sizeBytes;
     if (typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 1) return { error: `Attachment ${name} has an invalid image payload.` };
@@ -55,7 +58,7 @@ export function readUploads(attachments: unknown, newId: () => string): { images
     total += bytes;
     if (total > MAX_TOTAL_IMAGE_BYTES) return { error: 'Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.' };
     const id = typeof entry.id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(entry.id) ? entry.id : newId();
-    images.push({ id, name, mimeType, sizeBytes, data });
+    images.push({ type: 'image', id, name, mimeType, sizeBytes, data });
   }
   return { images };
 }
@@ -65,25 +68,88 @@ export const UPLOAD_PATH = /^\/api\/attachments\/upload\/([\w.-]{1,256})$/;
 /** How long a minted address takes the bytes (T3 `ATTACHMENT_UPLOAD_URL_TTL_MS`). */
 export const UPLOAD_TTL_MS = 10 * 60_000;
 
-/** A picture T3 announced with `attachments.createUploadUrl`, waiting for its bytes. */
-export interface UploadSlot { readonly name: string; readonly mimeType: string; readonly sizeBytes: number; readonly expiresAt: number }
+export interface UploadSlot {
+  readonly type: 'image' | 'file';
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly expiresAt: number;
+  receiving?: boolean;
+}
 
-/**
- * The picture T3 wants to upload (`attachments.createUploadUrl`), as T3's server takes it: an image of a type Claude
- * takes. Per-message limits are checked when the message is submitted; `kept` is a separate host-wide memory guard.
- * The answer is the slot, or T3's words for the refusal.
- */
+export interface KeptFile {
+  readonly type: 'file';
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly blob: Blob;
+}
+
+export type KeptAttachment = KeptImage | KeptFile;
+
+export const attachmentIdPattern = /^[a-z0-9_-]{1,128}$/i;
+export const attachmentMimePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:;[\x20-\x7e]+)?$/i;
+
 export function uploadSlot(input: any, kept: { count: number; bytes: number }, expiresAt: number): { slot: UploadSlot } | { error: string } {
-  const name = typeof input?.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 255) : 'image';
+  const type = input?.type === 'file' ? 'file' : 'image';
+  const name = typeof input?.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 255) : type;
   const mimeType = typeof input?.mimeType === 'string' ? input.mimeType.trim().toLowerCase() : '';
   const sizeBytes = input?.sizeBytes;
-  if (input?.type === 'file') return { error: 'This server does not support file attachments.' };
-  if (!IMAGE_TYPES.has(mimeType)) return { error: `'${name}' is not a supported image type. Attach GIF, JPEG, PNG, or WebP images.` };
-  if (typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 1) return { error: `Attachment ${name} has an invalid image payload.` };
-  if (sizeBytes > MAX_IMAGE_BYTES) return { error: `'${name}' is too large to attach: a picture can be up to 10 MiB.` };
-  if (kept.count >= MAX_KEPT_ATTACHMENTS) return { error: 'The window is holding too many unsent pictures. Send or remove some pictures before adding more.' };
-  if (kept.bytes + sizeBytes > MAX_KEPT_IMAGE_BYTES) return { error: 'The window is holding too many unsent picture data. Send or remove some pictures before adding more.' };
-  return { slot: { name, mimeType, sizeBytes, expiresAt } };
+  if (type === 'image' && !IMAGE_TYPES.has(mimeType)) return { error: `'${name}' is not a supported image type. Attach GIF, JPEG, PNG, or WebP images.` };
+  if (type === 'file' && (mimeType.length > 100 || !attachmentMimePattern.test(mimeType))) return { error: `Attachment ${name} has an invalid MIME type.` };
+  if (typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 1) return { error: `Attachment ${name} is empty or could not be read.` };
+  const maxBytes = type === 'file' ? MAX_FILE_BYTES : MAX_IMAGE_BYTES;
+  if (sizeBytes > maxBytes) return { error: `'${name}' is too large to attach: a ${type === 'image' ? 'picture' : 'file'} can be up to ${maxBytes / 1024 ** 2} MiB.` };
+  if (kept.count >= MAX_KEPT_ATTACHMENTS || kept.bytes + sizeBytes > MAX_KEPT_ATTACHMENT_BYTES) {
+    return { error: 'The window is holding too many unsent attachments. Send or remove some attachments before adding more.' };
+  }
+  return { slot: { type, name, mimeType, sizeBytes, expiresAt } };
+}
+
+export interface FileAttachmentReference {
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly bytes: number;
+}
+
+export interface ShownFile {
+  readonly type: 'file';
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly source?: { readonly _tag: 'pasted-text' };
+  readonly contextId?: string;
+}
+
+export function journalFiles(blocks: unknown): { file: ShownFile; reference: FileAttachmentReference }[] {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.flatMap(block => {
+    if (block?.type !== 'file') return [];
+    const reference = block.attachment;
+    const display = block.display;
+    if (typeof reference?.attachmentId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(reference.attachmentId)
+      || typeof reference.name !== 'string' || !reference.name || reference.name.length > 255
+      || !Number.isSafeInteger(reference.bytes) || reference.bytes < 1 || reference.bytes > MAX_FILE_BYTES
+      || typeof display?.id !== 'string' || !attachmentIdPattern.test(display.id)
+      || typeof display.mimeType !== 'string' || display.mimeType.length > 100 || !attachmentMimePattern.test(display.mimeType)) return [];
+    return [{
+      reference: { attachmentId: reference.attachmentId, name: reference.name, bytes: reference.bytes },
+      file: {
+        type: 'file', id: display.id, name: reference.name, mimeType: display.mimeType, sizeBytes: reference.bytes,
+        ...(display.pastedText === true ? { source: { _tag: 'pasted-text' as const } } : {}),
+        ...(typeof display.contextId === 'string' && attachmentIdPattern.test(display.contextId) ? { contextId: display.contextId } : {}),
+      },
+    }];
+  });
+}
+
+export function bytesOfBase64(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
 /** The bytes of a picture as the engine takes them (`session/prompt` image blocks): base64. */
@@ -152,8 +218,10 @@ function imageContextId(imageId: string): string {
 
 const IMAGE_CONTEXT_REFERENCE = /!\[([^\[\]\n]{0,512})\]\(t3-context:\/\/v1\/image\/([a-z0-9_-]{1,128})\)/gi;
 
-export function stripImageContextReferences(text: string): string {
-  return text.replace(IMAGE_CONTEXT_REFERENCE, '');
+const FILE_CONTEXT_REFERENCE = /\[[^\[\]\n]{0,512}\]\(t3-context:\/\/v1\/file\/[a-z0-9_-]{1,128}\)/gi;
+
+export function stripAttachmentContextReferences(text: string): string {
+  return text.replace(IMAGE_CONTEXT_REFERENCE, '').replace(FILE_CONTEXT_REFERENCE, '');
 }
 
 /** Remove only T3 image references whose bytes are already carried by this turn's image blocks. */

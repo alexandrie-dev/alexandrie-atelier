@@ -57,6 +57,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
+mod attachments;
 mod session_rpc;
 
 const HOH_PROTOCOL_VERSION: u32 = 1;
@@ -1732,6 +1733,10 @@ impl HarnessSdkJsonRpcServer {
             "session/recovery/restore" => self.session_recovery_restore(params).await,
             "session/events" => self.session_events(params).await,
             "session/fork-for-edit" => self.session_fork_for_edit(params).await,
+            "session/attachment/read" => {
+                self.assert_initialized()?;
+                attachments::read(&self.inner.ctx, serde_json::from_value(params)?).await
+            }
             "session/fork-side-chat" => self.session_fork_side_chat(params).await,
             "session/chat-title/set" => self.session_chat_title_set(params).await,
             "session/cancel" => self.session_cancel(params),
@@ -1822,17 +1827,21 @@ async fn durable_prompt_content(
         admit_encoded_images(&*attachments, &images).await?
     };
     let mut refs = refs.into_iter();
-    blocks
-        .into_iter()
-        .map(|block| {
-            let value = if block["type"] == "image" && block.get("data").is_some() {
-                json!({"type":"image", "attachment":refs.next()})
-            } else {
-                block
-            };
-            serde_json::from_value(value).map_err(Into::into)
-        })
-        .collect()
+    let mut total_file_bytes = 0;
+    let mut content = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let value = match block["type"].as_str() {
+            Some("image") if block.get("data").is_some() => {
+                json!({"type": "image", "attachment": refs.next()})
+            }
+            Some("file") if block.get("data").is_some() => {
+                attachments::admit(ctx, block, &mut total_file_bytes).await?
+            }
+            _ => block,
+        };
+        content.push(serde_json::from_value(value)?);
+    }
+    Ok(content)
 }
 
 fn node_path_resolve_argument_error(value: Option<&Value>) -> String {

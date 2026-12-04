@@ -697,7 +697,7 @@ test('handshake: config snapshot, probe, settings, ping; Claude and Codex are of
   assert.deepEqual(first.config.settings.defaultModelSelection, { instanceId: 'claudeAgent', model: 'claude-sonnet' });
   assert.equal(first.config.settings.defaultRuntimeMode, 'full-access');
   assert.deepEqual(Object.keys(first.config.environment.capabilities).sort(), [
-    'connectionProbe', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
+    'connectionProbe', 'fileAttachments', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
     'repositoryIdentity', 'sideChats', 'threadActiveReorder', 'threadForceStop', 'threadPinReorder', 'threadPinning',
     'threadSettlement', 'threadSnooze', 'threadVisitedTracking',
   ]);
@@ -4465,7 +4465,7 @@ test('question of Claude: T3 question card, answers in the engine\'s form', asyn
   await assert.rejects(client.call('orchestration.dispatchCommand', {
     type: 'runtime-request.respond', commandId: 'c3-image', threadId: 'chat-q', requestId: 'q-3',
     answers: { detail: 'оставить черновик' }, attachmentsByQuestionId: { detail: [{ type: 'image', id: 'img-1' }] },
-  }), /Pictures cannot be sent with this answer/);
+  }), /Remove the attachments to submit this answer/);
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'chat-q' })).runtimeRequests.find(r => r.id === 'q-3').status, 'pending');
 
   const answerQuestion = engine.answerQuestion.bind(engine);

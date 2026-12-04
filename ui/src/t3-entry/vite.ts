@@ -1065,7 +1065,7 @@ import { KimiUsageButton } from ${JSON.stringify(usageButton)};
 `);
 }
 
-/** HoH accepts pasted text as text. The native engine only accepts raster attachments. */
+/** Recover clipboard images hidden by WebKitGTK before the usual T3 paste handling. */
 function composerPaste(code: string): string {
   const pastedImage = resolve(UI, 'src/t3-entry/pastedImage.ts');
   return anchorPatch('ChatComposer.tsx', code, [
@@ -1087,24 +1087,6 @@ function composerPaste(code: string): string {
       }).finally(() => pendingDraftWork.end(draftKey));
       return;
     }`],
-    ['  const { addComposerAttachments, removeComposerImage, foldPastedText } =', '  const { addComposerAttachments, removeComposerImage } ='],
-    ['    if (!foldPastedText(plainText, bypassAutoAttachment)) {\n      return;\n    }\n\n    event.preventDefault();\n    event.stopPropagation();', '    // Leave text to the editor, including long and multiline clipboard content.'],
-    [`      pasteTextAtEnd: (text: string, options) => {
-        const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
-        const bypassAutoAttachment = options?.bypassAutoAttachment === true || shortcutArmed;
-        const promptLength = promptRef.current.length;
-        if (
-          !foldPastedText(text, bypassAutoAttachment, {
-            start: promptLength,
-            end: promptLength,
-          })
-        ) {
-          return false;
-        }
-        focusComposer();
-        return true;
-      },`, '      pasteTextAtEnd: () => false,'],
-    ['      foldPastedText,\n', ''],
   ], `import { readPastedImage as readHohPastedImage } from ${JSON.stringify(pastedImage)};\n`);
 }
 function editorPaste(code: string): string {

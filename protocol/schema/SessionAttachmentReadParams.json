@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionAttachmentReadParams",
+  "type": "object",
+  "properties": {
+    "attachment": {
+      "$ref": "#/$defs/FileAttachmentRef"
+    },
+    "offset": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "attachment",
+    "offset"
+  ],
+  "$defs": {
+    "FileAttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "bytes"
+      ]
+    }
+  }
+}
