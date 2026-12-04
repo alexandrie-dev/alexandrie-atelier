@@ -601,6 +601,42 @@ async function focusAt(editor: Editor, position: number | "end") {
   vi.runOnlyPendingTimers();
 }
 
+it("types in a visible paragraph without measuring the surrounding window for every letter", async () => {
+  await using screen = await mountEditor("abc");
+  const { view } = screen.editor;
+  view.focus();
+  const outer = screen.container;
+  const measure = vi.spyOn(outer, "getBoundingClientRect");
+  try {
+    await act(async () => {
+      for (const letter of "visible") view.dispatch(view.state.tr.insertText(letter).scrollIntoView());
+    });
+    expect(view.state.doc.textContent).toContain("visible");
+    expect(measure).not.toHaveBeenCalled();
+  } finally {
+    measure.mockRestore();
+  }
+});
+
+it("scrolls an enclosing viewport when the insertion point is clipped", async () => {
+  await using screen = await mountEditor("end of draft");
+  const { view } = screen.editor;
+  const scrollport = screen.container;
+  scrollport.style.cssText = "height: 80px; overflow: auto";
+  view.dom.style.marginTop = "300px";
+  view.focus();
+  scrollport.scrollTop = 0;
+  expect(view.dom.getBoundingClientRect().top).toBeGreaterThan(scrollport.getBoundingClientRect().bottom);
+  await act(async () => {
+    view.dispatch(view.state.tr.insertText("x").scrollIntoView());
+  });
+  const caret = view.coordsAtPos(view.state.selection.head);
+  const viewport = scrollport.getBoundingClientRect();
+  expect(scrollport.scrollTop).toBeGreaterThan(0);
+  expect(caret.top).toBeGreaterThanOrEqual(viewport.top - 1);
+  expect(caret.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+});
+
 it("reopens a long draft scrolled to its caret without taking focus", async () => {
   // App CSS is not loaded here; give the editor its own scroll box.
   const style = document.head.appendChild(document.createElement("style"));

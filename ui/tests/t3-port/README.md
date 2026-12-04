@@ -22,7 +22,11 @@ The engine-specific browser checks exercise the actual renderer components. The 
 ```sh
 node ui/tests/t3-port/firefox/run-expanded-image-dialog.mjs
 xvfb-run -a node ui/tests/t3-port/native/timeline-webkit.mjs
+xvfb-run -a -s '-screen 0 1600x1000x24' /usr/bin/python3 ui/tests/t3-port/native/menu-webkit.py
 ```
+
+The WebKitGTK menu check loads the shipped UI from `ui/dist` (or `HOH_T3_DIST`). It compares the
+time to open the chat menu and model picker with one and 115 synthetic chats in fresh profiles.
 
 [Upstream inventory](inventory.tsv) records verified ports and work still needed. The [backend mapping](backend-mapping.md) identifies the Rust integration tests for comparable behaviors and documents the differences in their contracts. T3 suites coupled to Electron, the T3 server runtime, or a hosted service need a corresponding Atelier interface.
 

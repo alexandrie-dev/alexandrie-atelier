@@ -132,6 +132,9 @@ const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>(
 
 const POSITION_STORAGE_PREFIX = "hoh.timeline-position.v1:";
 const MAX_PERSISTED_POSITIONS = 100;
+const POSITION_WRITE_INTERVAL_MS = 250;
+const pendingPositions = new Map<string, RememberedTimelinePosition>();
+let writeTimer: ReturnType<typeof setTimeout> | undefined;
 
 type StoredTimelinePosition = {
   rowId: string;
@@ -207,19 +210,36 @@ function persistTimelinePosition(threadKey: string, position: RememberedTimeline
           },
         } } : {}),
     };
-    storage.setItem(key, JSON.stringify(stored));
-    const keys: string[] = [];
+    const text = JSON.stringify(stored);
+    const previous = storage.getItem(key);
+    if (previous === text) return;
+    storage.setItem(key, text);
+    if (previous !== null || storage.length <= MAX_PERSISTED_POSITIONS) return;
+    const otherPositions: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
       const candidate = storage.key(index);
-      if (candidate?.startsWith(POSITION_STORAGE_PREFIX)) keys.push(candidate);
+      if (candidate !== key && candidate?.startsWith(POSITION_STORAGE_PREFIX)) otherPositions.push(candidate);
     }
-    while (keys.length > MAX_PERSISTED_POSITIONS) {
-      const oldest = keys.shift();
-      if (oldest && oldest !== key) storage.removeItem(oldest);
+    for (const expired of otherPositions.slice(0, Math.max(0, otherPositions.length + 1 - MAX_PERSISTED_POSITIONS))) {
+      storage.removeItem(expired);
     }
   } catch {
     // Position memory is best-effort; private mode and quota limits must not break scrolling.
   }
+}
+
+function flushTimelinePositions() {
+  clearTimeout(writeTimer);
+  writeTimer = undefined;
+  for (const [threadKey, position] of pendingPositions) persistTimelinePosition(threadKey, position);
+  pendingPositions.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushTimelinePositions);
+  window.document.addEventListener("visibilitychange", () => {
+    if (window.document.visibilityState === "hidden") flushTimelinePositions();
+  });
 }
 
 export function readTimelinePosition(threadKey: string) {
@@ -239,13 +259,21 @@ export function rememberTimelinePosition(
   position: RememberedTimelinePosition,
   liveFollowEnabled: boolean,
 ) {
+  const remembered = { ...position, atEnd: liveFollowEnabled || position.atEnd };
+  const previous = rememberedTimelinePositions.get(threadKey);
   rememberedTimelinePositions.delete(threadKey);
-  rememberedTimelinePositions.set(threadKey, {
-    ...position,
-    atEnd: liveFollowEnabled || position.atEnd,
-  });
-  persistTimelinePosition(threadKey, rememberedTimelinePositions.get(threadKey)!);
-  if (rememberedTimelinePositions.size > 100) {
+  rememberedTimelinePositions.set(threadKey, remembered);
+  if (previous?.atEnd && remembered.atEnd) {
+    // Streaming can adjust the live tail several times per frame.
+    pendingPositions.set(threadKey, remembered);
+    writeTimer ??= setTimeout(flushTimelinePositions, POSITION_WRITE_INTERVAL_MS);
+  } else {
+    // A user reading an older fragment can navigate or reload at once. Its exact row and
+    // offset take precedence over any queued checkpoint from when they were following.
+    pendingPositions.delete(threadKey);
+    persistTimelinePosition(threadKey, remembered);
+  }
+  if (rememberedTimelinePositions.size > MAX_PERSISTED_POSITIONS) {
     const oldest = rememberedTimelinePositions.keys().next().value;
     if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);
   }

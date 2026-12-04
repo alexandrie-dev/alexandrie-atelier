@@ -51,6 +51,12 @@ for (const path of await files('dist')) {
   const t3 = isT3(path);
   if (!t3) total += bytes.length;
   const source = bytes.toString();
+  if (t3 && path.endsWith('.css')) {
+    // Both selectors force WebKitGTK to reconsider unrelated chat rows when menus open.
+    // Inspect the output because Tailwind also discovers utility names outside components.
+    assert.doesNotMatch(source, /:not\(:has\(:is\(button\)\)\)\s+\*\):is\(svg/, 'unbounded input-addon icon selector in ' + path);
+    assert.doesNotMatch(source, /section:not\(:has\(>\s*div:last-child:empty\)\)\s*~/, 'unbounded thread-details divider selector in ' + path);
+  }
   // Every URL-like value is rejected except exact inert namespace/event names
   // and the first-run loopback configuration. No remote diagnostic URLs allowed.
   // Start from the fixed // delimiter. An optional greedy scheme prefix made

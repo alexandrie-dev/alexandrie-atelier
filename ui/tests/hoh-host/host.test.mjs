@@ -62,6 +62,67 @@ test('timeline position reloads by chat key with stable row ID, offset, and disc
     else globalThis.localStorage = previousStorage;
   }
 });
+test('streaming checkpoints coalesce per chat, flush on hide, and preserve the saved-position limit', async t => {
+  const values = new Map(Array.from({ length: 100 }, (_, i) => [`hoh.timeline-position.v1:old${i}`, '{}']));
+  values.set('other-setting', 'keep');
+  let writes = 0;
+  let keyReads = 0;
+  const storage = {
+    get length() { return values.size; },
+    key(index) { keyReads++; return [...values.keys()][index] ?? null; },
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { writes++; values.set(key, value); },
+    removeItem(key) { values.delete(key); },
+  };
+  const hostWindow = Object.assign(new EventTarget(), { document: new EventTarget() });
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: hostWindow });
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const moduleUrl = pathToFileURL(join(built.dir, 'timeline-position.js')).href;
+    const timeline = await import(moduleUrl + '?stream-checkpoint');
+    const remember = (key, offset, follow = true) => timeline.rememberTimelinePosition(key, {
+      rowId: 'message', offsetWithinRow: offset, atEnd: follow,
+    }, follow);
+    remember('a', 0);
+    remember('b', 0);
+    const coldKeyReads = keyReads;
+    for (let offset = 1; offset <= 120; offset++) {
+      remember('a', offset);
+      remember('b', -offset);
+    }
+    assert.equal(writes, 2);
+    assert.equal(timeline.readTimelinePosition('a').offsetWithinRow, 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4);
+    assert.equal(JSON.parse(values.get('hoh.timeline-position.v1:b')).offsetWithinRow, -120);
+    remember('a', 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4, 'identical checkpoints do not rewrite storage');
+    remember('b', -121);
+    hostWindow.dispatchEvent(new Event('pagehide'));
+    const reopened = await import(moduleUrl + '?after-hide');
+    assert.equal(reopened.readTimelinePosition('b').offsetWithinRow, -121);
+    remember('a', 150);
+    remember('a', -12, false);
+    const manual = () => JSON.parse(values.get('hoh.timeline-position.v1:a'));
+    assert.equal(manual().atEnd, false, 'leaving the live tail checkpoints immediately');
+    remember('a', -20, false);
+    assert.equal(manual().offsetWithinRow, -20, 'manual scrolling persists the exact offset');
+    t.mock.timers.tick(250);
+    assert.equal(manual().offsetWithinRow, -20, 'a previous live checkpoint cannot overwrite the manual position');
+    assert.equal(keyReads, coldKeyReads, 'updating existing chats never scans other storage keys');
+    assert.equal(values.size, 101);
+    assert.equal(values.get('other-setting'), 'keep');
+  } finally {
+    if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
+    else delete globalThis.localStorage;
+    if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
+    else delete globalThis.window;
+  }
+});
 after(async () => { await rm(built.dir, { recursive: true, force: true }); });
 
 function connect(engine, options = {}) {
