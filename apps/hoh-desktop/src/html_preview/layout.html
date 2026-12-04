@@ -28,15 +28,28 @@
       palette.textContent = ':where(:root){color-scheme:' + theme + ';' + variables.join(';') + '}' + defaults;
     });
 
-    let previousHeight;
+    let previousMeasurement;
+    let reportedHeight;
+    let fitGrowth = 0;
     const reportHeight = () => {
       // scrollHeight has a viewport-height floor, so use the layout box when
       // the page fits. This lets a collapsed section shrink the frame again.
       const height = Math.ceil(root.scrollHeight > root.clientHeight
         ? root.scrollHeight
         : root.getBoundingClientRect().height);
-      if (height === previousHeight || height <= 0) return;
-      previousHeight = height;
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const previous = previousMeasurement;
+      previousMeasurement = { viewport, height };
+      if (height === previous?.height || height <= 0) return;
+
+      // A height driven by vh can grow again when the host applies the last fit.
+      // Let layout settle, then keep the viewport stable and allow in-frame scrolling.
+      const growsAfterFit = previous && viewport.width === previous.viewport.width &&
+        viewport.height !== previous.viewport.height && viewport.height === reportedHeight &&
+        height > reportedHeight;
+      fitGrowth = growsAfterFit ? fitGrowth + 1 : 0;
+      if (fitGrowth > 2) return;
+      reportedHeight = height;
       host.postMessage({
         jsonrpc: '2.0',
         method: 'ui/notifications/size-changed',
