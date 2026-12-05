@@ -377,8 +377,9 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
   align-items: center;
   gap: 6px;
   padding-inline: 10px max(16px, var(--workspace-controls-right, 16px));
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
+  border-bottom: 1px solid var(--contrast-toolbar-border);
+  background: var(--toolbar-background);
+  color: var(--contrast-toolbar-foreground);
 }
 
 .hoh-workspace-page__bar h1 {
@@ -395,10 +396,10 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
   place-items: center;
   height: 28px;
   border-radius: 8px;
-  color: var(--muted-foreground);
+  color: var(--contrast-toolbar-control-foreground);
 }
 
-.hoh-workspace-page__bar button:hover { background: var(--accent); color: var(--accent-foreground); }
+.hoh-workspace-page__bar button:hover { background: var(--toolbar-control-hover); }
 .hoh-workspace-page__bar button:focus-visible { outline: 2px solid var(--ring); }
 .hoh-workspace-page__surface { flex: 1; min-height: 0; }
 .hoh-workspace-page__error { margin: 24px; }

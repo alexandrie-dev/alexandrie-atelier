@@ -31,7 +31,7 @@ import { openQuickView, QuickViewDialog } from './QuickViewDialog';
 import { actionErrorMessage, createActionFlight } from './home-action-flight';
 import { reconcileDoneArchiveSelection } from './bulk-archive.logic.mjs';
 import { useExternalUiCatalog } from './external-ui-sdk';
-import { homeReviewEntries } from './home-review-queue';
+import { homeCardStatus, homeReviewEntries } from './home-review-queue';
 import {
   getGroupAgentsByProject,
   groupEntriesByProject,
@@ -265,7 +265,8 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
     : entry.failed ? localized(locale, 'Failed', 'Ошибка')
       : entry.pluginCreator && entry.state !== 'done' ? localized(locale, CREATOR_STATES[entry.state], entry.state === 'working' ? 'Работает' : 'Неактивен') : null;
   return (
-    <article className={entry.pluginCreator ? 'hoh-card hoh-card--plugin-creator' : 'hoh-card'} data-state={entry.state} data-thread-id={entry.id}>
+    <article className={entry.pluginCreator ? 'hoh-card hoh-card--plugin-creator' : 'hoh-card'}
+      data-state={entry.state} data-card-status={homeCardStatus(entry)} data-thread-id={entry.id}>
       <button type="button" className="hoh-card__open" aria-label={`Open ${entry.title}`} title={waiting ? undefined : entry.title} onClick={() => view.open(entry.id)} />
       {entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
       <span className="hoh-card__title">{entry.title}</span>

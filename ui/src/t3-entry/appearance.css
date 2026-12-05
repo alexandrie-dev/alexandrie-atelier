@@ -1,0 +1,33 @@
+:root {
+  --hoh-accent: var(--app-theme-accent, var(--primary));
+  --hoh-accent-text: color-mix(
+    in oklab,
+    var(--contrast-card-foreground, var(--card-foreground)) 78%,
+    var(--hoh-accent)
+  );
+  --hoh-surface-raised: color-mix(in oklab, var(--surface-raised) 72%, var(--card));
+  --hoh-surface-edge: color-mix(in oklab, var(--contrast-border, var(--border)) 88%, var(--foreground));
+}
+
+[data-app-modal]:has([data-workspace-area="settings"]) {
+  border-color: var(--hoh-surface-edge);
+}
+
+[data-app-modal] [data-workspace-area="settings-nav"] {
+  border-color: var(--contrast-sidebar-border, var(--sidebar-border));
+}
+
+[data-app-modal] [data-workspace-area="settings"] > header {
+  --contrast-foreground: var(--contrast-toolbar-foreground);
+  --contrast-muted-foreground: color-mix(in oklab, var(--contrast-toolbar-foreground) 78%, var(--toolbar-background));
+  --contrast-icon-muted: var(--contrast-muted-foreground);
+  --accent: var(--toolbar-control-hover);
+  background-color: var(--toolbar-background);
+  border-color: var(--contrast-toolbar-border);
+}
+
+[data-app-modal] [data-workspace-area="settings"] .hoh-settings-group {
+  background-color: var(--hoh-surface-raised);
+  border-color: var(--hoh-surface-edge);
+  color: var(--contrast-card-foreground);
+}

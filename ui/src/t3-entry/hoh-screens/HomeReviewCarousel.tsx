@@ -2,12 +2,12 @@ import { ChevronLeftIcon, ChevronRightIcon, PinIcon, PinOffIcon, PlayIcon } from
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '~/components/ui/button';
-import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from '~/components/ui/dialog';
+import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from '~/components/ui/dialog';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
 import type { HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
 import { MarkReviewDone, openQuickView } from './QuickViewDialog';
-import { reviewSelection, reviewStartedAt } from './home-review-queue';
+import { homeCardStatus, reviewSelection, reviewStartedAt } from './home-review-queue';
 import { startReviewSequence } from './review-sequence';
 import { actionErrorMessage } from './home-action-flight';
 
@@ -64,14 +64,14 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
   const renderCard = (entry: T, position: 'previous' | 'active' | 'next') => {
     const selected = position === 'active';
     return (
-      <article key={entry.id} className="hoh-review__card" data-position={position}>
+      <article key={entry.id} className="hoh-review__card" data-position={position} data-card-status={homeCardStatus(entry)}>
         {selected ? <span className="hoh-review__face" aria-hidden /> : null}
         <button className="hoh-review__open" type="button" aria-label={`${selected ? 'Open' : 'Select'} ${entry.title}`}
           onClick={(event) => selected ? openReview(event.currentTarget, entry.id) : select(entry.id)} />
         <span className="hoh-review__mark">{mark(entry)}</span>
         <div className="hoh-review__intro">
           <h3>{entry.title}</h3>
-          {entry.parentTitle ? <span className="hoh-review__status">Side chat of {entry.parentTitle}</span> : null}
+          {entry.parentTitle ? <span className="hoh-review__parent">Side chat of {entry.parentTitle}</span> : null}
           <span className="hoh-review__status">{label(entry)}</span>
         </div>
         <span className="hoh-review__elapsed">{elapsed(reviewStartedAt(entry))}</span>
@@ -130,12 +130,14 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
                 <DialogTitle>{title}</DialogTitle>
                 <DialogDescription>{count} waiting chats</DialogDescription>
               </DialogHeader>
-              <ul className="hoh-review__all">
-                {waiting.map(entry => <li key={entry.id}>
-                  <Button variant="ghost" onClick={() => { setShowAll(false); openReview(seeAllTrigger.current, entry.id); }}>{entry.title}</Button>
-                  <span>{label(entry)}</span>
-                </li>)}
-              </ul>
+              <DialogPanel>
+                <ul className="hoh-review__all">
+                  {waiting.map(entry => <li key={entry.id}>
+                    <Button variant="ghost" onClick={() => { setShowAll(false); openReview(seeAllTrigger.current, entry.id); }}>{entry.title}</Button>
+                    <span>{label(entry)}</span>
+                  </li>)}
+                </ul>
+              </DialogPanel>
             </DialogPopup>
           </Dialog>
         </section>
@@ -144,9 +146,9 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
         <section className="hoh-review__pinned" aria-labelledby={pinnedHeading}>
           <h2 id={pinnedHeading}>Pinned <span className="hoh-review__count">{pinned.length}</span></h2>
           <div className="hoh-review__pinned-grid">
-            {pinned.map(entry => <article key={entry.id}>
+            {pinned.map(entry => <article key={entry.id} data-card-status={homeCardStatus(entry)}>
               <button className="hoh-review__pinned-open" type="button" onClick={() => openQuickView(entry.id)}>
-                {mark(entry)} <span><strong>{entry.title}</strong><small>{label(entry)}</small></span>
+                {mark(entry)} <span><strong>{entry.title}</strong><small className="hoh-review__status">{label(entry)}</small></span>
               </button>
               <Button variant="ghost" size="icon-xs" aria-label={`Unpin ${entry.title}`}
                 disabled={pinning !== undefined} onClick={() => void togglePin(entry, false)}><PinOffIcon aria-hidden /></Button>

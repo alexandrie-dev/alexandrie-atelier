@@ -1771,6 +1771,13 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/settings/ThemePreviewCircles.tsx')) return { code: themeCards(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ThemeSettings.tsx')) return { code: themeSettings(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ThemeImportDialog.tsx')) return { code: themeImportDialog(code), map: null };
+      if (id === resolve(T3_WEB, 'components/settings/SettingsGroup.tsx')) return {
+        code: anchorPatch('SettingsGroup.tsx', code, [[
+          '"rounded-xl border border-border/60 bg-card/40 shadow-xs/5"',
+          '"hoh-settings-group rounded-xl border border-border/60 bg-card/40 shadow-xs/5"',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_BASE, 'shared/themePalettes.ts')) return { code: themePalettes(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/secretRequest.ts')) return {
         code: anchorPatch('secretRequest.ts', code, [[
