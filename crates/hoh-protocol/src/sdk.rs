@@ -76,6 +76,25 @@ pub struct SessionPromptParams {
     )]
     #[schemars(required)]
     pub interaction_mode: Option<SessionInteractionMode>,
+    /// Omit for conversations that don't participate in Atelier memory.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub memory_scope: Option<SessionMemoryScope>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionMemoryScope {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub project_id: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

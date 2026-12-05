@@ -14,6 +14,7 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared, join_all},
 };
+use hoh_agent::conversation_memory::{MEMORY_SCOPE_FIELD, MemoryScope};
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentHandle, AgentOptions, AgentSessionMeta,
     AgentStatus, AgentStatusChanged, Agents, AssistantStreamFrame as AgentAssistantStreamFrame,
@@ -724,6 +725,10 @@ impl HarnessSdkJsonRpcServer {
         hoh_stop: Option<StopGeneration>,
     ) -> Result<SessionPromptResult, BoxError> {
         self.assert_initialized()?;
+        let memory_scope = params.and_then(|params| params.get(MEMORY_SCOPE_FIELD));
+        if memory_scope.is_some_and(|scope| MemoryScope::from_value(scope).is_none()) {
+            return Err(type_error("Invalid session/prompt memory scope"));
+        }
         let requested_id = params.and_then(|params| params["messageId"].as_str());
         if requested_id.is_some_and(|id| {
             id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
@@ -774,6 +779,7 @@ impl HarnessSdkJsonRpcServer {
             let mut digest = DefaultHasher::new();
             let content_value = serde_json::to_value(&content)?;
             content_value.to_string().hash(&mut digest);
+            memory_scope.map(Value::to_string).hash(&mut digest);
             let fingerprint = digest.finish();
             let existing = rec.handle.agent.session().own_events();
             let journal_entry = existing.iter().rev().find(|event| {
@@ -782,7 +788,10 @@ impl HarnessSdkJsonRpcServer {
                     && event.data()["id"] == message_id.as_ref()
             });
             let matches = if let Some(event) = journal_entry {
-                Some(event.data()["content"] == content_value)
+                Some(
+                    event.data()["content"] == content_value
+                        && event.data()["source"].get(MEMORY_SCOPE_FIELD) == memory_scope,
+                )
             } else {
                 cancellation
                     .admitted_prompts
@@ -805,9 +814,15 @@ impl HarnessSdkJsonRpcServer {
         } else {
             None
         };
+        let mut source = MessageSource::new("user");
+        if let Some(memory_scope) = memory_scope {
+            source
+                .data
+                .insert(MEMORY_SCOPE_FIELD.into(), memory_scope.clone());
+        }
         let message = UserMessage {
             content,
-            source: MessageSource::new("user"),
+            source,
             id: message_id.clone(),
         };
         if admitted_generation.is_some_and(|generation| {

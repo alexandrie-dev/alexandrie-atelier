@@ -42,6 +42,7 @@ test('controller connects with the typed protocol, loads history, and checks loc
 test('controller publishes partial text before the complete assistant message', async () => {
   await withController(async (controller, stub, frames, updates) => {
     controller.setDraft(await recordedPrompt('text-turn')); await controller.send();
+    assert.deepEqual(stub.requests.find(request => request.method === 'session/prompt').params.memoryScope, {});
     await waitUntil(() => controller.state.entries.some(e => e.kind === 'assistant'));
     assert.equal(controller.state.entries.find(e => e.kind === 'assistant').text, 'SD');
     assert.equal(controller.state.busy, true);

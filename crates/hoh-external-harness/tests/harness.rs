@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use hoh_agent::conversation_memory::{ConversationMemory, ConversationMemoryKey, MemoryScope};
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentHandle, AgentOptions, AgentRegistryPlugin,
     AgentSessionMeta, Agents, AssistantStreamFrame, AssistantStreamOutcome, CancelOptions,
@@ -627,6 +628,54 @@ fn last_answer(agent: &Arc<dyn Agent>) -> String {
 
 fn last_turn_end(agent: &Arc<dyn Agent>) -> Value {
     of_type(agent, "turn/end").pop().expect("a turn/end")["reason"].clone()
+}
+
+#[tokio::test]
+async fn an_external_harness_gets_project_memory_but_the_journal_keeps_the_user_text() {
+    struct ScopedMemory;
+    impl ConversationMemory for ScopedMemory {
+        fn context_for<'a>(
+            &'a self,
+            scope: MemoryScope,
+            _: &'a UserMessage,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move {
+                scope
+                    .project_id
+                    .map(|id| format!("Project memory for {id}\n\n"))
+            })
+        }
+    }
+
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    env.ctx
+        .provide::<ConversationMemoryKey>(Arc::new(ScopedMemory))
+        .await
+        .unwrap();
+    let agent = env.create("memory-external").await;
+    let mut source = MessageSource::new("user");
+    source
+        .data
+        .insert("memoryScope".into(), json!({"projectId":"atelier"}));
+    agent
+        .followup(create_user_message(NewUserMessage {
+            content: vec![ContentBlock::text("echo this prompt")],
+            source,
+        }))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), agent.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(
+        last_answer(&agent),
+        "Project memory for atelier\n\necho this prompt"
+    );
+    assert_eq!(
+        of_type(&agent, "user/message")[0]["content"][0]["text"],
+        "echo this prompt"
+    );
+    env.close().await;
 }
 
 /// The text of the `tool/result` events, by call id.

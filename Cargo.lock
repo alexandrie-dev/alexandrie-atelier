@@ -1117,6 +1117,7 @@ name = "hoh-authored-plugins"
 version = "0.1.0"
 dependencies = [
  "hoh-loader",
+ "hoh-plugin-mem0",
  "hoh-plugin-turn-note",
  "hoh-plugin-whisper-dictation",
 ]
@@ -2467,6 +2468,29 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "hoh-plugin-mem0"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hoh-agent",
+ "hoh-credentials",
+ "hoh-credentials-local",
+ "hoh-external-harness",
+ "hoh-kernel",
+ "hoh-llm",
+ "hoh-loader",
+ "hoh-session",
+ "hoh-timeout",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

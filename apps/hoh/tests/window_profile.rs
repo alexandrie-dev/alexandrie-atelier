@@ -208,6 +208,16 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
     .await
     .unwrap();
     write_profile(root.path(), &mock.base_url);
+    std::fs::write(
+        root.path().join("home/atelier-memory.json"),
+        json!({
+            "enabled": true,
+            "responsePreferences": ["Give the conclusion first"],
+            "projects": {"sample-project": {"rules": ["Run checks locally"]}},
+        })
+        .to_string(),
+    )
+    .unwrap();
     let mut child = command(root.path()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -237,7 +247,8 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
             "jsonrpc":"2.0",
             "id":"prompt",
             "method":"session/prompt",
-            "params":{"sessionId":"window-main","contentBlocks":[{"type":"text","text":"Сократи названия чатов до трёх слов"}]}
+            "params":{"sessionId":"window-main","memoryScope":{"projectId":"sample-project"},
+                "contentBlocks":[{"type":"text","text":"Сократи названия чатов до трёх слов"}]}
         }),
     )
     .await;
@@ -295,6 +306,9 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
     let body = completion.body.as_ref().expect("request body");
     assert_eq!(body["model"], "window-mock", "{body}");
     assert_eq!(body["stream"], true, "{body}");
+    let sent = body["messages"].to_string();
+    assert!(sent.contains("Give the conclusion first"), "{sent}");
+    assert!(sent.contains("Run checks locally"), "{sent}");
 
     for (id, executor, session_id) in [
         ("wrong-harness", "codex", "window-main"),

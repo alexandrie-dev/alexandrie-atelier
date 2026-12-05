@@ -156,6 +156,7 @@ test('a folder becomes a T3 project; a chat in it runs in that folder; the list 
   // The folder is set with the current window's request, before the message goes to Claude.
   const order = engine.requests.map(request => request.method).filter(method => method.startsWith('session/working-directory') || method === 'session/prompt');
   assert.deepEqual(order, ['session/working-directory/get', 'session/working-directory/set', 'session/prompt']);
+  assert.deepEqual(engine.requests.find(request => request.method === 'session/prompt').params.memoryScope, { projectId: 'p-site' });
   assert.deepEqual(engine.requests.find(request => request.method === 'session/working-directory/set').params, { sessionId: 'thread-site', path: '/home/person/Projects/site' });
   assert.deepEqual(engine.starts, [{ sessionId: 'thread-site', executor: 'claude', cwd: '/home/person/Projects/site' }]);
   const moved = await client.request('orchestration.launchThread', {

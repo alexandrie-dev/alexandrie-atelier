@@ -46,6 +46,9 @@ worktree автора с настроенными `CARGO_HOME` и `CARGO_TARGET_
 `python3 scripts/generate-plugin-index.py` для сборки поставки. Rust-плагин
 работает внутри процесса HoH, поэтому его исходники ревьюятся как код ядра.
 
+Встроенный [Mem0 Memory](memory.md) добавляет общую память у внешних харнессов
+и встроенного агента. Настройки хранятся в профиле Atelier.
+
 ## Внешние плагины
 
 В Linux-версии HoH откройте **Plugins → Install from folder** и выберите

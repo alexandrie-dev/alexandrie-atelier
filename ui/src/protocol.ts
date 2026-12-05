@@ -359,7 +359,7 @@ export type SessionListParams = { "employeeId"?: string; "sessionId"?: string; "
 
 export type SessionListResult = { "sessions": Array<SessionSummary>; "inventoryComplete"?: boolean; "inventoryGeneration"?: number; "diagnostics"?: Array<SessionListDiagnostic>; };
 
-export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; };
+export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "memoryScope"?: { "projectId"?: string; }; };
 
 export type SessionPromptResult = { "messageId": string; };
 

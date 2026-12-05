@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use hoh_agent::conversation_memory::recall_context;
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentOptions, AgentStatus, AgentStatusChanged,
     AssistantStreamFrame, AssistantStreamOutcome, CancelCauseError, CancelOptions, Inbox,
@@ -877,7 +878,7 @@ impl ExternalAgent {
         // the turn before it answers, and a stop before the answer must not be lost.
         let text = prompt_text(&self.ctx, messages);
         let current_text_len = text.len();
-        let text = if session.needs_branch_context {
+        let mut text = if session.needs_branch_context {
             branch_prompt(&self.session.snapshot_events(None, None), log.turn, text)
         } else {
             text
@@ -903,6 +904,16 @@ impl ExternalAgent {
             None
         };
         let is_goal_command = goal_prompt.is_some();
+        if !is_goal_command
+            && let Some((_, context)) = recall_context(&self.ctx, messages, signal).await
+        {
+            // The common adapter path also serves text-only harnesses. Keep the synthetic
+            // context out of our stored user message and out of slash-command dispatch.
+            text.insert_str(history_prefix_len, &context);
+        }
+        if signal.aborted() {
+            return TurnOutcome::Aborted;
+        }
         let mut prompt = goal_prompt.unwrap_or_else(|| {
             params.text = text;
             let prompt = session

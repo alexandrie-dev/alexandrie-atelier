@@ -2707,7 +2707,7 @@ test('new chat with a first message, streamed answer, tool step, end of turn', a
   assert.equal(launched.resumed, false);
   assert.deepEqual(engine.requests.filter(r => r.method === 'hoh/executor/select').map(r => r.params), [{ executor: 'claude', model: 'claude-opus' }]);
   const prompt = engine.requests.find(r => r.method === 'session/prompt').params;
-  assert.deepEqual({ ...prompt, hohStopGeneration: undefined }, { sessionId: 'thread-1', messageId: 'm-t3-1', contentBlocks: [{ type: 'text', text: 'Посчитай файлы' }], executorModel: 'claude-opus', interactionMode: 'default', hohStopGeneration: undefined });
+  assert.deepEqual({ ...prompt, hohStopGeneration: undefined }, { sessionId: 'thread-1', messageId: 'm-t3-1', contentBlocks: [{ type: 'text', text: 'Посчитай файлы' }], memoryScope: {}, executorModel: 'claude-opus', interactionMode: 'default', hohStopGeneration: undefined });
   assert.equal(prompt.hohStopGeneration.generation, 0);
   assert.equal(prompt.hohStopGeneration.runId, 'run-m-t3-1');
   assert.equal(typeof prompt.hohStopGeneration.source, 'string');

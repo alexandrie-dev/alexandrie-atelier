@@ -4091,6 +4091,9 @@ export class HohHost {
         sessionId: thread.id,
         ...(retryable ? { messageId } : {}),
         contentBlocks,
+        ...(thread.pluginCreator || isSecretaryThreadId(thread.id) ? {} : {
+          memoryScope: thread.projectId === HOH_PROJECT_ID ? {} : { projectId: thread.projectId },
+        }),
         ...(!thread.builtin ? { executorModel: selection.model } : {}),
         hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
         interactionMode: thread.executor !== 'claude' ? 'default' : interactionMode ?? thread.interactionMode,
@@ -4219,7 +4222,7 @@ export class HohHost {
       if (!thread || thread.archivedAt !== null || thread.executor !== attempt.executor) throw new Error('Open the original chat before retrying.');
       if (!this.sendAttempts.has(messageId)) return;
       if (!thread.hasJournalMessage(messageId)) {
-        const { interactionMode, effort, serviceTier, contentBlocks, executorModel } = attempt.request;
+        const { interactionMode, effort, serviceTier, contentBlocks, executorModel, memoryScope } = attempt.request;
         if (!Array.isArray(contentBlocks)) throw new Error('The saved message could not be read.');
         if (!thread.builtin) await this.requireAccess();
         if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) {
@@ -4230,6 +4233,7 @@ export class HohHost {
         thread.prepareSendRetry(messageId);
         const result = await this.engine.request('session/prompt', {
           sessionId: threadId, messageId, contentBlocks, interactionMode, effort, serviceTier,
+          ...(memoryScope === undefined ? {} : { memoryScope }),
           ...(typeof thread.model === 'string' && thread.model.length > 0 ? { executorModel: thread.model }
             : typeof executorModel === 'string' ? { executorModel } : {}),
           ...(attempt.executor === 'kimi' ? {

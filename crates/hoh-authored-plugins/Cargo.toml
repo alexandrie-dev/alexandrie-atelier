@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 hoh-loader = { path = "../hoh-loader" }
 # BEGIN GENERATED PLUGINS
-plugin_0 = { package = "hoh-plugin-turn-note", path = "../../plugins/turn-note" }
-plugin_1 = { package = "hoh-plugin-whisper-dictation", path = "../../plugins/whisper-dictation" }
+plugin_0 = { package = "hoh-plugin-mem0", path = "../../plugins/mem0" }
+plugin_1 = { package = "hoh-plugin-turn-note", path = "../../plugins/turn-note" }
+plugin_2 = { package = "hoh-plugin-whisper-dictation", path = "../../plugins/whisper-dictation" }
 # END GENERATED PLUGINS

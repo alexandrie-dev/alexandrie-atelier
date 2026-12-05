@@ -52,6 +52,7 @@ async fn idempotent_prompt_returns_receipt_only_for_identical_durable_message() 
             "sessionId": "retry-id",
             "messageId": "attempt-001",
             "contentBlocks": [{"type":"text", "text":text}],
+            "memoryScope": {"projectId":"original-project"},
         })
     };
     let first = h
@@ -73,6 +74,16 @@ async fn idempotent_prompt_returns_receipt_only_for_identical_durable_message() 
         .unwrap_err();
     assert!(
         mismatch
+            .to_string()
+            .contains("already accepted with different content")
+    );
+    let mut same_text_different_scope = request("same request");
+    same_text_different_scope["memoryScope"]["projectId"] = json!("another-project");
+    assert!(
+        h.server
+            .handle_request("session/prompt", same_text_different_scope)
+            .await
+            .unwrap_err()
             .to_string()
             .contains("already accepted with different content")
     );
