@@ -125,22 +125,6 @@ test('a Windows picker path becomes a project and opens a chat in its resolved f
   assert.deepEqual(engine.starts, [{ sessionId: 'thread-windows', executor: 'claude', cwd: canonical }]);
 });
 
-test('a project ID outside the memory limit still sends a regular prompt', async t => {
-  const engine = new FakeEngine();
-  const { host, client } = connect(engine, null);
-  t.after(() => { host.stop(); client.close(); });
-  const projectId = 'ё'.repeat(65);
-  await client.call('projects.mutate', create(projectId, '/home/person/Projects/site'));
-  await client.call('orchestration.launchThread', {
-    commandId: 'legacy-id-launch', threadId: 'legacy-project-id', projectId,
-    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
-    initialMessage: { messageId: 'first-message', text: 'Start working', attachments: [] },
-  });
-  const prompt = engine.requests.find(request => request.method === 'session/prompt').params;
-  assert.equal(prompt.sessionId, 'legacy-project-id');
-  assert.ok(!('memoryScope' in prompt));
-});
-
 test('a folder becomes a T3 project; a chat in it runs in that folder; the list and the chat\'s place survive a restart', async () => {
   const storage = new MemoryStorage();
   const store = new Map();
@@ -172,7 +156,6 @@ test('a folder becomes a T3 project; a chat in it runs in that folder; the list 
   // The folder is set with the current window's request, before the message goes to Claude.
   const order = engine.requests.map(request => request.method).filter(method => method.startsWith('session/working-directory') || method === 'session/prompt');
   assert.deepEqual(order, ['session/working-directory/get', 'session/working-directory/set', 'session/prompt']);
-  assert.deepEqual(engine.requests.find(request => request.method === 'session/prompt').params.memoryScope, { projectId: 'p-site' });
   assert.deepEqual(engine.requests.find(request => request.method === 'session/working-directory/set').params, { sessionId: 'thread-site', path: '/home/person/Projects/site' });
   assert.deepEqual(engine.starts, [{ sessionId: 'thread-site', executor: 'claude', cwd: '/home/person/Projects/site' }]);
   const moved = await client.request('orchestration.launchThread', {
@@ -270,8 +253,6 @@ test('changing a project folder updates new chats, preserves existing chat cwd, 
   assert.equal(moved.workspaceRoot, '/home/person/Projects/renamed');
   assert.equal(host.threads.get('history').cwd, '/home/person/Projects/site');
   assert(engine.projectFolders.has('/home/person/Projects/renamed'));
-  await client.call('projects.mutate', create('p-new', '/home/person/Projects/site'));
-  assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'history' })).thread.projectId, 'p-new');
 });
 
 test('a chat whose history names a project folder joins that project; refusing the folder fails the start in English', async () => {

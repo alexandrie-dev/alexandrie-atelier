@@ -55,7 +55,6 @@ function PluginPermissions({ manifest }: { manifest: PluginInventoryItem['manife
     { label: 'Observed events', values: manifest.permissions?.observe },
     { label: 'Tools', values: manifest.permissions?.tools },
     { label: 'Journal records', values: manifest.permissions?.journal },
-    { label: 'Network', values: manifest.permissions?.network },
   ].flatMap(({ label, values }) => {
     const entries = Array.isArray(values) ? [...new Set(values.filter(value => typeof value === 'string'))] : [];
     return entries.length ? [{ label, entries }] : [];

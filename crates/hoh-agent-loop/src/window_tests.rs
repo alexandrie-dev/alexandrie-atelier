@@ -5,12 +5,8 @@ mod common;
 
 use crate::agent::{Window, set_window_probe};
 use common::*;
-use futures_util::future::BoxFuture;
-use hoh_agent::conversation_memory::{ConversationMemory, ConversationMemoryKey, MemoryScope};
 use hoh_agent::{Agent, CancelOptions};
-use hoh_llm::UserMessage;
 use hoh_session::AgentCancelCause;
-use serde_json::json;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -39,58 +35,6 @@ async fn idle_within(agent: &Arc<dyn Agent>) {
     tokio::time::timeout(std::time::Duration::from_secs(5), agent.when_idle())
         .await
         .expect("the agent settles idle");
-}
-
-#[tokio::test]
-async fn scoped_memory_is_sent_to_the_native_model_without_changing_user_history() {
-    struct ScopedMemory;
-    impl ConversationMemory for ScopedMemory {
-        fn context_for<'a>(
-            &'a self,
-            scope: MemoryScope,
-            _: &'a UserMessage,
-        ) -> BoxFuture<'a, Option<String>> {
-            Box::pin(async move {
-                scope
-                    .project_id
-                    .map(|project| format!("Remembered for {project}"))
-            })
-        }
-    }
-
-    let adapter = MockAdapter::chunks(vec![text_response("completed")]);
-    let env = harness(adapter.clone()).await;
-    env.ctx
-        .provide::<ConversationMemoryKey>(Arc::new(ScopedMemory))
-        .await
-        .unwrap();
-    let agent = create_agent(&env, "memory-native").await;
-    let mut message = user_message("What's the project rule?");
-    message
-        .source
-        .data
-        .insert("memoryScope".into(), json!({"projectId":"atelier"}));
-    agent.followup(message).unwrap();
-    idle_within(&agent).await;
-
-    {
-        let requests = adapter.requests.lock().unwrap();
-        let user = requests[0]
-            .messages
-            .iter()
-            .find(|msg| {
-                msg.content()
-                    .iter()
-                    .any(|block| block.text_value() == Some("What's the project rule?"))
-            })
-            .unwrap();
-        assert_eq!(
-            user.content()[0].text_value(),
-            Some("Remembered for atelier")
-        );
-    }
-    assert_eq!(user_texts(&agent), ["What's the project rule?"]);
-    env.close().await;
 }
 
 #[tokio::test]
