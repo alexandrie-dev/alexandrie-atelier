@@ -374,6 +374,15 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
             .await
             .is_none()
     );
+    let recovered = store
+        .create(&ctx, Some("recovered-cabinet".into()), Default::default())
+        .unwrap();
+    complete(&recovered, 1, &private, None, "completed");
+    assert!(
+        recall_context(&ctx, &recovered, &[message(query, None)], &signal)
+            .await
+            .is_none()
+    );
 
     let other_kernel = Kernel::start();
     let other_ctx = other_kernel.root();
@@ -465,7 +474,10 @@ async fn reports_explicit_capture_saturation_and_shutdown() {
     })
     .await
     .unwrap();
-    plugin.dispose().await;
+    let memory = ctx.get::<ConversationMemoryKey>().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), memory.shutdown())
+        .await
+        .unwrap();
     let events = session.own_events();
     for (turn, status) in [
         (1, "Could not confirm the memory write before shutdown"),
@@ -479,5 +491,6 @@ async fn reports_explicit_capture_saturation_and_shutdown() {
                     && event.data()["status"] == status)
         );
     }
+    plugin.dispose().await;
     kernel.shutdown().await;
 }

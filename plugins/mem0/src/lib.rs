@@ -16,7 +16,8 @@ use hoh_loader::ProfileContextKey;
 use hoh_session::SessionEventEmitted;
 use serde_json::json;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 const QUERY_BYTES: usize = 2048;
 const FACT_BYTES: usize = 500;
@@ -33,6 +34,7 @@ pub struct AuthorPlugin;
 struct MemoryService {
     settings: Settings,
     mem0: Option<Arc<Mem0>>,
+    capture_worker: Option<CaptureWorker>,
 }
 
 /// Recognize secrets in the original text before applying the outbound byte limit.
@@ -100,6 +102,65 @@ impl ConversationMemory for MemoryService {
             ))
         })
     }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(worker) = &self.capture_worker {
+                worker.stop.cancel();
+                // The worker drops this channel once it has recorded in-flight and queued outcomes.
+                let _ = worker.done.clone().changed().await;
+            }
+        })
+    }
+}
+
+struct CaptureWorker {
+    stop: CancellationToken,
+    done: watch::Receiver<()>,
+}
+
+impl CaptureWorker {
+    fn start(
+        ctx: &Context,
+        backend: Arc<Mem0>,
+        mut receiver: mpsc::Receiver<Capture>,
+    ) -> Result<Self, Error> {
+        let logger = ctx.logger();
+        let stop = CancellationToken::new();
+        let shutdown = stop.clone();
+        let (done_sender, done) = watch::channel(());
+        ctx.spawn("atelier.memory.capture", move |owner| async move {
+            let stopping = || async {
+                tokio::select! { _ = shutdown.cancelled() => {}, _ = owner.cancelled() => {} }
+            };
+            while let Some(capture) = tokio::select! {
+                biased;
+                _ = stopping() => None,
+                capture = receiver.recv() => capture,
+            } {
+                let status = match &capture.action {
+                    Action::Save { payload, success, failure } => tokio::select! {
+                        biased;
+                        _ = stopping() => "Could not confirm the memory write before shutdown",
+                        result = backend.save(payload) => if result.is_ok() { success } else { failure },
+                    },
+                    Action::Status(status) => status,
+                };
+                if capture.record(status).is_err() {
+                    logger.warn("could not record the Atelier memory action");
+                }
+            }
+            receiver.close();
+            while let Some(capture) = receiver.recv().await {
+                if capture.record("Memory write stopped before sending").is_err() {
+                    logger.warn("could not record the cancelled Atelier memory action");
+                }
+            }
+            drop(done_sender);
+            Ok(())
+        })?;
+        Ok(Self { stop, done })
+    }
 }
 
 impl Plugin for AuthorPlugin {
@@ -142,39 +203,17 @@ impl Plugin for AuthorPlugin {
         } else {
             None
         };
-        let memory = Arc::new(MemoryService { settings, mem0 });
+        let (sender, receiver) = mpsc::channel::<Capture>(QUEUE_LIMIT);
+        let capture_worker = mem0
+            .clone()
+            .map(|backend| CaptureWorker::start(&ctx, backend, receiver))
+            .transpose()?;
+        let memory = Arc::new(MemoryService {
+            settings,
+            mem0,
+            capture_worker,
+        });
         ctx.provide::<ConversationMemoryKey>(memory.clone()).await?;
-
-        let (sender, mut receiver) = mpsc::channel::<Capture>(QUEUE_LIMIT);
-        if let Some(backend) = memory.mem0.clone() {
-            let logger = logger.clone();
-            ctx.spawn("atelier.memory.capture", move |cancel| async move {
-                while let Some(capture) = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => None,
-                    capture = receiver.recv() => capture,
-                } {
-                    let status = match &capture.action {
-                        Action::Save { payload, success, failure } => tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => "Could not confirm the memory write before shutdown",
-                            result = backend.save(payload) => if result.is_ok() { success } else { failure },
-                        },
-                        Action::Status(status) => status,
-                    };
-                    if capture.record(status).is_err() {
-                        logger.warn("could not record the Atelier memory action");
-                    }
-                }
-                receiver.close();
-                while let Some(capture) = receiver.recv().await {
-                    if capture.record("Memory write stopped before sending").is_err() {
-                        logger.warn("could not record the cancelled Atelier memory action");
-                    }
-                }
-                Ok(())
-            })?;
-        }
         ctx.on_contained_async::<SessionEventEmitted, _>(move |event| {
             let memory = memory.clone();
             let sender = sender.clone();

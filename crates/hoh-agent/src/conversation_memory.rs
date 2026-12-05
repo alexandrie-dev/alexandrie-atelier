@@ -30,20 +30,28 @@ impl MemoryScope {
         })
     }
 
-    /// Keep a conversation in its original memory scope. A fork must not adopt a
-    /// scope for inherited user input whose scope is unknown (such as a private chat).
+    /// Keep a conversation in its original memory scope. Inherited and recovered
+    /// input needs a recorded scope, including after a private chat is given a new ID.
     pub fn allows_history(&self, session: &Session, to: Option<SessionLogOffset>) -> bool {
         let inherited = u64::from(session.inherited_event_count());
-        session.snapshot_events(None, to).iter().all(|event| {
-            let source = &event.data()["source"];
-            if event.event_type() != "user/message" || source["kind"] != "user" {
-                return true;
-            }
-            match source.get(MEMORY_SCOPE_FIELD) {
-                Some(value) => self.matches(value),
-                None => u64::from(event.seq()) >= inherited,
-            }
-        })
+        // Recovery uses a new session ID and retains the original journal, including
+        // messages that deliberately omitted memory scope.
+        let recovered = session.id().as_str().starts_with("recovered-");
+        let end = to.map_or(usize::MAX, |to| u64::from(to) as usize);
+        session
+            .snapshot_events(None, None)
+            .iter()
+            .take(end)
+            .all(|event| {
+                let source = &event.data()["source"];
+                if event.event_type() != "user/message" || source["kind"] != "user" {
+                    return true;
+                }
+                match source.get(MEMORY_SCOPE_FIELD) {
+                    Some(value) => self.matches(value),
+                    None => !recovered && u64::from(event.seq()) >= inherited,
+                }
+            })
     }
 
     fn matches(&self, value: &Value) -> bool {
@@ -71,6 +79,11 @@ pub trait ConversationMemory: Send + Sync {
         scope: MemoryScope,
         message: &'a UserMessage,
     ) -> BoxFuture<'a, Option<String>>;
+
+    /// Stop background writes while the sessions can still journal their outcomes.
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 pub struct ConversationMemoryKey;

@@ -14,7 +14,7 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared, join_all},
 };
-use hoh_agent::conversation_memory::{MEMORY_SCOPE_FIELD, MemoryScope};
+use hoh_agent::conversation_memory::{ConversationMemoryKey, MEMORY_SCOPE_FIELD, MemoryScope};
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentHandle, AgentOptions, AgentSessionMeta,
     AgentStatus, AgentStatusChanged, Agents, AssistantStreamFrame as AgentAssistantStreamFrame,
@@ -1458,6 +1458,9 @@ impl HarnessSdkJsonRpcServer {
                 .await
         {
             failures.push(SharedError::new(e));
+        }
+        if let Some(memory) = self.inner.ctx.get::<ConversationMemoryKey>() {
+            memory.shutdown().await;
         }
         let mut tasks: Vec<BoxFuture<'static, Result<(), BoxError>>> = Vec::new();
         if let Some(goal) = lock(&self.inner.goal_lifetime).take() {

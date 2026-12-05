@@ -941,11 +941,11 @@ export class HohHost {
     return undefined;
   }
 
-  /** Infer a project's folder for chats that have no project yet. */
+  /** A chat whose history names a project's folder belongs to that project. */
   private placeByFolder(thread: ThreadModel, inferWorkspace = true) {
     if (!thread.cwd) return;
     const folder = this.folderAt(thread.cwd);
-    if (folder && thread.projectId === HOH_PROJECT_ID) {
+    if (folder && thread.projectId !== folder.id) {
       thread.projectId = folder.id;
       this.homes.set(thread.id, folder.id);
       this.save();

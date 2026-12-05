@@ -4,6 +4,7 @@ use hoh_session::{Session, SessionEvent, SessionLogOffset, SessionSeq, append_pl
 use serde_json::{Value, json};
 
 pub const RECORD: &str = "plugin:mem0/capture";
+const READY: &str = "Ready for explicit memory requests";
 const INPUT_BYTES: usize = 6 * 1024;
 const PROJECT_EXTRACTION: &str = concat!(
     "Extract lasting decisions, confirmed constraints, and facts about this project from ",
@@ -39,7 +40,12 @@ impl Capture {
         append_plugin_record(
             &self.session,
             RECORD,
-            json!({"turn": self.turn, "projectId": self.project_id.as_deref().unwrap_or("No project"), "status": status}),
+            json!({
+                "turn": self.turn,
+                "projectId": self.project_id.as_deref().unwrap_or("No project"),
+                "status": status,
+                "ready": status == READY,
+            }),
         )?;
         Ok(())
     }
@@ -204,7 +210,7 @@ impl MemoryService {
                 failure: "Could not send this turn to Mem0",
             }
         } else {
-            self.capture_status(session, project_id, "Ready for explicit memory requests")?
+            self.capture_status(session, project_id, READY)?
         };
         Some(Capture {
             session: session.clone(),
@@ -227,11 +233,9 @@ impl MemoryService {
             .find(|event| event.event_type() == RECORD);
         if let Some(previous) = previous
             && previous.data()["projectId"] == project_id.unwrap_or("No project")
+            && (status == READY || previous.data()["status"] == status)
         {
-            if status == "Ready for explicit memory requests" || previous.data()["status"] == status
-            {
-                return None;
-            }
+            return None;
         }
         Some(Action::Status(status))
     }
