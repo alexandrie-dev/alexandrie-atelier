@@ -244,19 +244,13 @@ impl Transport for MemoryTransport {
             return Ok(());
         }
         let result = if frame["method"] == "initialize" && self.host {
-            let mut result = json!({"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"test"},"hoh":{"protocolVersion":1,"approvals":"host"}});
-            if frame["params"]["cwd"] == "/with-memory" {
-                result["hoh"]["promptMemoryScope"] = json!(true);
-            }
-            result
+            json!({"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"test"},"hoh":{"protocolVersion":1,"approvals":"host"}})
         } else if frame["method"] == "initialize" {
             json!({"serverInfo":{"name":"deepseek-harness-sdk-runtime","version":"legacy"}})
         } else if frame["method"] == "hoh/executor/access/set" {
             frame["params"].clone()
         } else if frame["method"] == "hoh/executor/title/cancel" {
             json!({"cancelled": true})
-        } else if frame["method"] == "session/prompt" {
-            json!({"messageId": "test-message"})
         } else {
             json!({})
         };
@@ -1170,53 +1164,6 @@ fn session_delete_is_confined_to_main_and_requires_the_typed_session_id() {
     assert!(bridge::check_main("main", "session/delete", &json!({"sessionId":"chat"})).is_ok());
     assert!(bridge::check_main("other", "session/delete", &json!({"sessionId":"chat"})).is_err());
     assert!(bridge::check_main("main", "session/delete", &json!({"sessionId":null})).is_err());
-}
-
-#[test]
-fn the_bridge_sends_memory_scope_only_to_a_generation_that_advertises_it() {
-    let frames = Arc::new(Mutex::new(Vec::new()));
-    let (controls, _controls) = mpsc::channel();
-    let (events, rx) = mpsc::channel();
-    let engine = Engine::start(
-        Arc::new(MemoryConnector {
-            host: true,
-            frames: frames.clone(),
-            launches: Arc::new(AtomicUsize::new(0)),
-            controls,
-        }),
-        json!({"cwd": "/with-memory"}),
-        Arc::new(move |event| {
-            let _ = events.send(event);
-        }),
-    );
-    let ready = || loop {
-        if matches!(rx.recv_timeout(hoh_desktop::engine::SHUTDOWN_GRACE + Duration::from_secs(3)).unwrap(), HostEvent::Status(value) if value["state"] == "ready")
-        {
-            break;
-        }
-    };
-    let scope = json!({"projectId": "test-project"});
-    let last_scope = || {
-        bridge::request(&engine, "main", "session/prompt", json!({
-            "sessionId": "chat", "contentBlocks": [{"type": "text", "text": "Hello"}], "memoryScope": scope,
-        })).unwrap();
-        frames
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|frame| frame["method"] == "session/prompt")
-            .and_then(|frame| frame["params"].get("memoryScope"))
-            .cloned()
-    };
-    ready();
-    assert_eq!(last_scope(), Some(scope.clone()));
-    engine
-        .restart_in(std::path::Path::new("/without-memory"))
-        .unwrap();
-    ready();
-    assert_eq!(last_scope(), None);
-    engine.stop();
 }
 
 #[test]

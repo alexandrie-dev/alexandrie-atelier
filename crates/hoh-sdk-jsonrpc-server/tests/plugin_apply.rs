@@ -2,10 +2,9 @@ mod support;
 
 use futures_util::future::BoxFuture;
 use hoh_agent::Agent;
-use hoh_agent::conversation_memory::{ConversationMemory, ConversationMemoryKey, MemoryScope};
 use hoh_error::BoxError;
 use hoh_kernel::{Cfg, Context, Plugin, Undo};
-use hoh_llm::{Llm, UserMessage};
+use hoh_llm::Llm;
 use hoh_sdk_jsonrpc_server::command_helpers::BuiltinCommandName;
 use hoh_sdk_jsonrpc_server::{
     JsonRpcRuntime, JsonRpcRuntimeHooks, SdkJsonRpcServer,
@@ -406,7 +405,7 @@ async fn runs_the_window_scenario_over_stdio_without_echoing_the_approval_key() 
         .await;
     assert_eq!(
         harness.wait_for(|frame| frame["id"] == 1).await["result"]["hoh"],
-        json!({"protocolVersion":1,"approvals":"host","promptMemoryScope":true})
+        json!({"protocolVersion":1,"approvals":"host"})
     );
     harness
         .send(json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":init}))
@@ -437,48 +436,10 @@ async fn runs_the_window_scenario_over_stdio_without_echoing_the_approval_key() 
         harness.wait_for(|frame| frame["id"] == 6).await["result"],
         json!({})
     );
-    struct ShutdownMemory(hoh_session::Session);
-    impl ConversationMemory for ShutdownMemory {
-        fn context_for<'a>(
-            &'a self,
-            _: MemoryScope,
-            _: &'a UserMessage,
-        ) -> BoxFuture<'a, Option<String>> {
-            Box::pin(std::future::ready(None))
-        }
-
-        fn shutdown(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async move {
-                hoh_session::append_plugin_record(
-                    &self.0,
-                    "plugin:memory-test/shutdown",
-                    json!({}),
-                )
-                .unwrap();
-            })
-        }
-    }
-    let session = harness
-        .ctx
-        .get::<hoh_session::Sessions>()
-        .unwrap()
-        .get(&"main".into())
-        .unwrap();
-    harness
-        .ctx
-        .provide::<ConversationMemoryKey>(Arc::new(ShutdownMemory(session.clone())))
-        .await
-        .unwrap();
     harness
         .send(json!({"jsonrpc":"2.0","id":7,"method":"shutdown"}))
         .await;
     harness.wait_for_exit().await;
-    assert!(
-        session
-            .own_events()
-            .iter()
-            .any(|event| event.event_type() == "plugin:memory-test/shutdown")
-    );
     assert_eq!(*lock(&harness.exits), vec![0]);
     let wire = String::from_utf8(lock(&harness.capture.state).bytes.clone()).unwrap();
     assert!(!wire.contains(KEY));

@@ -23,16 +23,6 @@
         "default",
         "plan"
       ]
-    },
-    "memoryScope": {
-      "description": "Omit for conversations that don't participate in Atelier memory.",
-      "type": "object",
-      "properties": {
-        "projectId": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
     }
   },
   "additionalProperties": false,

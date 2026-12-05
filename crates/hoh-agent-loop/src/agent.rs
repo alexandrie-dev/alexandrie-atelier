@@ -9,7 +9,6 @@ use crate::{
     },
 };
 use futures_util::{FutureExt, StreamExt, future::BoxFuture};
-use hoh_agent::conversation_memory::recall_context;
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentEvents, AgentModel, AgentOptions, AgentPreStep,
     AgentRequest, AgentRequestError, AgentStatus, AgentStatusChanged, AgentTurnStopping, Agents,
@@ -21,8 +20,8 @@ use hoh_error::{BoxError, HarnessError, SharedError};
 use hoh_kernel::Context;
 use hoh_llm::{
     AggregateError, ContentBlock, GenerateOptions, Llm, LlmCallConfig, LlmCallControls, LlmError,
-    LlmFailure, Message, MessageId, PreparedLlmCall, RequestMessage, ToolCallBlock, UserMessage,
-    error_chain, mark_agent_loop_request,
+    LlmFailure, Message, PreparedLlmCall, RequestMessage, ToolCallBlock, UserMessage, error_chain,
+    mark_agent_loop_request,
 };
 use hoh_scope::{CreateScopeOptions, Scope, ScopeKey, create_scope};
 use hoh_session::repair::OpenTurnCloseCause;
@@ -880,7 +879,6 @@ impl ReactLoopAgent {
         turn_ends: &mut Option<Value>,
     ) -> Result<LoopExit, BoxError> {
         let mut target = InboxTarget::NextTurn;
-        let mut memory_context = None;
         loop {
             signal.throw_if_aborted().map_err(boxed)?;
             let (_, _, current_step) = self.running().ok_or("agent left the running phase")?;
@@ -918,17 +916,7 @@ impl ReactLoopAgent {
                     }
                     Ok(())
                 })?;
-            if decision
-                .messages
-                .iter()
-                .any(|message| message.source.kind == "user")
-            {
-                memory_context =
-                    recall_context(&self.ctx, &self.session, &decision.messages, signal).await;
-            }
-            let step_result = self
-                .step(&decision, turn, step, memory_context.as_ref())
-                .await;
+            let step_result = self.step(&decision, turn, step).await;
             let failure = match step_result {
                 Ok(end) => {
                     // max-tokens is sticky: once any step hits the ceiling, later steps that
@@ -1000,7 +988,6 @@ impl ReactLoopAgent {
         decision: &Entered,
         turn: u64,
         step: u64,
-        memory_context: Option<&(MessageId, String)>,
     ) -> Result<Option<StepEnd>, BoxError> {
         let Some((abort, _, _)) = self.running() else {
             return Err(format!("agent \"{}\": step outside running phase", self.id).into());
@@ -1083,7 +1070,7 @@ impl ReactLoopAgent {
                 Ok(())
             })?;
             first_attempt = false;
-            let mut request = self.build_request(
+            let request = self.build_request(
                 &config,
                 prepared_call.as_ref(),
                 &decision.assembly.tools,
@@ -1091,16 +1078,6 @@ impl ReactLoopAgent {
                 starts_request_series,
                 &signal,
             )?;
-            // Memory travels only on the provider request. The transcript still contains the
-            // person's text, and turn-end capture never reads the context we inserted here.
-            if let Some((id, context)) = memory_context
-                && let Some(message) = request.messages.iter_mut().find(|msg| msg.id() == Some(id))
-            {
-                let mut content = Vec::with_capacity(message.content().len() + 1);
-                content.push(ContentBlock::text(context));
-                content.extend_from_slice(message.content());
-                *message = message.with_content(content);
-            }
             let mut live = self.new_attempt(turn, step);
             let mut started = false;
             let streamed = self

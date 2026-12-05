@@ -219,7 +219,7 @@ export type ImageTag = "image";
 
 export type InitializeParams = { "cwd": string; "approvalRequests"?: boolean; "provider": string; "model": string; "reasoningEffort"?: string; "maxTokens"?: number; "capabilities"?: { "userQuestions"?: boolean; "approvals"?: "host"; }; "hoh"?: { "protocolVersion": number; "approvalKey"?: string; }; };
 
-export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; "promptMemoryScope"?: boolean; }; };
+export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; }; };
 
 export type InternetMode = "ask" | "public" | "deny";
 
@@ -429,7 +429,7 @@ export type SessionListParams = { "employeeId"?: string; "sessionId"?: string; "
 
 export type SessionListResult = { "sessions": Array<SessionSummary>; "inventoryComplete"?: boolean; "inventoryGeneration"?: number; "diagnostics"?: Array<SessionListDiagnostic>; };
 
-export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "memoryScope"?: { "projectId"?: string; }; };
+export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; };
 
 export type SessionPromptResult = { "messageId": string; };
 
