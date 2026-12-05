@@ -90,14 +90,16 @@ export function ThreadTimeline({
       ? `${activeThreadKey}:${rememberedMessageId}`
       : null;
     if (
-      !find || rememberedMessageId === null || rememberedMessageIsVisible ||
+      // The provisional tail can paint while the ordered journal is still being restored.
+      // An addressed request at that point can time out waiting for the same replay.
+      syncing || !find || rememberedMessageId === null || rememberedMessageIsVisible ||
       visibleTurnItems.length === 0 || find.historyWindowEntryId !== null || !timelineProps.historyControls ||
       restoreKey === null || attemptedPositionRestore.current.has(restoreKey)
     ) return;
     attemptedPositionRestore.current.add(restoreKey);
     find.setHistoryWindowEntryId(rememberedMessageId);
     void timelineProps.historyControls.onLoadEarlier(rememberedMessageId);
-  }, [activeThreadKey, find, rememberedMessageId, rememberedMessageIsVisible, visibleTurnItems.length, timelineProps.historyControls]);
+  }, [activeThreadKey, find, rememberedMessageId, rememberedMessageIsVisible, syncing, visibleTurnItems.length, timelineProps.historyControls]);
   useEffect(() => {
     if (!find || rememberedMessageId === null || find.historyWindowEntryId !== rememberedMessageId || !rememberedMessageIsVisible) return;
     find.setNavigationReady(true);

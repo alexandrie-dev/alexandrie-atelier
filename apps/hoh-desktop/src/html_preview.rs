@@ -17,6 +17,7 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 const PERMISSIONS: &str =
     "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()";
+const LAYOUT: &str = include_str!("html_preview/layout.html");
 const NOT_FOUND: &[u8] = b"<!doctype html><meta charset=\"utf-8\"><p>Preview unavailable. Reload the preview.</p><script>window.parent.postMessage('hoh-preview-unavailable','*')</script>";
 
 struct Document {
@@ -29,10 +30,13 @@ struct Document {
 pub struct HtmlPreviews(Arc<Mutex<VecDeque<Document>>>);
 
 impl HtmlPreviews {
-    pub fn store(&self, body: String) -> Result<String, String> {
+    pub fn store(&self, mut body: String) -> Result<String, String> {
         let mut bytes = [0; 24];
         getrandom::fill(&mut bytes).map_err(|_| "The preview could not be created.")?;
         let token = hoh_protocol::approval::hex(&bytes);
+        // Keep the original doctype and document markup intact. The browser
+        // runs the layout bridge at the end of the sandboxed document.
+        body.push_str(LAYOUT);
         let mut cache = self.0.lock().map_err(|_| "The preview is unavailable.")?;
         cache.retain(|doc| doc.inserted.elapsed() < TTL);
         while cache.len() >= LIMIT {
@@ -164,7 +168,10 @@ mod tests {
         let previews = HtmlPreviews::default();
         let first = Url::parse(&previews.store("first".into()).unwrap()).unwrap();
         let first_token = token(&first).unwrap();
-        assert_eq!(previews.get(first_token), Some(b"first".to_vec()));
+        assert_eq!(
+            previews.get(first_token),
+            Some(format!("first{LAYOUT}").into_bytes())
+        );
         assert!(!navigation_allowed(
             &Url::parse(&format!("https://localhost/{first_token}")).unwrap()
         ));
@@ -186,18 +193,27 @@ mod tests {
         let a = token(&a).unwrap();
         let b = token(&b).unwrap();
         assert_ne!(a, b);
-        assert_eq!(previews.get(a), Some(b"shared body".to_vec()));
-        assert_eq!(previews.get(b), Some(b"shared body".to_vec()));
+        assert_eq!(
+            previews.get(a),
+            Some(format!("shared body{LAYOUT}").into_bytes())
+        );
+        assert_eq!(
+            previews.get(b),
+            Some(format!("shared body{LAYOUT}").into_bytes())
+        );
 
         for _ in 2..LIMIT {
             store("later");
         }
         let newest = store("newest");
         assert_eq!(previews.get(a), None);
-        assert_eq!(previews.get(b), Some(b"shared body".to_vec()));
+        assert_eq!(
+            previews.get(b),
+            Some(format!("shared body{LAYOUT}").into_bytes())
+        );
         assert_eq!(
             previews.get(token(&newest).unwrap()),
-            Some(b"newest".to_vec())
+            Some(format!("newest{LAYOUT}").into_bytes())
         );
     }
 
@@ -211,7 +227,10 @@ mod tests {
             docs.front_mut().unwrap().inserted = Instant::now() - TTL;
         }
         assert_eq!(previews.get(token(&expired).unwrap()), None);
-        assert_eq!(previews.get(token(&live).unwrap()), Some(b"fresh".to_vec()));
+        assert_eq!(
+            previews.get(token(&live).unwrap()),
+            Some(format!("fresh{LAYOUT}").into_bytes())
+        );
         let later = Url::parse(&previews.store("later".into()).unwrap()).unwrap();
         let docs = previews.0.lock().unwrap();
         let keys: Vec<_> = docs.iter().map(|doc| doc.token.as_str()).collect();
@@ -254,8 +273,8 @@ mod tests {
         let b = Url::parse(&second.store("second".into()).unwrap()).unwrap();
         let a = token(&a).unwrap();
         let b = token(&b).unwrap();
-        assert_eq!(first.get(a), Some(b"first".to_vec()));
-        assert_eq!(second.get(b), Some(b"second".to_vec()));
+        assert_eq!(first.get(a), Some(format!("first{LAYOUT}").into_bytes()));
+        assert_eq!(second.get(b), Some(format!("second{LAYOUT}").into_bytes()));
         assert_eq!(first.get(b), None);
         assert_eq!(second.get(a), None);
     }
@@ -277,23 +296,26 @@ mod tests {
         let retained_token = token(&retained).unwrap();
         assert_eq!(
             replacement_handler.get(oldest_token),
-            Some(b"oldest".to_vec())
+            Some(format!("oldest{LAYOUT}").into_bytes())
         );
         let mut fragment = retained.clone();
         fragment.set_fragment(Some("details"));
         assert_eq!(token(&fragment), Some(retained_token));
         assert_eq!(
             replacement_handler.get(retained_token),
-            Some(b"retained".to_vec())
+            Some(format!("retained{LAYOUT}").into_bytes())
         );
 
         let newest = store(&replacement_handler, "newest");
         for handler in [&previews, &replacement_handler] {
             assert_eq!(handler.get(oldest_token), None);
-            assert_eq!(handler.get(retained_token), Some(b"retained".to_vec()));
+            assert_eq!(
+                handler.get(retained_token),
+                Some(format!("retained{LAYOUT}").into_bytes())
+            );
             assert_eq!(
                 handler.get(token(&newest).unwrap()),
-                Some(b"newest".to_vec())
+                Some(format!("newest{LAYOUT}").into_bytes())
             );
         }
     }

@@ -750,6 +750,28 @@
             },
             "attachment": {
               "$ref": "#/$defs/FileAttachmentRef"
+            },
+            "display": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "pastedText": {
+                  "type": "boolean"
+                },
+                "contextId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "mimeType",
+                "pastedText"
+              ]
             }
           },
           "required": [

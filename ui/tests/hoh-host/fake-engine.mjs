@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // A scriptable HoH engine for the host's tests: the methods and notifications of the real one
 // (ui/src/screens/chat/transport.ts), with per-session history that survives a "restart"
 // (a new FakeEngine over the same `store`). Tests drive the turn themselves: `emitEvent`,
@@ -187,7 +188,13 @@ export class FakeEngine {
           this.persist(params.targetSessionId, 'plugin:external-harness/session', { harness: 'kimi', model: source.model });
         }
         this.open.add(params.targetSessionId);
-        return { sessionId: params.targetSessionId, attachments: source.events[index].data.content.filter(block => block.type === 'image') };
+        return { sessionId: params.targetSessionId, attachments: source.events[index].data.content.filter(block => block.type === 'image' || block.type === 'file') };
+      }
+      case 'session/attachment/read': {
+        const { attachment, offset } = params;
+        const data = (this.fileAttachments ??= new Map()).get(attachment.attachmentId);
+        if (!data || offset < 0 || offset >= data.length) throw new Error('Invalid attachment range');
+        return { data: data.subarray(offset, offset + 1024 * 1024).toString('base64') };
       }
       case 'session/prompt': {
         if (!this.store.has(params.sessionId)) throw new Error('unknown SDK session');
@@ -207,13 +214,23 @@ export class FakeEngine {
         session.runningRuntimeMode = params.interactionMode === 'plan' ? 'plan' : session.runtimeMode ?? 'confirm';
         this.starts.push({ sessionId: params.sessionId, executor: session.executor, cwd: session.cwd ?? DEFAULT_FOLDER });
         const text = params.contentBlocks.map(block => block.text ?? '').join('');
+        const files = params.contentBlocks.filter(block => block.type === 'file').map(block => {
+          if (block.attachment) return block;
+          const bytes = Buffer.from(block.data, 'base64');
+          const attachmentId = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+          (this.fileAttachments ??= new Map()).set(attachmentId, bytes);
+          return {
+            type: 'file', attachment: { attachmentId, name: block.name, bytes: bytes.length },
+            display: block.display,
+          };
+        });
         const messageId = params.messageId ?? `engine-m-${++this.counter}`;
         // After answering, the engine starts the turn and then records its message (session.v4 order).
         setTimeout(() => {
           this.emitEvent(params.sessionId, 'plugin:external-harness/launch', { runtimeMode: session.runningRuntimeMode, interactionMode: params.interactionMode === 'plan' ? 'plan' : 'default' });
           this.emitEvent(params.sessionId, 'turn/start', { turn: 1 });
           this.emitEvent(params.sessionId, 'step/start', { turn: 1, step: 1 });
-          this.emitEvent(params.sessionId, 'user/message', { id: messageId, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+          this.emitEvent(params.sessionId, 'user/message', { id: messageId, source: { kind: 'user' }, content: [...files, { type: 'text', text }] });
           if (session.executor === 'kimi' && params.executorModel && session.model !== params.executorModel) {
             session.model = params.executorModel;
             this.emitEvent(params.sessionId, 'plugin:external-harness/session', { harness: 'kimi', model: session.model });

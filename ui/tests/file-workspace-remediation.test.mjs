@@ -40,7 +40,8 @@ test('09-08 opens supported HTML artifact links in isolated preview and keeps br
   const markdown = await transformed('src/t3/base/web/components/ChatMarkdown.tsx');
   const link = await transformed('src/t3/base/web/components/chat/MarkdownFileLink.tsx');
   assert.match(markdown, /isTauri\(\)[\s\S]*?\/\^\(Linux\|Mac\)\/\.test\(navigator\.platform\)/);
-  assert.match(markdown, /autoOpen=\{showHtmlPreview && renderInsights && !isStreaming\}/);
+  assert.match(markdown, /showHtmlVisuals = htmlPreviewThread !== undefined && renderInsights && !isStreaming/);
+  assert.match(markdown, /autoOpen=\{htmlPlacement === "visual"\}/);
   assert.match(link, /if \(onPreviewHtml\) \{\s*onPreviewHtml\(\);\s*return;/);
   assert.match(link, /Open in integrated browser/);
 });

@@ -62,6 +62,67 @@ test('timeline position reloads by chat key with stable row ID, offset, and disc
     else globalThis.localStorage = previousStorage;
   }
 });
+test('streaming checkpoints coalesce per chat, flush on hide, and preserve the saved-position limit', async t => {
+  const values = new Map(Array.from({ length: 100 }, (_, i) => [`hoh.timeline-position.v1:old${i}`, '{}']));
+  values.set('other-setting', 'keep');
+  let writes = 0;
+  let keyReads = 0;
+  const storage = {
+    get length() { return values.size; },
+    key(index) { keyReads++; return [...values.keys()][index] ?? null; },
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { writes++; values.set(key, value); },
+    removeItem(key) { values.delete(key); },
+  };
+  const hostWindow = Object.assign(new EventTarget(), { document: new EventTarget() });
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: hostWindow });
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const moduleUrl = pathToFileURL(join(built.dir, 'timeline-position.js')).href;
+    const timeline = await import(moduleUrl + '?stream-checkpoint');
+    const remember = (key, offset, follow = true) => timeline.rememberTimelinePosition(key, {
+      rowId: 'message', offsetWithinRow: offset, atEnd: follow,
+    }, follow);
+    remember('a', 0);
+    remember('b', 0);
+    const coldKeyReads = keyReads;
+    for (let offset = 1; offset <= 120; offset++) {
+      remember('a', offset);
+      remember('b', -offset);
+    }
+    assert.equal(writes, 2);
+    assert.equal(timeline.readTimelinePosition('a').offsetWithinRow, 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4);
+    assert.equal(JSON.parse(values.get('hoh.timeline-position.v1:b')).offsetWithinRow, -120);
+    remember('a', 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4, 'identical checkpoints do not rewrite storage');
+    remember('b', -121);
+    hostWindow.dispatchEvent(new Event('pagehide'));
+    const reopened = await import(moduleUrl + '?after-hide');
+    assert.equal(reopened.readTimelinePosition('b').offsetWithinRow, -121);
+    remember('a', 150);
+    remember('a', -12, false);
+    const manual = () => JSON.parse(values.get('hoh.timeline-position.v1:a'));
+    assert.equal(manual().atEnd, false, 'leaving the live tail checkpoints immediately');
+    remember('a', -20, false);
+    assert.equal(manual().offsetWithinRow, -20, 'manual scrolling persists the exact offset');
+    t.mock.timers.tick(250);
+    assert.equal(manual().offsetWithinRow, -20, 'a previous live checkpoint cannot overwrite the manual position');
+    assert.equal(keyReads, coldKeyReads, 'updating existing chats never scans other storage keys');
+    assert.equal(values.size, 101);
+    assert.equal(values.get('other-setting'), 'keep');
+  } finally {
+    if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
+    else delete globalThis.localStorage;
+    if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
+    else delete globalThis.window;
+  }
+});
 after(async () => { await rm(built.dir, { recursive: true, force: true }); });
 
 function connect(engine, options = {}) {
@@ -636,7 +697,7 @@ test('handshake: config snapshot, probe, settings, ping; Claude and Codex are of
   assert.deepEqual(first.config.settings.defaultModelSelection, { instanceId: 'claudeAgent', model: 'claude-sonnet' });
   assert.equal(first.config.settings.defaultRuntimeMode, 'full-access');
   assert.deepEqual(Object.keys(first.config.environment.capabilities).sort(), [
-    'connectionProbe', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
+    'connectionProbe', 'fileAttachments', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
     'repositoryIdentity', 'sideChats', 'threadActiveReorder', 'threadForceStop', 'threadPinReorder', 'threadPinning',
     'threadSettlement', 'threadSnooze', 'threadVisitedTracking',
   ]);
@@ -2980,6 +3041,153 @@ test('sparkle reports an unavailable Codex route and keeps the original title un
   }
 });
 
+async function codexTitleTurn(t, { automatic = true, completed = true } = {}) {
+  const engine = new FakeEngine();
+  const threadId = 'codex-title-readiness';
+  const model = 'gpt-6-sol';
+  const request = engine.request.bind(engine);
+  const attempts = [];
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/title/generate') return request(method, params);
+    assert.equal(params.sessionId, threadId);
+    assert.equal(params.executor, 'codex');
+    const attempt = Promise.withResolvers();
+    attempts.push(attempt);
+    return attempt.promise;
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const opening = 'Fix the chat title after Codex starts';
+  await client.call('orchestration.launchThread', {
+    commandId: 'launch', threadId, projectId: 'hoh-project', title: opening, generateTitle: automatic,
+    modelSelection: { instanceId: 'codex', model }, runtimeMode: 'approval-required',
+    initialMessage: { messageId: 'first', text: opening, attachments: [] },
+  });
+  if (completed) await finishTitleTurn(engine, threadId);
+  else await tick(5); // Deliver the accepted user message while its first turn is still running.
+  const recordRoute = (sessionId = threadId) => engine.emitEvent(threadId, 'plugin:external-harness/title-route', {
+    sessionId, executor: 'codex', model, fingerprint: Array(32).fill(7),
+  });
+  return { engine, host, client, threadId, attempts, recordRoute };
+}
+
+test('a late verified Codex route retries the pending automatic chat title', async t => {
+  for (const timing of ['after the refusal', 'during the request']) {
+    await t.test(timing, async t => {
+      const { engine, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+      assert.equal(attempts.length, 1);
+      if (timing === 'during the request') recordRoute();
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      if (timing === 'after the refusal') {
+        assert.equal(attempts.length, 1);
+        assert.equal(engine.store.get(threadId).chatTitle.kind, 'pending');
+        recordRoute();
+        await tick(0);
+      }
+      assert.equal(attempts.length, 2);
+      attempts[1].resolve({ title: 'Codex Chat Titles' });
+      await tick(0);
+      assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'automatic', title: 'Codex Chat Titles' });
+    });
+  }
+});
+
+test('replaying the same Codex route cannot retry a refused title again or replace a manual name', async t => {
+  const { engine, client, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  const route = recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  engine.notify('session.event', { sessionId: threadId, event: route });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.metadata.update', commandId: 'manual-title', threadId, title: 'My title',
+  });
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My title' });
+});
+
+test('explicit Codex title generation retries within the same request when the route becomes ready', async t => {
+  const { engine, host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.equal(attempts.length, 1);
+  recordRoute();
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await rename, 'Codex Chat Titles');
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+});
+
+test('regeneration just after turn completion waits for the first Codex route after a refusal', async t => {
+  const { host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const result = host.chatTitles.rename(threadId);
+  void result.catch(() => {});
+  await tick(0);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await result, 'Codex Chat Titles');
+});
+
+test('a Codex title requested during the first turn waits for its own route until the user renames the chat', async t => {
+  for (const action of ['route confirmed', 'turn completes first', 'user enters a title']) {
+    await t.test(action, async t => {
+      const { engine, host, client, threadId, attempts, recordRoute } = await codexTitleTurn(t, {
+        automatic: false, completed: false,
+      });
+      let settled = false;
+      const rename = host.chatTitles.rename(threadId);
+      void rename.then(() => { settled = true; }, () => { settled = true; });
+      await tick(0);
+      assert.equal(attempts.length, 1);
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      recordRoute('parent-session');
+      await tick(0);
+      assert.equal(attempts.length, 1, 'a route inherited from the parent does not belong to this chat');
+      assert.equal(settled, false);
+      if (action === 'user enters a title') {
+        await client.call('orchestration.dispatchCommand', {
+          type: 'thread.metadata.update', commandId: 'type-a-name', threadId, title: 'My chosen title',
+        });
+        await tick(0);
+        assert.equal(settled, true);
+      }
+      if (action === 'turn completes first') {
+        engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+        await tick(0);
+        assert.equal(settled, false);
+      }
+      recordRoute();
+      await tick(0);
+      if (action !== 'user enters a title') {
+        assert.equal(attempts.length, 2);
+        attempts[1].resolve({ title: 'Codex Chat Titles' });
+        assert.equal(await rename, 'Codex Chat Titles');
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+      } else {
+        await rename;
+        assert.equal(attempts.length, 1);
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My chosen title' });
+      }
+    });
+  }
+});
+
 test('a photo without a caption gets a title from its completed reply', async t => {
   const scenarios = [
     { name: 'automatic', automatic: true },
@@ -3531,10 +3739,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const rejected = assert.rejects(retry, /valid chat title/);
   await tick(5);
   titleRequests[4].resolve({ title: 'Исправление ошибки' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Исправление ошибки' });
   await rejected;
   assert.equal((await projection('explicit-name')).thread.title, 'Недоступность кабинета CEO');
 
   for (const [id, message, modelTitle, expected] of [
+    ['formatted-title', 'Настрой лицо в MetaHuman', '«Лицо в MetaHuman».', 'Лицо в MetaHuman'],
     ['named-object', 'Делаю плагин «OpenSearch»', 'Плагин OpenSearch', 'Плагин OpenSearch'],
     ['named-dotnet', 'Update project ".NET"', 'Update .NET', 'Update .NET'],
     ['named-cpp', 'Fix module "C++"', 'C++ Module', 'C++ Module'],
@@ -3557,10 +3768,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   }
 
   await launch('english-noun-phrase', 'Review login redirect behavior');
-  const longEnglishTitle = assert.rejects(settings.rename('english-noun-phrase'), /valid chat title/);
+  const longEnglishTitle = settings.rename('english-noun-phrase');
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Login Redirect After Password Reset' });
-  await longEnglishTitle;
+  await tick(5);
+  assert.match(titleRequests.at(-1).params.prompt, /previous title was unusable/);
+  titleRequests.at(-1).resolve({ title: 'Login redirect loop' });
+  assert.equal(await longEnglishTitle, 'Login redirect loop');
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
   await tick(5);
@@ -3590,10 +3804,14 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const contextual = assert.rejects(settings.rename('current-subject'), /valid chat title/);
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'OldSubject' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'OldSubject' });
   await contextual;
 
   const unrelated = settings.rename('current-subject');
   const invalidName = assert.rejects(unrelated, /valid chat title/);
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await invalidName;
@@ -4247,7 +4465,7 @@ test('question of Claude: T3 question card, answers in the engine\'s form', asyn
   await assert.rejects(client.call('orchestration.dispatchCommand', {
     type: 'runtime-request.respond', commandId: 'c3-image', threadId: 'chat-q', requestId: 'q-3',
     answers: { detail: 'оставить черновик' }, attachmentsByQuestionId: { detail: [{ type: 'image', id: 'img-1' }] },
-  }), /Pictures cannot be sent with this answer/);
+  }), /Remove the attachments to submit this answer/);
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'chat-q' })).runtimeRequests.find(r => r.id === 'q-3').status, 'pending');
 
   const answerQuestion = engine.answerQuestion.bind(engine);
@@ -9552,3 +9770,74 @@ for (const launchBeforeBinding of [false, true]) {
     } finally { reply.resolve(); host.stop(); client.close(); }
   });
 }
+
+test('a late Codex binding starts the pending automatic title after the first turn completes', async t => {
+  const threadId = 'late-codex-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const attempts = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) await binding.promise;
+    if (method === 'hoh/executor/title/generate') {
+      attempts.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  await request('session/chat-title/set', { sessionId: threadId, chatTitle: { kind: 'pending', title: 'Check the workspace selection' } });
+  engine.emitEvent(threadId, 'user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, false);
+  assert.deepEqual(attempts, []);
+
+  binding.resolve();
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, true);
+  assert.deepEqual(attempts, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Workspace selection' });
+});
+
+test('manual chat title generation joins the pending binding lookup of a newly discovered chat', async t => {
+  const threadId = 'manual-title-pending-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const lookup = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  const executors = [];
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+      lookup.resolve();
+      await binding.promise;
+    }
+    if (method === 'hoh/executor/title/generate') {
+      executors.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  await lookup.promise;
+
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.deepEqual(executors, []);
+  binding.resolve();
+  assert.equal(await rename, 'Workspace selection');
+  assert.deepEqual(executors, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
+});

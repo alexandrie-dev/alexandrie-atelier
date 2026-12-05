@@ -2668,6 +2668,7 @@ dependencies = [
 name = "hoh-sdk-jsonrpc-server"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "futures-util",
  "hoh-agent",
  "hoh-agent-loop",

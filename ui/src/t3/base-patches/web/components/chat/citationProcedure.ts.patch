@@ -1,7 +1,14 @@
 --- a/web/components/chat/citationProcedure.ts
 +++ b/web/components/chat/citationProcedure.ts
-@@ -9,0 +10 @@ import { toastManager } from "../ui/toast";
+@@ -9,0 +10 @@
 +import { addressedCitationTarget } from "../../../../../t3-entry/history-window.logic.mjs";
-@@ -218 +219 @@ const citedHistoryAtom = Atom.family(
+@@ -41 +42 @@
+-const HISTORY_COMMAND_LABEL = "load cited thread history";
++const HISTORY_COMMAND_LABEL = "load cited chat history";
+@@ -147,0 +149,3 @@
++  // The first render of a long chat can contain just its provisional tail. Wait for
++  // the journal before starting an addressed read for a missing citation.
++  if (item === undefined && input.status === "synchronizing" && input.error === null) return null;
+@@ -218 +222 @@
 -            { environmentId, input: { threadId, throughEntryId: messageId } },
 +            { environmentId, input: { threadId, throughEntryId: addressedCitationTarget(messageId) } },

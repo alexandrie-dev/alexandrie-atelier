@@ -1,3 +1,4 @@
+import { MAX_FILE_BYTES } from './composer.ts';
 // The handshake answers of the HoH host, in the encoded (JSON) form of T3's contracts
 // (packages/contracts/src/server.ts `ServerConfig`, `ServerProvider`; settings.ts `ServerSettings`).
 // The capability flags tell the T3 client which features HoH supports. The chats' folder is T3's own "No project" (its scratch project,
@@ -41,6 +42,7 @@ export function environmentDescriptor(platform: EnvironmentPlatform = { os: 'unk
     serverVersion: '0.0.0-hoh',
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     capabilities: {
+      fileAttachments: { maxUploadBytes: MAX_FILE_BYTES },
       repositoryIdentity: false, connectionProbe: true, threadForceStop: false, inlineMessageContext: true,
       providerWorkspaceSnapshotsOnDemand: true, projectOrganization: true, sideChats: true,
       threadVisitedTracking: true, threadSettlement: true, threadSnooze: true,

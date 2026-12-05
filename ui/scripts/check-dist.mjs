@@ -51,6 +51,12 @@ for (const path of await files('dist')) {
   const t3 = isT3(path);
   if (!t3) total += bytes.length;
   const source = bytes.toString();
+  if (t3 && path.endsWith('.css')) {
+    // Both selectors force WebKitGTK to reconsider unrelated chat rows when menus open.
+    // Inspect the output because Tailwind also discovers utility names outside components.
+    assert.doesNotMatch(source, /:not\(:has\(:is\(button\)\)\)\s+\*\):is\(svg/, 'unbounded input-addon icon selector in ' + path);
+    assert.doesNotMatch(source, /section:not\(:has\(>\s*div:last-child:empty\)\)\s*~/, 'unbounded thread-details divider selector in ' + path);
+  }
   // Every URL-like value is rejected except exact inert namespace/event names
   // and the first-run loopback configuration. No remote diagnostic URLs allowed.
   // Start from the fixed // delimiter. An optional greedy scheme prefix made
@@ -110,8 +116,8 @@ const CSP_ALLOWED = {
   'img-src': ["'self'", 'data:', 'blob:'],
   // blob: — видео, прочитанное через нативный мост при открытии ссылки из чата.
   'media-src': ["'self'", 'blob:'],
-  // только мост Tauri к хосту HoH (ui/src/hoh-host); http://hoh.local и ws://hoh.local отвечает хост в странице, в сеть не уходят.
-  'connect-src': ['ipc:', 'http://ipc.localhost'],
+  // Мост Tauri и локальные Blob URL вложений, которые читает просмотрщик файлов.
+  'connect-src': ['ipc:', 'http://ipc.localhost', 'blob:'],
   'object-src': ["'none'"],
   'frame-src': ["'none'", 'hoh-preview:'],
   'base-uri': ["'none'"],

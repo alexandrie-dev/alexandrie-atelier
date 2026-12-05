@@ -875,7 +875,7 @@ impl ExternalAgent {
         }
         // The answer to the prompt is awaited together with the events: a harness may stream
         // the turn before it answers, and a stop before the answer must not be lost.
-        let text = prompt_text(messages);
+        let text = prompt_text(&self.ctx, messages);
         let current_text_len = text.len();
         let text = if session.needs_branch_context {
             branch_prompt(&self.session.snapshot_events(None, None), log.turn, text)
@@ -1656,15 +1656,24 @@ impl ExternalAgent {
     }
 }
 
-/// The text the harness gets for a turn: the text blocks of its messages.
-fn prompt_text(messages: &[UserMessage]) -> String {
+/// External harnesses read the immutable originals with their normal file tools.
+fn prompt_text(ctx: &Context, messages: &[UserMessage]) -> String {
+    let store = ctx.get::<hoh_attachment::Attachments>();
     messages
         .iter()
         .map(|message| {
             message
                 .content
                 .iter()
-                .filter_map(ContentBlock::text_value)
+                .filter_map(|block| {
+                    if let Some(file) = block.file() {
+                        let path = store.as_ref().and_then(|store| {
+                            store.file_host_path(&file.attachment).ok().flatten()
+                        });
+                        return Some(hoh_llm::file_handle_text(&file.attachment, path.as_deref()));
+                    }
+                    block.text_value().map(str::to_owned)
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         })

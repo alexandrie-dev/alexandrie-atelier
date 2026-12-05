@@ -1134,6 +1134,7 @@ function ComposerPromptEditorTiptapInner(
       editable: !disabled,
       editorProps: {
         attributes: editorAttributes,
+        handleScrollToSelection: composerCaretAlreadyVisible,
         handleDOMEvents: {
           // Composer commands keep precedence; otherwise true skips the editor's keymaps without
           // preventDefault, so a bound app command still runs.
@@ -1990,6 +1991,28 @@ function selectMarkdownOffset(editor: TiptapEditor, source: string, offset: numb
     if (pass > 0 && selection.empty && selection.from === pos) return;
     editor.commands.setTextSelection(pos);
   }
+}
+
+/** ProseMirror otherwise measures every ancestor up to the window for every typed character.
+ * Hit testing includes clipping by nested scroll containers. Leave scrolling and its margins to
+ * ProseMirror whenever the insertion point is partly hidden or the selection is more complex.
+ */
+function composerCaretAlreadyVisible(view: EditorView): boolean {
+  const { selection } = view.state;
+  if (!(selection instanceof TextSelection) || !selection.empty) return false;
+  const doc = view.dom.ownerDocument;
+  const paragraph = doc.getSelection()?.focusNode?.parentElement;
+  if (paragraph?.tagName !== "P" || paragraph.parentElement !== view.dom) return false;
+  const viewport = doc.defaultView?.visualViewport;
+  if (viewport && (viewport.scale !== 1 || viewport.height < doc.documentElement.clientHeight - 1)) {
+    return false;
+  }
+  const { left, top, bottom } = view.coordsAtPos(selection.head, 1);
+  return (
+    bottom > top + 1 &&
+    doc.elementFromPoint(left, top + 0.5) === paragraph &&
+    doc.elementFromPoint(left, bottom - 0.5) === paragraph
+  );
 }
 
 /** Native scrolling follows only real input; explicitly reveal programmatically placed carets. */

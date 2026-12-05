@@ -57,11 +57,21 @@ def run_window(args):
         app = subprocess.Popen([str(args.desktop)], stdout=log, stderr=log)
         try:
             wait_until(harness._discover_app, 30, "isolated HoH window")
-            for label in ["Start", "Start without a project"]:
-                wait_until(lambda: harness.find(role="push button", name=label), 20, label)
-                harness.press(label, role="push button", name=label)
+            wait_until(lambda: harness.find(role="push button", name="Start"), 20, "Start")
+            harness.press("Start", role="push button", name="Start")
+
             def editor():
                 return harness.find(role="entry", pattern=r"^Message")
+
+            def onboarding_complete():
+                if editor():
+                    return True
+                label = "Start without a project"
+                if harness.find(role="push button", name=label):
+                    harness.press(label, role="push button", name=label)
+                return False
+
+            wait_until(onboarding_complete, 20, "chat composer after onboarding")
 
             def submit_enabled():
                 button = harness.find(role="push button", name="Submit message")
@@ -132,6 +142,27 @@ def run_window(args):
                 harness.xkey("ctrl+a", "BackSpace")
                 wait_until(lambda: submit_enabled() is False, 5, "cleared composer")
                 terminate_owned(clipboard)
+            payload = qa / "payload.txt"
+            payload.write_text("Большой текст из буфера обмена.\n" * 5600, encoding="utf-8")
+            clipboard = clipboard_owner(
+                qa / "clipboard-owner", "--observed-text-file", payload, observed=True
+            )
+            focus_composer()
+            harness.xkey("ctrl+v")
+            clipboard_event(clipboard, "clipboard-text-read")
+            wait_until(
+                lambda: harness.find(pattern=r"pasted-text\.txt"), 10, "pasted text draft"
+            )
+            harness.xkey("End")
+            subprocess.run(["xdotool", "type", " Summarize the attachment."], check=True)
+            wait_until(submit_enabled, 10, "pasted text is ready to send")
+            harness.press("submit message", role="push button", name="Submit message")
+            wait_until(
+                lambda: harness.find(role="push button", pattern=r"^File attachment, Pasted text,"),
+                20,
+                "pasted text chip in the conversation",
+            )
+            print("PASS: native Ctrl+V sent 320 KB as Pasted text", flush=True)
         finally:
             try:
                 if harness.app is not None:

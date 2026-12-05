@@ -1065,7 +1065,7 @@ import { KimiUsageButton } from ${JSON.stringify(usageButton)};
 `);
 }
 
-/** HoH accepts pasted text as text. The native engine only accepts raster attachments. */
+/** Recover clipboard images hidden by WebKitGTK before the usual T3 paste handling. */
 function composerPaste(code: string): string {
   const pastedImage = resolve(UI, 'src/t3-entry/pastedImage.ts');
   return anchorPatch('ChatComposer.tsx', code, [
@@ -1087,24 +1087,6 @@ function composerPaste(code: string): string {
       }).finally(() => pendingDraftWork.end(draftKey));
       return;
     }`],
-    ['  const { addComposerAttachments, removeComposerImage, foldPastedText } =', '  const { addComposerAttachments, removeComposerImage } ='],
-    ['    if (!foldPastedText(plainText, bypassAutoAttachment)) {\n      return;\n    }\n\n    event.preventDefault();\n    event.stopPropagation();', '    // Leave text to the editor, including long and multiline clipboard content.'],
-    [`      pasteTextAtEnd: (text: string, options) => {
-        const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
-        const bypassAutoAttachment = options?.bypassAutoAttachment === true || shortcutArmed;
-        const promptLength = promptRef.current.length;
-        if (
-          !foldPastedText(text, bypassAutoAttachment, {
-            start: promptLength,
-            end: promptLength,
-          })
-        ) {
-          return false;
-        }
-        focusComposer();
-        return true;
-      },`, '      pasteTextAtEnd: () => false,'],
-    ['      foldPastedText,\n', ''],
   ], `import { readPastedImage as readHohPastedImage } from ${JSON.stringify(pastedImage)};\n`);
 }
 function editorPaste(code: string): string {
@@ -1147,14 +1129,19 @@ function localVideoLifetime(code: string): string {
   ]);
 }
 
-/** Local HTML links open in chat. An assistant can explicitly request an inline card. */
+/** Local HTML links open in chat. Marked assistant links place the visual above the reply. */
 function markdownHtml(code: string): string {
   const preview = resolve(UI, 'src/t3-entry/preview/HtmlDocument.tsx');
   const config = resolve(HOST, 'config.ts');
+  const visuals = resolve(UI, 'src/t3-entry/preview/html-visual-replies.ts');
   return anchorPatch('ChatMarkdown.tsx', code, [
     ['    useChatMarkdownState({ text, inline, ...props });', '    useChatMarkdownState({ text, inline, renderInsights, ...props });'],
     ['  isStreaming = false,\n  skills', '  isStreaming = false,\n  renderInsights = false,\n  skills'],
-    ['    mediaSource?: string,\n  ) => {', '    mediaSource?: string,\n    showHtmlPreview = false,\n  ) => {'],
+    ['  const fileLinkChip = (', `  const htmlPreviewThread = !inline && isTauri() && /^(Linux|Mac)/.test(navigator.platform) &&
+    threadRef?.environmentId === HOH_ENVIRONMENT_ID ? threadRef : undefined;
+  const showHtmlVisuals = htmlPreviewThread !== undefined && renderInsights && !isStreaming;
+  const fileLinkChip = (`],
+    ['    mediaSource?: string,\n  ) => {', '    mediaSource?: string,\n    htmlPlacement: "link" | "source" | "visual" = "link",\n  ) => {'],
     ['    return (\n      <MarkdownFileLink\n        environmentId={environmentId}', `    const renderChip = (onPreviewHtml?: () => void, onOpenSource?: () => void) => (
       <MarkdownFileLink
         onPreviewHtml={onPreviewHtml}
@@ -1163,19 +1150,35 @@ function markdownHtml(code: string): string {
      '        onOpenInPanel={onOpenSource ? () => onOpenSource() : (path) => openFileInPanel(fileLinkMeta, path)}'],
     ['      />\n    );\n  };\n\n  const componentState = {', `      />
     );
-    if (!inline && fileLinkMeta.line === undefined && threadRef?.environmentId === HOH_ENVIRONMENT_ID && isTauri() &&
-        /^(Linux|Mac)/.test(navigator.platform) && /[.]html?$/i.test(fileLinkMeta.filePath)) {
-      return <HohHtmlDocument key={threadRef.threadId + ":" + fileLinkMeta.filePath} sessionId={threadRef.threadId}
-        path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
-        autoOpen={showHtmlPreview && renderInsights && !isStreaming}
-        openSource={() => { if (panelPath) openFileInPanel(fileLinkMeta, panelPath); }} file={renderChip} />;
+    if (htmlPlacement !== "source" && htmlPreviewThread !== undefined &&
+        fileLinkMeta.line === undefined && /[.]html?$/i.test(fileLinkMeta.filePath)) {
+      return <HohHtmlDocument key={htmlPreviewThread.threadId + ":" + fileLinkMeta.filePath}
+        sessionId={htmlPreviewThread.threadId} path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
+        autoOpen={htmlPlacement === "visual"}
+        openSource={panelPath ? () => openFileInPanel(fileLinkMeta, panelPath) : undefined}
+        file={htmlPlacement === "link" ? renderChip : undefined} />;
     }
-    return renderChip();
+    return htmlPlacement === "visual" ? null : renderChip();
   };
 
-  const componentState = {`],
+  const componentState = {
+    showHtmlVisuals,`],
+    ['      fileLinkChip,\n      renderContextReference,', '      fileLinkChip,\n      showHtmlVisuals,\n      renderContextReference,'],
+    ['    if (!fileLinkMeta) {\n      const faviconHost', `    if (node?.data?.hohHtmlVisual === true) {
+      return fileLinkMeta ? fileLinkChip(fileLinkMeta, "", normalizedHref, "visual") : null;
+    }
+    if (!fileLinkMeta) {
+      const faviconHost`],
     ['    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref);',
-      '    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref, _title === "hoh-preview");'],
+      '    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref, showHtmlVisuals && _title === "hoh-preview" ? "source" : "link");'],
+    ['const MarkdownSource = memo(', `const HOH_VISUAL_REHYPE_PLUGINS = [...CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS, rehypeHtmlVisualReplies];
+const HOH_LITERAL_VISUAL_REHYPE_PLUGINS = [...CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS, rehypeHtmlVisualReplies];
+
+const MarkdownSource = memo(`],
+    ['              parseRawHtml\n                ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS\n                : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS',
+      `              componentState.showHtmlVisuals
+                ? (parseRawHtml ? HOH_VISUAL_REHYPE_PLUGINS : HOH_LITERAL_VISUAL_REHYPE_PLUGINS)
+                : (parseRawHtml ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS)`],
     ['  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {',
       '  const clipboardSearchRegistry = useContext(RegistryContext);\n  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {'],
     ['  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false) => {', `  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false, signal?: AbortSignal) => {
@@ -1248,6 +1251,7 @@ function markdownHtml(code: string): string {
       '        resolveCopyPaths={async (signal) =>\n          markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(signal), cwd)'],
   ], 'import { isTauri } from "@tauri-apps/api/core";\n'
     + `import { HtmlDocument as HohHtmlDocument } from ${JSON.stringify(preview)};\n`
+    + `import { rehypeHtmlVisualReplies } from ${JSON.stringify(visuals)};\n`
     + `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(config)};\n`
     + 'import { RegistryContext } from "@effect/atom-react";\n'
     + 'import { useContext } from "react";\n'
@@ -1257,6 +1261,7 @@ function markdownHtml(code: string): string {
 function externalMarkdownImage(code: string): string {
   const component = resolve(UI, 'src/t3-entry/preview/ExternalImageApproval.tsx');
   const config = resolve(HOST, 'config.ts');
+  const visuals = resolve(UI, 'src/t3-entry/preview/html-visual-replies.ts');
   return anchorPatch('ChatMarkdownMedia.tsx', code, [[
     '  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);',
     `  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);

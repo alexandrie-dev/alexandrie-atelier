@@ -1,4 +1,4 @@
-import { stripImageContextReferences } from './composer.ts';
+import { stripAttachmentContextReferences } from './composer.ts';
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, isAttachmentOnlyBootstrapPrompt } from '../t3/base/shared/composerContextReferences.ts';
 import { truncate } from '../t3/base/shared/String.ts';
 
@@ -47,7 +47,7 @@ function isTitleFiller(value: string): boolean {
 }
 
 export function titleSource(prompt: string, limit = MAX_PROMPT_LENGTH): string {
-  const source = stripImageContextReferences(prompt)
+  const source = stripAttachmentContextReferences(prompt)
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ')
     .trim();
   return isAttachmentOnlyBootstrapPrompt(source) ? '' : boundExcerpt(source, limit);
@@ -182,6 +182,20 @@ Examples
 ${existing}
 Conversation excerpts, oldest first, as JSON:
 ${JSON.stringify(excerpts)}`;
+}
+
+/** Remove presentation formatting only from fresh model output, before validation. */
+export function generatedTitleCandidate(value: unknown): string {
+  if (typeof value !== 'string' || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return '';
+  const stripPeriod = (text: string) => text.trim().replace(/[.。]$/u, '').trimEnd();
+  let title = stripPeriod(value);
+  for (const [open, close] of [['«', '»'], ['“', '”'], ['„', '“'], ['"', '"'], ["'", "'"], ['**', '**'], ['`', '`']]) {
+    if (title.startsWith(open) && title.endsWith(close)) {
+      title = stripPeriod(title.slice(open.length, -close.length));
+      break;
+    }
+  }
+  return shortGeneratedTitle(title.replace(/\p{Zs}+/gu, ' '), MAX_NEW_TITLE_WORDS);
 }
 
 export function shortGeneratedTitle(value: unknown, maxWords = MAX_TITLE_WORDS): string {

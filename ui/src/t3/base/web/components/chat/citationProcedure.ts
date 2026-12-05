@@ -146,6 +146,9 @@ export function citedThreadSnapshot(input: {
         item.status === "completed" &&
         sentMessageFromToolItem(item) !== undefined),
   )?.item;
+  // The first render of a long chat can contain just its provisional tail. Wait for
+  // the journal before starting an addressed read for a missing citation.
+  if (item === undefined && input.status === "synchronizing" && input.error === null) return null;
   return {
     message: item === undefined ? null : item.type === "user_message" ? "other" : "assistant",
     hasMoreHistory: input.history.hasMoreHistory,
