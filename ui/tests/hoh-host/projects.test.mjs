@@ -30,6 +30,44 @@ const create = (projectId, workspaceRoot, title = workspaceRoot.split('/').at(-1
 });
 const failureOf = exit => exit.cause[0].error;
 
+test('absolute previews follow the file’s registered project after the chat changes folders', async () => {
+  const first = '/work/first';
+  const second = '/work/second';
+  const worktree = '/work/first-feature';
+  const nested = '/work/first/vendor';
+  const path = `${worktree}/src/example.py`;
+  const engine = new FakeEngine({ folders: [first, second, worktree, nested] });
+  const storage = new MemoryStorage();
+  const reads = [];
+  engine.readProjectFile = async input => {
+    reads.push(input);
+    const relativePath = input.path.startsWith('/') ? input.path.slice(input.cwd.length + 1) : input.path;
+    return { relativePath, contents: 'code', byteLength: 4, truncated: false };
+  };
+  const { client } = connect(engine, storage);
+  await client.call('projects.mutate', create('first', first));
+  await client.call('projects.mutate', create('second', second));
+  await client.call('projects.mutate', create('nested', nested));
+
+  const external = { cwd: second, relativePath: path };
+  const refused = failureOf(await client.request('projects.readFile', external));
+  assert.equal(refused.failure, 'workspace_path_outside_root');
+  assert.equal(refused.operationPath, path);
+  assert.deepEqual(reads, []);
+
+  await client.call('projects.mutate', create('feature', worktree));
+  assert.equal((await client.call('projects.readFile', external)).contents, 'code');
+  assert.equal((await connect(engine, storage).client.call('projects.readFile', { ...external, cwd: first })).contents, 'code');
+  await client.call('projects.readFile', { cwd: second, relativePath: `${nested}/dependency.ts` });
+  await client.call('projects.readFile', { cwd: first, relativePath: 'src/example.py', allowMissing: true });
+  assert.deepEqual(reads, [
+    { cwd: worktree, path, allowMissing: false },
+    { cwd: worktree, path, allowMissing: false },
+    { cwd: nested, path: `${nested}/dependency.ts`, allowMissing: false },
+    { cwd: first, path: 'src/example.py', allowMissing: true },
+  ]);
+});
+
 test('project paths keep trailing spaces and a changed resolved folder refuses the first message', async () => {
   const spaced = '/home/person/Projects/site ';
   const engine = new FakeEngine({ folders: ['/home/person/Documents/HoH', spaced, '/home/person/Projects/site'] });
