@@ -4,6 +4,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Button } from "~/components/ui/button";
+import { openCommandPalette } from "~/commandPaletteBus";
 import { Spinner } from "~/components/ui/spinner";
 import {
   type AssetResource,
@@ -1323,6 +1324,11 @@ export default function FilePreviewPanel({
     token: string;
   } | null>(null);
   const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;
+  const canAddPreviewProject =
+    environmentId === "hoh-local" &&
+    isHostFile &&
+    file.readError?.failure === "workspace_path_outside_root" &&
+    file.readError.operationPath === relativePath;
   // Folder links fail file reads; retain mutation refresh to detect conversion to files. Host folders own
   // roots; folderTrail keeps descendants.
   const breadcrumbPath =
@@ -1858,8 +1864,21 @@ export default function FilePreviewPanel({
             >
               <div className="my-auto flex shrink-0 flex-col gap-3 px-6 py-6 text-center text-xs leading-relaxed">
                 <p className="text-destructive">
-                  {file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
+                  {canAddPreviewProject
+                    ? <T>Add the folder containing this file as a project, then retry.</T>
+                    : file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
                 </p>
+                {canAddPreviewProject ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mx-auto"
+                    onClick={() => openCommandPalette({ open: "add-project" })}
+                  >
+                    <T>Add project</T>
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="sm"
