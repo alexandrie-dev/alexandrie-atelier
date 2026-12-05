@@ -1,5 +1,22 @@
 /* Окно защиты, вид как у панели разрешения в T3: спокойная карточка и кнопки; красным остаётся только маленькая метка риска. Только var(--…) из tokens.css. */
 
+:root[data-approval-theme] {
+  --color-bg: var(--approval-canvas);
+  --color-raised: var(--approval-surface);
+  --color-raised-hi: var(--approval-raised);
+  --color-fg: var(--approval-text);
+  --color-fg-2: var(--approval-muted);
+  --color-muted: var(--approval-muted);
+  --color-dim: var(--approval-muted);
+  --border: var(--approval-border);
+  --border-card: var(--approval-border);
+  --border-field: var(--approval-border);
+  --color-row-hover: var(--approval-hover);
+  --color-row-active: var(--approval-hover);
+  --color-focus: var(--approval-focus);
+}
+:root[data-approval-theme="light"] { color-scheme: light; }
+
 .ap-page {
   display: flex; align-items: center; justify-content: center;
   min-height: var(--viewport-height); padding: var(--space-4);
@@ -64,3 +81,21 @@
 .ap-details { margin-block-end: var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--color-muted); }
 .ap-details summary { cursor: pointer; }
 .ap-details pre { margin-block-start: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+[data-approval-theme] .hoh-page { font-family: var(--approval-font, var(--font-sans)); }
+[data-approval-theme] .ap-details pre { font-family: var(--approval-code-font, monospace); }
+[data-approval-theme] .ap-risk[data-risk='high'] { background: var(--approval-risk-surface); color: var(--approval-risk); }
+[data-approval-theme] .ap-guard {
+  border-radius: calc(min(var(--approval-radius, var(--radius)), var(--radius-card)) + var(--radius));
+}
+[data-approval-theme] .ap-actions .btn,
+[data-approval-theme] .ap-why {
+  border-radius: min(var(--approval-radius, var(--radius)), var(--radius-card));
+}
+[data-approval-theme] .ap-safe {
+  background: var(--approval-accent);
+  color: var(--approval-accent-text);
+}
+[data-approval-theme] .ap-safe:hover:not(:disabled) {
+  background: var(--approval-accent-hover);
+}

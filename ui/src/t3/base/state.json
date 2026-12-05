@@ -53,7 +53,8 @@
     "web/speech/browserPcmCapture.ts",
     "web/speech/browserVoiceInput.ts",
     "web/speech/pcmWorklet.ts",
-    "web/terminalUiStateStore.ts"
+    "web/terminalUiStateStore.ts",
+    "web/themePalette.ts"
   ],
   "stubs": [
     "@betteroffice/docx/editor",

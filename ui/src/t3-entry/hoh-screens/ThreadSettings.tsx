@@ -5,7 +5,7 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from '~/component
 import { useSearchableSetting } from '~/components/settings/settingsSearch';
 import { useScopedSettings, useUpdateScopedSettings } from '~/components/settings/useScopedSettings';
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '~/components/ui/select';
-import { usePrimaryEnvironment } from '~/state/environments';
+import { useEnvironmentProviders, usePrimaryEnvironment } from '~/state/environments';
 
 export function ThreadsSettingsPanel() {
   const gt = useGT();
@@ -13,10 +13,12 @@ export function ThreadsSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const config = usePrimaryEnvironment()?.serverConfig;
-  const provider = config?.providers.find(item => item.instanceId === settings.defaultModelSelection?.instanceId);
+  const environment = usePrimaryEnvironment();
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers = environment ? providersByEnvironment.get(environment.environmentId) : undefined;
+  const provider = providers?.find(item => item.instanceId === settings.defaultModelSelection?.instanceId);
   const modes = runtimeModeOptions.filter(mode => provider?.supportedRuntimeModes?.includes(mode));
-  const options = resolveRuntimeModeOptions(modes, config?.managedPolicy, messages);
+  const options = resolveRuntimeModeOptions(modes, environment?.serverConfig?.managedPolicy, messages);
   const chosen = runtimeModeConfig[settings.defaultRuntimeMode];
 
   return (

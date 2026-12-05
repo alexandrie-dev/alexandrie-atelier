@@ -1,0 +1,33 @@
+/* The helpers are used in portals outside the workspace layout, so they read the
+   active document palette. Keep the media viewer and Quick View's own frame. */
+.dialog-glass:not(.hoh-quick-view) {
+  --contrast-foreground: var(--contrast-popover-foreground);
+  background-color: color-mix(in srgb, var(--popover) var(--glass-opacity), transparent);
+  border-color: var(--contrast-border);
+  color: var(--contrast-popover-foreground);
+}
+
+.dialog-backdrop {
+  background-color: color-mix(in srgb, var(--app-chrome-background, var(--background)) 64%, transparent);
+}
+
+:is(
+  [data-slot="menu-popup"],
+  [data-slot="select-popup"],
+  [data-slot="combobox-popup"],
+  [data-slot="popover-popup"],
+  [data-context-menu="true"]
+) {
+  --contrast-foreground: var(--contrast-popover-foreground);
+}
+
+.dropdown-glass:is(
+  [data-slot="menu-popup"],
+  [data-slot="combobox-popup"],
+  [data-slot="popover-popup"],
+  [data-slot="tooltip-popup"],
+  [data-context-menu="true"]
+),
+[data-slot="select-popup"] > .dropdown-glass {
+  border-color: var(--contrast-border);
+}
