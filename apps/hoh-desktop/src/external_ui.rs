@@ -109,6 +109,34 @@ pub struct WorkspaceBackdrop {
     tint: String,
     foreground: String,
     art: Option<WorkspaceBackdropArt>,
+    theme: Option<WorkspaceTheme>,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceTheme {
+    mode: WorkspaceThemeMode,
+    reduce_transparency: bool,
+    surface: String,
+    raised: String,
+    overlay: String,
+    foreground: String,
+    muted_foreground: String,
+    border: String,
+    input: String,
+    accent: String,
+    accent_foreground: String,
+    focus: String,
+    warning: String,
+    warning_foreground: String,
+    warning_surface: String,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum WorkspaceThemeMode {
+    Light,
+    Dark,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -129,16 +157,41 @@ enum BackdropFit {
     Stretch,
 }
 
+fn is_workspace_color(color: &str) -> bool {
+    color.len() == 9
+        && color.starts_with('#')
+        && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
 impl WorkspaceBackdrop {
     fn is_valid(&self) -> bool {
         [&self.color, &self.tint, &self.foreground]
             .into_iter()
-            .all(|color| {
-                color.len() == 9
-                    && color.starts_with('#')
-                    && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
-            })
+            .all(|color| is_workspace_color(color))
             && self.art.as_ref().is_none_or(WorkspaceBackdropArt::is_valid)
+            && self.theme.as_ref().is_none_or(WorkspaceTheme::is_valid)
+    }
+}
+
+impl WorkspaceTheme {
+    fn is_valid(&self) -> bool {
+        [
+            &self.surface,
+            &self.raised,
+            &self.overlay,
+            &self.foreground,
+            &self.muted_foreground,
+            &self.border,
+            &self.input,
+            &self.accent,
+            &self.accent_foreground,
+            &self.focus,
+            &self.warning,
+            &self.warning_foreground,
+            &self.warning_surface,
+        ]
+        .into_iter()
+        .all(|color| is_workspace_color(color))
     }
 }
 
@@ -2225,12 +2278,16 @@ mod linux {
                             "fit": art.fit,
                         })
                     });
-                json!({
+                let mut detail = json!({
                     "color": backdrop.color,
                     "tint": backdrop.tint,
                     "foreground": backdrop.foreground,
                     "art": art,
-                })
+                });
+                if let Some(theme) = &backdrop.theme {
+                    detail["theme"] = json!(theme);
+                }
+                detail
             }
             None => json!({ "color": "#111111ff", "tint": "#00000000", "foreground": "#f2f1eeff" }),
         };
@@ -2804,7 +2861,47 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use serde_json::json;
         use std::os::unix::fs::symlink;
+
+        #[test]
+        fn workspace_backdrop_accepts_optional_valid_theme() {
+            let mut payload = json!({
+                "color": "#182338ff",
+                "tint": "#04090b00",
+                "foreground": "#f8f2edff",
+            });
+            let legacy: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
+            assert!(legacy.is_valid());
+            assert!(legacy.theme.is_none());
+
+            payload["theme"] = json!({
+                "mode": "dark",
+                "reduceTransparency": true,
+                "surface": "#252a3aff",
+                "raised": "#31394dff",
+                "overlay": "#263448ff",
+                "foreground": "#f2eefaff",
+                "mutedForeground": "#c3c4d2ff",
+                "border": "#989eaf80",
+                "input": "#c3c4d24f",
+                "accent": "#87a2f9ff",
+                "accentForeground": "#111827ff",
+                "focus": "#9eb2ffff",
+                "warning": "#ffb976ff",
+                "warningForeground": "#ffe0bbff",
+                "warningSurface": "#d1864224",
+            });
+            let themed: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
+            assert!(themed.is_valid());
+            assert_eq!(json!(themed.theme.as_ref().unwrap()), payload["theme"]);
+
+            payload["theme"]["accent"] = json!("red");
+            let malformed: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
+            assert!(!malformed.is_valid());
+            payload["theme"]["mode"] = json!("auto");
+            assert!(serde_json::from_value::<WorkspaceBackdrop>(payload).is_err());
+        }
 
         fn has_workspace_chat_bridge(snapshot: &Snapshot) -> bool {
             snapshot

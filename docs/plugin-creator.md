@@ -210,6 +210,15 @@ HoH проверяет контрольную сумму модуля и свя�
   `await sdk.appearance.useHostBackground()`, чтобы подключить фон HoH.
   После успешного вызова задайте прозрачный фон холсту плагина.
   HoH рисует фон активной темы и учитывает настройку пониженной прозрачности.
+  Событие окна `hoh-workspace-backdrop` содержит цвета `color`, `tint` и
+  `foreground`. В новых сборках событие также содержит объект `theme` с
+  `mode` (`light` или `dark`), `reduceTransparency` и цветами активной
+  палитры T3 в формате `#RRGGBBAA`. Событие передаёт `surface`, `raised`, `overlay`,
+  `foreground`, `mutedForeground`, `border`, `input`, `accent`,
+  `accentForeground`, `focus`, `warning`, `warningForeground` и
+  `warningSurface`. Подпишитесь на событие перед вызовом метода и
+  обновляйте оформление при каждом событии. В старых сборках `theme` может
+  отсутствовать.
   Метод использует текущие разрешения SDK v6. Для сборок, где `sdk.appearance`
   ещё отсутствует, сохраните резервный фон.
 

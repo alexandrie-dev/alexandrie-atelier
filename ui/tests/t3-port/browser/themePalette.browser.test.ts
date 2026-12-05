@@ -2,6 +2,7 @@ import { converter } from "culori/fn";
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";
+import { readWorkspaceBackdrop } from "../../../src/t3-entry/hoh-screens/workspace-backdrop";
 import { getThemeSnapshot, refreshTheme, setAppearanceMode, setTheme } from "~/hooks/useTheme";
 import {
   getStandardPaintedThemeColors,
@@ -58,6 +59,56 @@ describe("standard painted theme colors", () => {
       }
     } finally {
       root.classList.remove("dark");
+    }
+  });
+
+  it("exports the active workspace colors and transparency preference after a theme switch", () => {
+    const root = document.documentElement;
+    const previousStyle = root.getAttribute("style");
+    const previousDark = root.classList.contains("dark");
+    const surface = document.body.appendChild(document.createElement("div"));
+    try {
+      root.classList.remove("dark");
+      root.style.setProperty("--card", "#f0e2d4");
+      root.style.setProperty("--hoh-surface-raised", "#ffeddd");
+      root.style.setProperty("--primary", "#1a694a");
+      root.style.setProperty("--primary-foreground", "#ffffff");
+      const { theme: light } = readWorkspaceBackdrop(surface, false);
+      expect(light).toMatchObject({
+        mode: "light",
+        reduceTransparency: false,
+        surface: "#f0e2d4ff",
+        raised: "#ffedddff",
+        accent: "#1a694aff",
+        accentForeground: "#ffffffff",
+      });
+
+      root.classList.add("dark");
+      root.style.setProperty("--card", "#181d2e");
+      root.style.setProperty("--hoh-surface-raised", "#27324d");
+      root.style.setProperty("--primary", "rgb(120 160 255)");
+      root.style.setProperty("--primary-foreground", "#081125");
+      const { theme: dark } = readWorkspaceBackdrop(surface, true);
+      expect(dark).toMatchObject({
+        mode: "dark",
+        reduceTransparency: true,
+        surface: "#181d2eff",
+        raised: "#27324dff",
+        accent: "#78a0ffff",
+        accentForeground: "#081125ff",
+      });
+      for (const theme of [light, dark]) {
+        for (const [role, value] of Object.entries(theme)) {
+          if (role !== "mode" && role !== "reduceTransparency") {
+            expect(value, role).toMatch(/^#[0-9a-f]{8}$/);
+          }
+        }
+      }
+    } finally {
+      if (previousStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", previousStyle);
+      root.classList.toggle("dark", previousDark);
+      surface.remove();
     }
   });
 });

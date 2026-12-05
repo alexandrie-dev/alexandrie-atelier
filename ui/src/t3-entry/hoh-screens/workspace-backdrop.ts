@@ -14,6 +14,25 @@ interface WorkspaceBackdrop {
   tint: string;
   foreground: string;
   art?: BackdropArt;
+  theme: WorkspaceTheme;
+}
+
+interface WorkspaceTheme {
+  mode: 'light' | 'dark';
+  reduceTransparency: boolean;
+  surface: string;
+  raised: string;
+  overlay: string;
+  foreground: string;
+  mutedForeground: string;
+  border: string;
+  input: string;
+  accent: string;
+  accentForeground: string;
+  focus: string;
+  warning: string;
+  warningForeground: string;
+  warningSurface: string;
 }
 
 const transparent = '#00000000';
@@ -44,6 +63,36 @@ function canvasColor(styles: CSSStyleDeclaration): string {
   return '#111111ff';
 }
 
+function readWorkspaceTheme(styles: CSSStyleDeclaration, dark: boolean, reduceTransparency: boolean): WorkspaceTheme {
+  const color = (fallback: string, ...roles: string[]) => {
+    const value = roles.map(role => styles.getPropertyValue(role).trim())
+      .find(candidate => CSS.supports('color', candidate));
+    return value ? colorValue(value, fallback) : fallback;
+  };
+  const surface = color(dark ? '#242428ff' : '#ffffffff', '--card');
+  const foreground = color(dark ? '#f2f1eeff' : '#17171aff', '--contrast-card-foreground', '--card-foreground', '--foreground');
+  const border = color(dark ? '#79798180' : '#ccccd2ff', '--hoh-surface-edge', '--contrast-border', '--border');
+  const accent = color(dark ? '#bbb9ffff' : '#4b4fb8ff', '--primary');
+  const warning = color(dark ? '#ffb971ff' : '#b6681bff', '--warning');
+  return {
+    mode: dark ? 'dark' : 'light',
+    reduceTransparency,
+    surface,
+    raised: color(surface, '--hoh-surface-raised', '--surface-raised'),
+    overlay: color(surface, '--popover'),
+    foreground,
+    mutedForeground: color(dark ? '#c1c1c6ff' : '#55555eff', '--contrast-muted-foreground', '--muted-foreground'),
+    border,
+    input: color(border, '--contrast-input', '--input'),
+    accent,
+    accentForeground: color(dark ? '#18182aff' : '#ffffffff', '--primary-foreground'),
+    focus: color(accent, '--ring'),
+    warning,
+    warningForeground: color(warning, '--warning-foreground'),
+    warningSurface: color(dark ? '#ffb97129' : '#b6681b14', '--warning-surface'),
+  };
+}
+
 function steelSource(element: SVGSVGElement, width: number, height: number): string {
   if (steelImage?.element === element && steelImage.width === width && steelImage.height === height) {
     return steelImage.source;
@@ -61,16 +110,19 @@ function steelSource(element: SVGSVGElement, width: number, height: number): str
 
 export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: boolean): WorkspaceBackdrop {
   const root = document.documentElement;
+  const styles = getComputedStyle(root);
+  const dark = root.classList.contains('dark');
   const inset = surface.closest('[data-slot="sidebar-inset"]');
   const shell = inset?.closest('[data-hoh-shell]');
   const page = getComputedStyle(surface);
   const base = shell ? colorValue(getComputedStyle(shell).backgroundColor, transparent) : transparent;
   const backdrop: WorkspaceBackdrop = {
-    color: base.endsWith('00') ? canvasColor(getComputedStyle(root)) : base,
+    color: base.endsWith('00') ? canvasColor(styles) : base,
     tint: inset ? colorValue(getComputedStyle(inset).backgroundColor, transparent) : transparent,
     foreground: colorValue(page.color, '#f2f1eeff'),
+    theme: readWorkspaceTheme(styles, dark, reduceTransparency),
   };
-  if (!shell || reduceTransparency || !root.classList.contains('dark')) return backdrop;
+  if (!shell || reduceTransparency || !dark) return backdrop;
 
   const { x, y, width, height } = shell.getBoundingClientRect();
   if (width <= 0 || height <= 0) return backdrop;
