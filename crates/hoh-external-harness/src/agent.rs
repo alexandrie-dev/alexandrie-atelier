@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use hoh_agent::conversation_memory::recall_context;
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentOptions, AgentStatus, AgentStatusChanged,
     AssistantStreamFrame, AssistantStreamOutcome, CancelCauseError, CancelOptions, Inbox,
@@ -850,39 +851,16 @@ impl ExternalAgent {
             Ok(images) => images,
             Err(failure) => return TurnOutcome::Failed(failure),
         };
-        let checked = match self
-            .shared
-            .ctx
-            .get::<hoh_working_directory::WorkingDirectoryKey>()
-        {
-            Some(service) => service.verify_for_spawn(&self.session),
-            None => hoh_working_directory::verify_session_directory(&self.session, &self.cwd()),
-        };
-        match checked {
-            Ok((cwd, identity)) if cwd == session.cwd && identity == session.cwd_identity => {}
-            Ok(_) => {
-                return TurnOutcome::Failed(HarnessFailure::new(
-                    code::IO,
-                    "Рабочая папка разговора изменилась до отправки сообщения",
-                ));
-            }
-            Err(error) => {
-                return TurnOutcome::Failed(HarnessFailure::new(
-                    code::IO,
-                    format!("Рабочая папка разговора недоступна: {error}"),
-                ));
-            }
-        }
         // The answer to the prompt is awaited together with the events: a harness may stream
         // the turn before it answers, and a stop before the answer must not be lost.
         let text = prompt_text(&self.ctx, messages);
         let current_text_len = text.len();
-        let text = if session.needs_branch_context {
+        let mut text = if session.needs_branch_context {
             branch_prompt(&self.session.snapshot_events(None, None), log.turn, text)
         } else {
             text
         };
-        let history_prefix_len = text.len() - current_text_len;
+        let mut history_prefix_len = text.len() - current_text_len;
         let mut params = PromptParams {
             session_id: self.id.to_string(),
             turn_id: turn_id.clone(),
@@ -903,6 +881,45 @@ impl ExternalAgent {
             None
         };
         let is_goal_command = goal_prompt.is_some();
+        if !is_goal_command
+            && let Some((_, context)) =
+                recall_context(&self.ctx, &self.session, messages, signal).await
+        {
+            // The common adapter path also serves text-only harnesses. Keep the synthetic
+            // context out of our stored user message and out of slash-command dispatch.
+            text.insert_str(history_prefix_len, &context);
+            history_prefix_len += context.len();
+        }
+        if signal.aborted() {
+            // Adapters that end their process on Stop still need the cancellation branch below.
+            if !stop_ends_process {
+                return TurnOutcome::Aborted;
+            }
+        } else {
+            let checked = match self
+                .shared
+                .ctx
+                .get::<hoh_working_directory::WorkingDirectoryKey>()
+            {
+                Some(service) => service.verify_for_spawn(&self.session),
+                None => hoh_working_directory::verify_session_directory(&self.session, &self.cwd()),
+            };
+            match checked {
+                Ok((cwd, identity)) if cwd == session.cwd && identity == session.cwd_identity => {}
+                Ok(_) => {
+                    return TurnOutcome::Failed(HarnessFailure::new(
+                        code::IO,
+                        "Рабочая папка разговора изменилась до отправки сообщения",
+                    ));
+                }
+                Err(error) => {
+                    return TurnOutcome::Failed(HarnessFailure::new(
+                        code::IO,
+                        format!("Рабочая папка разговора недоступна: {error}"),
+                    ));
+                }
+            }
+        }
         let mut prompt = goal_prompt.unwrap_or_else(|| {
             params.text = text;
             let prompt = session

@@ -1,0 +1,17 @@
+{
+  "id": "mem0",
+  "name": "Mem0 Memory",
+  "version": "0.1.0",
+  "entry": "AuthorPlugin",
+  "description": "Response preferences, personal facts and project memory for every Atelier harness.",
+  "repository": "https://github.com/alexandrie-dev/alexandrie-atelier/tree/main/plugins/mem0",
+  "permissions": {"observe": ["turn/finished"], "journal": ["capture"], "network": ["Configured Mem0 server"]},
+  "panel": {
+    "title": "Atelier Memory",
+    "record": "capture",
+    "fields": [
+      {"key": "projectId", "label": "Project ID"},
+      {"key": "status", "label": "Last memory action"}
+    ]
+  }
+}

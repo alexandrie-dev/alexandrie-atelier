@@ -1,9 +1,10 @@
 //! Window inventory of linked plugins and their current loader state.
+use hoh_agent::conversation_memory::ConversationMemoryKey;
 use hoh_kernel::{Cfg, Context, FiberState, Inject, NoConfig, Plugin, Service};
 use hoh_loader::{EntryStatus, LoaderKey};
 use hoh_protocol::{PluginInventoryItem, PluginListParams};
 use hoh_sdk_jsonrpc_server::HohRpcMethods;
-use hoh_session::{SessionId, Sessions};
+use hoh_session::{Session, SessionId, Sessions};
 use serde_json::Value;
 
 #[derive(Inject)]
@@ -13,15 +14,34 @@ pub struct Deps {
     sessions: Service<Sessions>,
 }
 pub struct PluginInventory;
+
+fn memory_panel(session: &Session, record: &str) -> Option<Value> {
+    let events = session.own_events();
+    let entries = events.iter().filter(|event| event.event_type() == record);
+    let latest = entries
+        .clone()
+        .max_by_key(|event| event.data()["turn"].as_u64())?;
+    // A readiness message can arrive while a save is still running. Keep the latest
+    // action for the current scope visible, even if its completion arrived later.
+    let action = entries
+        .filter(|event| {
+            event.data()["projectId"] == latest.data()["projectId"] && event.data()["ready"] != true
+        })
+        .max_by_key(|event| event.data()["turn"].as_u64());
+    Some(action.unwrap_or(latest).data().clone())
+}
+
 impl Plugin for PluginInventory {
     const NAME: &'static str = "hoh:plugin-inventory";
     type Config = NoConfig;
     type Deps = Deps;
     async fn apply(ctx: Context, deps: Deps, _: Cfg<NoConfig>) -> Result<(), hoh_kernel::Error> {
+        let services = ctx.root();
         deps.methods
             .register(&ctx, "hoh/plugins/list", move |params| {
                 let loader = deps.loader.clone();
                 let sessions = deps.sessions.clone();
+                let services = services.clone();
                 async move {
                     let params: PluginListParams = serde_json::from_value(params)?;
                     let session = params
@@ -50,6 +70,11 @@ impl Plugin for PluginInventory {
                                 Some("Plugin configuration or resolution failed".into()),
                             ),
                             (None, Some(entry)) => match entry.fiber {
+                                Some(fiber) if fiber.state() == FiberState::Active
+                                    && *id == "mem0" && services.get::<ConversationMemoryKey>().is_none() => (
+                                    "disabled",
+                                    Some("Enable memory in atelier-memory.json in the engine data folder".into()),
+                                ),
                                 Some(fiber) if fiber.state() == FiberState::Active => {
                                     ("mounted", None)
                                 }
@@ -66,6 +91,9 @@ impl Plugin for PluginInventory {
                             .map(|record| format!("plugin:{id}/{record}"));
                         let data = session.as_ref().and_then(|session| {
                             record.as_ref().and_then(|record| {
+                                if *id == "mem0" {
+                                    return memory_panel(&session, record);
+                                }
                                 session
                                     .snapshot_events(None, None)
                                     .iter()
@@ -90,5 +118,53 @@ impl Plugin for PluginInventory {
                 }
             })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoh_kernel::Kernel;
+    use hoh_session::{SessionStore, append_plugin_record};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_ready_record_does_not_hide_the_result_of_a_save() {
+        let kernel = Kernel::start();
+        let store = SessionStore::new();
+        let session = store
+            .create(
+                &kernel.root(),
+                Some("memory-panel".into()),
+                Default::default(),
+            )
+            .unwrap();
+        let record = "plugin:mem0/capture";
+        let write = |turn, project, ready, status| {
+            append_plugin_record(
+                &session,
+                record,
+                json!({"turn": turn, "projectId": project, "ready": ready, "status": status}),
+            )
+            .unwrap();
+        };
+        write(2, "project", true, "Ready for explicit memory requests");
+        write(1, "project", false, "Saved a project fact");
+        assert_eq!(
+            memory_panel(&session, record).unwrap()["status"],
+            "Saved a project fact"
+        );
+        write(3, "project", false, "Memory writes are busy");
+        write(0, "project", false, "Older result");
+        assert_eq!(
+            memory_panel(&session, record).unwrap()["status"],
+            "Memory writes are busy"
+        );
+        write(4, "new project", true, "Ready for explicit memory requests");
+        assert_eq!(
+            memory_panel(&session, record).unwrap()["projectId"],
+            "new project"
+        );
+        kernel.shutdown().await;
     }
 }

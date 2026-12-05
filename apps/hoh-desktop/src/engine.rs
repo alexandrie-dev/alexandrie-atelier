@@ -585,6 +585,7 @@ fn supervise(
             continue;
         }
         let mut ready = false;
+        let mut prompt_memory_scope = false;
         let mut restart_requested = false;
         let mut ready_at = None;
         let started = Instant::now();
@@ -610,7 +611,7 @@ fn supervise(
                 }
                 Ok(Message::Request {
                     method,
-                    params,
+                    mut params,
                     reply,
                     on_send,
                     deadline,
@@ -645,6 +646,13 @@ fn supervise(
                     if let Some(on_send) = on_send {
                         on_send(generation, &id);
                     }
+                    if method == "session/prompt"
+                        && !prompt_memory_scope
+                        && let Some(params) = params.as_object_mut()
+                    {
+                        // Older engines accept the same handshake but reject unknown prompt fields.
+                        params.remove("memoryScope");
+                    }
                     if transport
                         .send(framing::request(json!(id), &method, params))
                         .is_err()
@@ -675,6 +683,7 @@ fn supervise(
                             if error.is_some() || !valid_initialize_result(&result) {
                                 break;
                             }
+                            prompt_memory_scope = result["hoh"]["promptMemoryScope"] == true;
                             ready = true;
                             failures = 0;
                             last_activity = Instant::now();
