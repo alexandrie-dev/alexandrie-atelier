@@ -96,7 +96,6 @@ try {
   try {
     await page.goto(ORIGIN + '/');
     await page.getByRole('button', { name: 'Start', exact: true }).click();
-    await page.getByRole('button', { name: 'Start without a project', exact: true }).click();
     const editor = page.getByRole('textbox').last();
     await editor.fill(IMAGE_TEXT);
     await editor.press('Enter');

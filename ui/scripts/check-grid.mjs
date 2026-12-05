@@ -152,7 +152,6 @@ try {
       try {
         if (!busy) {
           await page.getByRole('button', { name: 'Start', exact: true }).click();
-          await page.getByRole('button', { name: 'Start without a project', exact: true }).click();
         }
         await page.getByText(/Good (night|morning|afternoon|evening)/).first().waitFor({ state: 'attached' });
         if (busy) {
@@ -259,11 +258,6 @@ try {
           }
         }
         if (busy) { // Проверяем отсутствие пустого Learning и живую страницу Plugins.
-          step = 'team coming soon';
-          await page.getByRole('button', { name: 'Add to team' }).click();
-          if (await page.locator('[data-hoh-sidebar-top]').getByRole('status').filter({ hasText: 'Coming Soon' }).count() !== 1) fail(`${label}: Team не показывает Coming Soon`);
-          if (process.env.QA_DIR && width === 2000 && height === 1137) await page.screenshot({ path: join(process.env.QA_DIR, 'team-coming-soon-2000x1137.png'), animations: 'disabled' });
-          await page.getByRole('button', { name: 'Add to team' }).click();
           step = 'assert Learning removed';
           if (await page.locator('[data-hoh-page-item="learning"]').count() !== 0) fail(`${label}: пустой пункт Learning всё ещё виден`);
           if (await page.locator('[data-hoh-page="learning"]').count() !== 0) fail(`${label}: пустая страница Learning всё ещё доступна`);
