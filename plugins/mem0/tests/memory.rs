@@ -5,7 +5,10 @@ use hoh_kernel::{Context, Kernel};
 use hoh_llm::{ContentBlock, MessageSource, UserMessage};
 use hoh_loader::{ProfileContext, ProfileContextKey};
 use hoh_plugin_mem0::AuthorPlugin;
-use hoh_session::{Session, SessionEventEmitted, SessionStore, SurfaceIntent};
+use hoh_session::{
+    CreateSessionOptions, Session, SessionEventEmitted, SessionLogOffset, SessionStore,
+    SurfaceIntent, build_fork_seed,
+};
 use hoh_timeout::AbortController;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
@@ -61,6 +64,7 @@ async fn mem0_stub(listener: TcpListener) {
                 let id = request["filters"]["user_id"].as_str().unwrap();
                 let query = request["query"].as_str().unwrap();
                 assert!(!query.contains("ghp_abcdefghijklmnopqrstuvwxyz"));
+                assert!(!query.contains("fixture-password"));
                 let mut results = memories
                     .get(id)
                     .into_iter()
@@ -184,7 +188,7 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
     disabled.dispose().await;
     std::fs::write(home.path().join("atelier-memory.json"), "{bad settings").unwrap();
     let malformed = ctx.plugin::<AuthorPlugin>(json!({})).unwrap();
-    malformed.settled().await.unwrap();
+    assert!(malformed.settled().await.is_err());
     assert!(ctx.get::<ConversationMemoryKey>().is_none());
     malformed.dispose().await;
     let settings = json!({
@@ -269,9 +273,10 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
 
     let signal = AbortController::new().signal();
     let query = "What do I need to know? ghp_abcdefghijklmnopqrstuvwxyz";
-    let (_, same_project) = recall_context(&ctx, &[message(query, Some("atelier"))], &signal)
-        .await
-        .unwrap();
+    let (_, same_project) =
+        recall_context(&ctx, &session, &[message(query, Some("atelier"))], &signal)
+            .await
+            .unwrap();
     assert!(same_project.contains("the integration stub speaks JSONL"));
     assert!(same_project.contains("The project uses window fixtures"));
     assert!(same_project.contains("Run checks locally"));
@@ -280,26 +285,95 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
     assert!(!same_project.contains("foreign fact"));
     assert!(!same_project.contains("failed fact"));
 
-    let (_, other_project) = recall_context(&ctx, &[message(query, Some("ai-sexter"))], &signal)
+    assert!(
+        recall_context(
+            &ctx,
+            &session,
+            &[message(query, Some("ai-sexter"))],
+            &signal
+        )
         .await
+        .is_none()
+    );
+    complete(
+        &session,
+        5,
+        &message("Remember for this project: mixed scope", Some("ai-sexter")),
+        None,
+        "completed",
+    );
+    let paused = tokio::time::timeout(Duration::from_secs(3), received.recv())
+        .await
+        .unwrap()
         .unwrap();
+    assert_eq!(
+        paused["status"],
+        "Memory is paused for this conversation's history"
+    );
+    assert!(
+        recall_context(&ctx, &session, &[message(query, Some("atelier"))], &signal)
+            .await
+            .is_none()
+    );
+
+    let fresh = store
+        .create(&ctx, Some("fresh-chat".into()), Default::default())
+        .unwrap();
+    let (_, other_project) =
+        recall_context(&ctx, &fresh, &[message(query, Some("ai-sexter"))], &signal)
+            .await
+            .unwrap();
     assert!(other_project.contains("I maintain our internal code guides"));
     assert!(other_project.contains("Use the remote check host"));
     for hidden in [
         "the integration stub speaks JSONL",
         "Run checks locally",
         "foreign fact",
+        "mixed scope",
     ] {
         assert!(!other_project.contains(hidden));
     }
-    let (_, scratch) = recall_context(&ctx, &[message(query, None)], &signal)
+    let quoted = " password=\"fixture-password\"";
+    let boundary_query = "x".repeat(2049 - quoted.len()) + quoted;
+    let (_, scratch) = recall_context(&ctx, &fresh, &[message(&boundary_query, None)], &signal)
         .await
         .unwrap();
     assert!(scratch.contains("Give the conclusion first"));
     assert!(!scratch.contains("Run checks locally"));
     let mut private = message("private plugin prompt", None);
     private.source.data.clear();
-    assert!(recall_context(&ctx, &[private], &signal).await.is_none());
+    assert!(
+        recall_context(&ctx, &fresh, std::slice::from_ref(&private), &signal)
+            .await
+            .is_none()
+    );
+    complete(
+        &fresh,
+        1,
+        &private,
+        Some("Private plugin reply"),
+        "completed",
+    );
+    let history = fresh.own_events();
+    let boundary = history.last().unwrap().seq();
+    let fork = store
+        .create(
+            &ctx,
+            Some("private-fork".into()),
+            CreateSessionOptions {
+                seed: Some(build_fork_seed(&history, boundary).unwrap()),
+                inherited_event_count: Some(
+                    SessionLogOffset::new(u64::from(boundary) + 1).unwrap(),
+                ),
+                meta: Some(json!({"parentSession": fresh.id().as_ref(), "isSeeded": true})),
+            },
+        )
+        .unwrap();
+    assert!(
+        recall_context(&ctx, &fork, &[message(query, Some("atelier"))], &signal)
+            .await
+            .is_none()
+    );
 
     let other_kernel = Kernel::start();
     let other_ctx = other_kernel.root();
@@ -312,10 +386,17 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
         .settled()
         .await
         .unwrap();
-    let (_, other_profile) =
-        recall_context(&other_ctx, &[message(query, Some("atelier"))], &signal)
-            .await
-            .unwrap();
+    let other = SessionStore::new()
+        .create(&other_ctx, Some("other-chat".into()), Default::default())
+        .unwrap();
+    let (_, other_profile) = recall_context(
+        &other_ctx,
+        &other,
+        &[message(query, Some("atelier"))],
+        &signal,
+    )
+    .await
+    .unwrap();
     assert!(other_profile.contains("Run checks locally"));
     assert!(!other_profile.contains("I maintain our internal code guides"));
     assert!(!other_profile.contains("the integration stub speaks JSONL"));
@@ -325,4 +406,78 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
     assert!(ctx.get::<ConversationMemoryKey>().is_none());
     kernel.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn reports_explicit_capture_saturation_and_shutdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings =
+        json!({"enabled": true, "endpoint": format!("http://{}", listener.local_addr().unwrap())});
+    let kernel = Kernel::start();
+    let ctx = kernel.root();
+    let home = tempfile::tempdir().unwrap();
+    profile(&ctx, home.path()).await;
+    std::fs::write(
+        home.path().join("atelier-memory.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    let plugin = ctx.plugin::<AuthorPlugin>(json!({})).unwrap();
+    plugin.settled().await.unwrap();
+    let (sender, mut received) = mpsc::unbounded_channel();
+    ctx.on_contained::<SessionEventEmitted>(move |event| {
+        if event.event.event_type() == "plugin:mem0/capture" {
+            let _ = sender.send(event.event.data().clone());
+        }
+        Ok(())
+    })
+    .unwrap();
+    let store = SessionStore::new();
+    let session = store
+        .create(&ctx, Some("busy-chat".into()), Default::default())
+        .unwrap();
+    let remember = message("Remember about me: a personal fact", None);
+    complete(&session, 1, &remember, None, "completed");
+    let (_stalled, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    for turn in 2..=40 {
+        complete(
+            &session,
+            turn,
+            &message("Just chatting", None),
+            None,
+            "completed",
+        );
+    }
+    for turn in 41..=80 {
+        complete(&session, turn, &remember, None, "completed");
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let event = received.recv().await.unwrap();
+            if event["turn"] == 80 {
+                assert_eq!(event["status"], "Memory writes are busy. Try again shortly");
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    plugin.dispose().await;
+    let events = session.own_events();
+    for (turn, status) in [
+        (1, "Could not confirm the memory write before shutdown"),
+        (41, "Memory write stopped before sending"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type() == "plugin:mem0/capture"
+                    && event.data()["turn"] == turn
+                    && event.data()["status"] == status)
+        );
+    }
+    kernel.shutdown().await;
 }

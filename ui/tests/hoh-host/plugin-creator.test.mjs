@@ -43,6 +43,7 @@ for (const executor of ['claude', 'codex']) {
     const prompts = engine.requests.filter(call => call.method === 'session/prompt');
     assert.equal(prompts.length, 1);
     assert.equal(prompts[0].params.sessionId, threadId);
+    assert.ok(!('memoryScope' in prompts[0].params));
     const [{ text }] = prompts[0].params.contentBlocks;
     assert(text.startsWith('# Author an external HoH plugin\n'));
     assert.match(text, /Do not require Git, a HoH checkout, or a build of the app/);
@@ -72,6 +73,25 @@ for (const executor of ['claude', 'codex']) {
     assert.equal(engine.sessionAccess.get(threadId), 'confirm');
   });
 }
+
+test('a side chat forked from Plugin Creator keeps its prompts out of memory', async t => {
+  const { api, engine, host } = await setup(t);
+  const threadId = await api.launch({ projectId: 'author', executor: 'claude', brief });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  const sideId = 'plugin-creator-side-chat';
+  await host.handlers().unary['orchestration.dispatchCommand']({
+    type: 'thread.fork', commandId: 'create-private-side-chat', sourceThreadId: threadId, targetThreadId: sideId,
+    sourcePoint: { type: 'latest_stable' }, title: 'Side chat', sideChat: true,
+  });
+  await host.handlers().unary['orchestration.launchThread']({
+    commandId: 'private-side-prompt', threadId: sideId, projectId: 'author',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    initialMessage: { messageId: 'side-message', text: 'Discuss the authoring brief', attachments: [] },
+  });
+  const sent = engine.requests.find(request => request.method === 'session/prompt' && request.params.sessionId === sideId);
+  assert.ok(sent);
+  assert.ok(!('memoryScope' in sent.params));
+});
 
 test('replays old Plugin Creator chats with the brief visible and leaves later messages intact', async () => {
   const { ThreadModel } = await built.load('threads');

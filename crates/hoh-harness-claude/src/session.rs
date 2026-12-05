@@ -2461,6 +2461,12 @@ mod tests {
             prompt_content(&params, history.len(), &skills),
             json!([{ "type": "text", "text": params.text }])
         );
+        let context = format!("{history}Atelier memory: a fact that mentions $notes.\n\n");
+        params.text = format!("{context}Tell me about the project");
+        assert_eq!(
+            prompt_content(&params, context.len(), &skills),
+            json!([{ "type": "text", "text": params.text }])
+        );
         params.text = format!("{history}/notes now");
         assert_eq!(
             prompt_content(&params, history.len(), &skills),

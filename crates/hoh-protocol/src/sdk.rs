@@ -50,9 +50,12 @@ optional!(InitializeResult {
     #[schemars(required)]
     hoh: Option<HohInitializeResult>,
 });
-object!(HohInitializeResult {
+optional!(HohInitializeResult {
     protocol_version: u32,
-    approvals: ApprovalHost
+    approvals: ApprovalHost,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    prompt_memory_scope: Option<bool>,
 });
 choices!(SessionInteractionMode { Default => "default", Plan => "plan" });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

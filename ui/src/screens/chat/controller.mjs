@@ -578,7 +578,7 @@ export class ChatController {
     this.projection.setRunning(true); this.publish(); this.update({ draft: '', error: '' });
     try {
       const result = await this.transport.request('session/prompt', {
-        sessionId: this.sessionId, contentBlocks: [{ type: 'text', text: value }], memoryScope: {},
+        sessionId: this.sessionId, contentBlocks: [{ type: 'text', text: value }],
       });
       if (ownEpoch !== this.epoch) return;
       this.projection.receipt(localId, result.messageId); this.publish();

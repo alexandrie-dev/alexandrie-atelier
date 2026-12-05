@@ -923,7 +923,8 @@ impl ReactLoopAgent {
                 .iter()
                 .any(|message| message.source.kind == "user")
             {
-                memory_context = recall_context(&self.ctx, &decision.messages, signal).await;
+                memory_context =
+                    recall_context(&self.ctx, &self.session, &decision.messages, signal).await;
             }
             let step_result = self
                 .step(&decision, turn, step, memory_context.as_ref())

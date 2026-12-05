@@ -254,6 +254,8 @@ test('changing a project folder updates new chats, preserves existing chat cwd, 
   assert.equal(moved.workspaceRoot, '/home/person/Projects/renamed');
   assert.equal(host.threads.get('history').cwd, '/home/person/Projects/site');
   assert(engine.projectFolders.has('/home/person/Projects/renamed'));
+  await client.call('projects.mutate', create('p-new', '/home/person/Projects/site'));
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'history' })).thread.projectId, 'p-site');
 });
 
 test('a chat whose history names a project folder joins that project; refusing the folder fails the start in English', async () => {

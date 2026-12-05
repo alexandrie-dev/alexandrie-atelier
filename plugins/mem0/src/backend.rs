@@ -4,19 +4,61 @@ use reqwest::{Client, Url, header::HeaderValue, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    time::Duration,
+};
 
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 const TOP_K: usize = 4;
+const NAMESPACE_FILE: &str = "atelier-memory-id";
+
+fn read_namespace(mut file: File) -> io::Result<[u8; 32]> {
+    let mut namespace = [0; 32];
+    file.read_exact(&mut namespace)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid memory ID",
+        ));
+    }
+    Ok(namespace)
+}
+
+pub fn profile_namespace(home: &Path) -> io::Result<[u8; 32]> {
+    let path = home.join(NAMESPACE_FILE);
+    match File::open(&path) {
+        Ok(file) => return read_namespace(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let mut namespace = [0; 32];
+    getrandom::fill(&mut namespace).map_err(|error| io::Error::other(error.to_string()))?;
+    let mut file = tempfile::NamedTempFile::new_in(home)?;
+    file.write_all(&namespace)?;
+    file.as_file().sync_all()?;
+    // Concurrent engine starts read the same fully written ID. The losing temporary
+    // file is removed by its owner.
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(namespace),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            read_namespace(File::open(path)?)
+        }
+        Err(error) => Err(error.error),
+    }
+}
 
 pub struct Mem0 {
     client: Client,
     endpoint: Url,
     credential: Option<CredentialRef>,
     credentials: Service<Credentials>,
-    profile_namespace: String,
+    profile_namespace: [u8; 32],
 }
 
 #[derive(Deserialize)]
@@ -35,7 +77,7 @@ impl Mem0 {
         endpoint: Url,
         credential: Option<&str>,
         credentials: Service<Credentials>,
-        profile_namespace: String,
+        profile_namespace: [u8; 32],
     ) -> Result<Self, Error> {
         let client = Client::builder()
             .no_proxy()
@@ -58,7 +100,7 @@ impl Mem0 {
             "personal"
         };
         let mut hash = Sha256::new();
-        hash.update(self.profile_namespace.as_bytes());
+        hash.update(self.profile_namespace);
         hash.update(b"\0");
         hash.update(domain);
         hash.update(b"\0");
@@ -131,5 +173,31 @@ impl Mem0 {
             return Err(format!("Mem0 returned HTTP {}", response.status().as_u16()).into());
         }
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_starts_use_one_random_id_per_engine_home() {
+        let home = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let open = || {
+            barrier.wait();
+            profile_namespace(home.path()).unwrap()
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(open);
+            let second = open();
+            (first.join().unwrap(), second)
+        });
+        assert_eq!(first, second);
+        assert_eq!(first, profile_namespace(home.path()).unwrap());
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(first, profile_namespace(other.path()).unwrap());
+        std::fs::write(home.path().join(NAMESPACE_FILE), b"invalid").unwrap();
+        assert!(profile_namespace(home.path()).is_err());
     }
 }

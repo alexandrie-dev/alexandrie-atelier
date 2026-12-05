@@ -1,6 +1,6 @@
 use crate::{MemoryService, clean_text};
 use hoh_agent::conversation_memory::MemoryScope;
-use hoh_session::{Session, SessionEvent, append_plugin_record};
+use hoh_session::{Session, SessionEvent, SessionLogOffset, SessionSeq, append_plugin_record};
 use serde_json::{Value, json};
 
 pub const RECORD: &str = "plugin:mem0/capture";
@@ -18,11 +18,31 @@ const PERSONAL_EXTRACTION: &str = concat!(
     "project information, credentials, temporary details and guesses. Preserve the original language."
 );
 
-/// One main user/assistant exchange from a committed, successful turn.
-struct Exchange {
-    scope: MemoryScope,
-    user: String,
-    assistant: Option<String>,
+pub enum Action {
+    Status(&'static str),
+    Save {
+        payload: Value,
+        success: &'static str,
+        failure: &'static str,
+    },
+}
+
+pub struct Capture {
+    session: Session,
+    turn: Value,
+    project_id: Option<String>,
+    pub action: Action,
+}
+
+impl Capture {
+    pub fn record(&self, status: &str) -> Result<(), hoh_kernel::Error> {
+        append_plugin_record(
+            &self.session,
+            RECORD,
+            json!({"turn": self.turn, "projectId": self.project_id.as_deref().unwrap_or("No project"), "status": status}),
+        )?;
+        Ok(())
+    }
 }
 
 fn text(content: &Value) -> String {
@@ -45,41 +65,6 @@ fn text(content: &Value) -> String {
         }
     }
     result
-}
-
-fn exchange(session: &Session, end: &SessionEvent) -> Option<Exchange> {
-    let events = session.own_events();
-    let offset = u64::from(end.seq()).checked_sub(u64::from(session.inherited_event_count()))?;
-    let before_end = events.get(..usize::try_from(offset).ok()?)?;
-    let start = before_end.iter().rposition(|event| {
-        event.event_type() == "turn/start" && event.data()["turn"] == end.data()["turn"]
-    })?;
-    let turn = &before_end[start + 1..];
-    let user_index = turn.iter().rposition(|event| {
-        event.event_type() == "user/message" && event.data()["source"]["kind"] == "user"
-    })?;
-    let data = turn[user_index].data();
-    let scope = MemoryScope::from_message_source(&data["source"])?;
-    let user = text(&data["content"]);
-    if user.is_empty() || user.trim_start().starts_with('/') {
-        return None;
-    }
-    let assistant = turn[user_index + 1..].iter().rev().find_map(|event| {
-        let data = event.data();
-        if event.event_type() != "assistant/message"
-            || data.get("parentCallId").is_some()
-            || data["interrupted"] == true
-        {
-            return None;
-        }
-        let text = text(&data["message"]["content"]);
-        (!text.is_empty()).then_some(text)
-    });
-    Some(Exchange {
-        scope,
-        user,
-        assistant,
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,68 +101,138 @@ fn explicit_fact(text: &str) -> Option<(Target, &str)> {
 }
 
 impl MemoryService {
-    pub async fn capture(&self, session: &Session, end: &SessionEvent) {
-        let Some(exchange) = exchange(session, end) else {
-            return;
-        };
-        let project_id = exchange.scope.project_id.as_deref();
-        let status = if let Some((target, fact)) = explicit_fact(&exchange.user) {
+    pub fn prepare_capture(&self, session: &Session, end: &SessionEvent) -> Option<Capture> {
+        let end_seq = u64::from(end.seq());
+        let start = (u64::from(session.inherited_event_count())..end_seq)
+            .rev()
+            .find(|&seq| {
+                SessionSeq::new(seq)
+                    .ok()
+                    .and_then(|seq| session.event_at(seq))
+                    .is_some_and(|event| {
+                        event.event_type() == "turn/start"
+                            && event.data()["turn"] == end.data()["turn"]
+                    })
+            })?;
+        let end_offset = SessionLogOffset::new(end_seq).ok()?;
+        let events = session.snapshot_events(
+            Some(SessionLogOffset::new(start + 1).ok()?),
+            Some(end_offset),
+        );
+        let mut users = events.iter().enumerate().rev().filter(|(_, event)| {
+            event.event_type() == "user/message" && event.data()["source"]["kind"] == "user"
+        });
+        let (user_index, user_event) = users.next()?;
+        let data = user_event.data();
+        let scope = MemoryScope::from_message_source(&data["source"])?;
+        let project_id = scope.project_id.as_deref();
+        let mut lines = data["content"].as_array()?.iter().filter_map(|block| {
+            block["text"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| block["type"] == "text" && !text.is_empty())
+        });
+        let first = lines.next()?;
+        if first.starts_with('/') {
+            return None;
+        }
+        let action = if users.any(|(_, event)| {
+            MemoryScope::from_message_source(&event.data()["source"]).as_ref() != Some(&scope)
+        }) || !scope.allows_history(session, Some(end_offset))
+        {
+            self.capture_status(
+                session,
+                project_id,
+                "Memory is paused for this conversation's history",
+            )?
+        } else if explicit_fact(first).is_some() {
+            let user = text(&data["content"]);
+            let (target, fact) = explicit_fact(&user)?;
             if target == Target::Project && project_id.is_none() {
-                "Choose a project to save this fact"
+                Action::Status("Choose a project to save this fact")
             } else if fact.is_empty() {
-                "Enter a fact after the colon"
+                Action::Status("Enter a fact after the colon")
             } else if let Some(mem0) = &self.mem0 {
                 let id = (target == Target::Project).then_some(project_id).flatten();
-                let payload = json!({
-                    "user_id": mem0.user_id(id),
-                    "messages": [{"role": "user", "content": fact}],
-                    "infer": false,
-                    "metadata": {"atelier_session_id": session.id().as_ref(), "atelier_turn": end.data()["turn"]},
-                });
-                match mem0.save(&payload).await {
-                    Ok(()) if target == Target::Personal => "Saved a personal fact",
-                    Ok(()) => "Saved a project fact",
-                    Err(_) => "Could not save this fact to Mem0",
+                Action::Save {
+                    payload: json!({
+                        "user_id": mem0.user_id(id),
+                        "messages": [{"role": "user", "content": fact}],
+                        "infer": false,
+                        "metadata": {"atelier_session_id": session.id().as_ref(), "atelier_turn": end.data()["turn"]},
+                    }),
+                    success: if target == Target::Personal {
+                        "Saved a personal fact"
+                    } else {
+                        "Saved a project fact"
+                    },
+                    failure: "Could not save this fact to Mem0",
                 }
             } else {
-                "Configure a Mem0 server to save facts"
+                Action::Status("A configured Mem0 server is required to save facts")
             }
         } else if let Some(mem0) = &self.mem0
             && self.settings.auto_capture(project_id)
-            && let Some(assistant) = exchange.assistant
+            && let Some(assistant) = events[user_index + 1..].iter().rev().find_map(|event| {
+                let data = event.data();
+                if event.event_type() != "assistant/message"
+                    || data.get("parentCallId").is_some()
+                    || data["interrupted"] == true
+                {
+                    return None;
+                }
+                let text = text(&data["message"]["content"]);
+                (!text.is_empty()).then_some(text)
+            })
         {
-            let payload = json!({
-                "user_id": mem0.user_id(project_id),
-                "messages": [
-                    {"role": "user", "content": exchange.user},
-                    {"role": "assistant", "content": assistant},
-                ],
-                "infer": true,
-                "prompt": if project_id.is_some() { PROJECT_EXTRACTION } else { PERSONAL_EXTRACTION },
-                "metadata": {"atelier_session_id": session.id().as_ref(), "atelier_turn": end.data()["turn"]},
-            });
-            match mem0.save(&payload).await {
-                Ok(()) if project_id.is_some() => "Sent the turn for project fact extraction",
-                Ok(()) => "Sent the turn for personal fact extraction",
-                Err(_) => "Could not send this turn to Mem0",
+            Action::Save {
+                payload: json!({
+                    "user_id": mem0.user_id(project_id),
+                    "messages": [
+                        {"role": "user", "content": text(&data["content"])},
+                        {"role": "assistant", "content": assistant},
+                    ],
+                    "infer": true,
+                    "prompt": if project_id.is_some() { PROJECT_EXTRACTION } else { PERSONAL_EXTRACTION },
+                    "metadata": {"atelier_session_id": session.id().as_ref(), "atelier_turn": end.data()["turn"]},
+                }),
+                success: if project_id.is_some() {
+                    "Sent the turn for project fact extraction"
+                } else {
+                    "Sent the turn for personal fact extraction"
+                },
+                failure: "Could not send this turn to Mem0",
             }
         } else {
-            // Normally we only need the first record to expose the project ID in the plugin panel.
-            if session
-                .own_events()
-                .iter()
-                .any(|event| event.event_type() == RECORD)
-            {
-                return;
-            }
-            "Ready for explicit memory requests"
+            self.capture_status(session, project_id, "Ready for explicit memory requests")?
         };
-        if append_plugin_record(
-            session,
-            RECORD,
-            json!({"turn": end.data()["turn"], "projectId": project_id.unwrap_or("No project"), "status": status}),
-        ).is_err() {
-            self.logger.warn(format_args!("could not record the Atelier memory action"));
+        Some(Capture {
+            session: session.clone(),
+            turn: end.data()["turn"].clone(),
+            project_id: scope.project_id,
+            action,
+        })
+    }
+
+    fn capture_status(
+        &self,
+        session: &Session,
+        project_id: Option<&str>,
+        status: &'static str,
+    ) -> Option<Action> {
+        let events = session.own_events();
+        let previous = events
+            .iter()
+            .rev()
+            .find(|event| event.event_type() == RECORD);
+        if let Some(previous) = previous
+            && previous.data()["projectId"] == project_id.unwrap_or("No project")
+        {
+            if status == "Ready for explicit memory requests" || previous.data()["status"] == status
+            {
+                return None;
+            }
         }
+        Some(Action::Status(status))
     }
 }

@@ -941,11 +941,11 @@ export class HohHost {
     return undefined;
   }
 
-  /** A chat whose history names a project's folder belongs to that project. */
+  /** Infer a project's folder for chats that have no project yet. */
   private placeByFolder(thread: ThreadModel, inferWorkspace = true) {
     if (!thread.cwd) return;
     const folder = this.folderAt(thread.cwd);
-    if (folder && thread.projectId !== folder.id) {
+    if (folder && thread.projectId === HOH_PROJECT_ID) {
       thread.projectId = folder.id;
       this.homes.set(thread.id, folder.id);
       this.save();
@@ -4080,6 +4080,12 @@ export class HohHost {
       ...encoded,
       ...(prompt || !(edit?.blocks.length || uploads.length) ? [{ type: 'text', text: prompt }] : []),
     ];
+    const projectId = thread.projectId;
+    const validMemoryProject = projectId.trim() === projectId && projectId.length > 0
+      && !/\p{Cc}/u.test(projectId) && new TextEncoder().encode(projectId).byteLength <= 128;
+    const memoryScope = thread.pluginCreator || isSecretaryThreadId(thread.id) || edit?.authoringPrefix !== undefined
+      ? undefined
+      : projectId === HOH_PROJECT_ID ? {} : validMemoryProject ? { projectId } : undefined;
     const processGeneration = this.accessProcessGeneration;
     // session/prompt deduplicates a supplied messageId against the durable journal and rejects
     // changed content. That makes explicit retry safe for Kimi too, without an automatic resend.
@@ -4091,9 +4097,7 @@ export class HohHost {
         sessionId: thread.id,
         ...(retryable ? { messageId } : {}),
         contentBlocks,
-        ...(thread.pluginCreator || isSecretaryThreadId(thread.id) ? {} : {
-          memoryScope: thread.projectId === HOH_PROJECT_ID ? {} : { projectId: thread.projectId },
-        }),
+        ...(memoryScope === undefined ? {} : { memoryScope }),
         ...(!thread.builtin ? { executorModel: selection.model } : {}),
         hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
         interactionMode: thread.executor !== 'claude' ? 'default' : interactionMode ?? thread.interactionMode,
@@ -4834,6 +4838,7 @@ export class HohHost {
         createdAt: this.now(), model: source.model, executor: source.executor, mode: 'confirm', projectId: source.projectId,
       });
       child.sideChat = sideChat;
+      child.pluginCreator = source.pluginCreator;
       child.cwd = source.cwd;
       child.loaded = true;
       this.resumedSessions.add(targetId);

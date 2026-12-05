@@ -3,6 +3,7 @@
 use futures_util::future::BoxFuture;
 use hoh_kernel::{Context, ServiceKey};
 use hoh_llm::UserMessage;
+use hoh_session::{Session, SessionLogOffset};
 use hoh_timeout::AbortSignal;
 use serde_json::Value;
 
@@ -24,17 +25,39 @@ impl MemoryScope {
     }
 
     pub fn from_value(value: &Value) -> Option<Self> {
-        let scope = value
-            .as_object()
-            .filter(|scope| scope.keys().all(|key| key == "projectId"))?;
-        let project_id = match scope.get("projectId") {
-            Some(id) => {
-                let id = id.as_str().filter(|id| valid_project_id(id))?;
-                Some(id.to_owned())
+        Some(Self {
+            project_id: project_id(value)?.map(str::to_owned),
+        })
+    }
+
+    /// Keep a conversation in its original memory scope. A fork must not adopt a
+    /// scope for inherited user input whose scope is unknown (such as a private chat).
+    pub fn allows_history(&self, session: &Session, to: Option<SessionLogOffset>) -> bool {
+        let inherited = u64::from(session.inherited_event_count());
+        session.snapshot_events(None, to).iter().all(|event| {
+            let source = &event.data()["source"];
+            if event.event_type() != "user/message" || source["kind"] != "user" {
+                return true;
             }
-            None => None,
-        };
-        Some(Self { project_id })
+            match source.get(MEMORY_SCOPE_FIELD) {
+                Some(value) => self.matches(value),
+                None => u64::from(event.seq()) >= inherited,
+            }
+        })
+    }
+
+    fn matches(&self, value: &Value) -> bool {
+        project_id(value) == Some(self.project_id.as_deref())
+    }
+}
+
+fn project_id(value: &Value) -> Option<Option<&str>> {
+    let scope = value
+        .as_object()
+        .filter(|scope| scope.keys().all(|key| key == "projectId"))?;
+    match scope.get("projectId") {
+        Some(id) => Some(Some(id.as_str().filter(|id| valid_project_id(id))?)),
+        None => Some(None),
     }
 }
 
@@ -61,17 +84,32 @@ impl ServiceKey for ConversationMemoryKey {
 /// Slash commands keep their original syntax. Cancellation stops any outstanding recall.
 pub async fn recall_context(
     ctx: &Context,
+    session: &Session,
     messages: &[UserMessage],
     signal: &AbortSignal,
 ) -> Option<(hoh_llm::MessageId, String)> {
     let memory = ctx.get::<ConversationMemoryKey>()?;
-    let message = messages
+    let mut users = messages
         .iter()
         .rev()
-        .find(|msg| msg.source.kind == "user")?;
+        .filter(|msg| msg.source.kind == "user");
+    let message = users.next()?;
     let scope = MemoryScope::from_value(message.source.data.get(MEMORY_SCOPE_FIELD)?)?;
-    if let Some(text) = message.content.iter().find_map(|block| block.text_value())
-        && text.trim_start().starts_with('/')
+    if let Some(text) = message.content.iter().find_map(|block| {
+        block
+            .text_value()
+            .map(str::trim_start)
+            .filter(|text| !text.is_empty())
+    }) && text.starts_with('/')
+    {
+        return None;
+    }
+    if users.any(|msg| {
+        !msg.source
+            .data
+            .get(MEMORY_SCOPE_FIELD)
+            .is_some_and(|value| scope.matches(value))
+    }) || !scope.allows_history(session, None)
     {
         return None;
     }

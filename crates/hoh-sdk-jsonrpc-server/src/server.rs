@@ -693,6 +693,7 @@ impl HarnessSdkJsonRpcServer {
             hoh: host.map(|_| HohInitializeResult {
                 protocol_version: HOH_PROTOCOL_VERSION,
                 approvals: ApprovalHost::Host,
+                prompt_memory_scope: Some(true),
             }),
         })
     }

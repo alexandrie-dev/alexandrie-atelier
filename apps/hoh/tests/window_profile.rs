@@ -1994,6 +1994,11 @@ async fn compiled_plugin_is_mounted_and_listed_by_window_engine() {
         .expect("example plugin");
     assert_eq!(plugin["status"], "mounted", "{plugin}");
     assert_eq!(plugin["manifest"]["panel"]["title"], "Последний ход");
+    let memory = plugins
+        .iter()
+        .find(|p| p["id"] == "mem0")
+        .expect("Mem0 plugin");
+    assert_eq!(memory["status"], "disabled", "{memory}");
     send(
         &mut stdin,
         json!({"jsonrpc":"2.0","id":"shutdown","method":"shutdown","params":{}}),

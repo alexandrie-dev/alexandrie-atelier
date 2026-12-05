@@ -219,7 +219,7 @@ export type ImageTag = "image";
 
 export type InitializeParams = { "cwd": string; "approvalRequests"?: boolean; "provider": string; "model": string; "reasoningEffort"?: string; "maxTokens"?: number; "capabilities"?: { "userQuestions"?: boolean; "approvals"?: "host"; }; "hoh"?: { "protocolVersion": number; "approvalKey"?: string; }; };
 
-export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; }; };
+export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; "promptMemoryScope"?: boolean; }; };
 
 export type InternetMode = "ask" | "public" | "deny";
 

@@ -678,6 +678,95 @@ async fn an_external_harness_gets_project_memory_but_the_journal_keeps_the_user_
     env.close().await;
 }
 
+#[tokio::test]
+async fn waiting_for_memory_preserves_stop_and_the_last_working_directory_check() {
+    #[derive(Default)]
+    struct WaitingMemory {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    impl ConversationMemory for WaitingMemory {
+        fn context_for<'a>(
+            &'a self,
+            _: MemoryScope,
+            _: &'a UserMessage,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Some("Project memory\n\n".to_owned())
+            })
+        }
+    }
+
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let memory = Arc::new(WaitingMemory::default());
+    env.ctx
+        .provide::<ConversationMemoryKey>(memory.clone())
+        .await
+        .unwrap();
+    let harness = StopEndsProcessHarness(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: PathBuf::from(STUB),
+        args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    })));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "stop-stub", Arc::new(harness))
+        .unwrap();
+    let agent = env
+        .create_with(
+            "pending-recall",
+            AgentOptions {
+                provider: Some(Live::Value("stop-stub".into())),
+                ..env.options()
+            },
+        )
+        .await;
+    let send = || {
+        let mut source = MessageSource::new("user");
+        source
+            .data
+            .insert("memoryScope".into(), json!({"projectId": "atelier"}));
+        agent
+            .followup(create_user_message(NewUserMessage {
+                content: vec![ContentBlock::text("echo should never reach the harness")],
+                source,
+            }))
+            .unwrap();
+    };
+
+    send();
+    tokio::time::timeout(Duration::from_secs(5), memory.entered.notified())
+        .await
+        .unwrap();
+    agent
+        .cancel(AgentCancelCause::User, CancelOptions::default())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), agent.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    assert!(answers(&agent).is_empty());
+    turn(&agent, "hello").await;
+    assert_eq!(counter(&dirs, "starts"), 2);
+
+    send();
+    tokio::time::timeout(Duration::from_secs(5), memory.entered.notified())
+        .await
+        .unwrap();
+    std::fs::rename(&dirs.work, dirs.work.with_extension("old")).unwrap();
+    std::fs::create_dir(&dirs.work).unwrap();
+    memory.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), agent.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_turn_end(&agent)["kind"], "error");
+    assert_eq!(answers(&agent), ["Hello from native-1 turn 1"]);
+    env.close().await;
+}
+
 /// The text of the `tool/result` events, by call id.
 fn results(agent: &Arc<dyn Agent>) -> Vec<(String, String, Value)> {
     of_type(agent, "tool/result")

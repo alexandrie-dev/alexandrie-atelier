@@ -1,4 +1,5 @@
 //! Window inventory of linked plugins and their current loader state.
+use hoh_agent::conversation_memory::ConversationMemoryKey;
 use hoh_kernel::{Cfg, Context, FiberState, Inject, NoConfig, Plugin, Service};
 use hoh_loader::{EntryStatus, LoaderKey};
 use hoh_protocol::{PluginInventoryItem, PluginListParams};
@@ -18,10 +19,12 @@ impl Plugin for PluginInventory {
     type Config = NoConfig;
     type Deps = Deps;
     async fn apply(ctx: Context, deps: Deps, _: Cfg<NoConfig>) -> Result<(), hoh_kernel::Error> {
+        let services = ctx.root();
         deps.methods
             .register(&ctx, "hoh/plugins/list", move |params| {
                 let loader = deps.loader.clone();
                 let sessions = deps.sessions.clone();
+                let services = services.clone();
                 async move {
                     let params: PluginListParams = serde_json::from_value(params)?;
                     let session = params
@@ -50,6 +53,11 @@ impl Plugin for PluginInventory {
                                 Some("Plugin configuration or resolution failed".into()),
                             ),
                             (None, Some(entry)) => match entry.fiber {
+                                Some(fiber) if fiber.state() == FiberState::Active
+                                    && *id == "mem0" && services.get::<ConversationMemoryKey>().is_none() => (
+                                    "disabled",
+                                    Some("Enable memory in atelier-memory.json in the engine data folder".into()),
+                                ),
                                 Some(fiber) if fiber.state() == FiberState::Active => {
                                     ("mounted", None)
                                 }
@@ -66,6 +74,14 @@ impl Plugin for PluginInventory {
                             .map(|record| format!("plugin:{id}/{record}"));
                         let data = session.as_ref().and_then(|session| {
                             record.as_ref().and_then(|record| {
+                                if *id == "mem0" {
+                                    // A slow write from an earlier turn cannot hide the status
+                                    // of a newer explicit memory request.
+                                    return session.own_events().iter()
+                                        .filter(|event| event.event_type() == record)
+                                        .max_by_key(|event| event.data()["turn"].as_u64())
+                                        .map(|event| event.data().clone());
+                                }
                                 session
                                     .snapshot_events(None, None)
                                     .iter()

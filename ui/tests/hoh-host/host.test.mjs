@@ -344,6 +344,7 @@ test('the secretary uses an ordinary selected harness and returns a completed pr
     assert.equal(launched.projection.messages[0].text, 'Обнови роадмап.');
     assert.equal(await host.secretaryChat.hasThread(threadId), true);
     const sent = engine.requests.find(request => request.method === 'session/prompt').params;
+    assert.ok(!('memoryScope' in sent));
     assert.match(sent.contentBlocks[0].text, /"context":\{"focus":"Roadmap"\}/);
     assert.match(sent.contentBlocks[0].text, /User message:\nОбнови роадмап\.$/);
 
