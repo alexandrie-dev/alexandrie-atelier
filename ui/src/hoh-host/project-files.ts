@@ -36,7 +36,9 @@ export function projectFileHandlers(
         await start();
         let projectRoot = cwd;
         if (relativePath.startsWith('/')) {
-          const targetRoot = projectRootForPath(roots(), relativePath, cwd);
+          // Match the native path components, then pass the original spelling for native validation.
+          const lookupPath = '/' + relativePath.split('/').filter(part => part && part !== '.').join('/');
+          const targetRoot = projectRootForPath(roots(), lookupPath, cwd);
           if (targetRoot === undefined) {
             throw new RpcFailure({
               _tag: 'ProjectReadFileError', cwd, relativePath,

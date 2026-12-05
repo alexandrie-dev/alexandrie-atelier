@@ -36,6 +36,7 @@ test('absolute previews follow the file’s registered project after the chat ch
   const worktree = '/work/first-feature';
   const nested = '/work/first/vendor';
   const path = `${worktree}/src/example.py`;
+  const pathWithRepeatedSeparators = '/work//first-feature/./src/example.py';
   const engine = new FakeEngine({ folders: [first, second, worktree, nested] });
   const storage = new MemoryStorage();
   const reads = [];
@@ -58,11 +59,13 @@ test('absolute previews follow the file’s registered project after the chat ch
   await client.call('projects.mutate', create('feature', worktree));
   assert.equal((await client.call('projects.readFile', external)).contents, 'code');
   assert.equal((await connect(engine, storage).client.call('projects.readFile', { ...external, cwd: first })).contents, 'code');
+  await client.call('projects.readFile', { cwd: second, relativePath: pathWithRepeatedSeparators });
   await client.call('projects.readFile', { cwd: second, relativePath: `${nested}/dependency.ts` });
   await client.call('projects.readFile', { cwd: first, relativePath: 'src/example.py', allowMissing: true });
   assert.deepEqual(reads, [
     { cwd: worktree, path, allowMissing: false },
     { cwd: worktree, path, allowMissing: false },
+    { cwd: worktree, path: pathWithRepeatedSeparators, allowMissing: false },
     { cwd: nested, path: `${nested}/dependency.ts`, allowMissing: false },
     { cwd: first, path: 'src/example.py', allowMissing: true },
   ]);
