@@ -8,12 +8,12 @@ import { join, relative, resolve } from 'node:path';
 const UI = resolve(import.meta.dirname, '../..');
 const ROOT = resolve(UI, '..');
 const FORBIDDEN = [/API-ключ/i, /\/v1/, /провайдер/i, /движок|движк/i, /песочниц/i, /Только чтение/i, /Команда завершена/i, /Неизвестная ошибка/i, /код /i];
-/** The only places where a listed word is a value, not a text: model addresses and the exact local image-reference namespace pattern. */
+/** The only places where a listed word is a value, not a text: model addresses and local attachment-reference namespace patterns. */
 const ALLOWED = [
   { file: 'screens/firstrun/FirstRun.tsx', line: /const LOCAL_ADDRESS = /},
   { file: 't3-entry/hoh-screens/ModelConnectionSettings.tsx', line: /^const LOCAL_DEFAULT = 'http:\/\/127\.0\.0\.1:8080\/v1';$/ },
   { file: 'lib/providers.mjs', line: /v1/ },
-  { file: 'hoh-host/composer.ts', line: /^const IMAGE_CONTEXT_REFERENCE = / },
+  { file: 'hoh-host/composer.ts', line: /^const (?:IMAGE|FILE)_CONTEXT_REFERENCE = \// },
 ];
 
 function files(dir) {
