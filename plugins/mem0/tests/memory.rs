@@ -355,6 +355,11 @@ async fn captures_and_recalls_across_chats_without_crossing_project_or_profile_s
         "completed",
     );
     let history = fresh.own_events();
+    assert!(
+        recall_context(&ctx, &fresh, &[message(query, Some("atelier"))], &signal)
+            .await
+            .is_none()
+    );
     let boundary = history.last().unwrap().seq();
     let fork = store
         .create(

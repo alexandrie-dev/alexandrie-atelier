@@ -689,9 +689,12 @@ async fn waiting_for_memory_preserves_stop_and_the_last_working_directory_check(
         fn context_for<'a>(
             &'a self,
             _: MemoryScope,
-            _: &'a UserMessage,
+            message: &'a UserMessage,
         ) -> BoxFuture<'a, Option<String>> {
             Box::pin(async move {
+                if message.content[0].text_value() == Some("hello") {
+                    return None;
+                }
                 self.entered.notify_one();
                 self.release.notified().await;
                 Some("Project memory\n\n".to_owned())
@@ -724,20 +727,20 @@ async fn waiting_for_memory_preserves_stop_and_the_last_working_directory_check(
             },
         )
         .await;
-    let send = || {
+    let send = |text| {
         let mut source = MessageSource::new("user");
         source
             .data
             .insert("memoryScope".into(), json!({"projectId": "atelier"}));
         agent
             .followup(create_user_message(NewUserMessage {
-                content: vec![ContentBlock::text("echo should never reach the harness")],
+                content: vec![ContentBlock::text(text)],
                 source,
             }))
             .unwrap();
     };
 
-    send();
+    send("echo should never reach the harness");
     tokio::time::timeout(Duration::from_secs(5), memory.entered.notified())
         .await
         .unwrap();
@@ -749,10 +752,13 @@ async fn waiting_for_memory_preserves_stop_and_the_last_working_directory_check(
         .unwrap();
     assert_eq!(last_turn_end(&agent)["kind"], "aborted");
     assert!(answers(&agent).is_empty());
-    turn(&agent, "hello").await;
+    send("hello");
+    tokio::time::timeout(Duration::from_secs(5), agent.when_idle())
+        .await
+        .unwrap();
     assert_eq!(counter(&dirs, "starts"), 2);
 
-    send();
+    send("echo should never reach the harness");
     tokio::time::timeout(Duration::from_secs(5), memory.entered.notified())
         .await
         .unwrap();

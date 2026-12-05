@@ -1190,7 +1190,7 @@ fn the_bridge_sends_memory_scope_only_to_a_generation_that_advertises_it() {
         }),
     );
     let ready = || loop {
-        if matches!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), HostEvent::Status(value) if value["state"] == "ready")
+        if matches!(rx.recv_timeout(hoh_desktop::engine::SHUTDOWN_GRACE + Duration::from_secs(3)).unwrap(), HostEvent::Status(value) if value["state"] == "ready")
         {
             break;
         }
