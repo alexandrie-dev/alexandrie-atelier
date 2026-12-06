@@ -1,5 +1,5 @@
 import { converter } from "culori/fn";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { readWorkspaceBackdrop } from "../../../src/t3-entry/hoh-screens/workspace-backdrop";
@@ -111,6 +111,52 @@ describe("standard painted theme colors", () => {
       if (previousStyle === null) root.removeAttribute("style");
       else root.setAttribute("style", previousStyle);
       root.classList.toggle("dark", previousDark);
+      surface.remove();
+    }
+  });
+
+  it("reuses workspace colors until inherited tokens or their context change", () => {
+    const root = document.documentElement;
+    const body = document.body;
+    const rootStyle = root.getAttribute("style");
+    const bodyStyle = body.getAttribute("style");
+    const surface = body.appendChild(document.createElement("div"));
+    const append = vi.spyOn(root, "append");
+    try {
+      root.style.setProperty("--primary", "#1a694a");
+      root.style.setProperty("--primary-foreground", "#ffffff");
+      body.style.setProperty("--primary", "#78a0ff");
+      body.style.setProperty("--primary-foreground", "#081125");
+      body.style.setProperty("--card", "currentColor");
+      body.style.setProperty("--hoh-surface-raised", "light-dark(#ffeddd, #27324d)");
+      surface.style.color = "#181d2e";
+      surface.style.colorScheme = "dark";
+      const { theme } = readWorkspaceBackdrop(surface, false);
+      expect(theme).toMatchObject({
+        accent: "#78a0ffff",
+        accentForeground: "#081125ff",
+        surface: "#181d2eff",
+        raised: "#27324dff",
+      });
+
+      append.mockClear();
+      expect(readWorkspaceBackdrop(surface, true).theme).toEqual({ ...theme, reduceTransparency: true });
+      expect(append).not.toHaveBeenCalled();
+
+      body.style.setProperty("--primary", "#e7bb72");
+      expect(readWorkspaceBackdrop(surface, false).theme.accent).toBe("#e7bb72ff");
+
+      surface.style.colorScheme = "light";
+      expect(readWorkspaceBackdrop(surface, false).theme.raised).toBe("#ffedddff");
+
+      surface.style.color = "#283952";
+      expect(readWorkspaceBackdrop(surface, false).theme.surface).toBe("#283952ff");
+    } finally {
+      append.mockRestore();
+      if (rootStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", rootStyle);
+      if (bodyStyle === null) body.removeAttribute("style");
+      else body.setAttribute("style", bodyStyle);
       surface.remove();
     }
   });

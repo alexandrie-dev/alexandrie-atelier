@@ -1919,8 +1919,59 @@ mod linux {
         overlay: gtk::Overlay,
         host: webkit2gtk::WebView,
         page: Option<WorkspacePage>,
-        bounds: Cell<Option<WorkspaceBounds>>,
-        backdrop: RefCell<Option<WorkspaceBackdrop>>,
+        layout: RefCell<WorkspaceLayout>,
+    }
+
+    #[derive(Default)]
+    struct WorkspaceLayout {
+        bounds: Option<WorkspaceBounds>,
+        backdrop: Option<WorkspaceBackdrop>,
+    }
+
+    impl WorkspaceLayout {
+        fn update(&mut self, bounds: Option<WorkspaceBounds>, backdrop: Option<WorkspaceBackdrop>) {
+            self.bounds = bounds;
+            if let Some(backdrop) = backdrop {
+                self.backdrop = Some(backdrop);
+            }
+            if bounds.is_none()
+                && let Some(backdrop) = self.backdrop.as_mut()
+            {
+                backdrop.theme = None;
+            }
+        }
+
+        fn backdrop_detail(&self) -> serde_json::Value {
+            use serde_json::json;
+
+            match self.backdrop.as_ref() {
+                Some(backdrop) => {
+                    let art = backdrop.art.as_ref().zip(self.bounds).map(|(art, bounds)| {
+                        json!({
+                            "source": art.source,
+                            "x": art.x - bounds.x,
+                            "y": art.y - bounds.y,
+                            "width": art.width,
+                            "height": art.height,
+                            "fit": art.fit,
+                        })
+                    });
+                    let mut detail = json!({
+                        "color": backdrop.color,
+                        "tint": backdrop.tint,
+                        "foreground": backdrop.foreground,
+                        "art": art,
+                    });
+                    if let Some(theme) = &backdrop.theme {
+                        detail["theme"] = json!(theme);
+                    }
+                    detail
+                }
+                None => {
+                    json!({ "color": "#111111ff", "tint": "#00000000", "foreground": "#f2f1eeff" })
+                }
+            }
+        }
     }
 
     #[derive(Default)]
@@ -1968,8 +2019,7 @@ mod linux {
                 overlay,
                 host,
                 page: None,
-                bounds: Cell::new(None),
-                backdrop: RefCell::new(None),
+                layout: RefCell::new(WorkspaceLayout::default()),
             })
         }
     }
@@ -2027,7 +2077,7 @@ mod linux {
                 remove_report(&workspace.overlay, &previous);
                 detach_workspace(&workspace.overlay, &previous.view);
             }
-            workspace.bounds.set(None);
+            workspace.layout.borrow_mut().update(None, None);
             view.set_halign(gtk::Align::Start);
             view.set_valign(gtk::Align::Start);
             view.set_no_show_all(true);
@@ -2165,7 +2215,7 @@ mod linux {
             {
                 remove_report(&workspace.overlay, &page);
                 detach_workspace(&workspace.overlay, &page.view);
-                workspace.bounds.set(None);
+                workspace.layout.borrow_mut().update(None, None);
             }
         });
         let closing = PLUGIN_WINDOWS.with_borrow_mut(|windows| {
@@ -2226,10 +2276,7 @@ mod linux {
             let Some(page) = workspace.page.as_ref().filter(|page| page.package.id == id) else {
                 return;
             };
-            if let Some(backdrop) = backdrop {
-                workspace.backdrop.replace(Some(backdrop));
-            }
-            workspace.bounds.set(bounds);
+            workspace.layout.borrow_mut().update(bounds, backdrop);
             let Some(bounds) = bounds else {
                 layout_report(workspace, page);
                 detach_workspace(&workspace.overlay, &page.view);
@@ -2258,39 +2305,9 @@ mod linux {
     }
 
     fn paint_workspace_background(workspace: &WorkspaceView, page: &WorkspacePage) {
-        use serde_json::json;
         use webkit2gtk::WebViewExt;
 
-        let backdrop = workspace.backdrop.borrow();
-        let detail = match backdrop.as_ref() {
-            Some(backdrop) => {
-                let art = backdrop
-                    .art
-                    .as_ref()
-                    .zip(workspace.bounds.get())
-                    .map(|(art, bounds)| {
-                        json!({
-                            "source": art.source,
-                            "x": art.x - bounds.x,
-                            "y": art.y - bounds.y,
-                            "width": art.width,
-                            "height": art.height,
-                            "fit": art.fit,
-                        })
-                    });
-                let mut detail = json!({
-                    "color": backdrop.color,
-                    "tint": backdrop.tint,
-                    "foreground": backdrop.foreground,
-                    "art": art,
-                });
-                if let Some(theme) = &backdrop.theme {
-                    detail["theme"] = json!(theme);
-                }
-                detail
-            }
-            None => json!({ "color": "#111111ff", "tint": "#00000000", "foreground": "#f2f1eeff" }),
-        };
+        let detail = workspace.layout.borrow().backdrop_detail();
         page.view.evaluate_javascript(
             &format!("window.dispatchEvent(new CustomEvent('hoh-workspace-backdrop', {{detail: {detail}}}));"),
             None,
@@ -2346,9 +2363,8 @@ mod linux {
         let Some(preview) = preview.as_ref() else {
             return;
         };
-        match workspace
-            .bounds
-            .get()
+        let bounds = workspace.layout.borrow().bounds;
+        match bounds
             .zip(preview.bounds)
             .and_then(|(page, region)| clip_report(page, region))
         {
@@ -2864,18 +2880,8 @@ mod linux {
         use serde_json::json;
         use std::os::unix::fs::symlink;
 
-        #[test]
-        fn workspace_backdrop_accepts_optional_valid_theme() {
-            let mut payload = json!({
-                "color": "#182338ff",
-                "tint": "#04090b00",
-                "foreground": "#f8f2edff",
-            });
-            let legacy: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
-            assert!(legacy.is_valid());
-            assert!(legacy.theme.is_none());
-
-            payload["theme"] = json!({
+        fn workspace_theme_payload() -> serde_json::Value {
+            json!({
                 "mode": "dark",
                 "reduceTransparency": true,
                 "surface": "#252a3aff",
@@ -2891,7 +2897,21 @@ mod linux {
                 "warning": "#ffb976ff",
                 "warningForeground": "#ffe0bbff",
                 "warningSurface": "#d1864224",
+            })
+        }
+
+        #[test]
+        fn workspace_backdrop_accepts_optional_valid_theme() {
+            let mut payload = json!({
+                "color": "#182338ff",
+                "tint": "#04090b00",
+                "foreground": "#f8f2edff",
             });
+            let legacy: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
+            assert!(legacy.is_valid());
+            assert!(legacy.theme.is_none());
+
+            payload["theme"] = workspace_theme_payload();
             let themed: WorkspaceBackdrop = serde_json::from_value(payload.clone()).unwrap();
             assert!(themed.is_valid());
             assert_eq!(json!(themed.theme.as_ref().unwrap()), payload["theme"]);
@@ -2901,6 +2921,58 @@ mod linux {
             assert!(!malformed.is_valid());
             payload["theme"]["mode"] = json!("auto");
             assert!(serde_json::from_value::<WorkspaceBackdrop>(payload).is_err());
+        }
+
+        #[test]
+        fn workspace_subscription_omits_theme_until_visible_layout_supplies_it() {
+            let mut payload = json!({
+                "color": "#182338ff",
+                "tint": "#04090b00",
+                "foreground": "#f8f2edff",
+                "theme": workspace_theme_payload(),
+                "art": {
+                    "source": "data:image/svg+xml;base64,PHN2Zy8+",
+                    "x": 20.0, "y": 30.0, "width": 500.0, "height": 400.0,
+                    "fit": "stretch",
+                },
+            });
+            let bounds = Some(WorkspaceBounds {
+                x: 10.0,
+                y: 15.0,
+                width: 300.0,
+                height: 200.0,
+            });
+            let mut layout = WorkspaceLayout::default();
+            assert!(layout.backdrop_detail().get("theme").is_none());
+            layout.update(
+                bounds,
+                Some(serde_json::from_value(payload.clone()).unwrap()),
+            );
+            let detail = layout.backdrop_detail();
+            assert_eq!(detail["theme"], payload["theme"]);
+            assert_eq!(detail["art"]["x"], 10.0);
+            assert_eq!(detail["art"]["y"], 15.0);
+
+            layout.update(None, None);
+            assert_eq!(
+                layout.backdrop_detail(),
+                json!({
+                    "color": payload["color"],
+                    "tint": payload["tint"],
+                    "foreground": payload["foreground"],
+                    "art": null,
+                })
+            );
+            layout.update(bounds, None);
+            assert!(layout.backdrop_detail().get("theme").is_none());
+            assert_eq!(layout.backdrop_detail()["art"], detail["art"]);
+
+            payload["theme"]["accent"] = json!("#f2f1eeff");
+            layout.update(
+                bounds,
+                Some(serde_json::from_value(payload.clone()).unwrap()),
+            );
+            assert_eq!(layout.backdrop_detail()["theme"], payload["theme"]);
         }
 
         fn has_workspace_chat_bridge(snapshot: &Snapshot) -> bool {

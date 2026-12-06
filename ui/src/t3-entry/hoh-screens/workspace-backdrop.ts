@@ -36,6 +36,8 @@ interface WorkspaceTheme {
 }
 
 const transparent = '#00000000';
+const resolvedColors = new Map<string, string>();
+let colorContext: string | undefined;
 let swatch: CanvasRenderingContext2D | null | undefined;
 let steelImage: { element: SVGSVGElement; width: number; height: number; source: string } | undefined;
 
@@ -107,28 +109,51 @@ function steelSource(element: SVGSVGElement, width: number, height: number): str
 
 export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: boolean): WorkspaceBackdrop {
   const root = document.documentElement;
-  const styles = getComputedStyle(root);
   const dark = root.classList.contains('dark');
   const inset = surface.closest('[data-slot="sidebar-inset"]');
   const shell = inset?.closest('[data-hoh-shell]');
   const page = getComputedStyle(surface);
   const base = shell ? colorValue(getComputedStyle(shell).backgroundColor, transparent) : transparent;
   const tint = inset ? colorValue(getComputedStyle(inset).backgroundColor, transparent) : transparent;
-  const foreground = page.color;
-  const probe = document.createElement('span');
-  probe.style.setProperty('display', 'none', 'important');
-  probe.style.setProperty('color', foreground, 'important');
-  probe.style.setProperty('color-scheme', page.colorScheme, 'important');
-  root.append(probe);
+  const { color: foreground, colorScheme, forcedColorAdjust } = page;
+  const context = JSON.stringify([
+    foreground,
+    colorScheme,
+    forcedColorAdjust,
+    matchMedia('(prefers-color-scheme: dark)').matches,
+    matchMedia('(forced-colors: active)').matches,
+  ]);
+  if (colorContext !== context) {
+    resolvedColors.clear();
+    colorContext = context;
+  }
+  let probe: HTMLSpanElement | undefined;
+  let probeStyles: CSSStyleDeclaration | undefined;
   let backdrop: WorkspaceBackdrop;
   try {
-    const probeStyles = getComputedStyle(probe);
     const color: ReadThemeColor = (fallback, ...roles) => {
       for (const role of roles) {
-        const value = styles.getPropertyValue(role).trim();
+        const value = role === 'background-color'
+          ? getComputedStyle(root).backgroundColor
+          : page.getPropertyValue(role).trim();
+        const key = JSON.stringify([value, fallback]);
+        const cached = resolvedColors.get(key);
+        if (cached !== undefined) return cached;
         if (!CSS.supports('color', value)) continue;
+        if (!probe) {
+          probe = document.createElement('span');
+          probe.style.setProperty('display', 'none', 'important');
+          probe.style.setProperty('color', foreground, 'important');
+          probe.style.setProperty('color-scheme', colorScheme, 'important');
+          probe.style.setProperty('forced-color-adjust', forcedColorAdjust, 'important');
+          root.append(probe);
+        }
         probe.style.setProperty('background-color', value, 'important');
-        return colorValue(probeStyles.backgroundColor, fallback);
+        probeStyles ??= getComputedStyle(probe);
+        const resolved = colorValue(probeStyles.backgroundColor, fallback);
+        if (resolvedColors.size === 64) resolvedColors.clear();
+        resolvedColors.set(key, resolved);
+        return resolved;
       }
       return fallback;
     };
@@ -139,7 +164,7 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
       theme: readWorkspaceTheme(color, dark, reduceTransparency),
     };
   } finally {
-    probe.remove();
+    probe?.remove();
   }
   if (!shell || reduceTransparency || !dark) return backdrop;
 
