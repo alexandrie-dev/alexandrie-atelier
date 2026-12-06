@@ -17,6 +17,7 @@ const MARKER: &str = "atelier-memory-managed.json";
 const SETTINGS: &str = "atelier-memory.json";
 const JOURNAL: &str = "atelier-memory-setup-pending.json";
 const LOCK: &str = "atelier-memory-setup.lock";
+const SETTINGS_LOCK: &str = "atelier-memory-settings.lock";
 const MAX_SETTINGS: u64 = 64 * 1024;
 const MAX_JOURNAL: u64 = 8 * MAX_SETTINGS + 512;
 const MAX_ARCHIVE: u64 = 24 * 1024 * 1024;
@@ -328,19 +329,29 @@ struct PreviousSetup {
     marker: Option<Vec<u8>>,
 }
 
-fn lock_setup(home: &Path) -> Result<Option<fs::File>, String> {
-    let file = fs::OpenOptions::new()
+fn open_lock(home: &Path, name: &str) -> Result<fs::File, String> {
+    fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(home.join(LOCK))
-        .map_err(|error| error.to_string())?;
+        .open(home.join(name))
+        .map_err(|error| error.to_string())
+}
+
+fn lock_setup(home: &Path) -> Result<Option<fs::File>, String> {
+    let file = open_lock(home, LOCK)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => Err(error.to_string()),
     }
+}
+
+fn lock_settings(home: &Path) -> Result<fs::File, String> {
+    let file = open_lock(home, SETTINGS_LOCK)?;
+    file.lock().map_err(|error| error.to_string())?;
+    Ok(file)
 }
 
 fn remove_file(home: &Path, name: &str) -> Result<(), String> {
@@ -364,6 +375,7 @@ fn restore_setup(home: &Path) -> Result<(), String> {
     };
     let previous: PreviousSetup = serde_json::from_slice(&journal)
         .map_err(|_| "The previous Mem0 setup journal is invalid.")?;
+    let _settings = lock_settings(home)?;
     restore_file(home, SETTINGS, previous.settings)?;
     restore_file(home, MARKER, previous.marker)?;
     remove_file(home, JOURNAL)
@@ -546,8 +558,13 @@ fn install(
     })
     .map_err(|error| error.to_string())?;
     put_file(home, JOURNAL, &journal, false)?;
-    let activate = put_file(home, SETTINGS, &settings, false)
-        .and_then(|()| put_file(home, MARKER, &marker, false))
+    let publish = || {
+        // The engine holds a shared lock until the child has loaded these settings.
+        let _settings = lock_settings(home)?;
+        put_file(home, SETTINGS, &settings, false)?;
+        put_file(home, MARKER, &marker, false)
+    };
+    let activate = publish()
         .and_then(|()| verify())
         .and_then(|()| remove_file(home, JOURNAL));
     if let Err(error) = activate {

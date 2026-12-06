@@ -26,6 +26,7 @@ const MAX_REPLY: usize = 320 * 1024;
 const MAX_BINARY: u64 = 24 * 1024 * 1024;
 pub(super) const MARKER: &str = "atelier-memory-managed.json";
 pub(super) const SETTINGS: &str = "atelier-memory.json";
+pub(super) const SETTINGS_LOCK: &str = "atelier-memory-settings.lock";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

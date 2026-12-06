@@ -113,13 +113,8 @@ impl ProviderClient {
         home: &Path,
         credentials: Service<Credentials>,
     ) -> Result<Option<Self>, Error> {
-        let marker = bounded_file(&home.join(managed::MARKER)).await;
-        match marker {
-            Ok(bytes) => {
-                return Self::load_managed(home, credentials, &bytes)
-                    .await
-                    .map(Some);
-            }
+        match tokio::fs::symlink_metadata(home.join(managed::MARKER)).await {
+            Ok(_) => return Self::load_managed(home, credentials).await.map(Some),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -129,11 +124,7 @@ impl ProviderClient {
         Ok(None)
     }
 
-    async fn load_managed(
-        home: &Path,
-        credentials: Service<Credentials>,
-        marker: &[u8],
-    ) -> Result<Self, Error> {
+    async fn load_managed(home: &Path, credentials: Service<Credentials>) -> Result<Self, Error> {
         let dir = tokio::fs::symlink_metadata(home).await?;
         if !dir.is_dir() {
             return Err("The managed memory profile directory is invalid".into());
@@ -142,11 +133,19 @@ impl ProviderClient {
         if dir.permissions().mode() & 0o077 != 0 {
             return Err("The managed memory profile directory is not private".into());
         }
+        let settings_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join(managed::SETTINGS_LOCK))?;
+        settings_lock.try_lock_shared()?;
+        let marker = bounded_file(&home.join(managed::MARKER)).await?;
         let settings = bounded_file(&home.join(managed::SETTINGS)).await?;
         if serde_json::from_slice::<Value>(&settings)?["enabled"] != true {
             return Err("The managed memory provider is disabled".into());
         }
-        let install: managed::Install = serde_json::from_slice(marker)?;
+        let install: managed::Install = serde_json::from_slice(&marker)?;
         if !install.verified_release() {
             return Err("The managed memory provider does not match the pinned release.".into());
         }
@@ -157,6 +156,7 @@ impl ProviderClient {
             );
         }
         let (client, ready) = managed::Client::start(home, &install).await?;
+        drop(settings_lock);
         let credential = ready
             .credential_ref
             .as_deref()
