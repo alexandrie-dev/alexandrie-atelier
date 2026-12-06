@@ -838,6 +838,7 @@ it("loads an edited HTML file outside the workspace from a renewed URL", async (
       absolutePath="/tmp/report.html"
       title="Report"
       workspaceMutationId={mutation}
+      refreshRevision={0}
     />
   );
   assetUrlState.mockReturnValue({ _tag: "Success", url: "data:text/html,original", expiresAt: 0 });
@@ -852,7 +853,7 @@ it("loads an edited HTML file outside the workspace from a renewed URL", async (
     waiting: true,
   });
   await screen.rerender(preview("second"));
-  expect(assetUrlState).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), "second");
+  expect(assetUrlState).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), "second:0");
   expect(screen.container.querySelector("iframe")).toBe(opened);
 
   assetUrlState.mockReturnValue({ _tag: "Success", url: "data:text/html,edited", expiresAt: 0 });

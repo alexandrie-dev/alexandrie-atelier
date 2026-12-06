@@ -58,7 +58,7 @@ test('07-06 initial load, filter changes, and retry request only visible provide
 
   const page = await readFile(new URL('../src/t3-entry/hoh-screens/UsagePage.tsx', import.meta.url), 'utf8');
   assert.match(page, /to="\/settings\/providers" search=\{\{ environmentId: codexSetup\.environmentId, instanceId: codexSetup\.provider\.instanceId \}\}/);
-  assert.deepEqual([...page.matchAll(/executor: '(codex|claude|kimi|pi)'/g)].map(([, provider]) => provider), ['codex', 'claude', 'kimi', 'pi']);
+  assert.deepEqual([...page.matchAll(/\{ executor: '(codex|claude|kimi|pi)', driver:/g)].map(([, provider]) => provider), ['codex', 'claude', 'kimi', 'pi']);
   assert.match(page, /usageLimitCheckExecutors/);
   assert.match(page, /Account limits are unavailable for Pi/);
 });

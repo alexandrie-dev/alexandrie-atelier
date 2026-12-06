@@ -4438,7 +4438,11 @@ test('manual rename uses the durable revision while reconnect inventory is delay
   assert.deepEqual(engine.requests.slice(requestStart).filter(({ method }) => method === 'session/list'),
     [{ method: 'session/list', params: { sessionId: id } }]);
   assert.equal(await title(original.client), 'Local uploader notes');
-  const processed = new Promise(resolve => { inventoryProcessed = resolve; });
+  const processed = new Promise((resolve, reject) => {
+    // Keep the fixture alive while the host's unrefed inventory retry runs.
+    const deadline = setTimeout(() => reject(new Error('Reconnect inventory was not processed')), 4000);
+    inventoryProcessed = () => { clearTimeout(deadline); resolve(); };
+  });
   releaseInventory();
   await processed;
   assert.equal(await title(original.client), 'Local uploader notes');
