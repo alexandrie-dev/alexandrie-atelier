@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-action-run"
+description = "Enables the project_action_run command without any pre-configured scope."
+commands.allow = ["project_action_run"]
+
+[[permission]]
+identifier = "deny-project-action-run"
+description = "Denies the project_action_run command without any pre-configured scope."
+commands.deny = ["project_action_run"]

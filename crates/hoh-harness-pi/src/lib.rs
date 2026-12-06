@@ -352,6 +352,7 @@ impl PiHarness {
             models: Vec::new(),
             detail: None,
             supported_access_modes: Some(vec![AccessMode::Full]),
+            supports_plan_mode: None,
             failure: None,
         };
         let mut spec = match self.spec(&std::env::temp_dir()) {
@@ -535,6 +536,14 @@ fn pi_commands_from(result: Value) -> HarnessResult<HarnessCommands> {
         {
             continue;
         }
+        let source_file = if is_skill {
+            value["sourceInfo"]["path"]
+                .as_str()
+                .or_else(|| value["path"].as_str())
+                .map(PathBuf::from)
+        } else {
+            None
+        };
         let command = HarnessCommand {
             name: name.to_owned(),
             description: value["description"]
@@ -543,6 +552,7 @@ fn pi_commands_from(result: Value) -> HarnessResult<HarnessCommands> {
                 .filter(|description| !description.is_empty())
                 .map(str::to_owned),
             argument_hint: None,
+            source_file,
         };
         if is_skill {
             found.skills.push(command);

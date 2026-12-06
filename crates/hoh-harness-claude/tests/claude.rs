@@ -102,6 +102,7 @@ fn params(dir: &Path, resume: Option<&str>, policy: HarnessPolicy) -> StartParam
         service_tier: None,
         interaction_mode: hoh_external_harness::InteractionMode::Default,
         policy,
+        managed_delegation: false,
         resume: resume.map(Into::into),
     }
 }
@@ -1069,6 +1070,7 @@ async fn stops_only_the_matching_native_task_and_keeps_other_work_alive() {
     } = start(&env, None).await;
     prompt(&session, "t-native-stop", "native-stop-tasks");
     let started = until(&mut events, turn_end).await;
+    assert!(session.has_running_subagents());
     for id in ["fixture-alpha", "fixture-beta"] {
         assert!(started.iter().any(|event| matches!(event,
             HarnessEvent::Telemetry { record }
@@ -1102,6 +1104,7 @@ async fn stops_only_the_matching_native_task_and_keeps_other_work_alive() {
                 .is_err()
         );
     }
+    assert!(!session.has_running_subagents());
     prompt(&session, "t-parent-still-runs", "hello");
     assert!(
         until(&mut events, turn_end)
@@ -1931,6 +1934,62 @@ async fn a_process_killed_by_a_signal_names_the_signal() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn child_results_after_the_parent_result_keep_their_own_tools() {
+    let env = Env::new();
+    let Started {
+        session,
+        mut events,
+        ..
+    } = start(&env, None).await;
+    prompt(&session, "t1", "late-child-tools");
+    let parent = until(&mut events, turn_end).await;
+    let children: Vec<_> = parent
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ItemStarted {
+                item_id,
+                parent_item_id: Some(parent),
+                ..
+            } => Some((parent.as_str(), item_id.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(children.len(), 2);
+    assert_ne!(children[0].1, children[1].1);
+    let messages: Vec<_> = parent
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::TextFinal {
+                message_id,
+                parent_item_id: Some(_),
+                ..
+            } => Some(message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 2);
+    assert_ne!(messages[0], messages[1]);
+    for (owner, key) in children {
+        let next = until(&mut events, |event| matches!(event, HarnessEvent::SubagentUpdated { update } if update.item.is_some())).await;
+        let Some(HarnessEvent::SubagentUpdated { update }) = next.last() else {
+            panic!("lost late child results")
+        };
+        let item = update.item.as_ref().unwrap();
+        assert_eq!(update.id, owner);
+        assert_eq!(item.id, key);
+        assert_eq!(
+            item.text,
+            if owner == "toolu_a" {
+                "alpha result"
+            } else {
+                "beta result"
+            }
+        );
+    }
+    session.terminate(Duration::from_millis(500)).await;
 }
 
 #[tokio::test]

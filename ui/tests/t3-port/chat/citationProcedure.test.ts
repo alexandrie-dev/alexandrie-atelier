@@ -122,6 +122,13 @@ describe("citedThreadSnapshot", () => {
     expect(citedThreadSnapshot(unloaded)).toBeNull();
   });
 
+  it("waits for the ordered journal before looking beyond a provisional tail", () => {
+    const thread = { projection: { visibleTurnItems: [] } } as NonNullable<Parameters<typeof citedThreadSnapshot>[0]["thread"]>;
+    const partial = { ...unloaded, thread, history: { ...settledHistory, hasMoreHistory: true } };
+    expect(citedThreadSnapshot(partial)).toBeNull();
+    expect(citedThreadSnapshot({ ...partial, status: "live" })).toEqual({ message: null, hasMoreHistory: true });
+  });
+
   it("fails the citation when the thread could not load at all", async () => {
     const snapshot = citedThreadSnapshot({ ...unloaded, error: "Thread not found." });
     expect(snapshot).not.toBeNull();

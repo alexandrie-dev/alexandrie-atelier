@@ -6,11 +6,11 @@ import type {
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import { normalizeThreadPullRequestKey } from "./threadPullRequests.ts";
 
-/** "unsupported" until the environment's server config has loaded. */
+/** An explicit capability refusal also covers windows without native Git. */
 export function threadPullRequestLinkMode(
   capabilities: ExecutionEnvironmentCapabilities | null | undefined,
 ) {
-  return capabilities ? ("multiple" as const) : ("unsupported" as const);
+  return capabilities && capabilities.localPullRequestLinks !== false ? ("multiple" as const) : ("unsupported" as const);
 }
 
 /** The server refuses new watches on settled, archived, and subagent threads. */

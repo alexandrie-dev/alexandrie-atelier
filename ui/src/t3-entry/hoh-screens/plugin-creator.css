@@ -70,10 +70,10 @@
   font-size: .8125rem;
 }
 
-.hoh-plugin-creator__starters button { border: 1px solid var(--border); }
+.hoh-plugin-creator__starters button { border: 1px solid var(--contrast-border); }
 .hoh-plugin-creator :is(.hoh-plugin-creator__starters button, .hoh-plugin-creator__add):hover {
   background: var(--accent);
-  color: var(--foreground);
+  color: var(--contrast-accent-foreground);
 }
 
 .hoh-plugin-creator__composer {
@@ -81,9 +81,10 @@
   gap: 8px;
   min-width: 0;
   padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
+  border: 1px solid var(--hoh-surface-edge);
+  border-radius: var(--radius-xl);
+  background: var(--hoh-surface-raised);
+  color: var(--contrast-card-foreground);
 }
 
 .hoh-plugin-creator__composer:focus-within { border-color: var(--ring); }
@@ -108,7 +109,7 @@
   line-height: 1.5;
 }
 
-.hoh-plugin-creator__composer textarea::placeholder { color: var(--muted-foreground); }
+.hoh-plugin-creator__composer textarea::placeholder { color: var(--contrast-placeholder); }
 .hoh-plugin-creator__toolbar, .hoh-plugin-creator__options { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .hoh-plugin-creator__toolbar { justify-content: space-between; gap: 8px; }
 .hoh-plugin-creator__options { flex-wrap: wrap; }
@@ -158,22 +159,25 @@
   flex: 0 0 36px;
   height: 36px;
   border-radius: 10px;
-  background: var(--foreground);
-  color: var(--background);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 .hoh-plugin-creator__setup {
   flex: 0 0 auto;
   min-height: 36px;
   border-radius: 10px;
   padding: 0 12px;
-  background: var(--foreground);
-  color: var(--background);
+  background: var(--primary);
+  color: var(--primary-foreground);
   font-size: .8125rem;
   font-weight: 600;
   white-space: nowrap;
 }
 .hoh-plugin-creator__composer p { margin: 0 4px 2px; font-size: .8125rem; }
-.hoh-plugin-creator [role="alert"] { color: var(--destructive); }
+.hoh-plugin-creator :is(.hoh-plugin-creator__send, .hoh-plugin-creator__setup):enabled:hover {
+  background: var(--message-action-hover);
+}
+.hoh-plugin-creator [role="alert"] { color: var(--destructive-foreground); }
 
 @media (max-width: 24rem) {
   .hoh-plugin-creator__toolbar { align-items: stretch; flex-wrap: wrap; }

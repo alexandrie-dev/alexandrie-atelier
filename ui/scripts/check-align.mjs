@@ -445,12 +445,25 @@ const scenarios = [
     engine: () => {
       const engine = completedEngine();
       const event = engine.sessions.get(CHAT.id).events.find(item => item.type === 'assistant/message');
-      event.data.message.content = [{ type: 'text', text: 'See [README.md](/work/alexandrie/README.md).' }];
+      event.data.message.content = [{
+        type: 'text',
+        text: 'See [README.md](/work/alexandrie/README.md), [example.py](/work/hoh/example.py) and [external.py](/work/hoh-feature/external.py).',
+      }];
+      const request = engine.request.bind(engine);
+      engine.request = async (method, params) => {
+        if (method !== 'hoh/workspace/add') return request(method, params);
+        assert.equal(params.cwd, '/work/hoh-feature');
+        return { cwd: params.cwd };
+      };
       engine.readProjectFile = async ({ cwd, path }) => {
-        assert.equal(cwd, '/work/alexandrie');
-        assert.equal(path, 'README.md');
-        const contents = 'Fixture README content';
-        return { relativePath: path, contents, byteLength: Buffer.byteLength(contents), truncated: false };
+        const files = {
+          'README.md': ['/work/alexandrie', 'Fixture README content'],
+          '/work/hoh/example.py': ['/work/hoh', 'print("Cross-project preview")'],
+          '/work/hoh-feature/external.py': ['/work/hoh-feature', 'print("Preview after adding project")'],
+        };
+        const [root, contents] = files[path];
+        assert.equal(cwd, root);
+        return { relativePath: path.split('/').at(-1), contents, byteLength: Buffer.byteLength(contents), truncated: false };
       };
       engine.listProjectEntries = async ({ cwd, directoryPath }) => {
         assert.equal(cwd, '/work/alexandrie');
@@ -461,11 +474,40 @@ const scenarios = [
     },
     path: () => `/hoh-local/${CHAT.id}`, stored: conversationStorage,
     prepare: async (page, _engine, sidebar) => {
+      const sheet = page.getByRole('dialog', { name: 'Workspace panel', exact: true });
+      const dismissFileSheet = async () => {
+        if (await sheet.isVisible()) {
+          await page.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'hidden' });
+        }
+      };
       await page.getByText('README.md', { exact: true }).first().click();
       await setSidebar(page, sidebar);
       await page.getByText('Fixture README content', { exact: true }).waitFor();
       const requests = await page.evaluate(() => (window.__HOH_T3_TEST_REQUESTS__ ?? []).filter(({ method }) => method === 'projects.readFile'));
       assert.ok(requests.some(({ payload }) => payload.cwd === '/work/alexandrie' && payload.relativePath === 'README.md'));
+      await dismissFileSheet();
+      await page.getByText('example.py', { exact: true }).first().click();
+      await page.getByText('Cross-project preview', { exact: false }).first().waitFor();
+      await dismissFileSheet();
+      await page.getByText('external.py', { exact: true }).first().click();
+      const refused = page.getByRole('alert').filter({ hasText: 'Add the folder containing this file' });
+      await refused.getByText('/work/hoh-feature/external.py', { exact: true }).waitFor();
+      await refused.getByRole('button', { name: 'Add project', exact: true }).click();
+      const folderInput = page.locator('[data-command-palette]').getByRole('combobox');
+      await folderInput.fill('/work/hoh-feature');
+      await folderInput.press('Enter');
+      await page.waitForURL(url => !url.pathname.endsWith(`/${CHAT.id}`));
+      await page.goBack();
+      const restored = page.getByText('Preview after adding project', { exact: false }).first();
+      const retry = page.getByRole('button', { name: 'Retry reading file', exact: true });
+      await restored.or(retry).first().waitFor();
+      if (!await restored.isVisible()) {
+        await retry.click({ timeout: 3000 }).catch(async error => {
+          if (!await restored.isVisible()) throw error;
+        });
+      }
+      await restored.waitFor();
     }, blocks: ['conversation'],
   },
   {
@@ -988,7 +1030,9 @@ try {
     env: { ...process.env, HOME: chromeHome, XDG_CONFIG_HOME: join(chromeHome, 'config'), XDG_CACHE_HOME: join(chromeHome, 'cache'), DBUS_SESSION_BUS_ADDRESS: '', PULSE_SERVER: 'unix:/nonexistent', PIPEWIRE_REMOTE: '/nonexistent', ALSA_CONFIG_PATH: '/dev/null' },
     args: ['--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--disable-default-apps', '--force-color-profile=srgb'],
   });
-  for (const scenario of scenarios) for (const [width, height] of SIZES) for (const sidebar of SIDEBARS) {
+  const selectedScenarios = scenarios.filter(scenario => !process.env.ALIGN_SCENARIO || scenario.name === process.env.ALIGN_SCENARIO);
+  assert.ok(selectedScenarios.length, `Unknown alignment scenario: ${process.env.ALIGN_SCENARIO}`);
+  for (const scenario of selectedScenarios) for (const [width, height] of SIZES) for (const sidebar of SIDEBARS) {
     const size = `${width}x${height}`; const label = `${scenario.name} ${size} ${sidebar}`; const engine = scenario.engine();
     console.log(`align: measure ${label}`);
     const initialSidebar = ['plugins', 'plugin-creator'].includes(scenario.name) ? 'expanded' : sidebar;

@@ -14,8 +14,10 @@ before(async () => {
   const [{ HohHost }, { WireServer }, { HohWebSocket }] = await Promise.all([
     built.load('host'), built.load('wire'), built.load('socket'),
   ]);
-  connect = (storage) => {
-    const host = new HohHost({ engine: new FakeEngine(), storage, createLocalSettings: createHohLocalSettings });
+  connect = (storage, keybindingsDisk) => {
+    const engine = new FakeEngine();
+    if (keybindingsDisk) engine.keybindingsDisk = keybindingsDisk;
+    const host = new HohHost({ engine, storage, createLocalSettings: createHohLocalSettings });
     const clients = [];
     const openClient = () => {
       const client = new WireClient(HohWebSocket, new WireServer(host.handlers()));
@@ -211,4 +213,72 @@ test('Snooze presets and the default permission mode persist in window settings'
   } finally {
     reopened.close();
   }
+});
+
+test('desktop keybindings migrate old rules and reconcile direct edits with the settings grid', async () => {
+  const storage = preferences();
+  const custom = { key: 'ctrl+shift+y', command: 'chat.new', when: '!terminalFocus' };
+  const future = { key: 'ctrl+shift+u', command: 'future.command' };
+  storage.setItem('hoh.keybindings.v1', JSON.stringify([custom, future]));
+  const path = '/home/fixture/.config/local.hoh.desktop/keybindings.json';
+  let contents = null;
+  let revision = null;
+  let counter = 0;
+  let anotherEdit;
+  const opened = [];
+  const update = text => { contents = text; revision = String(++counter); };
+  const read = async () => ({ path, contents, revision });
+  const disk = {
+    read,
+    async write(expected, text) {
+      if (anotherEdit) {
+        update(anotherEdit);
+        anotherEdit = undefined;
+      }
+      if (expected !== revision) return null;
+      update(text);
+      return read();
+    },
+    async open(editor) { opened.push(editor); },
+  };
+
+  const connected = connect(storage, disk);
+  try {
+    const { client } = connected;
+    const changes = await client.stream('subscribeServerConfig');
+    const config = await changes.until(event => event.type === 'snapshot' && event.config.keybindingsConfigPath === path);
+    assert.deepEqual(JSON.parse(contents).filter(rule => rule.command === 'chat.new'), [custom]);
+    assert.deepEqual(JSON.parse(contents).at(-1), future);
+    assert.equal(config.config.issues[0]?.kind, 'keybindings.invalid-entry');
+    assert.equal(storage.getItem('hoh.keybindings.migrated.v1'), 'true');
+    assert.deepEqual(JSON.parse(storage.getItem('hoh.keybindings.v1')), [custom, future]);
+
+    await client.call('shell.openInEditor', { cwd: path, editor: 'vscode' });
+    assert.deepEqual(opened, ['vscode']);
+    const outside = await client.request('shell.openInEditor', { cwd: path + '.copy', editor: 'vscode' });
+    assert.equal(outside._tag, 'Failure');
+    assert.deepEqual(opened, ['vscode']);
+
+    const priorEvents = changes.values.length;
+    update('not json');
+    await changes.until(event =>
+      event.type === 'keybindingsUpdated'
+        && event.payload.issues.some(issue => issue.kind === 'keybindings.malformed-config'), priorEvents);
+    const refused = await client.request('server.upsertKeybinding', custom);
+    assert.equal(refused._tag, 'Failure');
+    assert.equal(contents, 'not json');
+
+    const second = { key: 'ctrl+shift+y', command: 'commandPalette.toggle', when: 'composerFocus' };
+    const external = { ...custom, key: 'ctrl+shift+q' };
+    const next = changes.values.length;
+    update(`[// direct editor save\n${JSON.stringify(custom)},${JSON.stringify(second)},]`);
+    await changes.until(event => event.type === 'keybindingsUpdated' && event.payload.issues.length === 0, next);
+    const effective = await client.call('server.getConfig');
+    assert.deepEqual(effective.keybindings.slice(-2).map(rule => rule.command), ['chat.new', 'commandPalette.toggle']);
+
+    anotherEdit = JSON.stringify([external, second]);
+    const replacement = { ...second, key: 'ctrl+shift+z' };
+    await client.call('server.upsertKeybinding', { ...replacement, replace: second });
+    assert.deepEqual(JSON.parse(contents), [external, replacement]);
+  } finally { connected.close(); }
 });

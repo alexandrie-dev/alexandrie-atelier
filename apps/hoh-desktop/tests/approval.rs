@@ -85,6 +85,7 @@ fn real_stub_rejects_bad_mac_then_accepts_the_native_broker_mac() {
     let invalid = HostApprovalDecision {
         approval_id: request.approval_id,
         outcome: ApprovalOutcome::AllowedOnce,
+        feedback: None,
         mac: "00".repeat(32),
     };
     engine

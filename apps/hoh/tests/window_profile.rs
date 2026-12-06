@@ -824,6 +824,68 @@ impl Engine {
     }
 }
 
+#[tokio::test]
+async fn window_profile_admits_and_reads_back_a_large_paste() {
+    let root = sandboxed_root();
+    let mut engine = start_engine(root.path(), vec![say("I received the file.")]).await;
+    let data = "0JrRgtCw".repeat(55_000);
+    let bytes = 330_000;
+    let display = json!({
+        "id": "file-test-paste",
+        "mimeType": "text/plain;charset=utf-8",
+        "pastedText": true,
+        "contextId": "file_test_paste",
+    });
+    let content = json!([
+        {"type":"file", "name":"pasted-text.txt", "data":data, "display":display},
+        {"type":"text", "text":"Summarize this."},
+    ]);
+    send(
+        &mut engine.stdin,
+        json!({
+            "jsonrpc":"2.0", "id":"attachment-prompt", "method":"session/prompt", "params":{
+                "sessionId":"window-main", "messageId":"large-paste", "contentBlocks":content,
+            },
+        }),
+    )
+    .await;
+    let receipt = receive_until(&mut engine.stdout, &mut engine.seen, |frame| {
+        frame["id"] == "attachment-prompt"
+    })
+    .await;
+    assert_eq!(receipt["result"]["messageId"], "large-paste", "{receipt}");
+    let is_user_message = |frame: &Value| {
+        frame["method"] == "session.event"
+            && frame["params"]["event"]["type"] == "user/message"
+            && frame["params"]["event"]["data"]["id"] == "large-paste"
+    };
+    let message = match engine.seen.iter().find(|frame| is_user_message(frame)) {
+        Some(frame) => frame.clone(),
+        None => receive_until(&mut engine.stdout, &mut engine.seen, is_user_message).await,
+    };
+    let stored = &message["params"]["event"]["data"]["content"][0];
+    assert_eq!(stored["display"], display);
+    assert_eq!(stored["attachment"]["bytes"], bytes);
+    assert!(stored.get("data").is_none());
+    for (offset, valid) in [(0, true), (bytes, false)] {
+        send(&mut engine.stdin, json!({
+            "jsonrpc":"2.0", "id":"attachment-read", "method":"session/attachment/read", "params":{
+                "attachment":stored["attachment"], "offset":offset,
+            },
+        })).await;
+        let reply = receive_until(&mut engine.stdout, &mut engine.seen, |frame| {
+            frame["id"] == "attachment-read"
+        })
+        .await;
+        if valid {
+            assert_eq!(reply["result"]["data"].as_str(), Some(data.as_str()));
+        } else {
+            assert!(reply.get("error").is_some(), "{reply}");
+        }
+    }
+    engine.finish().await;
+}
+
 fn escalated(command: &str) -> Value {
     json!({
         "command": command,

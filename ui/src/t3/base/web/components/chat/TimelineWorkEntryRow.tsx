@@ -9,10 +9,11 @@ import {
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
+  type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveViewedImageAsset,
@@ -40,7 +41,8 @@ import { workGroupImageGallery } from "./markdownImageGallery";
 import { ChevronRightIcon, CircleAlertIcon, XIcon, RotateCcwIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { useAssetUrls } from "../../assets/assetUrls";
-import { useThreadShell } from "../../state/entities";
+import { useQuietThreadProjection, useThreadShell } from "../../state/entities";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   threadReadTargetId,
   threadReadTargetTitle,
@@ -278,6 +280,30 @@ export function ViewedImagesTimelineRow({
   );
 }
 
+function OpenNativeSubagent(props: {
+  readonly threadRef: ScopedThreadRef | null;
+  readonly sourceItemId: string;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const thread = useQuietThreadProjection(props.threadRef);
+  const childId = thread?.projection.subagents.find(agent => agent.sourceItemId === props.sourceItemId)?.childThreadId;
+  if (!childId || !props.threadRef) return null;
+  const target = scopeThreadRef(props.threadRef.environmentId, childId);
+  return (
+    <InlineButton
+      aria-label={gt("Open subagent chat")}
+      onClick={(event) => {
+        event.stopPropagation();
+        void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(target) });
+      }}
+      onKeyDown={stopRowToggle}
+    >
+      <T>Open subagent</T>
+    </InlineButton>
+  );
+}
+
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
@@ -294,6 +320,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.projectedItem?.item.type === "notification"
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
+  const toolItem = workEntry.projectedItem?.item;
+  const nativeSubagentSource = toolItem?.type === "dynamic_tool" && /^(task|agent)$/i.test(toolItem.toolName ?? "")
+    ? toolItem.id
+    : null;
   const groupView = use(WorkGroupViewCtx);
   const [expanded, setExpanded] = useState(
     () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
@@ -619,6 +649,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             >
               <T>Open subagent</T>
             </InlineButton>
+          ) : null}
+          {nativeSubagentSource ? (
+            <OpenNativeSubagent threadRef={threadRef} sourceItemId={nativeSubagentSource} />
           ) : null}
           {showFailedIndicator &&
           !showDestructiveRowStyle &&

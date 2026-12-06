@@ -112,7 +112,7 @@ function ModelForm({ id: providerId, provider, model, save, onSaved }: {
     </div>
     {duplicate && <p className={hintClass}>Select this model above to edit it.</p>}
     <label className={fieldClass}>Base URL
-      <Input type="url" required={!model || !!inheritedUrl} value={url} placeholder={model ? 'Keep Pi’s endpoint' : 'http://localhost:11434/v1'}
+      <Input type="url" required={!model || !!inheritedUrl} value={url} placeholder={model ? 'Keep Pi’s endpoint' : 'Paste the full server address'}
         spellCheck={false} onChange={e => setUrl(e.currentTarget.value)} />
     </label>
     <Picker label="API format" value={api} options={formats} onChange={setApi} />

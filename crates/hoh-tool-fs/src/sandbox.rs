@@ -57,7 +57,9 @@ impl EscalationApprover<Arc<dyn Agent>, ToolCallId> for ApprovalApprover {
                 ApprovalOutcome::AllowedOnce => EscalationOutcome::AllowedOnce,
                 ApprovalOutcome::Rejected => EscalationOutcome::Rejected,
                 ApprovalOutcome::Cancelled => EscalationOutcome::Cancelled,
-                ApprovalOutcome::Unavailable => EscalationOutcome::Unavailable,
+                ApprovalOutcome::Unavailable | ApprovalOutcome::AllowedForSession => {
+                    EscalationOutcome::Unavailable
+                }
             })
         })
     }

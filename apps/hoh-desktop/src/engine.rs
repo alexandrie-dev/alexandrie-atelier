@@ -1,4 +1,6 @@
 //! Process supervision and replaceable, frame-level transport. No window has raw transport access.
+mod history;
+
 use hoh_protocol::{
     framing,
     transport::{FrameReader, FrameWriter, Incoming},
@@ -311,6 +313,10 @@ pub(crate) fn process_exited(child: &mut Child) -> bool {
 }
 
 pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
+    kill_and_wait_status(child).map(drop)
+}
+
+pub(crate) fn kill_and_wait_status(child: &mut Child) -> io::Result<ExitStatus> {
     // The child is not reaped yet, so its process-group id cannot have been reused.
     #[cfg(unix)]
     let group = -(child.id() as libc::pid_t);
@@ -321,7 +327,7 @@ pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
         None
     };
     let _ = child.kill();
-    wait_for_exit(child, Instant::now() + SHUTDOWN_GRACE)?;
+    let status = wait_for_exit(child, Instant::now() + SHUTDOWN_GRACE)?;
     #[cfg(unix)]
     if let Some(error) = group_error {
         // Darwin can return EPERM when the unreaped child is the only member left.
@@ -331,11 +337,11 @@ pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
             && unsafe { libc::kill(group, 0) } < 0
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         {
-            return Ok(());
+            return Ok(status);
         }
         return Err(error);
     }
-    Ok(())
+    Ok(status)
 }
 impl Drop for StdioTransport {
     fn drop(&mut self) {
@@ -385,6 +391,21 @@ impl Engine {
     }
     /// Like `request`; `on_send` learns the generation and JSON-RPC id of this very request.
     pub fn request_with(
+        &self,
+        method: &str,
+        params: Value,
+        on_send: Option<OnSend>,
+    ) -> Result<Value, String> {
+        if method == "session/events" && params.get("fragmentOffset").is_none() {
+            let mut on_send = on_send;
+            return history::read(params, |page| {
+                self.request_frame(method, page, on_send.take())
+            });
+        }
+        self.request_frame(method, params, on_send)
+    }
+
+    fn request_frame(
         &self,
         method: &str,
         params: Value,

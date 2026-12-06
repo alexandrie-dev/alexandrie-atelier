@@ -12,6 +12,9 @@
     "outcome": {
       "$ref": "#/$defs/ApprovalOutcome"
     },
+    "feedback": {
+      "type": "string"
+    },
     "mac": {
       "type": "string",
       "minLength": 64,
@@ -29,6 +32,7 @@
       "type": "string",
       "enum": [
         "allowed-once",
+        "allowed-for-session",
         "rejected",
         "cancelled",
         "unavailable"

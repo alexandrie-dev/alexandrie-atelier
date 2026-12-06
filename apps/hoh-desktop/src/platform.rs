@@ -1,5 +1,7 @@
 //! Native operations used behind the trusted desktop commands.
 
+use std::path::Path;
+
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -7,7 +9,11 @@ pub(crate) mod windows;
 use windows::pick_local_folder;
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]
-fn pick_local_folder(window: &tauri::WebviewWindow, title: &str) -> Result<Option<String>, String> {
+fn pick_local_folder(
+    window: &tauri::WebviewWindow,
+    title: &str,
+    initial_path: Option<&Path>,
+) -> Result<Option<String>, String> {
     use gtk::prelude::*;
 
     let parent = window
@@ -21,6 +27,9 @@ fn pick_local_folder(window: &tauri::WebviewWindow, title: &str) -> Result<Optio
         Some("Отмена"),
     );
     dialog.set_local_only(true);
+    if let Some(path) = initial_path {
+        dialog.set_current_folder(path);
+    }
     let result = (dialog.run() == gtk::ResponseType::Accept)
         .then(|| dialog.filename())
         .flatten()
@@ -35,10 +44,14 @@ fn pick_local_folder(window: &tauri::WebviewWindow, title: &str) -> Result<Optio
 }
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
-fn pick_local_folder(_: &tauri::WebviewWindow, title: &str) -> Result<Option<String>, String> {
+fn pick_local_folder(
+    _: &tauri::WebviewWindow,
+    title: &str,
+    initial_path: Option<&Path>,
+) -> Result<Option<String>, String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSString, NSURL};
     use std::ffi::CStr;
 
     let main = MainThreadMarker::new().ok_or("Выбор папки прерван")?;
@@ -47,6 +60,12 @@ fn pick_local_folder(_: &tauri::WebviewWindow, title: &str) -> Result<Option<Str
     panel.setCanChooseDirectories(true);
     panel.setCanChooseFiles(false);
     panel.setAllowsMultipleSelection(false);
+    if let Some(path) = initial_path.and_then(Path::to_str) {
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(
+            &NSString::from_str(path),
+            true,
+        )));
+    }
     if panel.runModal() != NSModalResponseOK {
         return Ok(None);
     }
@@ -62,16 +81,23 @@ fn pick_local_folder(_: &tauri::WebviewWindow, title: &str) -> Result<Option<Str
     feature = "desktop",
     not(any(target_os = "linux", target_os = "macos", windows))
 ))]
-fn pick_local_folder(_: &tauri::WebviewWindow, _: &str) -> Result<Option<String>, String> {
+fn pick_local_folder(
+    _: &tauri::WebviewWindow,
+    _: &str,
+    _: Option<&Path>,
+) -> Result<Option<String>, String> {
     Err("Системный выбор папки недоступен на этой платформе".into())
 }
 
-pub(crate) fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
-    pick_local_folder(window, "Папка для работы")
+pub(crate) fn pick_folder(
+    window: &tauri::WebviewWindow,
+    initial_path: Option<&Path>,
+) -> Result<Option<String>, String> {
+    pick_local_folder(window, "Папка для работы", initial_path)
 }
 
 pub(crate) fn pick_cli_profile(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
-    pick_local_folder(window, "Папка профиля CLI")
+    pick_local_folder(window, "Папка профиля CLI", None)
 }
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]

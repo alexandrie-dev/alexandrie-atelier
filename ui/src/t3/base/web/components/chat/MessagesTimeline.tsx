@@ -10,7 +10,6 @@ import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
-import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
   type EnvironmentId,
@@ -82,11 +81,8 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
-  resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
-  isTimelineMinimapTurnVisible,
   resolveTimelineMinimapVisibleRange,
-  resolveTimelineMinimapHitStripWidth,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   liveAnswerPreview,
@@ -105,8 +101,6 @@ import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { Button } from "../ui/button";
 
-import { forwardWheelToTimeline } from "./timelineMinimapWheel";
-import { TimelineMinimap } from "./TimelineMinimap";
 import {
   type TimelineRowSharedState,
   type TimelineRowActivityState,
@@ -494,7 +488,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
-  const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
 
@@ -787,8 +780,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);
-  const minimapItems = deriveTimelineMinimapItems(rows);
-  const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
+  const turnRowIndices = rows.reduce<number[]>((indices, row, index) => {
+    if (row.kind === "message" && row.message.role === "user") indices.push(index);
+    return indices;
+  }, []);
   const restoreRowIndex =
     restoringThreadPosition && rememberedPosition?.atEnd === false
       ? (resolveTimelineRestoreAnchor(rows, rememberedPosition)?.index ?? -1)
@@ -868,7 +863,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCitationListLoad();
     setFindListReady(true);
   };
-  const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
   // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
   // while full screen releases its pin too.
   const onAppFullscreenChange = (rowId: string, fullscreen: boolean) => {
@@ -899,9 +893,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ...(alwaysRenderIndices.length === 0 ? {} : { indices: alwaysRenderIndices }),
           ...(alwaysRenderKeys.length === 0 ? {} : { keys: alwaysRenderKeys }),
         };
-  const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
-  const [minimapAtEnd, setMinimapAtEnd] = useState(false);
+  const [currentTurnIndex, setCurrentTurnIndex] = useState<number | null>(null);
+  const [turnNavigationAtEnd, setTurnNavigationAtEnd] = useState(false);
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
       onAnchorReady(anchorMessageId, info.anchorIndex);
@@ -930,10 +923,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     size: true,
   };
 
-  const refreshMinimap = useStableCallback(() => {
+  const refreshTurnNavigation = useStableCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
-    if (!state || minimapItems.length === 0) {
+    if (!state || turnRowIndices.length < 2) {
       return;
     }
 
@@ -950,22 +943,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           viewport.getBoundingClientRect().top -
           firstBufferedRow.getBoundingClientRect().top
         : state.scroll;
-    const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
-    for (const [index, item] of minimapItems.entries()) {
-      const strip = minimapStripMap.get(item.id);
-      const inView = isTimelineMinimapTurnVisible(
-        item.rowIndex,
-        minimapItems[index + 1]?.rowIndex,
-        visibleRange.start,
-        visibleRange.end,
-      );
-      const next = inView ? "true" : "false";
-      // Avoid dirtying style state on every scroll tick for unchanged strips.
-      if (strip && strip.dataset.inView !== next) {
-        strip.dataset.inView = next;
-      }
-    }
-    // Ignore rows ending within the offset minimap navigation leaves above its target, or
+    // Ignore rows ending within the offset turn navigation leaves above its target, or
     // Next turn keeps retargeting the same row. 1px absorbs device-pixel scroll rounding.
     const currentInset = TIMELINE_MINIMAP_TARGET_OFFSET + 1;
     const currentRange = resolveTimelineMinimapVisibleRange({
@@ -976,32 +954,32 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const nextCurrentIndex = resolveTimelineMinimapCurrentIndex({
       visibleStart: currentRange.start,
       visibleEnd: currentRange.end,
-      rowIndices: minimapRowIndices,
+      rowIndices: turnRowIndices,
     });
-    setMinimapCurrentIndex((current) =>
+    setCurrentTurnIndex((current) =>
       current === nextCurrentIndex ? current : nextCurrentIndex,
     );
     // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    setMinimapAtEnd(
+    setTurnNavigationAtEnd(
       viewport !== undefined &&
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
     );
   });
 
-  const minimapRefreshFrameRef = useRef<number | null>(null);
-  const scheduleMinimapRefresh = useStableCallback(() => {
-    if (minimapRefreshFrameRef.current !== null) return;
+  const turnNavigationFrameRef = useRef<number | null>(null);
+  const scheduleTurnNavigationRefresh = useStableCallback(() => {
+    if (turnRowIndices.length < 2 || turnNavigationFrameRef.current !== null) return;
     // LegendList recycles row containers before React commits their positions.
-    minimapRefreshFrameRef.current = requestAnimationFrame(() => {
-      minimapRefreshFrameRef.current = null;
-      refreshMinimap();
+    turnNavigationFrameRef.current = requestAnimationFrame(() => {
+      turnNavigationFrameRef.current = null;
+      refreshTurnNavigation();
     });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the minimap skips refreshes until the restore commits, and the restore can land without a scroll event
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- turn navigation skips refreshes until the restore commits, and the restore can land without a scroll event
   useLayoutEffect(() => {
-    if (!restoringThreadPosition) scheduleMinimapRefresh();
-  }, [restoringThreadPosition, scheduleMinimapRefresh]);
+    if (!restoringThreadPosition) scheduleTurnNavigationRefresh();
+  }, [restoringThreadPosition, scheduleTurnNavigationRefresh]);
 
   // The measurement the last remember wrote, so a follow release can rewrite
   // it without reading render state from a listener.
@@ -1020,7 +998,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       const row = index === undefined ? undefined : state.elementAtIndex(index);
       const element = listRef.current?.getScrollableNode();
       if (index !== undefined && row && element) {
-        const fallbackRowId = minimapItems.findLast((item) => item.rowIndex <= index)?.id;
+        const fallbackIndex = turnRowIndices.findLast((turnIndex) => turnIndex <= index);
+        const fallbackRowId = fallbackIndex === undefined ? undefined : rows[fallbackIndex]?.id;
         const measured = {
           ...position,
           ...(fallbackRowId === undefined ? {} : { fallbackRowId }),
@@ -1054,23 +1033,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (isAtEnd !== undefined && !citationPositioning) {
       onIsAtEndChange(isAtEnd);
     }
-    scheduleMinimapRefresh();
+    scheduleTurnNavigationRefresh();
   };
 
-  const measureTimelineGutter = (viewportElement: HTMLElement) => {
-    const viewportWidth = viewportElement.getBoundingClientRect().width;
-    const contentWidth =
-      viewportElement.querySelector<HTMLElement>("[data-timeline-root]")?.getBoundingClientRect()
-        .width ?? viewportWidth;
-    const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(
-      viewportWidth,
-      contentWidth,
-    );
-    setMinimapHasPersistentGutter((current) =>
-      current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
-    );
-    setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth, contentWidth));
-  };
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.
   const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
@@ -1081,27 +1046,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
     handleScroll();
   });
-  // The content lane only changes width with the viewport or the chat width
-  // setting, never with streamed content; measuring per content frame would
-  // force a layout on every chunk.
-  const measuredLaneWidthRef = useRef<number | null>(null);
-  const observeLaneWidth = (lane: HTMLDivElement | null) => {
-    if (!lane) return;
-    return observeResize(lane, (entries) => {
-      const width = entries.at(-1)?.contentRect.width;
-      if (width === undefined || width === measuredLaneWidthRef.current) return;
-      measuredLaneWidthRef.current = width;
-      const viewportElement = lane.closest<HTMLElement>("[data-assistant-citation-viewport]");
-      if (viewportElement) measureTimelineGutter(viewportElement);
-    });
-  };
   const attachTimelineViewportElement = (viewportElement: HTMLDivElement | null) => {
     setTimelineViewportElement(viewportElement);
     if (!viewportElement) return;
-    const stopObserving = observeResize(viewportElement, () => {
-      measureTimelineGutter(viewportElement);
-      scheduleMinimapRefresh();
-    });
+    const stopObserving = observeResize(viewportElement, scheduleTurnNavigationRefresh);
     return () => {
       stopObserving();
       setTimelineViewportElement(null);
@@ -1314,9 +1262,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       detachViewport?.();
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
-      if (minimapRefreshFrameRef.current !== null) {
-        cancelAnimationFrame(minimapRefreshFrameRef.current);
-        minimapRefreshFrameRef.current = null;
+      if (turnNavigationFrameRef.current !== null) {
+        cancelAnimationFrame(turnNavigationFrameRef.current);
+        turnNavigationFrameRef.current = null;
       }
       listRef.current = null;
       registerTimeline?.(null);
@@ -1392,7 +1340,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
       >
         <div
-          ref={observeLaneWidth}
           className="chat-content-lane overflow-x-clip"
           data-timeline-root="true"
         >
@@ -1425,11 +1372,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ) : null}
     </TimelineListFooter>
   );
-
-  const forwardMinimapWheel = (event: WheelEvent) => {
-    const scrollNode = listRef.current?.getScrollableNode();
-    if (scrollNode) forwardWheelToTimeline(event, scrollNode);
-  };
 
   if (showsEmptyState) {
     if (hideEmptyPlaceholder) {
@@ -1509,8 +1451,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
               }
               maintainScrollAtEndThreshold={1}
               onScroll={handleScroll}
-              onItemSizeChanged={scheduleMinimapRefresh}
-              onMetricsChange={scheduleMinimapRefresh}
+              onItemSizeChanged={scheduleTurnNavigationRefresh}
+              onMetricsChange={scheduleTurnNavigationRefresh}
               // Keyboard scrolling only moves the focused element; F6 and clicks land here.
               tabIndex={-1}
               data-workspace-focus-default
@@ -1521,14 +1463,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
-            {minimapItems.length > 1 ? (() => {
-              const current = minimapCurrentIndex ?? (minimapAtEnd ? minimapItems.length - 1 : 0);
+            {turnRowIndices.length > 1 ? (() => {
+              const current = currentTurnIndex ?? (turnNavigationAtEnd ? turnRowIndices.length - 1 : 0);
               const navigateTo = (turnIndex: number) => {
-                const item = minimapItems[turnIndex];
-                if (!item) return;
+                const rowIndex = turnRowIndices[turnIndex];
+                if (rowIndex === undefined) return;
                 navigateTimeline();
                 void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
+                  index: rowIndex,
                   animated: !prefersReducedMotion,
                   viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
                 });
@@ -1552,7 +1494,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   <Button
                     aria-label={gt("Next turn")}
                     title={gt("Next turn")}
-                    disabled={current >= minimapItems.length - 1}
+                    disabled={turnNavigationAtEnd || current >= turnRowIndices.length - 1}
                     size="icon-xs"
                     variant="ghost-muted"
                     onClick={() => navigateTo(current + 1)}
@@ -1562,23 +1504,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 </div>
               );
             })() : null}
-            <TimelineMinimap
-              items={minimapItems}
-              hasPersistentGutter={minimapHasPersistentGutter}
-              hitStripWidth={minimapHitStripWidth}
-              currentIndex={minimapCurrentIndex}
-              atEnd={minimapAtEnd}
-              stripMap={minimapStripMap}
-              onWheel={forwardMinimapWheel}
-              onSelect={(item) => {
-                navigateTimeline();
-                void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-                });
-              }}
-            />
           </TooltipScrollDismissArea>
         </TimelineRowActivityCtx>
       </MarkdownFindContext>

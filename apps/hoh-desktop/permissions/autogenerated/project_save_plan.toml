@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-save-plan"
+description = "Enables the project_save_plan command without any pre-configured scope."
+commands.allow = ["project_save_plan"]
+
+[[permission]]
+identifier = "deny-project-save-plan"
+description = "Denies the project_save_plan command without any pre-configured scope."
+commands.deny = ["project_save_plan"]

@@ -35,6 +35,9 @@ mod trust_tests {
 /// Text shown to the user for one privileged method call; `Err` refuses malformed calls.
 pub fn method_human_text(method: &str, params: &Value) -> Result<String, String> {
     match method {
+        "hoh/executor/feedback/upload" => {
+            hoh_protocol::approval::feedback_upload_approval_text(params)
+        }
         "hoh/executor/trust/set" => {
             let request: hoh_protocol::ExecutorTrustSetParams =
                 serde_json::from_value(params.clone()).map_err(|_| "invalid folder trust")?;
@@ -295,6 +298,8 @@ fn theme_text(theme: &hoh_protocol::Theme) -> &'static str {
 pub(crate) fn signed_action(method: &str, params: &Value) -> Result<Value, String> {
     let params = if method == "hoh/model/probe" {
         hoh_protocol::approval::model_probe_approval_params(params)?
+    } else if method == "hoh/executor/feedback/upload" {
+        hoh_protocol::approval::feedback_upload_approval_params(params)?
     } else if method == "hoh/model/key/set" {
         let typed: hoh_protocol::ModelKeySetParams =
             serde_json::from_value(params.clone()).map_err(|_| "invalid model credential")?;

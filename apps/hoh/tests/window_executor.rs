@@ -63,6 +63,8 @@ struct Answer {
     tool: String,
     behavior: String,
     message: Option<String>,
+    #[serde(rename = "toolUseID")]
+    tool_use_id: Option<String>,
     /// What the CLI is told to run with instead: the host's answers to a question.
     #[serde(rename = "updatedInput")]
     updated_input: Option<Value>,
@@ -349,6 +351,7 @@ def step(tool, tool_input, reason, run, asked_in_bypass):
         with open(ANSWERS, "a") as file:
             file.write(json.dumps({"tool": tool, "behavior": answer.get("behavior"),
                                    "message": answer.get("message"),
+                                   "toolUseID": answer.get("toolUseID"),
                                    "updatedInput": answer.get("updatedInput")}) + "\n")
     if allowed:
         run()
@@ -445,6 +448,11 @@ def short_answer():
 def turn(text):
     write({"type": "system", "subtype": "init", "session_id": SESSION, "model": "claude-x-1",
            "cwd": CWD, "tools": ["Read", "Edit", "Bash"], "permissionMode": value_of("--permission-mode")})
+    if text == "hold-fresh-boundary":
+        assistant({"type": "text", "text": "working before the fresh boundary"})
+        release = os.path.join(CWD, "release-fresh-boundary")
+        while not os.path.exists(release):
+            time.sleep(0.01)
     if text in ("hang", "hang-deaf"):
         assistant({"type": "text", "text": "working"})
         hang(text == "hang")
@@ -1395,6 +1403,67 @@ async fn p3_confirm_a_request_allowed_by_the_host_reaches_claude_and_runs() {
         "the allowed command did not run"
     );
     assert_eq!(host.turn_end(SESSION)["kind"], "completed");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_decline_feedback_reaches_only_the_exact_native_tool_reply() {
+    let workspace = Workspace::new();
+    let mut host = engine_with_claude(&workspace, "confirm").await;
+    let feedback = "Read the existing file.\nLeave it unchanged.";
+    let mut tools = Vec::new();
+    for (comment, signed) in [(feedback, feedback), ("Altered copy", feedback)] {
+        host.send(
+            "session/prompt",
+            json!({
+                "sessionId":SESSION,"contentBlocks":[{"type":"text","text":"run"}],
+            }),
+        )
+        .await;
+        let frame = loop {
+            let frame = host.next().await;
+            if frame["method"] == "approval/request" {
+                break frame;
+            }
+        };
+        let request: HostApprovalRequest = serde_json::from_value(frame["params"].clone()).unwrap();
+        assert_eq!(request.session_id, SESSION);
+        assert!(approval::offers_rejection_feedback(&request));
+        tools.push(request.call_id.clone().expect("native tool id"));
+        let mac = approval::rejection_feedback_mac(&host.key, &request, signed);
+        host.write(&json!({"jsonrpc":"2.0","id":frame["id"],"result":{
+            "approvalId":request.approval_id,"outcome":"rejected","feedback":comment,"mac":mac,
+        }}))
+        .await;
+        host.ok("session/wait", json!({"sessionId":SESSION})).await;
+        assert_eq!(
+            host.turn_end(SESSION)["kind"],
+            "completed",
+            "{}",
+            host.context()
+        );
+    }
+    let answers = workspace.answers();
+    assert_eq!(answers.len(), 2);
+    for (answer, tool) in answers.iter().zip(tools) {
+        assert_eq!(answer.behavior, "deny");
+        assert_eq!(answer.tool_use_id.as_deref(), Some(tool.as_str()));
+    }
+    let expected = format!("The user declined this tool call and said:\n{feedback}");
+    assert_eq!(answers[0].message.as_deref(), Some(expected.as_str()));
+    assert_eq!(
+        answers[1].message.as_deref(),
+        Some("User declined tool execution.")
+    );
+    assert_eq!(workspace.prompts().len(), 2);
+    assert!(!workspace.folder.join("ran.txt").exists());
+    let history = host
+        .ok(
+            "session/events",
+            json!({"sessionId":SESSION,"afterSeq":0,"limit":1000}),
+        )
+        .await;
+    assert!(!history.to_string().contains("Leave it unchanged."));
     host.shutdown().await;
 }
 
@@ -2709,17 +2778,266 @@ async fn a_cold_claude_conversation_keeps_usage_and_stopped_turns_and_can_contin
     host.shutdown().await;
 }
 
+fn fresh_prompt(session: &str, message: &str, text: &str) -> Value {
+    json!({
+        "sessionId": session, "messageId": message, "freshContext": true,
+        "contentBlocks": [{"type":"text", "text":text}],
+    })
+}
+
 #[tokio::test]
-#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
-async fn external_profile_runs_and_resumes_codex() {
-    const PROFILE: &str = "window-external";
-    const SESSION: &str = "window-codex";
+async fn fresh_context_waits_for_the_running_claude_turn_and_keeps_history_and_queue() {
+    let workspace = Workspace::new();
+    let mut host = engine_with_claude(&workspace, "confirm").await;
+    let discovery = host
+        .ok("hoh/executor/discover", json!({"executor":"claude"}))
+        .await;
+    assert_eq!(discovery["supportsFreshContext"], true);
+    host.prompt("remember prior-context").await;
+
+    let active = host.frames.len();
+    host.ok(
+        "session/prompt",
+        json!({"sessionId":SESSION,"contentBlocks":[{"type":"text","text":"hold-fresh-boundary"}]}),
+    )
+    .await;
+    while !host.frames[active..].iter().any(|frame| {
+        frame["params"]["event"]["type"] == "assistant/message"
+            && frame["params"]["event"]["data"]
+                .to_string()
+                .contains("working before the fresh boundary")
+    }) {
+        host.next().await;
+    }
+    let ordinary =
+        |text| json!({"sessionId":SESSION,"contentBlocks":[{"type":"text","text":text}]});
+    host.ok("session/prompt", ordinary("remember before-fresh"))
+        .await;
+    let cancelled = fresh_prompt(SESSION, "cancelled-fresh-claude", "discard this queued reset");
+    host.ok("session/prompt", cancelled).await;
+    assert_eq!(
+        host.ok(
+            "hoh/queued-message/cancel",
+            json!({"sessionId":SESSION,"messageId":"cancelled-fresh-claude"}),
+        )
+        .await["cancelled"],
+        true,
+    );
+    let fresh = fresh_prompt(SESSION, "fresh-claude-message", "recall");
+    for _ in 0..2 {
+        assert_eq!(
+            host.ok("session/prompt", fresh.clone()).await["messageId"],
+            "fresh-claude-message"
+        );
+    }
+    let mut changed = fresh.clone();
+    changed["freshContext"] = json!(false);
+    let conflict = host.send("session/prompt", changed).await;
+    assert!(host.response(&conflict, None).await.0["error"].is_object());
+    host.ok("session/prompt", ordinary("remember after-fresh"))
+        .await;
+    let starts = workspace.sessions();
+    assert_eq!(starts.len(), 1, "the queued reset did not run");
+    let old_id = starts[0].value_of("--session-id").unwrap();
+    let page = json!({"sessionId":SESSION,"limit":1000});
+    let active_history = host.ok("session/events", page.clone()).await;
+    assert!(!active_history.to_string().contains("freshContextMessageId"));
+
+    std::fs::write(workspace.folder.join("release-fresh-boundary"), "").unwrap();
+    host.ok("session/wait", json!({"sessionId":SESSION})).await;
+    let history = host.ok("session/events", page.clone()).await;
+    let events = history["events"].as_array().unwrap();
+    let reset = events
+        .iter()
+        .find(|event| event["data"]["freshContextMessageId"] == "fresh-claude-message")
+        .unwrap();
+    assert_eq!(reset["type"], "plugin:external-harness/session");
+    assert_eq!(reset["data"]["nativeSessionId"], Value::Null);
+    assert!(
+        history.to_string().contains("nothing yet"),
+        "the fresh recall knew old context"
+    );
+    let user = events
+        .iter()
+        .filter(|event| event["type"] == "user/message")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        user.iter()
+            .map(|event| event["data"]["content"][0]["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "remember prior-context",
+            "hold-fresh-boundary",
+            "remember before-fresh",
+            "recall",
+            "remember after-fresh",
+        ]
+    );
+    assert_eq!(user[3]["data"]["source"]["freshContext"], true);
+    assert!(reset["seq"].as_u64() < user[3]["seq"].as_u64());
+    assert!(user[4]["data"]["source"].get("freshContext").is_none());
+    let launches = workspace.sessions();
+    assert_eq!(launches.len(), 2);
+    let new_id = launches[1].value_of("--session-id").unwrap();
+    assert_ne!(old_id, new_id);
+    let argv_prompts = workspace.prompts();
+    assert_eq!(argv_prompts[3], json!([{"type":"text","text":"recall"}]));
+    host.shutdown().await;
+
+    let mut reopened = Host::start(&workspace);
+    reopened.initialize(&workspace).await;
+    assert_eq!(
+        reopened.ok("session/prompt", fresh).await["messageId"],
+        "fresh-claude-message"
+    );
+    assert_eq!(
+        workspace.sessions().len(),
+        2,
+        "retry did not reset or launch anything"
+    );
+    reopened.prompt("recall").await;
+    assert_eq!(workspace.sessions()[2].value_of("--resume"), Some(new_id));
+    let history = reopened.ok("session/events", page).await;
+    assert!(history.to_string().contains("you said: after-fresh"));
+    assert!(!history.to_string().contains("you said: prior-context"));
+
+    let branch = "fresh-claude-seeded-chat";
+    reopened
+        .ok(
+            "session/fork-side-chat",
+            json!({"sessionId":SESSION,"targetSessionId":branch}),
+        )
+        .await;
+    reopened
+        .ok(
+            "session/prompt",
+            fresh_prompt(branch, "fresh-seeded-message", "Inspect this fresh branch"),
+        )
+        .await;
+    reopened
+        .ok("session/wait", json!({"sessionId":branch}))
+        .await;
+    assert_eq!(
+        workspace.prompts().last().unwrap(),
+        &json!([{"type":"text","text":"Inspect this fresh branch"}]),
+    );
+    let history = reopened
+        .ok("session/events", json!({"sessionId":branch,"limit":1000}))
+        .await;
+    assert!(history.to_string().contains("remember prior-context"));
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn fresh_context_queue_edit_and_retry_keep_the_held_context_boundary() {
+    let workspace = Workspace::new();
+    let mut host = engine_with_claude(&workspace, "confirm").await;
+    host.prompt("remember prior held context").await;
+    let original = workspace.sessions();
+    let old_id = original[0].value_of("--session-id").unwrap();
+
+    let from = host.frames.len();
+    host.ok(
+        "session/prompt",
+        json!({
+            "sessionId":SESSION,"messageId":"held-active",
+            "hohStopGeneration":{"source":"fresh-window","generation":0,"runId":"run-held-active"},
+            "contentBlocks":[{"type":"text","text":"hang"}],
+        }),
+    )
+    .await;
+    while !host.frames[from..].iter().any(|frame| {
+        frame["params"]["event"]["type"] == "assistant/message"
+            && frame["params"]["event"]["data"]
+                .to_string()
+                .contains("working")
+    }) {
+        host.next().await;
+    }
+    let fresh_id = "held-edited-fresh";
+    host.ok(
+        "session/prompt",
+        fresh_prompt(SESSION, fresh_id, "Discard this draft text"),
+    )
+    .await;
+    host.ok("session/cancel", json!({
+        "sessionId":SESSION,
+        "hohStopGeneration":{"source":"fresh-window","generation":1,"runId":"run-held-active","holdQueue":true},
+    })).await;
+    host.ok("session/wait", json!({"sessionId":SESSION})).await;
+    assert_eq!(host.turn_end(SESSION)["kind"], "aborted");
+
+    let content = json!([{"type":"text","text":"recall"}]);
+    let edit = json!({"sessionId":SESSION,"messageId":fresh_id,"commandId":"edit-held-fresh","displayedText":"recall","contentBlocks":content});
+    for _ in 0..2 {
+        assert_eq!(
+            host.ok("session/queue/edit", edit.clone()).await["updated"],
+            true
+        );
+    }
+    let retry = fresh_prompt(SESSION, fresh_id, "recall");
+    assert_eq!(
+        host.ok("session/prompt", retry.clone()).await["messageId"],
+        fresh_id
+    );
+    let mut changed = retry;
+    changed["freshContext"] = json!(false);
+    let conflict = host.send("session/prompt", changed).await;
+    assert!(host.response(&conflict, None).await.0["error"].is_object());
+    let page = json!({"sessionId":SESSION,"limit":1000});
+    let held = host.ok("session/events", page.clone()).await;
+    assert!(!held.to_string().contains("freshContextMessageId"));
+    assert_eq!(
+        workspace.sessions().len(),
+        1,
+        "edit and retry left the queue held"
+    );
+
+    assert_eq!(
+        host.ok(
+            "session/queue/resume",
+            json!({"sessionId":SESSION,"messageId":"another-prompt"})
+        )
+        .await["resumed"],
+        false
+    );
+    assert_eq!(
+        host.ok(
+            "session/queue/resume",
+            json!({"sessionId":SESSION,"messageId":fresh_id})
+        )
+        .await["resumed"],
+        true
+    );
+    host.ok("session/wait", json!({"sessionId":SESSION})).await;
+    let launches = workspace.sessions();
+    assert_eq!(launches.len(), 2);
+    assert_ne!(launches[1].value_of("--session-id"), Some(old_id));
+    let history = host.ok("session/events", page).await;
+    let started: Vec<_> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "user/message" && event["data"]["id"] == fresh_id)
+        .collect();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["data"]["source"]["freshContext"], true);
+    assert_eq!(started[0]["data"]["source"]["queuedEditText"], "recall");
+    assert!(history.to_string().contains("nothing yet"));
+    assert!(!history.to_string().contains("Discard this draft text"));
+    host.shutdown().await;
+}
+
+fn configure_codex_stub(workspace: &Workspace, profile: &str, scenario: &str) {
     let stub = PathBuf::from(std::env::var_os("HOH_CODEX_STUB").expect("HOH_CODEX_STUB"))
         .canonicalize()
         .expect("resolve codex-stub executable");
-    let workspace = Workspace::new();
-    let home = workspace.root.path().join("home");
-    let profile = home.join("profiles").join(PROFILE);
+    let profile = workspace
+        .root
+        .path()
+        .join("home")
+        .join("profiles")
+        .join(profile);
     std::fs::create_dir(&profile).expect("external profile folder");
     // The harness supplies a narrow environment to the process. Keep the record path local
     // to the fixture without reaching around the harness's environment handling.
@@ -2728,9 +3046,9 @@ async fn external_profile_runs_and_resumes_codex() {
         .expect("link codex-stub");
     std::fs::write(
         &wrapper,
-        r#"#!/bin/sh
-CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
-"#,
+        format!(r#"#!/bin/sh
+CODEX_STUB_SCENARIO={scenario} CODEX_STUB_PLAN=1 CODEX_STUB_LOG="${{0%/*}}/codex-rpc.jsonl" exec "${{0%/*}}/codex-stub-bin" "$@"
+"#),
     )
     .expect("write Codex wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
@@ -2743,9 +3061,234 @@ CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
         ),
     )
     .expect("configure the Codex fixture");
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn codex_standing_command_grant_is_native_and_expires_at_restart() {
+    const PROFILE: &str = "window-external";
+    const CHAT: &str = "window-codex-scoped-approval";
+    const OTHER_CHAT: &str = "window-codex-other-approval";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "scoped-approval");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    let selected = host
+        .privileged(
+            "hoh/executor/select",
+            json!({"executor":"codex","model":"gpt-stub"}),
+            "allowed-once",
+        )
+        .await;
+    assert_eq!(selected["result"]["executor"], "codex");
+
+    let first = host
+        .turn(CHAT, "Offer a scoped approval", Some("allowed-for-session"))
+        .await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].session_id, CHAT);
+    assert!(approval::offers_session_approval(&first[0]));
+    assert!(
+        host.frames
+            .iter()
+            .any(|frame| frame["method"] == "approval.pending"
+                && frame["params"]["approvalId"] == first[0].approval_id
+                && frame["params"]["canAllowForSession"] == true)
+    );
+    assert!(
+        host.turn(CHAT, "Repeat the command in this chat", None)
+            .await
+            .is_empty()
+    );
+    let different = host
+        .turn(CHAT, "Ask about a different command", Some("rejected"))
+        .await;
+    assert_eq!(different.len(), 1);
+    assert!(!approval::offers_session_approval(&different[0]));
+
+    let other = host
+        .turn(
+            OTHER_CHAT,
+            "Same command in another chat",
+            Some("allowed-once"),
+        )
+        .await;
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].session_id, OTHER_CHAT);
+    assert!(
+        host.ok("hoh/executor/session/restart", json!({"sessionId":CHAT}))
+            .await["restarted"]
+            == true
+    );
+    let reopened = host
+        .turn(CHAT, "Same command after restarting", Some("allowed-once"))
+        .await;
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].session_id, CHAT);
+    assert_ne!(reopened[0].approval_id, first[0].approval_id);
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let calls = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["result"]["decision"] == "acceptForSession")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["stubEvent"] == "reused-exact-session-grant")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "thread/resume")
+            .count(),
+        1
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn codex_standing_file_grant_is_native_and_expires_at_restart() {
+    const PROFILE: &str = "window-external";
+    const CHAT: &str = "window-codex-scoped-file-approval";
+    const OTHER_CHAT: &str = "window-codex-other-file-approval";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "scoped-file-approval");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    host.privileged(
+        "hoh/executor/select",
+        json!({"executor":"codex","model":"gpt-stub"}),
+        "allowed-once",
+    )
+    .await;
+
+    let first = host
+        .turn(CHAT, "initial", Some("allowed-for-session"))
+        .await;
+    assert_eq!(first.len(), 1);
+    assert!(approval::offers_session_approval(&first[0]));
+    let pending = host
+        .frames
+        .iter()
+        .find(|frame| {
+            frame["method"] == "approval.pending"
+                && frame["params"]["approvalId"] == first[0].approval_id
+        })
+        .unwrap();
+    assert_eq!(pending["params"]["sessionId"], CHAT);
+    assert_eq!(pending["params"]["canAllowForSession"], true);
+    assert_eq!(pending["params"]["details"], "Changes:\nedit: /work/a.txt");
+    assert!(host.turn(CHAT, "same", None).await.is_empty());
+
+    for (input, scope_available) in [
+        ("different", true),
+        ("mixed", true),
+        ("move", true),
+        ("retry", false),
+        ("directory", false),
+        ("unsupported", false),
+        ("long", false),
+    ] {
+        let asked = host.turn(CHAT, input, Some("rejected")).await;
+        assert_eq!(asked.len(), 1, "{input}");
+        assert_eq!(
+            approval::offers_session_approval(&asked[0]),
+            scope_available,
+            "{input}"
+        );
+        if input == "move" {
+            assert_eq!(
+                asked[0].details.as_deref(),
+                Some("Changes:\nmove: /work/a.txt → /work/c.txt")
+            );
+        }
+    }
+    let sibling = host.turn(OTHER_CHAT, "sibling", Some("allowed-once")).await;
+    assert_eq!(sibling.len(), 1);
+    assert_eq!(sibling[0].session_id, OTHER_CHAT);
+    assert_eq!(
+        host.ok("hoh/executor/session/restart", json!({"sessionId":CHAT}))
+            .await["restarted"],
+        true
+    );
+    let reopened = host.turn(CHAT, "restart", Some("allowed-once")).await;
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].session_id, CHAT);
+    assert_ne!(reopened[0].approval_id, first[0].approval_id);
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let calls = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    for (key, value) in [
+        ("/result/decision", "acceptForSession"),
+        ("/stubEvent", "reused-file-session-grant"),
+        ("/method", "thread/resume"),
+    ] {
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.pointer(key) == Some(&json!(value)))
+                .count(),
+            1,
+            "{value}"
+        );
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn external_profile_runs_and_resumes_codex() {
+    const PROFILE: &str = "window-external";
+    const SESSION: &str = "window-codex";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "stream");
 
     let mut host = Host::start_profile(&workspace, PROFILE, &[]);
     host.initialize(&workspace).await;
+    let skill_method = "hoh/executor/skill/read";
+    let source = workspace.folder.join(".agents/skills/review/SKILL.md");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let contents = "# Review changes\n\nRead only: $(touch preview-executed)\n";
+    std::fs::write(&source, contents).unwrap();
+
+    let catalog = host
+        .ok("hoh/executor/commands", json!({"executor":"codex","cwd":workspace.folder}))
+        .await;
+    assert!(!catalog.to_string().contains("SKILL.md"), "{catalog}");
+    let skill_id = catalog["skills"][0]["previewId"].as_str().expect("opaque preview ID");
+    let skill = json!({"executor":"codex","cwd":workspace.folder,"skillId":skill_id});
+    assert_eq!(host.ok(skill_method, skill.clone()).await, json!({"contents":contents}));
+    assert!(!workspace.folder.join("preview-executed").exists());
+
+    let other = workspace.folder.join("other-workspace");
+    std::fs::create_dir(&other).unwrap();
+    let project = host.privileged("hoh/workspace/add", json!({"cwd":other}), "allowed-once").await;
+    assert!(project.get("error").is_none(), "{project}");
+    for wrong in [
+        json!({"cwd":other,"executor":"codex","skillId":skill_id}),
+        json!({"cwd":workspace.folder,"executor":"claude","skillId":skill_id}),
+        json!({"cwd":workspace.folder,"executor":"codex","skillId":source}),
+        json!({"cwd":workspace.folder,"executor":"codex","skillId":skill_id,"path":source}),
+    ] {
+        let request = host.send(skill_method, wrong).await;
+        let (reply, approvals) = host.response(&request, None).await;
+        assert!(reply.get("error").is_some(), "{reply}");
+        assert_eq!(approvals, 0);
+    }
+    assert!(workspace.sessions().is_empty());
+
     let request = host
         .send(
             "session/prompt",
@@ -2771,9 +3314,42 @@ CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
         .await;
     assert_eq!(choice["result"]["executor"], "codex", "{choice}");
     assert_codex_stream(&mut host, SESSION, "first", "allowed-once").await;
+    let before_plan = host.frames.len();
+    let request = host.send(
+        "session/prompt",
+        json!({
+            "sessionId": SESSION,
+            "contentBlocks": [{"type":"text","text":"Outline the fixture change."}],
+            "interactionMode": "plan",
+        }),
+    ).await;
+    let (plan_reply, approvals) = host.response(&request, None).await;
+    assert!(plan_reply["result"]["messageId"].is_string(), "{plan_reply}");
+    assert_eq!(approvals, 0);
+    while !host.frames[before_plan..].iter().any(|frame| {
+        frame["method"] == "session.event"
+            && frame["params"]["sessionId"] == SESSION
+            && frame["params"]["event"]["type"] == "turn/end"
+    }) {
+        host.next().await;
+    }
+    assert_eq!(host.turn_end(SESSION)["kind"], "completed");
+    let access = host.ok(
+        "hoh/executor/access/get",
+        json!({"executor":"codex","sessionId":SESSION}),
+    ).await;
+    assert_eq!(access["session"]["runningRuntimeMode"], "confirm", "{access}");
+    assert_eq!(access["session"]["runningInteractionMode"], "plan", "{access}");
+
     let page = json!({"sessionId": SESSION, "limit": 1000});
     let history = host.ok("session/events", page.clone()).await;
     let events = history["events"].as_array().expect("session history");
+    assert!(events.iter().any(|event| {
+        event["type"] == "plugin:external-harness/proposed-plan"
+            && event["data"]["itemId"] == "plan-native"
+            && event["data"]["markdown"].as_str().is_some_and(|text| text.starts_with("# Proposed plan"))
+    }));
+
     let thread = events
         .iter()
         .rev()
@@ -2784,6 +3360,48 @@ CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
         })
         .and_then(|event| event["data"]["nativeSessionId"].as_str())
         .expect("persisted Codex thread id");
+    let feedback_method = "hoh/executor/feedback/upload";
+    let feedback = json!({
+        "sessionId": SESSION, "nativeSessionId": thread, "reason": "The test timeline delayed an update."
+    });
+    let approval_start = host.frames.len();
+    let rejected = host
+        .privileged(feedback_method, feedback.clone(), "rejected")
+        .await;
+    assert!(rejected.get("error").is_some(), "{rejected}");
+    let approval = host.frames[approval_start..]
+        .iter()
+        .find(|frame| frame["method"] == "approval/request")
+        .expect("feedback consent");
+    let consent = &approval["params"];
+    let human_text = consent["humanText"]
+        .as_str()
+        .expect("feedback consent text");
+    assert!(human_text.contains("OpenAI") && human_text.contains("diagnostic logs"));
+    assert_eq!(consent["action"]["params"]["sessionId"], SESSION);
+    assert_eq!(consent["action"]["params"]["nativeSessionId"], thread);
+    assert!(!consent.to_string().contains("timeline delayed"));
+    let wrong_thread = host
+        .privileged(
+            feedback_method,
+            json!({"sessionId": SESSION, "nativeSessionId": "another-codex-thread"}),
+            "allowed-once",
+        )
+        .await;
+    assert!(
+        wrong_thread["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("no longer matches")),
+        "{wrong_thread}"
+    );
+    let uploaded = host
+        .privileged(feedback_method, feedback, "allowed-once")
+        .await;
+    assert_eq!(
+        uploaded["result"],
+        json!({"feedbackId":"fixture-feedback-id"})
+    );
+
     // Resume is driven by the durable conversation binding even without a default executor.
     host.select_engine_model().await;
     host.shutdown().await;
@@ -2799,10 +3417,23 @@ CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
             .expect("reopened history")
             .starts_with(events)
     );
+    let closed = host
+        .privileged(
+            feedback_method,
+            json!({"sessionId": SESSION, "nativeSessionId": thread}),
+            "allowed-once",
+        )
+        .await;
+    assert!(
+        closed["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("before submitting feedback")),
+        "{closed}"
+    );
     assert_codex_stream(&mut host, SESSION, "second", "rejected").await;
     host.shutdown().await;
 
-    let log = std::fs::read_to_string(wrapper.with_file_name("codex-rpc.jsonl"))
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl"))
         .expect("Codex fixture requests");
     let requests = log
         .lines()
@@ -2817,16 +3448,370 @@ CODEX_STUB_LOG="${0%/*}/codex-rpc.jsonl" exec "${0%/*}/codex-stub-bin" "$@"
             )
         })
         .collect::<Vec<_>>();
-    assert_eq!(threads.len(), 2, "{log}");
+    assert_eq!(threads.len(), 3, "{log}");
     assert_eq!(threads[0]["method"], "thread/start", "{log}");
-    assert_eq!(threads[1]["method"], "thread/resume", "{log}");
-    assert_eq!(threads[1]["params"]["threadId"], thread, "{log}");
+    for resumed in &threads[1..] {
+        assert_eq!(resumed["method"], "thread/resume", "{log}");
+        assert_eq!(resumed["params"]["threadId"], thread, "{log}");
+    }
+    let uploads = requests
+        .iter()
+        .filter(|request| request["method"] == "feedback/upload")
+        .map(|request| &request["params"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        uploads,
+        [&json!({
+            "threadId": thread, "classification": "bug", "includeLogs": true,
+            "reason": "The test timeline delayed an update.",
+        })]
+    );
+    let modes = requests
+        .iter()
+        .filter(|request| request["method"] == "turn/start")
+        .map(|request| request["params"]["collaborationMode"]["mode"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(modes, ["default", "plan", "default"]);
     let decisions = requests
         .iter()
         .filter(|request| request["id"] == "approval-command" && request.get("method").is_none())
         .filter_map(|reply| reply["result"]["decision"].as_str())
         .collect::<Vec<_>>();
     assert_eq!(decisions, ["accept", "decline"], "{log}");
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn fresh_context_starts_a_distinct_codex_thread_and_refuses_a_retired_id() {
+    const PROFILE: &str = "window-external";
+    const CHAT: &str = "fresh-codex-chat";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "fresh-context");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    let selected = host
+        .privileged(
+            "hoh/executor/select",
+            json!({"executor":"codex","model":"gpt-stub"}),
+            "allowed-once",
+        )
+        .await;
+    assert_eq!(selected["result"]["executor"], "codex");
+    let discovery = host
+        .ok("hoh/executor/discover", json!({"executor":"codex"}))
+        .await;
+    assert_eq!(discovery["supportsFreshContext"], true);
+    let page = json!({"sessionId":CHAT,"limit":1000});
+    let native_id = |history: Value| {
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|event| event["type"] == "plugin:external-harness/session")
+            .map(|event| event["data"]["nativeSessionId"].clone())
+            .unwrap()
+    };
+
+    host.turn(CHAT, "Earlier text", None).await;
+    let old_id = native_id(host.ok("session/events", page.clone()).await);
+    let fresh = fresh_prompt(CHAT, "fresh-codex-message", "First isolated text");
+    host.ok("session/prompt", fresh.clone()).await;
+    host.ok("session/wait", json!({"sessionId":CHAT})).await;
+    assert_eq!(host.turn_end(CHAT)["kind"], "completed");
+    let new_id = native_id(host.ok("session/events", page.clone()).await);
+    assert_ne!(old_id, new_id);
+    host.ok("session/prompt", fresh).await;
+    host.turn(CHAT, "Continue the isolated text", None).await;
+
+    let alias = workspace.folder.join("reuse-old-native-context");
+    std::fs::write(&alias, old_id.as_str().unwrap()).unwrap();
+    host.ok(
+        "session/prompt",
+        fresh_prompt(CHAT, "refuse-retired-id", "Never forward this text"),
+    )
+    .await;
+    let wait = host.send("session/wait", json!({"sessionId":CHAT})).await;
+    assert_eq!(
+        host.response(&wait, None).await.0["error"]["message"],
+        "The executor did not create an isolated native conversation.",
+    );
+    assert_eq!(host.turn_end(CHAT)["kind"], "error");
+    assert_eq!(
+        native_id(host.ok("session/events", page.clone()).await),
+        Value::Null
+    );
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let frames = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["method"] == "thread/start")
+            .count(),
+        3
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| frame["method"] == "thread/resume")
+    );
+    let turns = frames
+        .iter()
+        .filter(|frame| frame["method"] == "turn/start")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        turns
+            .iter()
+            .map(|frame| &frame["params"]["threadId"])
+            .collect::<Vec<_>>(),
+        [&old_id, &new_id, &new_id]
+    );
+    assert_eq!(
+        turns[1]["params"]["input"][0]["text"],
+        "First isolated text"
+    );
+    assert!(!log.contains("Never forward this text"));
+    host.shutdown().await;
+
+    // The failed bootstrap left a durable reset. Reopening may start another clean context.
+    std::fs::remove_file(alias).unwrap();
+    let mut reopened = Host::start_profile(&workspace, PROFILE, &[]);
+    reopened.initialize(&workspace).await;
+    reopened.turn(CHAT, "After restart", None).await;
+    let history = reopened.ok("session/events", page).await;
+    assert!(history.to_string().contains("Earlier text"));
+    assert!(history.to_string().contains("First isolated text"));
+    let recovered_id = native_id(history);
+    assert!(recovered_id.is_string() && recovered_id != old_id && recovered_id != new_id);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn queued_codex_steer_keeps_rejected_input_and_promotes_it_into_the_exact_turn() {
+    const PROFILE: &str = "window-external";
+    const CHAT: &str = "queued-steer-chat";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "steering");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    host.privileged(
+        "hoh/executor/select",
+        json!({"executor":"codex","model":"gpt-stub"}),
+        "allowed-once",
+    )
+    .await;
+    let prompt = |id: &str, text: &str| {
+        json!({
+            "sessionId": CHAT,
+            "messageId": id,
+            "hohStopGeneration": {"source":"window-a","generation":0,"runId":format!("run-{id}")},
+            "contentBlocks": [{"type":"text","text":text}],
+        })
+    };
+    host.ok("session/prompt", prompt("active", "Start a turn"))
+        .await;
+    while !host
+        .frames
+        .iter()
+        .any(|frame| frame["params"]["event"]["type"] == "plugin:external-harness/steering-ready")
+    {
+        host.next().await;
+    }
+    host.ok("session/prompt", prompt("queued", "Refuse this steer"))
+        .await;
+    let steer = |command: &str, target: &str| {
+        json!({
+            "sessionId": CHAT, "messageId":"queued", "targetMessageId":target, "commandId":command,
+        })
+    };
+    assert_eq!(
+        host.ok("session/queue/steer", steer("wrong-target", "sibling"))
+            .await,
+        json!({"steered":false})
+    );
+    let refused = host
+        .send("session/queue/steer", steer("refusal", "active"))
+        .await;
+    let reply = host.response(&refused, None).await.0;
+    assert_eq!(
+        reply["error"]["message"],
+        "Codex rejected the steering input"
+    );
+    assert_eq!(host.ok("session/queue/edit", json!({
+        "sessionId":CHAT, "messageId":"queued", "commandId":"fix-steer", "displayedText":"Use the live turn",
+        "contentBlocks":[{"type":"text","text":"Use the live turn"}],
+    })).await, json!({"updated":true}));
+    let intent = steer("steer-active", "active");
+    assert_eq!(
+        host.ok("session/queue/steer", intent.clone()).await,
+        json!({"steered":true})
+    );
+    assert_eq!(
+        host.ok("session/queue/steer", intent).await,
+        json!({"steered":true})
+    );
+    host.ok("session/wait", json!({"sessionId":CHAT})).await;
+    let history = host
+        .ok("session/events", json!({"sessionId":CHAT,"limit":1000}))
+        .await;
+    let events = history["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "turn/start")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "user/message")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| event["type"] == "plugin:external-harness/queued-user-steer"
+                    && event["data"]["status"] == "applied"
+                    && event["data"]["targetMessageId"] == "active"
+                    && event["data"]["message"]["content"][0]["text"] == "Use the live turn"
+            )
+            .count(),
+        1
+    );
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let frames = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["method"] == "turn/start")
+            .count(),
+        1
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["method"] == "turn/steer")
+            .count(),
+        2
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn codex_question_receives_the_saved_file_and_image_for_the_exact_answer() {
+    const PROFILE: &str = "window-external";
+    const CHAT: &str = "codex-question-attachment-chat";
+    const PREPARE: &str = "session/question/attachments/prepare";
+    const STATUS: &str = "session/question/attachments/status";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "question-attachments");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    let selected = host
+        .privileged(
+            "hoh/executor/select",
+            json!({"executor":"codex","model":"gpt-stub"}),
+            "allowed-once",
+        )
+        .await;
+    assert_eq!(selected["result"]["executor"], "codex");
+    host.ok(
+        "session/prompt",
+        json!({"sessionId":CHAT,"contentBlocks":[{"type":"text","text":"Ask about the evidence"}]}),
+    )
+    .await;
+    let question = loop {
+        if let Some(frame) = host
+            .frames
+            .iter()
+            .find(|frame| frame["method"] == "user-question/ask")
+        {
+            break frame.clone();
+        }
+        host.next().await;
+    };
+    assert_eq!(question["params"]["sessionId"], CHAT);
+    assert!(question["params"].get("supportsAttachments").is_none());
+    let request_id = &question["params"]["requestId"];
+    let active = json!({"sessionId":CHAT,"requestId":request_id});
+    assert_eq!(
+        host.ok(STATUS, active.clone()).await,
+        json!({"supported":true})
+    );
+    assert_eq!(
+        host.ok(
+            STATUS,
+            json!({"sessionId":"another-chat","requestId":request_id})
+        )
+        .await,
+        json!({"supported":false})
+    );
+    let file = json!({"type":"file","name":"evidence.txt","data":"bG9jYWwgZXZpZGVuY2U="});
+    let image =
+        json!({"type":"image","name":"screenshot.png","mimeType":"image/png","data":RED_PNG});
+    for rejected in [
+        json!({"sessionId":"another-chat","requestId":request_id,"attachmentsByQuestionId":{"file-question":[file]}}),
+        json!({"sessionId":CHAT,"requestId":"old-request","attachmentsByQuestionId":{"file-question":[file]}}),
+        json!({"sessionId":CHAT,"requestId":request_id,"attachmentsByQuestionId":{"another-question":[image]}}),
+        json!({"sessionId":CHAT,"requestId":request_id,"attachmentsByQuestionId":{"image-question":[{"type":"image","name":"screenshot.png","mimeType":"image/png","data":"aGVsbG8="}]}}),
+    ] {
+        let id = host.send(PREPARE, rejected).await;
+        assert!(host.response(&id, None).await.0["error"].is_object());
+    }
+    let attachments = json!({"sessionId":CHAT,"requestId":request_id,"attachmentsByQuestionId":{
+        "file-question":[file],"image-question":[image],
+    }});
+    let ready = host.ok(PREPARE, attachments.clone()).await;
+    let receipt = ready["receipt"].as_str().expect("attachment receipt");
+    let different = host
+        .ok(
+            PREPARE,
+            json!({"sessionId":CHAT,"requestId":request_id,"attachmentsByQuestionId":{
+                "file-question":[{"type":"file","name":"wrong.txt","data":"aGVsbG8="}],
+            }}),
+        )
+        .await;
+    assert_ne!(different["receipt"], receipt);
+    assert_eq!(host.ok(PREPARE, attachments.clone()).await, ready);
+    host.write(&json!({"jsonrpc":"2.0","id":question["id"],"result":{
+        "attachmentReceipt":receipt,
+        "answers":[{"id":"file-question","selected":["Use this file"]},{"id":"image-question","selected":[],"custom":"Look closely"}],
+    }})).await;
+    host.ok("session/wait", json!({"sessionId":CHAT})).await;
+    assert_eq!(
+        host.turn_end(CHAT)["kind"],
+        "completed",
+        "{}",
+        host.context()
+    );
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let calls = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "turn/start")
+            .count(),
+        1
+    );
+    assert!(!log.contains(receipt));
+    let stale = host.send(PREPARE, attachments).await;
+    assert!(host.response(&stale, None).await.0["error"].is_object());
+    assert_eq!(host.ok(STATUS, active).await, json!({"supported":false}));
+    host.shutdown().await;
 }
 
 async fn assert_codex_stream(host: &mut Host, session: &str, prompt: &str, outcome: &str) {

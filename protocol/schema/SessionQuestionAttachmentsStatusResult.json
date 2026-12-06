@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQuestionAttachmentsStatusResult",
+  "type": "object",
+  "properties": {
+    "supported": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "supported"
+  ],
+  "x-method": "session/question/attachments/status"
+}

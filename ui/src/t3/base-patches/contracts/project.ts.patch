@@ -3,3 +3,11 @@
 @@ -201 +201 @@
 -      description: "Threads and files are kept.",
 +      description: "Chats and files are kept.",
+@@ -455,0 +456 @@
++  fileRevision: Schema.optionalKey(Schema.String),
+@@ -463,0 +465 @@
++  "file_changed",
+@@ -519,0 +522 @@
++  expectedFileRevision: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+@@ -524,0 +528 @@
++  fileRevision: Schema.optionalKey(Schema.String),

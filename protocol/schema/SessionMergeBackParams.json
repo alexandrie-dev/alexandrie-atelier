@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionMergeBackParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "sourceSessionId": {
+      "type": "string"
+    },
+    "sourceTurnEndSeq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "commandId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "sourceSessionId",
+    "sourceTurnEndSeq",
+    "commandId"
+  ]
+}

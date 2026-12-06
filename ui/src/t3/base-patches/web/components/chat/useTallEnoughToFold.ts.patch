@@ -1,0 +1,11 @@
+--- a/web/components/chat/useTallEnoughToFold.ts
++++ b/web/components/chat/useTallEnoughToFold.ts
+@@ -23,2 +23,6 @@
+-    // Measured here too: waiting for the observer would paint one unfolded frame.
+-    measure();
++    // The shared observer measures after layout and flushes React updates before paint.
++    // Measuring every new row during commit forces layout while the list is still mounting.
++    if (typeof ResizeObserver === "undefined") {
++      measure();
++      return;
++    }

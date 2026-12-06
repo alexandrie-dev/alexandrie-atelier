@@ -71,6 +71,7 @@ fn signed(key: [u8; 32], outcome: ProtocolOutcome) -> Responder {
         let decision = HostApprovalDecision {
             approval_id: request.approval_id.clone(),
             outcome: outcome.clone(),
+            feedback: None,
             mac: hoh_protocol::approval::mac(&key, &request, &text),
         };
         Box::pin(async move { Ok(serde_json::to_value(decision)?) })
@@ -320,6 +321,7 @@ async fn second_install_is_rejected_and_replay_cannot_authorize_a_new_request() 
             serde_json::to_value(HostApprovalDecision {
                 approval_id: request.approval_id.clone(),
                 outcome: ProtocolOutcome::AllowedOnce,
+                feedback: None,
                 mac: hoh_protocol::approval::mac(&key, &request, "allowed-once"),
             })
             .unwrap()
@@ -770,6 +772,7 @@ async fn cross_session_host_decisions_fail_closed_and_do_not_poison_later_reques
                 Ok(serde_json::to_value(HostApprovalDecision {
                     approval_id: other.approval_id.clone(),
                     outcome: ProtocolOutcome::AllowedOnce,
+                    feedback: None,
                     mac: hoh_protocol::approval::mac(&key, &other, "allowed-once"),
                 })?)
             })

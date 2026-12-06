@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Вход окна HoH на веб-клиенте T3 (HOH-40): apps/web/index.html T3 Code (MIT, коммит 803f21f6). Отличия: имя и значок —
      HoH; встроенные сценарий темы и стили вынесены в файлы (CSP окна); до темы — умолчания HoH (hoh-defaults.js: тёмная, панель 208 px); без manifest/apple-touch-icon и desktopBridge;
-     запуск — src/t3-entry/main.ts (хост HoH, затем их bootstrap.ts). Сборка: vite build --mode t3 → dist/index.html. -->
+     запуск — src/t3-entry/bootstrap.ts (хост HoH, затем загрузчик T3). Сборка: vite build --mode t3 → dist/index.html. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -26,6 +26,6 @@
         </div>
       </div>
     </div>
-    <script type="module" src="/src/t3-entry/main.ts"></script>
+    <script type="module" src="/src/t3-entry/bootstrap.ts"></script>
   </body>
 </html>

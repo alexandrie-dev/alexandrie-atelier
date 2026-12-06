@@ -1,0 +1,4 @@
+@import "../../../../../src/t3/base/web/index.css";
+/* Vitest runs from tests/t3-port. Generate these components' actual Tailwind utilities. */
+@source "../../../../../src/t3/base/web/components/chat/ThreadDetailsSection.tsx";
+@source "../../../../../src/t3/base/web/components/ui/input-group.tsx";

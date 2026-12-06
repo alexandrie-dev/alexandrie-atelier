@@ -40,7 +40,8 @@ test('09-08 opens supported HTML artifact links in isolated preview and keeps br
   const markdown = await transformed('src/t3/base/web/components/ChatMarkdown.tsx');
   const link = await transformed('src/t3/base/web/components/chat/MarkdownFileLink.tsx');
   assert.match(markdown, /isTauri\(\)[\s\S]*?\/\^\(Linux\|Mac\)\/\.test\(navigator\.platform\)/);
-  assert.match(markdown, /autoOpen=\{showHtmlPreview && renderInsights && !isStreaming\}/);
+  assert.match(markdown, /showHtmlVisuals = htmlPreviewThread !== undefined && renderInsights && !isStreaming/);
+  assert.match(markdown, /autoOpen=\{htmlPlacement === "visual"\}/);
   assert.match(link, /if \(onPreviewHtml\) \{\s*onPreviewHtml\(\);\s*return;/);
   assert.match(link, /Open in integrated browser/);
 });
@@ -141,7 +142,8 @@ test('09-20 labels the Markdown source view and exposes its editor beside the pr
   const id = resolve(ui, 'src/t3/base/web/components/files/FilePreviewPanel.tsx');
   const panel = (await plugin.transform.call({}, await readFile(id, 'utf8'), id)).code;
   assert.match(panel, /Show markdown source/);
-  assert.match(panel, /canWriteFiles = environmentId !== "hoh-local" && hasFileWriteScope/);
+  assert.match(panel, /canWriteFiles = hasFileWriteScope && \(environmentId !== "hoh-local" \|\| file\.data\?\.fileRevision !== undefined\)/);
+  assert.match(panel, /readOnly=\{file\.data\.truncated \|\| isHostFile \|\| !canWriteFiles\}/);
   assert.match(panel, /canEditMarkdownInExternalEditor \? \{ primaryText: gt\("Edit source"\) \}/);
   assert.match(panel, /rendered && canEditMarkdownSource[\s\S]*?<T>Edit source<\/T>/);
   assert.match(panel, /contentFocusRef\.current\?\.focus\(\);[\s\S]*?setRenderedPreferred\(false\)/);

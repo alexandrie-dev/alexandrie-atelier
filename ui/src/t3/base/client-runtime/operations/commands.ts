@@ -206,6 +206,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
   readonly runId?: RunId;
   readonly subagentId?: NodeId;
+  readonly nativeSubagentRunId?: RunId;
   readonly turnId?: string;
 }
 
@@ -892,8 +893,9 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 ) {
   let threadId = input.threadId;
   if (input.subagentId !== undefined) {
-    const projection = yield* getProjection(input.threadId);
-    const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
+    const subagent = input.nativeSubagentRunId === undefined
+      ? (yield* getProjection(input.threadId)).subagents.find((agent) => agent.id === input.subagentId)
+      : { id: input.subagentId, origin: "provider_native" as const, runId: input.nativeSubagentRunId };
     if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
       // The parent ends the task even when its child lost track of it. Older
       // servers reject this for app-owned tasks, so the child stop below still runs.

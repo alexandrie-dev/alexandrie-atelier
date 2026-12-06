@@ -224,7 +224,7 @@ fn open_journal(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(windows))]
-fn publish_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn publish_directory(source: &Path, target: &Path) -> std::io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
     let source = CString::new(source.as_os_str().as_bytes())?;
@@ -257,7 +257,7 @@ fn publish_directory(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn publish_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn publish_directory(source: &Path, target: &Path) -> std::io::Result<()> {
     // The staged journal is on the destination volume with its contents flushed.
     crate::platform::windows::move_write_through(source, target, false)
 }

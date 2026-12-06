@@ -35,7 +35,7 @@ pub use surface::{
     is_surface_event,
 };
 pub use types::*;
-pub use validation::{adopt_session_event, snapshot_session_event};
+pub use validation::{adopt_session_event, snapshot_session_event, validate_session_event};
 pub type Result<T> = std::result::Result<T, BoxError>;
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {

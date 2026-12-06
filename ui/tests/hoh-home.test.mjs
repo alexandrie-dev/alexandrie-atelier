@@ -101,7 +101,7 @@ test('agent cards hide only the scratch project label', () => {
 });
 
 test('Home keeps all native agent states visible and offers a keyboard-readable full report', () => {
-  assert.match(homeSource, /entry\.agents\.length > 0 \? <span className="hoh-subs">/);
+  assert.match(homeSource, /entry\.agents\.length > 0 \? \(\s*<div className="hoh-subs">/);
   assert.match(homeSource, /state === 'waiting' \|\| state === 'interrupted'/);
   assert.match(homeSource, /<details className="hoh-sub__report">[\s\S]*?<pre tabIndex=\{0\} aria-label=\{`Full report from/);
   assert.match(homeSource, /report\.length > 180 \? '…' : ''/);

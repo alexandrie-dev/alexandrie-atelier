@@ -34,8 +34,18 @@ export function PluginMarketplace() {
   const heading = useRef<HTMLHeadingElement>(null);
   const installing = useRef(false);
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (!repairTarget || status !== 'ready') return;
+    const current = listings.find(item => item.id === repairTarget.id);
+    if (!current || current.commit !== repairTarget.commit || current.digest !== repairTarget.digest ||
+        current.version !== repairTarget.version || current.permissions.length !== repairTarget.permissions.length ||
+        current.permissions.some((permission, index) => permission !== repairTarget.permissions[index])) {
+      setRepairTarget(null);
+    }
+  }, [listings, status, repairTarget]);
   if (!desktop) return null;
   const canInstall = supported && status === 'ready' && catalog !== null && !catalogError;
+  const checkForUpdates = () => Promise.all([refreshExternalUiCatalog(), refreshMarketplaceListings()]);
 
   const install = async (release: MarketplaceListing, installedDigest?: string, repairRejected = false) => {
     if (installing.current || !canInstall) return;
@@ -53,7 +63,7 @@ export function PluginMarketplace() {
           ? 'The plugin could not be updated. Try again.'
           : 'The plugin could not be installed. Try again.'),
       });
-      void refreshMarketplaceListings();
+      void checkForUpdates();
     } finally {
       installing.current = false;
       setPending(null);
@@ -62,7 +72,7 @@ export function PluginMarketplace() {
 
   const retryCatalog = async () => {
     setRetrying(true);
-    try { await refreshExternalUiCatalog(); }
+    try { await checkForUpdates(); }
     finally { setRetrying(false); }
   };
 
@@ -87,7 +97,7 @@ export function PluginMarketplace() {
         <h1 className="hoh-plugins__title" id="hoh-marketplace-heading" tabIndex={-1} ref={heading}>Marketplace</h1>
         <div className="hoh-plugins__catalog-actions">
           {supported ? <button className="hoh-plugins__marketplace" type="button"
-            disabled={status === 'checking' || pending !== null} onClick={() => void refreshMarketplaceListings()}>
+            disabled={status === 'checking' || pending !== null} onClick={() => void checkForUpdates()}>
             <RefreshCw aria-hidden="true" /> {status === 'checking' ? 'Checking…' : 'Check for updates'}
           </button> : null}
           <a className="hoh-marketplace__source" href={repository} target="_blank" rel="noopener noreferrer">
@@ -97,6 +107,7 @@ export function PluginMarketplace() {
       </header>
       {platform && !supported ? <p className="hoh-marketplace__notice">Installation is available in Atelier for Linux.</p> : null}
       {marketplaceError && supported ? <p className="hoh-marketplace__notice" role="alert">{marketplaceError}</p> : null}
+      {failure && !listings.some(plugin => plugin.id === failure.id) ? <p className="hoh-marketplace__notice" role="alert">{failure.message}</p> : null}
       {catalogError ? <div className="hoh-marketplace__catalog-error" role="alert">
         <p>{catalogError}</p>
         <button type="button" disabled={retrying} onClick={() => void retryCatalog()}>
@@ -109,9 +120,10 @@ export function PluginMarketplace() {
           const readme = Object.hasOwn(readmes, plugin.id) ? readmes[plugin.id] : undefined;
           const installed = catalog?.packages.find(item => item.id === plugin.id);
           const rejected = catalog?.rejected.find(item => item.id === plugin.id);
-          const matches = installed?.version === plugin.version && installed.digest === plugin.digest;
+          const installedDigest = installed?.manifestDigest ?? installed?.digest;
+          const matches = installed?.version === plugin.version && installedDigest === plugin.digest;
           const occupied = !!installed || catalog?.rejected.some(item => item.id === plugin.id);
-          const update = installed && !matches && plugin.previousDigests?.includes(installed.digest)
+          const update = installed && !matches && installedDigest && plugin.previousDigests?.includes(installedDigest)
             ? installed : undefined;
           const currentPermissions = installed?.permissions;
           const changedPermissions = update && Array.isArray(currentPermissions)
@@ -164,7 +176,7 @@ export function PluginMarketplace() {
                         <button className="hoh-marketplace-card__install" type="button"
                           aria-label={`${action} ${plugin.name}`}
                           disabled={pending !== null || !canInstall}
-                          onClick={() => void install(plugin, update?.digest)}>
+                          onClick={() => void install(plugin, update ? installedDigest : undefined)}>
                           <ActionIcon aria-hidden="true" /> {action}
                         </button>
                         {update ? <span className="hoh-marketplace-card__installed-version">

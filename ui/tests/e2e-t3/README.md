@@ -42,7 +42,8 @@ Run this test with the Linux desktop and engine binaries under test. It puts
 adds one PNG attachment in both the US and Russian keyboard layouts. It uses
 an isolated Xvfb session and a local Codex stub. After removing the image,
 the same composer pastes UTF-8 text with both layouts and checks that the
-previous attachment stays removed. The test leaves the composer empty.
+previous attachment stays removed. It then pastes a 320 KB UTF-8 sample, sends it
+with a short message, and checks for the Pasted text chip in the conversation.
 
 In addition to the tools above, install `setxkbmap`, a C compiler, `pkg-config`
 and GTK 3 development headers. Build the stub with

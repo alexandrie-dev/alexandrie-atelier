@@ -851,13 +851,19 @@ export function ThreadRelationshipsPanel(props: {
 
   const stopSubagent = async (
     targetId: string,
-    agent: Pick<OrchestrationV2Subagent, "id" | "threadId">,
+    agent: Pick<OrchestrationV2Subagent, "id" | "threadId" | "origin" | "runId">,
   ) => {
     if (stoppingId !== null) return;
     setStoppingId(targetId);
     const result = await interruptTurn({
       environmentId: props.environmentId,
-      input: { threadId: agent.threadId, subagentId: agent.id },
+      input: {
+        threadId: agent.threadId,
+        subagentId: agent.id,
+        ...(agent.origin === "provider_native" && agent.runId !== null
+          ? { nativeSubagentRunId: agent.runId }
+          : {}),
+      },
     });
     setStoppingId(null);
     if (result._tag === "Failure") {

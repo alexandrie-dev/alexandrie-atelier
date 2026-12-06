@@ -123,6 +123,14 @@ QueryActivity.finish отправляет наоборот. Wire сохраня�
   table{columns,rows,truncated}, text{text,truncated}; PNG pages — mime/encoding/data.
 - session/events: afterSeq exclusive, по умолчанию -1; limit 1..1000;
   nextSeq — последняя доставленная seq, либо прежний курсор, если событий нет.
+  Для чтения крупного события передайте `fragmentOffset: 0`. Если событие
+  само превышает размер страницы, результат содержит пустой `events`, прежний
+  `nextSeq` и `fragment` с полями `seq`, `offset`, `totalBytes`, `text`.
+  Первая часть содержит SHA-256 полного UTF-8 JSON. Продолжайте с
+  `limit: 1`, `afterSeq: seq - 1` и байтовым смещением сразу за полученным
+  текстом, в том числе после запроса хвоста. Проверив длину и хеш, разберите
+  JSON, доставьте событие и продолжайте с его `seq`. Для прямого чтения
+  исходное `hasMore` учитывает события после него.
   list.employeeId — фильтр, sessions[].employeeId обязателен.
 - Changed: id и change created/updated/deleted; employee дополнен rev,
   task — version. События example/presented используют artifactId, без пути.

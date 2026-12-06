@@ -12,7 +12,7 @@
 +import { addressedCitationTarget, addressedWindowEnd } from "../../../../../t3-entry/history-window.logic.mjs";
 +import { addressedTurnEnd } from "../../../../../hoh-host/history-window-range";
 +import { readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
-@@ -39 +47,121 @@
+@@ -39 +47,123 @@
 -  const serverEntries = useIncrementalTimelineEntries(activeThreadKey, {
 +  const find = use(ThreadFindTimelineContext);
 +  const [liveWindowBoundary, setLiveWindowBoundary] = useState<{ readonly threadKey: string; readonly ordinal: number } | null>(null);
@@ -60,14 +60,16 @@
 +      ? `${activeThreadKey}:${rememberedMessageId}`
 +      : null;
 +    if (
-+      !find || rememberedMessageId === null || rememberedMessageIsVisible ||
++      // The provisional tail can paint while the ordered journal is still being restored.
++      // An addressed request at that point can time out waiting for the same replay.
++      syncing || !find || rememberedMessageId === null || rememberedMessageIsVisible ||
 +      visibleTurnItems.length === 0 || find.historyWindowEntryId !== null || !timelineProps.historyControls ||
 +      restoreKey === null || attemptedPositionRestore.current.has(restoreKey)
 +    ) return;
 +    attemptedPositionRestore.current.add(restoreKey);
 +    find.setHistoryWindowEntryId(rememberedMessageId);
 +    void timelineProps.historyControls.onLoadEarlier(rememberedMessageId);
-+  }, [activeThreadKey, find, rememberedMessageId, rememberedMessageIsVisible, visibleTurnItems.length, timelineProps.historyControls]);
++  }, [activeThreadKey, find, rememberedMessageId, rememberedMessageIsVisible, syncing, visibleTurnItems.length, timelineProps.historyControls]);
 +  useEffect(() => {
 +    if (!find || rememberedMessageId === null || find.historyWindowEntryId !== rememberedMessageId || !rememberedMessageIsVisible) return;
 +    find.setNavigationReady(true);
@@ -135,10 +137,10 @@
 +        ? activeThreadKey
 +        : `${activeThreadKey}:live-window:${liveBoundaryOrdinal}`,
 +    {
-@@ -41 +169 @@
+@@ -41 +171 @@
 -    visibleTurnItems,
 +    visibleTurnItems: timelineItems,
-@@ -58 +186,19 @@
+@@ -58 +188,19 @@
 -    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
 +    <>
 +      {windowEnd >= 0 ? (

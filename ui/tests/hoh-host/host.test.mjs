@@ -5,7 +5,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildHost } from './build.mjs';
-import { FakeEngine } from './fake-engine.mjs';
+import { DEFAULT_FOLDER, FakeEngine } from './fake-engine.mjs';
 import { WireClient, tick } from './wire-client.mjs';
 
 let built; let mod;
@@ -62,6 +62,67 @@ test('timeline position reloads by chat key with stable row ID, offset, and disc
     else globalThis.localStorage = previousStorage;
   }
 });
+test('streaming checkpoints coalesce per chat, flush on hide, and preserve the saved-position limit', async t => {
+  const values = new Map(Array.from({ length: 100 }, (_, i) => [`hoh.timeline-position.v1:old${i}`, '{}']));
+  values.set('other-setting', 'keep');
+  let writes = 0;
+  let keyReads = 0;
+  const storage = {
+    get length() { return values.size; },
+    key(index) { keyReads++; return [...values.keys()][index] ?? null; },
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { writes++; values.set(key, value); },
+    removeItem(key) { values.delete(key); },
+  };
+  const hostWindow = Object.assign(new EventTarget(), { document: new EventTarget() });
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: hostWindow });
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const moduleUrl = pathToFileURL(join(built.dir, 'timeline-position.js')).href;
+    const timeline = await import(moduleUrl + '?stream-checkpoint');
+    const remember = (key, offset, follow = true) => timeline.rememberTimelinePosition(key, {
+      rowId: 'message', offsetWithinRow: offset, atEnd: follow,
+    }, follow);
+    remember('a', 0);
+    remember('b', 0);
+    const coldKeyReads = keyReads;
+    for (let offset = 1; offset <= 120; offset++) {
+      remember('a', offset);
+      remember('b', -offset);
+    }
+    assert.equal(writes, 2);
+    assert.equal(timeline.readTimelinePosition('a').offsetWithinRow, 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4);
+    assert.equal(JSON.parse(values.get('hoh.timeline-position.v1:b')).offsetWithinRow, -120);
+    remember('a', 120);
+    t.mock.timers.tick(250);
+    assert.equal(writes, 4, 'identical checkpoints do not rewrite storage');
+    remember('b', -121);
+    hostWindow.dispatchEvent(new Event('pagehide'));
+    const reopened = await import(moduleUrl + '?after-hide');
+    assert.equal(reopened.readTimelinePosition('b').offsetWithinRow, -121);
+    remember('a', 150);
+    remember('a', -12, false);
+    const manual = () => JSON.parse(values.get('hoh.timeline-position.v1:a'));
+    assert.equal(manual().atEnd, false, 'leaving the live tail checkpoints immediately');
+    remember('a', -20, false);
+    assert.equal(manual().offsetWithinRow, -20, 'manual scrolling persists the exact offset');
+    t.mock.timers.tick(250);
+    assert.equal(manual().offsetWithinRow, -20, 'a previous live checkpoint cannot overwrite the manual position');
+    assert.equal(keyReads, coldKeyReads, 'updating existing chats never scans other storage keys');
+    assert.equal(values.size, 101);
+    assert.equal(values.get('other-setting'), 'keep');
+  } finally {
+    if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
+    else delete globalThis.localStorage;
+    if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
+    else delete globalThis.window;
+  }
+});
 after(async () => { await rm(built.dir, { recursive: true, force: true }); });
 
 function connect(engine, options = {}) {
@@ -81,6 +142,65 @@ const finishTitleTurn = async (engine, threadId, answer) => {
   await tick(0);
 };
 const titleExcerpts = prompt => JSON.parse(prompt.split('\n').at(-1));
+
+test('the palette restarts only a known chat and surfaces a busy provider', async t => {
+  const engine = new FakeEngine();
+  engine.seed('restart-target', 'Restart target', []);
+  engine.seed('restart-sibling', 'Sibling', []);
+  const request = engine.request.bind(engine);
+  const calls = [];
+  engine.request = async (method, params) => {
+    if (method !== 'hoh/executor/session/restart') return request(method, params);
+    calls.push(params);
+    if (params.sessionId === 'restart-sibling') throw new Error('Wait for the current agent turn.');
+    return { restarted: true };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  await host.home.restartAgentSession('restart-target');
+  await assert.rejects(host.home.restartAgentSession('restart-sibling'), /Wait for the current agent turn/);
+  await assert.rejects(host.home.restartAgentSession('missing'), /no longer available/);
+  assert.deepEqual(calls, [{ sessionId: 'restart-target' }, { sessionId: 'restart-sibling' }]);
+  assert.equal(engine.requests.some(entry => ['session/cancel', 'session/resume', 'session/prompt'].includes(entry.method)), false);
+});
+
+test('Codex feedback uses the current native chat binding and never starts a turn', async t => {
+  const engine = new FakeEngine();
+  const seed = (id, executor, nativeSessionId) => Object.assign(
+    engine.seed(id, id, [['plugin:external-harness/session', { harness: executor, nativeSessionId }]]),
+    { executor, model: executor === 'codex' ? 'gpt-stub' : 'claude-sonnet', runtimeMode: 'confirm' },
+  );
+  seed('feedback-target', 'codex', 'superseded-native');
+  engine.persist('feedback-target', 'plugin:external-harness/session', { harness: 'codex', nativeSessionId: 'target-native' });
+  seed('feedback-sibling', 'codex', 'sibling-native');
+  seed('feedback-unbound', 'codex', null);
+  seed('feedback-claude', 'claude', 'claude-native');
+
+  const request = engine.request.bind(engine);
+  const calls = [];
+  engine.request = async (method, params) => {
+    if (method !== 'hoh/executor/feedback/upload') return request(method, params);
+    calls.push(params);
+    if (params.sessionId === 'feedback-sibling') throw new Error('Feedback was declined.');
+    return { feedbackId: 'fake-openai-feedback' };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('orchestration.getThreadProjection', { threadId: 'feedback-target' });
+  await client.call('orchestration.getThreadProjection', { threadId: 'feedback-sibling' });
+  engine.requests.length = 0;
+  assert.deepEqual(await client.call('provider.uploadFeedback', {
+    threadId: 'feedback-target', reason: '  Slow refresh  ', nativeSessionId: 'sibling-native',
+  }), { feedbackId: 'fake-openai-feedback' });
+  for (const id of ['feedback-sibling', 'feedback-unbound', 'feedback-claude', 'missing']) {
+    await assert.rejects(client.call('provider.uploadFeedback', { threadId: id }), /ProviderUploadFeedbackError/);
+  }
+  assert.deepEqual(calls, [
+    { sessionId: 'feedback-target', nativeSessionId: 'target-native', reason: 'Slow refresh' },
+    { sessionId: 'feedback-sibling', nativeSessionId: 'sibling-native' },
+  ]);
+  assert.equal(engine.requests.some(entry => ['session/create', 'session/resume', 'session/prompt'].includes(entry.method)), false);
+});
 
 test('engine subscription failure rolls back listeners and recovers the first streams in the same window', async () => {
   const engine = new FakeEngine();
@@ -404,8 +524,9 @@ test('retry after an accepted edit prompt loses its reply opens the same saved b
 });
 
 test('uncertain send retry uses the original message ID and never delivers the same request twice', async () => {
-  for (const acceptedBeforeFailure of [false, true]) {
+  for (const [acceptedBeforeFailure, freshContext] of [[false, false], [true, false], [false, true], [true, true]]) {
     const engine = new FakeEngine();
+    engine.discovery.supportsFreshContext = true;
     const request = engine.request.bind(engine);
     let fail = true;
     engine.request = async (method, params) => {
@@ -426,9 +547,13 @@ test('uncertain send retry uses the original message ID and never delivers the s
         type: 'thread.create', commandId: 'retry-create', threadId: 'retry-conversation', projectId: 'hoh-project', title: 'Retry',
         modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required', interactionMode: 'default',
       });
+      if (freshContext) engine.emitEvent('retry-conversation', 'user/message', {
+        id: 'old-message', source: { kind: 'user' }, content: [{ type: 'text', text: 'Previous transcript' }],
+      });
       const result = await client.request('orchestration.dispatchCommand', {
         type: 'message.dispatch', commandId: 'retry-command', threadId: 'retry-conversation', messageId: 'exact-request',
         text: 'Keep my exact request', attachments: [], runtimeMode: 'approval-required',
+        ...(freshContext ? { freshContext: true } : {}),
       });
       if (result._tag === 'Failure') {
         const [attempt] = host.home.pendingSendAttempts('retry-conversation');
@@ -440,12 +565,46 @@ test('uncertain send retry uses the original message ID and never delivers the s
       for (const prompt of prompts) {
         assert.equal(prompt.params.messageId, 'exact-request');
         assert.deepEqual(prompt.params.contentBlocks, prompts[0].params.contentBlocks);
+        assert.equal(prompt.params.freshContext, freshContext || undefined);
       }
       await tick(25);
       assert.equal(engine.store.get('retry-conversation').events.filter(event => event.type === 'user/message' && event.data.id === 'exact-request').length, 1);
       assert.deepEqual(host.home.pendingSendAttempts('retry-conversation'), []);
+      if (freshContext) {
+        const replay = connect(new FakeEngine({ store: engine.store, discovery: engine.discovery }));
+        try {
+          const projection = await replay.client.call('orchestration.getThreadProjection', { threadId: 'retry-conversation' });
+          const userItems = projection.turnItems.filter(item => item.type === 'user_message');
+          assert.deepEqual(userItems.map(item => [item.text, item.freshContext]), [
+            ['Previous transcript', undefined], ['Keep my exact request', true],
+          ]);
+          assert.deepEqual(projection.runs.map(run => run.freshContext), [undefined, true]);
+        } finally { replay.host.stop(); replay.client.close(); }
+      }
     } finally { host.stop(); client.close(); }
   }
+});
+
+test('Fresh context requires the exact chat executor to advertise the engine capability', async () => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportsFreshContext = true;
+  engine.seed('old-claude-engine', 'Claude chat', []);
+  Object.assign(engine.seed('pi-no-fresh', 'Pi chat', []), { executor: 'pi', runtimeMode: 'full', model: 'default' });
+  const { host, client } = connect(engine);
+  try {
+    const config = await client.call('server.getConfig', {});
+    assert.equal(config.environment.capabilities.freshContext, true);
+    assert.equal(config.providers.find(provider => provider.instanceId === 'codex').supportsFreshContext, true);
+    assert.equal(config.providers.find(provider => provider.instanceId === 'claudeAgent').supportsFreshContext, false);
+    for (const threadId of ['old-claude-engine', 'pi-no-fresh']) {
+      const sent = await client.request('orchestration.dispatchCommand', {
+        type: 'message.dispatch', commandId: 'fresh-unsupported-' + threadId, threadId,
+        messageId: 'fresh-' + threadId, text: 'This must stay unsent', attachments: [], freshContext: true,
+      });
+      assert.equal(sent._tag, 'Failure');
+      assert.ok(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === threadId));
+    }
+  } finally { host.stop(); client.close(); }
 });
 
 test('a Pi model replacement retries only the saved request with the newly selected model', async () => {
@@ -636,10 +795,11 @@ test('handshake: config snapshot, probe, settings, ping; Claude and Codex are of
   assert.deepEqual(first.config.settings.defaultModelSelection, { instanceId: 'claudeAgent', model: 'claude-sonnet' });
   assert.equal(first.config.settings.defaultRuntimeMode, 'full-access');
   assert.deepEqual(Object.keys(first.config.environment.capabilities).sort(), [
-    'connectionProbe', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
+    'commandOutputStreaming', 'connectionProbe', 'fileAttachments', 'inlineMessageContext', 'projectOrganization', 'providerWorkspaceSnapshotsOnDemand',
     'repositoryIdentity', 'sideChats', 'threadActiveReorder', 'threadForceStop', 'threadPinReorder', 'threadPinning',
-    'threadSettlement', 'threadSnooze', 'threadVisitedTracking',
+    'threadSettlement', 'threadSnooze', 'threadVisitedTracking', 'usageModelAliases', 'usagePriceOverrides',
   ]);
+  assert.equal(first.config.environment.capabilities.commandOutputStreaming, true);
   assert.deepEqual(await client.call('server.probe', {}), {});
   assert.deepEqual(await client.request('server.reportClientActivity', {}), { _tag: 'Success', value: null });
   assert.equal((await client.call('server.getConfig', {})).environment.label, 'Atelier');
@@ -727,6 +887,12 @@ test('HTTP before the socket: session is signed in, the descriptor names the sam
   const session = await mod.http.hohHttpResponse('GET', '/api/auth/session').json();
   assert.equal(session.authenticated, true);
   assert(session.scopes.includes('orchestration:operate'));
+  assert(!session.scopes.includes('filesystem:write'));
+  const writable = await mod.http.hohHttpResponse('GET', '/api/auth/session', { os: 'linux', arch: 'x64' }, { canSaveWorkspacePlan: true }).json();
+  const gitSession = await mod.http.hohHttpResponse('GET', '/api/auth/session', { os: 'linux', arch: 'x64' }, { localGitWrite: true }).json();
+  assert.ok(gitSession.scopes.includes('source-control:write'));
+  assert.ok(!gitSession.scopes.includes('filesystem:write'));
+  assert(writable.scopes.includes('filesystem:write'));
   const descriptor = await mod.http.hohHttpResponse('GET', '/.well-known/t3/environment').json();
   assert.equal(descriptor.environmentId, 'hoh-local');
   assert.equal(descriptor.orchestrationProtocolVersion, 2);
@@ -844,12 +1010,15 @@ test('a delayed running-mode read does not block forced stop', async () => {
   await tick(50);
   delay = true;
   engine.emitStatus('delayed-running', 'running');
+  engine.emitEvent('delayed-running', 'turn/start', { turn: 1 });
+  engine.emitEvent('delayed-running', 'user/message', { id: 'target', source: { kind: 'user' }, content: [{ type: 'text', text: 'Current prompt' }] });
   engine.askApproval('delayed-running', 'delay-approval', 'Allow command?');
   await tick(30);
   await client.call('orchestration.dispatchCommand', { type: 'runtime-request.respond', commandId: 'delay-answer', threadId: 'delayed-running', requestId: 'delay-approval', decision: 'accept' });
   assert.deepEqual(engine.decisions, [{ approvalId: 'delay-approval', outcome: 'allowed-once' }]);
   await client.call('orchestration.dispatchCommand', { type: 'thread.stop', commandId: 'delay-stop', threadId: 'delayed-running' });
-  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'delayed-running', runId: 'run-delay' }), /Native process ownership is not available/);
+  assert.deepEqual(await client.call('orchestration.forceStopThread', { threadId: 'delayed-running', runId: 'run-msg-target' }), { outcome: 'released', sharedWithThreadIds: [] });
+  assert.deepEqual(engine.requests.findLast(request => request.method === 'session/force-stop').params, { sessionId: 'delayed-running', messageId: 'target' });
   release();
   host.stop();
 });
@@ -1248,6 +1417,46 @@ test('Home and the opened chat share journal pages and apply a live reply to its
   }
 });
 
+test('opening a chat reads the resumed journal once when Home finishes during resume', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'home-finished-before-resume';
+  const message = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  engine.seed(id, 'Saved chat', [['user/message', message('first', 'On disk')]]);
+  const homeRead = Promise.withResolvers();
+  const homeReply = Promise.withResolvers();
+  const resumeRead = Promise.withResolvers();
+  const resumeReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  const cursors = [];
+  engine.request = async (method, params) => {
+    if (method === 'session/events' && params.sessionId === id) {
+      cursors.push(params.afterSeq);
+      if (cursors.length === 1) {
+        homeRead.resolve();
+        await homeReply.promise;
+      }
+    } else if (method === 'session/resume' && params.sessionId === id) {
+      resumeRead.resolve();
+      await resumeReply.promise;
+      engine.persist(id, 'user/message', message('second', 'Added during resume'));
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    await host.start();
+    await tick(); // Run the scheduled Home inspection.
+    await homeRead.promise;
+    const opened = client.call('orchestration.getThreadProjection', { threadId: id });
+    await resumeRead.promise;
+    homeReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    resumeReply.resolve();
+    assert.deepEqual((await opened).messages.map(item => item.text), ['On disk', 'Added during resume']);
+    assert.deepEqual(cursors, [undefined, 0]);
+  } finally { homeReply.resolve(); resumeReply.resolve(); host.stop(); client.close(); }
+});
+
 test('a reply from an obsolete engine cannot advance the history cursor or replace the current timeline', async () => {
   const id = 'stale-history';
   const engine = new FakeEngine();
@@ -1409,7 +1618,11 @@ test('a long T3 timeline loads earlier turns over local HTTP and retains them th
   try {
     const stream = await client.stream('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true, requestCompletionMarker: true });
     const recent = await stream.until(value => value.kind === 'snapshot' && value.hasMoreHistory);
-    assert(recent.projection.visibleTurnItems.length <= 80);
+    const full = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.deepEqual(recent.projection.visibleTurnItems, full.visibleTurnItems.slice(-80));
+    assert.deepEqual(recent.projection.turnItems, full.turnItems.slice(-80));
+    assert.deepEqual(recent.projection.messages, full.messages.slice(-80));
+    assert.deepEqual(recent.projection.runs, full.runs);
     assert.equal(recent.projection.visibleTurnItems.at(-1).item.text, 'Answer 150');
     const parallel = await client.stream('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true, requestCompletionMarker: true });
     const parallelSnapshot = await parallel.until(value => value.kind === 'snapshot' && value.hasMoreHistory);
@@ -1447,11 +1660,15 @@ test('a long T3 timeline loads earlier turns over local HTTP and retains them th
     assert.equal(reply.status, 200);
     const page = await reply.json();
     assert(page.snapshotSequence >= updated.snapshotSequence);
-    assert.equal(page.items.length, 160);
-    assert(page.items.at(-1).item.ordinal < recent.projection.visibleTurnItems[0].item.ordinal);
+    assert.deepEqual(page.items, full.visibleTurnItems.slice(-240, -80));
     assert.equal((await target.fetch(origin + '/history?cursor=bad')).status, 400);
 
     assert.equal((await (await target.fetch(origin + '/bounded')).json()).historyCursor, page.nextCursor);
+    const oldest = await (await target.fetch(origin + '/history?cursor=' + page.nextCursor)).json();
+    assert.deepEqual(oldest.items, full.visibleTurnItems.slice(0, -240));
+    assert.equal(oldest.hasMoreHistory, false);
+    assert.equal(oldest.nextCursor, null);
+    assert.deepEqual((await (await target.fetch(origin + '/history?cursor=0')).json()).items, []);
   } finally {
     restore();
     host.stop();
@@ -1678,6 +1895,537 @@ test('a stalled session access read does not hide its row or other conversations
   host.stop();
 });
 
+test('opening a chat and rechecking mounted and reopened chats bypass four stalled inventory reads', async () => {
+  const engine = new FakeEngine();
+  const blockers = ['slow-1', 'slow-2', 'slow-3', 'slow-4'];
+  for (const id of blockers) engine.seed(id, id, []);
+  const selected = Object.assign(engine.seed('selected', 'Selected', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'selected-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['plugin:hoh/context-usage', { usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const reopened = Object.assign(engine.seed('reopened', 'Reopened', [
+    ['user/message', { id: 'later-run', source: { kind: 'user' }, content: [{ type: 'text', text: 'Started in another window' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const cached = JSON.stringify({ version: 2, sessions: [{
+    id: 'reopened', title: 'Reopened', createdAt: reopened.updatedAt, updatedAt: reopened.updatedAt, model: 'cached-before-other-window', executor: 'claude',
+  }] });
+  const storage = { getItem: key => key === mod.host.STORAGE_KEY ? cached : null, setItem() {} };
+  const request = engine.request.bind(engine);
+  const stalled = new Set();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.executor === 'codex' && blockers.includes(params.sessionId)) {
+      stalled.add(params.sessionId);
+      await gate;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0, storage });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.length === 6);
+    assert.deepEqual([...stalled], blockers);
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: 'selected', requestCompletionMarker: true });
+    await stream.until(value => value.kind === 'snapshot' && value.projection.thread.modelSelection.model === 'old');
+    await stream.until(value => value.kind === 'synchronized');
+    const history = await client.call('orchestration.getThreadProjection', { threadId: 'selected' });
+    assert.equal(history.runs[0].modelSelection.model, 'old');
+    assert.equal(history.providerTurns[0].model, 'old');
+    assert.equal([...host.thread('selected').usageTurns()][0].model, 'old');
+    const open = () => client.call('orchestration.getThreadProjection', { threadId: 'reopened' });
+    const fromCache = await open();
+    assert.equal(fromCache.thread.modelSelection.model, 'old');
+    assert.equal(fromCache.runs[0].modelSelection.model, 'old', 'a restored sidebar model cannot label new journal turns');
+
+    engine.setStatus('restarting');
+    assert.equal(host.thread('selected').shell().runtimeMode, 'unknown');
+    Object.assign(selected, { executor: 'codex', model: 'mounted-model', runtimeMode: 'confirm' });
+    Object.assign(reopened, { executor: 'codex', model: 'reopened-model', runtimeMode: 'confirm' });
+    stalled.clear();
+    engine.setStatus('ready');
+    const updated = await stream.until(value => value.kind === 'snapshot' && value.projection.thread.modelSelection.model === 'mounted-model');
+    assert.equal(updated.projection.thread.runtimeMode, 'approval-required');
+    assert.equal(updated.projection.runs[0].modelSelection.model, 'old', 'changing the selected model does not relabel past runs');
+    assert.deepEqual([...stalled], blockers);
+    const clicked = (await open()).thread;
+    assert.deepEqual(clicked.modelSelection, { instanceId: 'codex', model: 'reopened-model' });
+    assert.equal(clicked.runtimeMode, 'approval-required');
+  } finally { host.stop(); client.close(); release(); }
+});
+
+test('a late inventory read cannot restore older permissions after opening a cold chat', async () => {
+  const engine = new FakeEngine();
+  const id = 'changed-while-opening';
+  const session = Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', model: 'before', runtimeMode: 'full' });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const reply = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.executor === 'codex' && params.sessionId === id) await gate;
+    return reply;
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const lifecycle = await client.stream('subscribeServerLifecycle', {});
+    await lifecycle.until(value => value.type === 'welcome' && value.payload.bootstrapStatus === 'complete');
+    Object.assign(session, { model: 'after', runtimeMode: 'confirm' });
+    const clicked = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(clicked.thread.modelSelection.model, 'after');
+    assert.equal(clicked.thread.runtimeMode, 'approval-required');
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+    assert.equal(host.thread(id).shell().modelSelection.model, 'after');
+  } finally { host.stop(); client.close(); release(); }
+});
+
+test('a provider binding without a verified model leaves journal runs open to later model discovery', () => {
+  for (const cachedModel of ['unknown', 'cached-A']) {
+    const thread = new mod.threads.ThreadModel({ id: 'scheduled', createdAt: 1, model: cachedModel, mode: 'confirm', bindingKnown: false });
+    thread.bindingKnown = true;
+    thread.sendLocal('scheduled-prompt', 'A turn from another window', 2);
+    thread.model = 'verified-B';
+    assert.equal(thread.projection().runs[0].modelSelection.model, 'verified-B');
+    thread.model = 'next-choice';
+    assert.equal(thread.projection().runs[0].modelSelection.model, 'verified-B');
+  }
+});
+
+test('a live status confirms the matching cached model before journal replay and usage attribution', async () => {
+  const engine = new FakeEngine();
+  const id = 'cached-status-before-journal';
+  const session = Object.assign(engine.seed(id, 'Chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'model-A', runtimeMode: 'confirm' });
+  const cached = JSON.stringify({ version: 2, sessions: [{
+    id, title: 'Chat', createdAt: session.updatedAt, updatedAt: session.updatedAt, executor: 'claude', model: 'model-A', mode: 'confirm',
+  }] });
+  const storage = { getItem: key => key === mod.host.STORAGE_KEY ? cached : null, setItem() {} };
+  const inventory = Promise.withResolvers();
+  const statusRead = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/list') await inventory.promise;
+    const reply = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) statusRead.resolve();
+    return reply;
+  };
+  const { host, client } = connect(engine, { storage, loadRetries: 0 });
+  try {
+    await client.call('server.getConfig', {});
+    assert.equal(host.thread(id).model, 'model-A');
+    assert.equal(host.thread(id).bindingKnown, false);
+    engine.emitStatus(id, 'idle');
+    await statusRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.thread(id).bindingKnown, true);
+    const snapshot = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(snapshot.runs[0].modelSelection.model, 'model-A');
+    assert.equal(snapshot.providerTurns[0].model, 'model-A');
+    host.thread(id).model = 'model-B';
+    assert.equal([...host.thread(id).usageTurns()][0].model, 'model-A');
+  } finally { inventory.resolve(); host.stop(); client.close(); }
+});
+
+test('a failed background access refresh on a loaded unmounted chat requires fresh proof before sending', async t => {
+  for (const builtin of [true, false]) await t.test(builtin ? 'built-in' : 'external', async () => {
+    const engine = new FakeEngine();
+    const id = 'unmounted-access';
+    engine.seed(id, 'Chat', []);
+    const request = engine.request.bind(engine);
+    let unavailable = false;
+    let rechecks = 0;
+    engine.request = async (method, params) => {
+      if (method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+      if (unavailable) {
+        rechecks++;
+        if (!builtin) throw new Error('temporarily unavailable');
+        return { session: null };
+      }
+      return builtin ? { session: { builtin: true } } : request(method, params);
+    };
+    const { host, client } = connect(engine, { loadRetries: 0 });
+    try {
+      await client.call('orchestration.getThreadProjection', { threadId: id });
+      assert.equal(host.thread(id).builtin, builtin);
+      assert.equal(host.thread(id).bindingKnown, !builtin);
+      unavailable = true;
+      await host.home.refreshImportedSessions([id]);
+      await new Promise(resolve => setImmediate(resolve));
+      const before = rechecks;
+      assert(before > 0);
+      const send = await client.request('orchestration.dispatchCommand', {
+        type: 'message.dispatch', commandId: 'denied', threadId: id, messageId: 'denied', text: 'continue',
+      });
+      assert.notEqual(send._tag, 'Success');
+      assert(rechecks > before);
+      assert.equal(host.thread(id).builtin || host.thread(id).bindingKnown, false);
+      assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    } finally { host.stop(); client.close(); }
+  });
+});
+
+test('a loaded chat with unknown access sends its history once and resumes at the same sequence', async () => {
+  const engine = new FakeEngine();
+  const id = 'no-binding';
+  engine.seed(id, 'Saved chat', [['user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'Saved message' }] }]]);
+  const request = engine.request.bind(engine);
+  engine.request = (method, params) => method === 'hoh/executor/access/get' && params.sessionId === id
+    ? Promise.resolve({ session: null }) : request(method, params);
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    await client.call('orchestration.getThreadProjection', { threadId: id });
+    const options = { threadId: id, acceptBoundedSnapshot: true, requestCompletionMarker: true };
+    const opened = await client.stream('orchestration.subscribeThread', options);
+    await opened.until(value => value.kind === 'synchronized');
+    assert.deepEqual(opened.values.map(value => value.kind), ['snapshot', 'synchronized']);
+    const { snapshotSequence, projection } = opened.values[0];
+    assert(snapshotSequence > 0);
+    assert.equal(projection.thread.runtimeMode, 'unknown');
+    const resumed = await client.stream('orchestration.subscribeThread', { ...options, afterSequence: snapshotSequence });
+    await resumed.until(value => value.kind === 'synchronized');
+    assert.deepEqual(resumed.values, [{ kind: 'synchronized' }]);
+  } finally { host.stop(); client.close(); }
+});
+
+test('opening a loaded chat retries failed access without blocking its history', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'retry-selected-access';
+  Object.assign(engine.seed(id, 'Saved chat', []), { executor: 'codex', model: 'recovered', runtimeMode: 'confirm' });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let recovering = false;
+  let reads = 0;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) {
+      if (!recovering) throw new Error('temporarily unavailable');
+      reads++;
+      await gate;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  const open = () => client.call('orchestration.getThreadProjection', { threadId: id });
+  try {
+    assert.equal((await open()).thread.runtimeMode, 'unknown');
+    recovering = true;
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await stream.until(value => value.kind === 'synchronized');
+    assert.equal(stream.values[0].projection.thread.runtimeMode, 'unknown');
+    assert.equal(reads, 1);
+    const pending = open();
+    const snapshot = await host.readTimeline(id);
+    assert.equal(snapshot.projection.thread.runtimeMode, 'unknown');
+    const page = await host.readTimeline(id, 1);
+    assert.deepEqual(page.items, []);
+    release();
+    const updated = await stream.until(value => value.kind === 'snapshot' && value.projection.thread.runtimeMode === 'approval-required');
+    assert(updated.snapshotSequence > stream.values[0].snapshotSequence);
+    assert.deepEqual((await pending).thread.modelSelection, { instanceId: 'codex', model: 'recovered' });
+    assert.equal((await open()).thread.runtimeMode, 'approval-required');
+    assert.equal(reads, 1);
+  } finally { release(); host.stop(); client.close(); }
+});
+
+test('reopening a built-in chat resumes its binding in the replacement engine before sending', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'reopen-builtin';
+  Object.assign(engine.seed(id, 'Built-in chat', []), { executor: undefined });
+  const request = engine.request.bind(engine);
+  const listedAfterRestart = Promise.withResolvers();
+  let replacement = false;
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) {
+      if (replacement && params.executor === 'codex') listedAfterRestart.resolve();
+      return { session: engine.open.has(id) ? { builtin: true, executor: null, runtimeMode: null } : null };
+    }
+    if (method === 'session/prompt' && params.sessionId === id) assert(engine.open.has(id));
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  const open = () => client.call('orchestration.getThreadProjection', { threadId: id });
+  try {
+    await open();
+    assert.equal(host.thread(id).builtin, true);
+    engine.setStatus('restarting');
+    engine.open.clear();
+    replacement = true;
+    const before = engine.requests.length;
+    engine.setStatus('ready');
+    await listedAfterRestart.promise;
+    await open();
+    await client.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'post-restart', threadId: id, messageId: 'reopened-message',
+      text: 'continue', attachments: [], runtimeMode: 'approval-required',
+    });
+    const methods = engine.requests.slice(before).filter(entry => entry.params.sessionId === id).map(entry => entry.method);
+    assert(methods.includes('session/resume') && methods.indexOf('session/resume') < methods.indexOf('session/prompt'));
+    assert(!methods.includes('hoh/executor/access/set'));
+    assert.equal(host.thread(id).builtin, true);
+  } finally { host.stop(); client.close(); }
+});
+
+test('a cold foreground binding survives a concurrent mode change in a different chat', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const a = Object.assign(engine.seed('cold-a', 'Cold A', []), { executor: 'claude', model: 'before', runtimeMode: 'confirm' });
+  engine.seed('warm-b', 'Warm B', []);
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  let holding = false;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (holding && method === 'hoh/executor/access/get' && params.sessionId === 'cold-a' && engine.open.has('cold-a')) {
+      entered.resolve();
+      await reply.promise;
+    }
+    return result;
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    await client.call('orchestration.getThreadProjection', { threadId: 'warm-b' });
+    assert.equal(host.thread('cold-a').loaded, false);
+    Object.assign(a, { model: 'verified-model', runtimeMode: 'full' });
+    holding = true;
+    const opening = client.call('orchestration.getThreadProjection', { threadId: 'cold-a' });
+    await entered.promise;
+    await client.call('orchestration.dispatchCommand', {
+      type: 'thread.runtime-mode.set', commandId: 'mode-on-b', threadId: 'warm-b', runtimeMode: 'auto-accept-edits',
+    });
+    assert.equal(engine.sessionAccess.get('warm-b'), 'auto-accept-edits');
+    reply.resolve();
+    const { thread } = await opening;
+    assert.equal(thread.modelSelection.model, 'verified-model');
+    assert.equal(thread.runtimeMode, 'full-access');
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
+test('the final list retries a late failed binding once for a previously opened, unselected chat', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const ids = Array.from({ length: 10 }, (_, index) => 'background-' + index);
+  const stalled = new Set(ids.slice(0, 4));
+  for (const id of ids) Object.assign(engine.seed(id, id, []), { executor: 'claude', model: 'old', runtimeMode: 'confirm' });
+  const first = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const attempts = new Map();
+  const request = engine.request.bind(engine);
+  let replacement = false;
+  let lists = 0;
+  let active = 0;
+  let peak = 0;
+  engine.request = async (method, params) => {
+    if (replacement && method === 'session/list' && ++lists === 2) engine.seed('last-list-row', 'Last list', []);
+    if (!replacement || method !== 'hoh/executor/access/get' || params.executor !== 'codex' || !params.sessionId) return request(method, params);
+    const id = params.sessionId;
+    const n = (attempts.get(id) ?? 0) + 1;
+    attempts.set(id, n);
+    peak = Math.max(peak, ++active);
+    try {
+      if (stalled.has(id) && n === 1) {
+        if (id === ids[0]) first.resolve();
+        await reply.promise;
+        throw new Error('Temporary error after the last list');
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      return await request(method, params);
+    } finally { active--; }
+  };
+  const { host, client } = connect(engine, { loadRetries: 1, loadRetryMs: 5 });
+  const target = ids[0];
+  try {
+    await client.call('orchestration.getThreadProjection', { threadId: target });
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot');
+    engine.setStatus('restarting');
+    engine.open.clear();
+    Object.assign(engine.store.get(target), { model: 'recovered', runtimeMode: 'full' });
+    replacement = true;
+    engine.setStatus('ready');
+    await first.promise;
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'last-list-row');
+    assert.equal(attempts.get(target), 1);
+    reply.resolve();
+    const restored = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === target && value.thread.modelSelection.model === 'recovered');
+    assert.equal(restored.thread.runtimeMode, 'full-access');
+    assert.equal(attempts.get(target), 2);
+    assert.equal(lists, 2);
+    assert(peak <= 4, 'background retries share the four inventory readers');
+    assert.equal(engine.open.has(target), false);
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
+test('reopening a known chat reads history while its access recheck is pending, and sending waits', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'known-recheck';
+  Object.assign(engine.seed(id, 'Known chat', [
+    ['user/message', { id: 'saved', source: { kind: 'user' }, content: [{ type: 'text', text: 'saved history' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'known', runtimeMode: 'confirm' });
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  let holding = false;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (holding && method === 'hoh/executor/access/get' && params.sessionId === id) {
+      entered.resolve();
+      await reply.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const original = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(original.thread.runtimeMode, 'approval-required');
+    holding = true;
+    engine.setStatus('ready');
+    await entered.promise;
+    const stream = await client.stream('orchestration.subscribeThread', { threadId: id, requestCompletionMarker: true });
+    await stream.until(value => value.kind === 'synchronized');
+    const snapshot = stream.values.find(value => value.kind === 'snapshot');
+    assert(snapshot?.projection.messages.some(message => message.text === 'saved history'));
+    assert((await host.readTimeline(id)).projection.messages.some(message => message.text === 'saved history'));
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'wait-for-rights', threadId: id, messageId: 'after-check', text: 'continue', attachments: [],
+    });
+    await client.call('server.getConfig', {});
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    reply.resolve();
+    assert.equal((await send)._tag, 'Success');
+    assert(engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+  } finally { reply.resolve(); host.stop(); client.close(); }
+});
+
+test('a stale inventory response cannot authorize a send after the open chat fails revalidation', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'unconfirmed-send';
+  Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full' });
+  const listed = Promise.withResolvers();
+  const listedReply = Promise.withResolvers();
+  const selected = Promise.withResolvers();
+  const selectedReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let hold = false;
+  engine.request = async (method, params) => {
+    if (!hold || method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+    if (params.executor === 'codex') {
+      const old = await request(method, params);
+      listed.resolve();
+      await listedReply.promise;
+      return old;
+    }
+    selected.resolve();
+    await selectedReply.promise;
+    throw new Error('Current access is unavailable');
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.runtimeMode, 'full-access');
+    hold = true;
+    await host.home.refreshImportedSessions([id]);
+    await listed.promise;
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'stale-access', threadId: id, messageId: 'stale-msg', text: 'continue',
+    });
+    await selected.promise;
+    listedReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    selectedReply.resolve();
+    assert.notEqual((await send)._tag, 'Success');
+    assert.equal(host.thread(id).shell().runtimeMode, 'unknown');
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+  } finally { listedReply.resolve(); selectedReply.resolve(); host.stop(); client.close(); }
+});
+
+test('a send follows the latest access check when session inventory supersedes its pending read', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'superseded-send';
+  const session = Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full' });
+  const first = Promise.withResolvers();
+  const firstReply = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const secondReply = Promise.withResolvers();
+  const listedReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  let hold = false;
+  let foregroundReads = 0;
+  engine.request = async (method, params) => {
+    if (!hold || method !== 'hoh/executor/access/get' || params.sessionId !== id) return request(method, params);
+    if (params.executor === 'codex') return listedReply.promise;
+    if (++foregroundReads === 1) {
+      const old = await request(method, params);
+      first.resolve();
+      await firstReply.promise;
+      return old;
+    }
+    second.resolve();
+    await secondReply.promise;
+    return { session: null };
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.runtimeMode, 'full-access');
+    hold = true;
+    await host.home.refreshImportedSessions([id]);
+    const send = client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'changed-access', threadId: id, messageId: 'changed-msg', text: 'continue',
+    });
+    await first.promise;
+    session.updatedAt = engine.tick();
+    await host.home.refreshImportedSessions([id]);
+    firstReply.resolve();
+    assert.equal(await Promise.race([second.promise.then(() => 'recheck'), send.then(() => 'sent')]), 'recheck');
+    assert(!engine.requests.some(entry => entry.method === 'session/prompt' && entry.params.sessionId === id));
+    secondReply.resolve();
+    assert.notEqual((await send)._tag, 'Success');
+    assert.equal(host.thread(id).shell().runtimeMode, 'unknown');
+  } finally { listedReply.resolve({ session: null }); firstReply.resolve(); secondReply.resolve(); host.stop(); client.close(); }
+});
+
+test('a late Home access read cannot override the selected chat while its folder is loading', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'home-access-after-open';
+  const session = Object.assign(engine.seed(id, 'Saved chat', []), { executor: 'claude', model: 'same-model', runtimeMode: 'full' });
+  const homeRead = Promise.withResolvers();
+  const homeReply = Promise.withResolvers();
+  const folderRead = Promise.withResolvers();
+  const folderReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.sessionId === id && params.executor === 'claude' && session.runtimeMode === 'full') {
+      homeRead.resolve();
+      await homeReply.promise;
+    }
+    if (method === 'session/working-directory/get' && params.sessionId === id) {
+      folderRead.resolve();
+      await folderReply.promise;
+    }
+    return result;
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    await host.start();
+    await tick(); // Run the scheduled Home inspection.
+    await homeRead.promise;
+    session.runtimeMode = 'confirm';
+    const opened = client.call('orchestration.getThreadProjection', { threadId: id });
+    await folderRead.promise;
+    homeReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    folderReply.resolve();
+    assert.equal((await opened).thread.runtimeMode, 'approval-required');
+  } finally { homeReply.resolve(); folderReply.resolve(); host.stop(); client.close(); }
+});
+
 test('a stalled access read cannot prevent other saved Home cards from recovering', async () => {
   const engine = new FakeEngine();
   const completed = id => [
@@ -1734,7 +2482,7 @@ test('stop and approval commands do not wait for history or access reads', async
   engine.askApproval('cold-control', 'cold-approval', 'Allow?');
   await client.call('orchestration.dispatchCommand', { type: 'runtime-request.respond', commandId: 'answer-cold', threadId: 'cold-control', requestId: 'cold-approval', decision: 'accept' });
   await client.call('orchestration.dispatchCommand', { type: 'thread.stop', commandId: 'stop-cold', threadId: 'cold-control' });
-  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'cold-control', runId: 'run-cold' }), /Native process ownership is not available/);
+  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'cold-control', runId: 'run-cold' }), /superseded/);
   assert.deepEqual(engine.decisions, [{ approvalId: 'cold-approval', outcome: 'allowed-once' }]);
   assert.equal(engine.cancelled, 1, 'Force stop leaves the accepted ordinary Stop count unchanged');
   host.stop();
@@ -1855,7 +2603,7 @@ test('a notification-first conversation reads its exact engine mode before it is
   const shell = await client.stream('orchestration.subscribeShell', {});
   const rows = await shell.until(value => value.kind === 'snapshot');
   assert(rows.snapshot.threads.some(row => row.id === 'notification-first'), 'the running conversation remains reachable while access is pending');
-  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'notification-first', runId: 'run-live' }), /Native process ownership is not available/);
+  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'notification-first', runId: 'run-live' }), /superseded/);
   await tick(20);
   release();
   const snapshot = await stream.until(value => value.kind === 'snapshot' && value.projection.thread.runtimeMode === 'full-access');
@@ -1905,6 +2653,48 @@ test('a late inventory response cannot replace a newer notification mode', async
   release(); await tick(50);
   assert.equal(lastSnapshot(stream).projection.thread.runtimeMode, snapshot.projection.thread.runtimeMode);
   host.stop();
+});
+
+test('a later live or Home access response owns the session mode when older inventory finishes', async t => {
+  for (const source of ['live status', 'Home']) await t.test(source, async () => {
+    const engine = new FakeEngine();
+    const id = 'access-read-order';
+    const session = Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'full', model: 'same-model' });
+    const listed = Promise.withResolvers();
+    const listReply = Promise.withResolvers();
+    const foreground = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let active = source === 'Home';
+    engine.request = async (method, params) => {
+      const response = await request(method, params);
+      if (active && method === 'hoh/executor/access/get' && params.sessionId === id) {
+        if (params.executor === 'codex') {
+          session.runtimeMode = 'confirm';
+          listed.resolve();
+          await listReply.promise;
+        } else foreground.resolve();
+      }
+      return response;
+    };
+    const { host, client } = connect(engine, { now: () => engine.clock, loadRetries: 0 });
+    try {
+      const shell = await client.stream('orchestration.subscribeShell', {});
+      await shell.until(value => value.kind === 'snapshot');
+      if (source === 'live status') {
+        await client.call('orchestration.getThreadProjection', { threadId: id });
+        active = true;
+        await host.home.refreshImportedSessions([id]);
+      }
+      await listed.promise;
+      if (source === 'live status') engine.emitStatus(id, 'idle');
+      await foreground.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+      listReply.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+    } finally { listReply.resolve(); host.stop(); client.close(); }
+  });
 });
 
 test('a failed newer inventory read does not discard a pending exact notification mode', async () => {
@@ -2355,6 +3145,153 @@ test('sparkle reports an unavailable Codex route and keeps the original title un
       assert.equal(prompts.length, 2);
       assert(prompts.every(excerpts => excerpts.some(message => message.role === 'assistant' && message.text === reply)));
       assert(!engine.requests.some(request => request.method === 'session/prompt'));
+    });
+  }
+});
+
+async function codexTitleTurn(t, { automatic = true, completed = true } = {}) {
+  const engine = new FakeEngine();
+  const threadId = 'codex-title-readiness';
+  const model = 'gpt-6-sol';
+  const request = engine.request.bind(engine);
+  const attempts = [];
+  engine.request = (method, params) => {
+    if (method !== 'hoh/executor/title/generate') return request(method, params);
+    assert.equal(params.sessionId, threadId);
+    assert.equal(params.executor, 'codex');
+    const attempt = Promise.withResolvers();
+    attempts.push(attempt);
+    return attempt.promise;
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const opening = 'Fix the chat title after Codex starts';
+  await client.call('orchestration.launchThread', {
+    commandId: 'launch', threadId, projectId: 'hoh-project', title: opening, generateTitle: automatic,
+    modelSelection: { instanceId: 'codex', model }, runtimeMode: 'approval-required',
+    initialMessage: { messageId: 'first', text: opening, attachments: [] },
+  });
+  if (completed) await finishTitleTurn(engine, threadId);
+  else await tick(5); // Deliver the accepted user message while its first turn is still running.
+  const recordRoute = (sessionId = threadId) => engine.emitEvent(threadId, 'plugin:external-harness/title-route', {
+    sessionId, executor: 'codex', model, fingerprint: Array(32).fill(7),
+  });
+  return { engine, host, client, threadId, attempts, recordRoute };
+}
+
+test('a late verified Codex route retries the pending automatic chat title', async t => {
+  for (const timing of ['after the refusal', 'during the request']) {
+    await t.test(timing, async t => {
+      const { engine, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+      assert.equal(attempts.length, 1);
+      if (timing === 'during the request') recordRoute();
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      if (timing === 'after the refusal') {
+        assert.equal(attempts.length, 1);
+        assert.equal(engine.store.get(threadId).chatTitle.kind, 'pending');
+        recordRoute();
+        await tick(0);
+      }
+      assert.equal(attempts.length, 2);
+      attempts[1].resolve({ title: 'Codex Chat Titles' });
+      await tick(0);
+      assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'automatic', title: 'Codex Chat Titles' });
+    });
+  }
+});
+
+test('replaying the same Codex route cannot retry a refused title again or replace a manual name', async t => {
+  const { engine, client, threadId, attempts, recordRoute } = await codexTitleTurn(t);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  const route = recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  engine.notify('session.event', { sessionId: threadId, event: route });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.metadata.update', commandId: 'manual-title', threadId, title: 'My title',
+  });
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My title' });
+});
+
+test('explicit Codex title generation retries within the same request when the route becomes ready', async t => {
+  const { engine, host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.equal(attempts.length, 1);
+  recordRoute();
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await rename, 'Codex Chat Titles');
+  assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+});
+
+test('regeneration just after turn completion waits for the first Codex route after a refusal', async t => {
+  const { host, threadId, attempts, recordRoute } = await codexTitleTurn(t, { automatic: false });
+  const result = host.chatTitles.rename(threadId);
+  void result.catch(() => {});
+  await tick(0);
+  attempts[0].reject({ code: 'chat-title-route-unavailable' });
+  await tick(0);
+  recordRoute();
+  await tick(0);
+  assert.equal(attempts.length, 2);
+  attempts[1].resolve({ title: 'Codex Chat Titles' });
+  assert.equal(await result, 'Codex Chat Titles');
+});
+
+test('a Codex title requested during the first turn waits for its own route until the user renames the chat', async t => {
+  for (const action of ['route confirmed', 'turn completes first', 'user enters a title']) {
+    await t.test(action, async t => {
+      const { engine, host, client, threadId, attempts, recordRoute } = await codexTitleTurn(t, {
+        automatic: false, completed: false,
+      });
+      let settled = false;
+      const rename = host.chatTitles.rename(threadId);
+      void rename.then(() => { settled = true; }, () => { settled = true; });
+      await tick(0);
+      assert.equal(attempts.length, 1);
+      attempts[0].reject({ code: 'chat-title-route-unavailable' });
+      await tick(0);
+      recordRoute('parent-session');
+      await tick(0);
+      assert.equal(attempts.length, 1, 'a route inherited from the parent does not belong to this chat');
+      assert.equal(settled, false);
+      if (action === 'user enters a title') {
+        await client.call('orchestration.dispatchCommand', {
+          type: 'thread.metadata.update', commandId: 'type-a-name', threadId, title: 'My chosen title',
+        });
+        await tick(0);
+        assert.equal(settled, true);
+      }
+      if (action === 'turn completes first') {
+        engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+        await tick(0);
+        assert.equal(settled, false);
+      }
+      recordRoute();
+      await tick(0);
+      if (action !== 'user enters a title') {
+        assert.equal(attempts.length, 2);
+        attempts[1].resolve({ title: 'Codex Chat Titles' });
+        assert.equal(await rename, 'Codex Chat Titles');
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'Codex Chat Titles' });
+      } else {
+        await rename;
+        assert.equal(attempts.length, 1);
+        assert.deepEqual(engine.store.get(threadId).chatTitle, { kind: 'manual', title: 'My chosen title' });
+      }
     });
   }
 });
@@ -2910,10 +3847,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const rejected = assert.rejects(retry, /valid chat title/);
   await tick(5);
   titleRequests[4].resolve({ title: 'Исправление ошибки' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Исправление ошибки' });
   await rejected;
   assert.equal((await projection('explicit-name')).thread.title, 'Недоступность кабинета CEO');
 
   for (const [id, message, modelTitle, expected] of [
+    ['formatted-title', 'Настрой лицо в MetaHuman', '«Лицо в MetaHuman».', 'Лицо в MetaHuman'],
     ['named-object', 'Делаю плагин «OpenSearch»', 'Плагин OpenSearch', 'Плагин OpenSearch'],
     ['named-dotnet', 'Update project ".NET"', 'Update .NET', 'Update .NET'],
     ['named-cpp', 'Fix module "C++"', 'C++ Module', 'C++ Module'],
@@ -2936,10 +3876,13 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   }
 
   await launch('english-noun-phrase', 'Review login redirect behavior');
-  const longEnglishTitle = assert.rejects(settings.rename('english-noun-phrase'), /valid chat title/);
+  const longEnglishTitle = settings.rename('english-noun-phrase');
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Login Redirect After Password Reset' });
-  await longEnglishTitle;
+  await tick(5);
+  assert.match(titleRequests.at(-1).params.prompt, /previous title was unusable/);
+  titleRequests.at(-1).resolve({ title: 'Login redirect loop' });
+  assert.equal(await longEnglishTitle, 'Login redirect loop');
 
   await launch('current-subject', 'Делаю плагин «OldSubject»');
   await tick(5);
@@ -2969,10 +3912,14 @@ test('turning off automatic titles persists and explicit naming uses the bound c
   const contextual = assert.rejects(settings.rename('current-subject'), /valid chat title/);
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'OldSubject' });
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'OldSubject' });
   await contextual;
 
   const unrelated = settings.rename('current-subject');
   const invalidName = assert.rejects(unrelated, /valid chat title/);
+  await tick(5);
+  titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await tick(5);
   titleRequests.at(-1).resolve({ title: 'Unrelated' });
   await invalidName;
@@ -3108,14 +4055,11 @@ test('the first prompt names a side chat reopened with an empty journal after it
   assert.equal(projection.thread.title, 'Side Topic');
 });
 
-test('a side chat opened during the first response waits for the task to reach the durable seed', async t => {
+test('a side chat can open and send while the parent is still answering its first prompt', async t => {
   const engine = new FakeEngine();
-  let releaseWait;
-  let markWaitStarted;
-  const waitStarted = new Promise(resolve => { markWaitStarted = resolve; });
   const request = engine.request.bind(engine);
   engine.request = (method, params) => method === 'session/wait'
-    ? new Promise(resolve => { releaseWait = resolve; markWaitStarted(); })
+    ? Promise.reject(new Error('The active parent must not be made to wait.'))
     : request(method, params);
   const { host, client } = connect(engine);
   t.after(() => { host.stop(); client.close(); });
@@ -3126,20 +4070,29 @@ test('a side chat opened during the first response waits for the task to reach t
   });
   await new Promise(resolve => setTimeout(resolve, 0));
   engine.emitStatus('first-turn-parent', 'running');
-  await client.call('orchestration.getThreadProjection', { threadId: 'first-turn-parent' });
-  const opening = client.call('orchestration.dispatchCommand', {
+  engine.emitEvent('first-turn-parent', 'tool/call', { turn: 1, step: 1, callId: 'main-tool', name: 'bash', arguments: '{"command":"echo running in the parent"}' });
+  await client.call('orchestration.dispatchCommand', {
     type: 'thread.fork', commandId: 'first-turn-side', sourceThreadId: 'first-turn-parent', targetThreadId: 'first-turn-side-chat',
     sourcePoint: { type: 'latest_stable' }, title: 'Side chat', sideChat: true,
   });
-  await waitStarted;
-  assert.equal(engine.store.has('first-turn-side-chat'), false);
-  engine.emitEvent('first-turn-parent', 'assistant/message', { id: 'first-answer', content: [{ type: 'text', text: 'First answer.' }] });
-  engine.emitEvent('first-turn-parent', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
-  releaseWait({});
-  await opening;
-  assert(engine.store.get('first-turn-side-chat').events.some(event =>
+  const inherited = engine.store.get('first-turn-side-chat').events;
+  assert(inherited.some(event =>
     event.type === 'user/message' && event.data.content?.some(block => block.text === 'Keep the original task in this branch.')),
   'the selected branch must include the first task');
+  assert.equal(inherited.some(event => event.type === 'tool/call'), false);
+  const child = await client.call('orchestration.getThreadProjection', { threadId: 'first-turn-side-chat' });
+  assert.equal(child.thread.lineage.sideChat, true);
+  assert.equal(child.messages.length, 0, 'the copied prompt is for provider context');
+  await client.call('orchestration.launchThread', {
+    commandId: 'independent-side-prompt', threadId: 'first-turn-side-chat', projectId: 'hoh-project',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    initialMessage: { messageId: 'only-in-side', text: 'Discuss the side topic', attachments: [] },
+  });
+  const sideSend = engine.requests.findLast(item => item.method === 'session/prompt');
+  assert.equal(sideSend.params.sessionId, 'first-turn-side-chat');
+  const parent = await client.call('orchestration.getThreadProjection', { threadId: 'first-turn-parent' });
+  assert.equal(parent.runs[0].status, 'running');
+  assert.equal(engine.requests.some(item => item.method === 'session/cancel'), false);
 });
 
 test('an unacknowledged opening title write does not block the prompt and can retry', { timeout: 3000 }, async t => {
@@ -3530,7 +4483,7 @@ test('a follow-up message goes to the same chat; Stop is the engine\'s cancel an
     ['waiting', undefined, true, true],
     'the person\'s explicit Stop stays visible without becoming a crash card',
   );
-  await assert.rejects(client.call('orchestration.forceStopThread', { threadId: 'thread-2', runId: 'run-m-2' }), /Native process ownership is not available/);
+  assert.deepEqual(await client.call('orchestration.forceStopThread', { threadId: 'thread-2', runId: 'run-m-2' }), { outcome: 'released', sharedWithThreadIds: [] });
   assert.equal(engine.cancelled, 1, 'Force stop does not claim that ordinary cancel killed the process');
 });
 
@@ -3563,6 +4516,488 @@ test('a durable user Stop survives restart and later turns for Claude and Codex'
       host.stop();
     }
   }
+});
+
+test('Fork from a response copies its completed turn and reopens with the same parent', async t => {
+  const engine = new FakeEngine();
+  const source = 'fork-chronology';
+  const target = 'fork-from-first';
+  const events = [];
+  for (const [turn, label] of [[1, 'earlier'], [2, 'later']]) {
+    events.push(['turn/start', { turn }]);
+    events.push(['user/message', { id: 'human-' + label, source: { kind: 'user' }, content: [{ type: 'text', text: 'Question ' + label }] }]);
+    events.push(['assistant/message', { turn, step: 1, message: { id: 'assistant-' + label, content: [{ type: 'text', text: 'Answer ' + label }] } }]);
+    events.push(['plugin:hoh-external-harness/telemetry', { harness: 'claude', record: {
+      provenance: { launchId: 'original-claude', nativeSessionId: 'native-source', sourceId: label },
+      payload: { kind: 'result-usage', totalCostUsd: turn },
+    } }]);
+    events.push(['turn/end', { turn, reason: { kind: 'completed' }, usage: {
+      inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 5,
+    } }]);
+  }
+  engine.seed(source, 'Original', events);
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const state = await client.call('orchestration.getThreadProjection', { threadId: source });
+  const runId = state.runs[0].id;
+  assert.equal(host.home.canForkFromRun(source, runId), true);
+  assert.equal(host.home.canForkFromRun(source, 'foreign-run'), false);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.fork', commandId: 'fork-earlier', sourceThreadId: source, targetThreadId: target,
+    sourcePoint: { type: 'run', runId }, title: 'Earlier fork', createdBy: 'user', creationSource: 'web',
+  });
+  assert.deepEqual(engine.requests.find(request => request.method === 'session/fork-at-turn').params, {
+    sessionId: source, targetSessionId: target, turnEndSeq: 4, title: 'Earlier fork',
+  });
+  assert.equal(engine.requests.some(request => request.method === 'session/prompt'), false);
+  const projection = await client.call('orchestration.getThreadProjection', { threadId: target });
+  assert.deepEqual(projection.messages.map(message => message.text), ['Question earlier', 'Answer earlier']);
+  assert.deepEqual(projection.thread.lineage, { parentThreadId: source, relationshipToParent: 'fork', rootThreadId: source });
+  assert.equal(projection.thread.title, 'Earlier fork');
+  const projectStats = id => host.home.projectEntries().find(entry => entry.id === id)?.projectStats;
+  assert.equal(projectStats(source)?.prompts, 2);
+  assert.equal(projectStats(source)?.reportedCostUsd, 2);
+  assert.equal(projectStats(target)?.prompts, 0);
+  assert.equal(projectStats(target)?.reportedCostUsd, undefined);
+
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'session/fork-at-turn') throw new Error('Lost fork receipt');
+    return result;
+  };
+  const recoveredTarget = 'fork-with-lost-receipt';
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.fork', commandId: 'fork-with-loss', sourceThreadId: source, targetThreadId: recoveredTarget,
+    sourcePoint: { type: 'run', runId }, title: 'Recovered fork', createdBy: 'user', creationSource: 'web',
+  });
+  assert.equal(engine.requests.some(item => item.method === 'session/list' && item.params.sessionId === recoveredTarget), true);
+  assert.equal(engine.requests.some(item => item.method === 'session/delete'), false);
+  const recoveredProjection = await client.call('orchestration.getThreadProjection', { threadId: recoveredTarget });
+  assert.deepEqual(recoveredProjection.messages.map(message => message.text), projection.messages.map(message => message.text));
+  assert.equal(recoveredProjection.thread.title, 'Recovered fork');
+
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const saved = await reopened.client.call('orchestration.getThreadProjection', { threadId: target });
+  assert.deepEqual(saved.messages.map(message => message.text), projection.messages.map(message => message.text));
+  assert.deepEqual(saved.thread.lineage, projection.thread.lineage);
+  assert.equal(saved.thread.title, 'Earlier fork');
+});
+
+test('T3 delegated_task.request launches the chosen provider in a writable, journal-backed child', async t => {
+  const engine = new FakeEngine();
+  const parentId = 'delegation-parent';
+  const childId = 'hoh-task-delegate-request';
+  const cwd = DEFAULT_FOLDER;
+  const parent = engine.seed(parentId, 'Delegation parent', [
+    ['working-directory/change', { cwd }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'parent-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Private parent instructions' }] }],
+    ['assistant/message', { message: { id: 'parent-answer', content: [{ type: 'text', text: 'Private parent answer' }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  Object.assign(parent, { cwd, model: 'claude-sonnet' });
+  const local = connect(engine);
+  t.after(() => { local.client.close(); local.host.stop(); });
+  await local.client.call('orchestration.getThreadProjection', { threadId: parentId });
+  const point = local.host.home.delegationParentPoint(parentId);
+  assert.deepEqual(point, { runId: 'run-msg-parent-prompt', nodeId: 'root-run-msg-parent-prompt', cwd });
+  const command = {
+    type: 'delegated_task.request', commandId: 'delegate-request', parentThreadId: parentId, parentRunId: point.runId, parentNodeId: point.nodeId,
+    task: 'Inspect this independent task', createdBy: 'user', creationSource: 'web',
+    modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required', interactionMode: 'default',
+  };
+  const dispatch = value => local.client.call('orchestration.dispatchCommand', value);
+  await assert.rejects(dispatch({ ...command, parentNodeId: 'wrong-node' }), /started turn/);
+  await assert.rejects(dispatch({ ...command, createdBy: 'agent', creationSource: 'mcp' }), /local chat/);
+  await Promise.all([dispatch(command), dispatch(command)]);
+  const admission = engine.requests.find(request => request.method === 'session/delegate-task');
+  assert.deepEqual(admission.params, {
+    sessionId: parentId, targetSessionId: childId, parentMessageSeq: 2, commandId: 'delegate-request',
+    executor: 'codex', model: 'gpt-6-sol', title: command.task, cwd,
+  });
+  const requests = () => engine.requests.filter(request => request.method === 'session/prompt');
+  assert.equal(requests().length, 1);
+  assert.equal(requests()[0].params.sessionId, childId);
+  assert.equal(requests()[0].params.executorModel, 'gpt-6-sol');
+  assert.deepEqual(requests()[0].params.contentBlocks, [{ type: 'text', text: command.task }]);
+  assert.equal(engine.requests.some(request => request.method === 'hoh/executor/select'), false);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  engine.emitEvent(childId, 'assistant/message', { message: { id: 'child-answer', content: [{ type: 'text', text: 'Independent result' }] } });
+  engine.emitEvent(childId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitStatus(childId, 'idle');
+
+  const reopenedEngine = new FakeEngine({ store: engine.store });
+  const reopened = connect(reopenedEngine);
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const projection = await reopened.client.call('orchestration.getThreadProjection', { threadId: childId });
+  assert.equal(projection.thread.creationSource, 'web');
+  assert.equal(projection.thread.modelSelection.instanceId, 'codex');
+  assert.deepEqual(projection.thread.lineage, { parentThreadId: parentId, relationshipToParent: 'subagent', rootThreadId: parentId });
+  assert.deepEqual(projection.messages.map(message => message.text), [command.task, 'Independent result']);
+  await reopened.client.call('orchestration.dispatchCommand', command);
+  assert.equal(reopenedEngine.requests.filter(request => request.method === 'session/prompt').length, 0);
+  await reopened.client.call('orchestration.dispatchCommand', { type: 'message.dispatch', commandId: 'follow-up-task', threadId: childId,
+    messageId: 'child-follow-up', text: 'Continue the delegated chat', attachments: [] });
+  assert.equal(reopenedEngine.requests.filter(request => request.method === 'session/prompt').at(-1)?.params.sessionId, childId);
+});
+
+test('a saved parent notification attributes the report to its delegated chat', async t => {
+  const engine = new FakeEngine();
+  const parentId = 'delegated-report-parent';
+  const childId = 'hoh-task-codex-' + 'a'.repeat(43);
+  const message = { id: 'human-request', source: { kind: 'user' }, content: [{ type: 'text', text: 'Start independent work' }] };
+  const completion = {
+    sessionId: parentId, childSessionId: childId, parentMessageSeq: 1, childTurnEndSeq: 6, title: 'Review the task',
+    report: { status: 'completed', childThreadId: childId, result: 'Independent test report.' },
+  };
+  engine.seed(parentId, 'Parent', [
+    ['turn/start', { turn: 1 }], ['user/message', message], ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ['plugin:hoh-window/delegated-completion', completion],
+    ['plugin:hoh-window/delegated-completion', { ...completion, sessionId: 'unrelated' }],
+    ['plugin:hoh-window/delegated-completion', completion],
+  ]);
+  const { host, client } = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { client.close(); host.stop(); });
+  const projection = await client.call('orchestration.getThreadProjection', { threadId: parentId });
+  assert.deepEqual(projection.messages.map(message => message.text), ['Start independent work']);
+  const notices = projection.turnItems.filter(item => item.type === 'notification');
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0].source, { kind: 'delegated_task', childThreadId: childId, taskIds: [childId] });
+  assert.equal(notices[0].detail, 'Independent test report.');
+  const task = projection.subagents.find(agent => notices[0].source.taskIds.includes(agent.id));
+  assert.equal(task.origin, 'app_owned');
+  assert.equal(task.childThreadId, childId);
+  assert.equal(task.result, notices[0].detail);
+});
+
+test('a late delegated report remains readable when its parent was archived before delivery', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'archived-wait-parent';
+  const childThreadId = 'hoh-task-codex-' + 'c'.repeat(43);
+  Object.assign(engine.seed(threadId, 'Archived wait', [
+    ['working-directory/change', { cwd: DEFAULT_FOLDER }], ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'delegation-request', source: { kind: 'user' }, content: [{ type: 'text', text: 'Start a task and wait' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'codex', model: 'gpt-6-sol', cwd: DEFAULT_FOLDER });
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) };
+  const { host, client } = connect(engine, { storage, throttleMs: 600_000 });
+  t.after(() => { host.stop(); client.close(); });
+  const project = () => client.call('orchestration.getThreadProjection', { threadId });
+  await project();
+  await client.call('orchestration.dispatchCommand', { type: 'thread.archive', commandId: 'archive-before-report', threadId });
+  engine.emitEvent(threadId, 'plugin:hoh-window/delegated-completion', {
+    sessionId: threadId, childSessionId: childThreadId, parentMessageSeq: 2, childTurnEndSeq: 9, title: 'Held task',
+    report: { status: 'completed', childThreadId, result: 'The result after the wait timed out' },
+  });
+  engine.emitStatus(threadId, 'idle');
+  host.flush();
+  await tick();
+  const projection = await project();
+  assert(projection.thread.archivedAt !== null);
+  assert.equal(projection.turnItems.find(item => item.type === 'notification')?.detail, 'The result after the wait timed out');
+  await client.call('orchestration.dispatchCommand', { type: 'thread.unarchive', commandId: 'open-after-report', threadId });
+  host.flush();
+  await tick();
+  assert.equal(engine.requests.some(request => ['session/delegated-completion/wake', 'session/prompt'].includes(request.method)), false);
+  assert.equal((await project()).subagents.find(agent => agent.childThreadId === childThreadId)?.result, 'The result after the wait timed out');
+});
+
+test('a live delegated report waits for idle and retains its exact held admission after reload', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'delegated-wake-parent';
+  const childSessionId = 'hoh-task-codex-' + 'b'.repeat(43);
+  const childTurnEndSeq = 9;
+  const messageId = 'delegated-result-' + childSessionId;
+  const wake = { sessionId: threadId, childSessionId, childTurnEndSeq };
+  const original = { id: 'human-request', source: { kind: 'user' }, content: [{ type: 'text', text: 'Start independent work' }] };
+  const session = engine.seed(threadId, 'Parent', [
+    ['working-directory/change', { cwd: DEFAULT_FOLDER }], ['turn/start', { turn: 1 }], ['user/message', original],
+  ]);
+  Object.assign(session, { executor: 'codex', model: 'gpt-6-sol', cwd: DEFAULT_FOLDER });
+  const wakeCalls = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method !== 'session/delegated-completion/wake') return request(method, params);
+    wakeCalls.push(params);
+    if (wakeCalls.length === 1) return { status: 'deferred' };
+    engine.emitEvent(threadId, 'plugin:external-harness/queued-user', { sessionId: threadId, message: {
+      id: messageId, source: { kind: 'delegated-completion', childSessionId, childTurnEndSeq, atelierQueuedUser: true },
+      content: [{ type: 'text', text: 'Attributed result for the model' }],
+    } });
+    return { status: 'queued' };
+  };
+  const local = connect(engine, { throttleMs: 600_000 });
+  t.after(() => { local.host.stop(); local.client.close(); });
+  await local.client.call('orchestration.getThreadProjection', { threadId });
+  engine.emitStatus(threadId, 'running');
+  engine.emitEvent(threadId, 'plugin:hoh-window/delegated-completion', {
+    ...wake, title: 'Review the task', report: { status: 'completed', childThreadId: childSessionId, result: 'Independent test report' },
+  });
+  local.host.flush();
+  await tick();
+  assert.deepEqual(wakeCalls, []);
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitStatus(threadId, 'idle');
+  await tick();
+  assert.deepEqual(wakeCalls, [wake]);
+  engine.emitStatus(threadId, 'idle');
+  await tick();
+  assert.deepEqual(wakeCalls, [wake, wake]);
+  engine.emitEvent(threadId, 'plugin:external-harness/queue-hold', { sessionId: threadId, held: true, revision: 1 });
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  const cold = connect(restartedEngine);
+  t.after(() => { cold.host.stop(); cold.client.close(); });
+  const projection = await cold.client.call('orchestration.getThreadProjection', { threadId });
+  assert.deepEqual(projection.messages.map(message => [message.role, message.createdBy, message.creationSource]), [
+    ['user', 'user', 'web'], ['system', 'agent', 'server'],
+  ]);
+  assert.equal(projection.runs.find(run => run.userMessageId === messageId)?.queueHeld, true);
+  assert.equal(projection.turnItems.filter(item => item.type === 'notification').length, 1);
+  assert.equal(projection.turnItems.some(item => item.type === 'user_message' && item.messageId === messageId), false);
+  assert.equal(restartedEngine.requests.some(request => ['session/queue/resume', 'session/delegated-completion/wake'].includes(request.method)), false);
+});
+
+test('Codex suggestions select the latest own terminal, skip delegates and discard a delayed result', async t => {
+  const engine = new FakeEngine();
+  const parentId = 'suggestion-parent';
+  const sideId = 'suggestion-side';
+  const delegateId = 'hoh-task-suggestion-child';
+  const initial = [
+    ['working-directory/change', { cwd: DEFAULT_FOLDER }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'initial-user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Start and finish a request' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ];
+  for (const id of [parentId, sideId, delegateId]) {
+    const session = engine.seed(id, id, initial);
+    Object.assign(session, { executor: 'codex', model: 'gpt-6-sol', cwd: DEFAULT_FOLDER });
+    if (id === sideId) {
+      session.sideChat = { parentSessionId: parentId, seedEndSeq: 4 };
+      engine.persist(id, 'session/end-seed', { inherited: true });
+    }
+    if (id === delegateId) session.delegation = { parentSessionId: parentId, rootSessionId: parentId };
+  }
+  const first = Promise.withResolvers();
+  const samples = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method !== 'hoh/executor/prompt-suggestion') return request(method, params);
+    samples.push(params);
+    return params.sessionId === parentId && params.turnEndSeq === 3 ? first.promise : { text: `Question for ${params.sessionId}` };
+  };
+  const { host, client } = connect(engine, { throttleMs: 600_000 });
+  t.after(() => { first.resolve({ text: null }); host.stop(); client.close(); });
+  for (const id of [parentId, sideId, delegateId]) await client.call('orchestration.getThreadProjection', { threadId: id });
+  const open = threadId => client.stream('orchestration.subscribePromptSuggestion', { threadId });
+  const parent = await open(parentId);
+  const side = await open(sideId);
+  const delegated = await open(delegateId);
+  await tick();
+  assert.deepEqual(samples, []);
+  await client.call('server.updateSettings', { patch: { promptSuggestionsEnabled: true } });
+  await tick();
+  assert.deepEqual(samples, [{ sessionId: parentId, turnEndSeq: 3 }]);
+
+  const followup = id => {
+    engine.emitStatus(id, 'running');
+    engine.emitEvent(id, 'turn/start', { turn: 2 });
+    engine.emitEvent(id, 'user/message', { id: 'followup', source: { kind: 'user' }, content: [{ type: 'text', text: 'Follow up' }] });
+  };
+  const finish = id => {
+    const terminal = engine.emitEvent(id, 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+    engine.emitStatus(id, 'idle');
+    host.flush();
+    return terminal.seq;
+  };
+  followup(parentId);
+  first.resolve({ text: 'An outdated prediction' });
+  await tick();
+  assert.deepEqual(parent.values, [null]);
+  const parentEnd = finish(parentId);
+  const parentResult = await parent.until(value => value?.text === `Question for ${parentId}`);
+  assert.deepEqual(parentResult, { runId: 'run-msg-followup', text: `Question for ${parentId}` });
+  const secondComposer = await open(parentId);
+  await secondComposer.until(value => value?.runId === parentResult.runId);
+  followup(sideId);
+  const sideEnd = finish(sideId);
+  await side.until(value => value?.text === `Question for ${sideId}`);
+  assert.deepEqual(delegated.values, [null]);
+  assert.deepEqual(samples, [
+    { sessionId: parentId, turnEndSeq: 3 },
+    { sessionId: parentId, turnEndSeq: parentEnd },
+    { sessionId: sideId, turnEndSeq: sideEnd },
+  ]);
+  await client.call('server.updateSettings', { patch: { promptSuggestionsEnabled: false } });
+  await tick();
+  assert.equal(parent.values.at(-1), null);
+  assert.equal(side.values.at(-1), null);
+});
+
+test('Lineage Stop uses the saved direct parent and the child run shown in its row', async t => {
+  const engine = new FakeEngine();
+  const parentId = 'running-parent';
+  const childId = 'hoh-task-running-child';
+  const siblingId = 'hoh-task-running-sibling';
+  const grandchildId = 'hoh-task-running-grandchild';
+  const addChat = (id, parentSessionId, executor) => {
+    const delegation = { parentSessionId, rootSessionId: parentId };
+    const message = (turn, name) => ['user/message', { id: name, turn, source: { kind: 'user' }, content: [{ type: 'text', text: name }] }];
+    const session = engine.seed(id, id, [
+      ['working-directory/change', { cwd: DEFAULT_FOLDER }],
+      ...(parentSessionId ? [['plugin:hoh-window/delegated-task', {
+        sessionId: id, rootSessionId: parentId, request: { sessionId: parentSessionId },
+      }]] : []),
+      ['turn/start', { turn: 1 }], message(1, `${id}-active`),
+    ]);
+    Object.assign(session, { cwd: DEFAULT_FOLDER, executor, model: executor === 'codex' ? 'gpt-6-sol' : 'claude-sonnet',
+      ...(parentSessionId ? { delegation } : {}) });
+  };
+  addChat(parentId, undefined, 'claude');
+  addChat(childId, parentId, 'codex');
+  addChat(siblingId, parentId, 'claude');
+  addChat(grandchildId, siblingId, 'codex');
+
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const projection = id => client.call('orchestration.getThreadProjection', { threadId: id });
+  const activeRun = async id => (await projection(id)).runs.find(run => run.status === 'running')?.id;
+  const ids = [parentId, childId, siblingId, grandchildId];
+  await Promise.all(ids.map(projection));
+  for (const id of ids) engine.emitStatus(id, 'running');
+  const [parentRun, childRun, siblingRun, grandchildRun] = await Promise.all(ids.map(activeRun));
+  assert.ok(parentRun && childRun && siblingRun && grandchildRun);
+  assert.ok(host.home.canStopManagedChild(parentId, childId, childRun));
+  const stops = () => engine.requests.filter(request => request.method === 'session/cancel');
+  for (const [source, target, run] of [
+    [parentId, parentId, parentRun], [siblingId, childId, childRun], [parentId, childId, siblingRun],
+    [parentId, grandchildId, grandchildRun], [parentId, childId, undefined],
+  ]) {
+    assert.equal(host.home.canStopManagedChild(source, target, run), false);
+    await assert.rejects(host.home.stopManagedChild(source, target, run), /no longer available to stop/);
+  }
+  assert.equal(stops().length, 0);
+  await host.home.stopManagedChild(parentId, childId, childRun);
+  assert.equal(stops().length, 1);
+  assert.equal(stops()[0].params.sessionId, childId);
+  assert.equal(stops()[0].params.hohStopGeneration.runId, `run-${childId}-active`);
+  assert.deepEqual(await Promise.all([parentId, siblingId, grandchildId].map(activeRun)), [parentRun, siblingRun, grandchildRun]);
+
+  engine.emitEvent(childId, 'turn/end', { turn: 1, reason: { kind: 'aborted' } });
+  engine.emitEvent(childId, 'turn/start', { turn: 2 });
+  engine.emitEvent(childId, 'user/message', { id: 'later-run', turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: 'Follow up' }] });
+  engine.emitStatus(childId, 'running');
+  const nextRun = await activeRun(childId);
+  assert.equal(nextRun, 'run-msg-later-run');
+  assert.ok(host.home.canStopManagedChild(parentId, childId, nextRun));
+  await assert.rejects(host.home.stopManagedChild(parentId, childId, childRun), /no longer available to stop/);
+  assert.equal(stops().length, 1);
+});
+
+test('Bring back uses an own completed turn and reopens as a separate notice up to and after consumption', async t => {
+  const engine = new FakeEngine();
+  const events = (turn, name) => [
+    ['turn/start', { turn }],
+    ['user/message', { id: 'human-' + name, source: { kind: 'user' }, content: [{ type: 'text', text: name }] }],
+    ['assistant/message', { turn, step: 1, message: { id: 'assistant-' + name, content: [{ type: 'text', text: name + ' answer' }] } }],
+    ['turn/end', { turn, reason: { kind: 'completed' } }],
+  ];
+  const inherited = events(1, 'parent');
+  engine.seed('merge-parent', 'Parent', inherited);
+  const origin = { parentSessionId: 'merge-parent', rootSessionId: 'merge-parent', sourceTurnEndSeq: 3 };
+  const child = engine.seed('merge-child', 'Fork answer', [...inherited,
+    ['session/end-seed', { inherited: true }],
+    ['plugin:hoh-window/fork-origin', { sessionId: 'merge-child', origin }],
+    ...events(2, 'branch'),
+  ]);
+  child.forkOrigin = origin;
+  const first = connect(engine);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  const branch = await first.client.call('orchestration.getThreadProjection', { threadId: 'merge-child' });
+  await first.client.call('orchestration.getThreadProjection', { threadId: 'merge-parent' });
+  const command = runId => ({
+    type: 'thread.merge_back', commandId: 'merge-command', sourceThreadId: 'merge-child',
+    targetThreadId: 'merge-parent', sourcePoint: { type: 'run', runId },
+  });
+  assert.equal(first.host.home.canMergeBack('merge-child', 'merge-parent', branch.runs[0].id), false);
+  assert.equal(first.host.home.canMergeBack('merge-child', 'merge-parent', branch.runs[1].id), true);
+  await assert.rejects(first.client.call('orchestration.dispatchCommand', command(branch.runs[0].id)), /completed response/);
+  await first.client.call('orchestration.dispatchCommand', command(branch.runs[1].id));
+  assert.deepEqual(engine.requests.find(request => request.method === 'session/merge-back').params, {
+    sessionId: 'merge-parent', sourceSessionId: 'merge-child', sourceTurnEndSeq: 9, commandId: 'merge-command',
+  });
+  assert.equal(engine.requests.some(request => request.method === 'session/prompt'), false);
+
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const parent = () => reopened.client.call('orchestration.getThreadProjection', { threadId: 'merge-parent' });
+  assert.ok((await parent()).turnItems.some(item => item.message?.includes('Fork answer') && item.message.includes('next message')));
+  const stream = await reopened.client.stream('orchestration.subscribeThread', { threadId: 'merge-parent' });
+  await reopened.client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'continue-merge', threadId: 'merge-parent',
+    messageId: 'use-merge', text: 'My next request', attachments: [],
+  });
+  const ready = await stream.until(update => update.kind === 'snapshot'
+    && update.projection.turnItems.some(item => item.message === 'Context brought back from “Fork answer”.'));
+  assert.equal(ready.projection.messages.find(message => message.id === 'use-merge').text, 'My next request');
+  assert.equal(ready.projection.turnItems.filter(item => item.id === 'item-merge-back-merge-command').length, 1);
+});
+
+test('Stop in a reopened chat uses the engine message ID of the running turn', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'running-before-window-open';
+  const nativeMessageId = 'already-admitted';
+  engine.seed(threadId, 'Existing chat', [
+    ['turn/start', { turn: 4 }],
+    ['user/message', { id: nativeMessageId, source: { kind: 'user' }, content: [{ type: 'text', text: 'Still working' }] }],
+  ]);
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitStatus(threadId, 'running');
+  const current = await stream.until(value => value.kind === 'snapshot' && value.projection.runs[0]?.status === 'running');
+  const runId = current.projection.runs[0].id;
+  assert.equal(runId, `run-msg-${nativeMessageId}`);
+  await client.call('orchestration.dispatchCommand', { type: 'run.interrupt', commandId: 'targeted-stop', threadId, runId });
+  const cancel = engine.requests.findLast(request => request.method === 'session/cancel');
+  assert.equal(cancel.params.hohStopGeneration.runId, `run-${nativeMessageId}`);
+});
+
+test('Force stop uses the last admitted prompt and rejects superseded targets at both boundaries', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'force-stop-selected';
+  engine.seed(threadId, 'Test Force stop', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'old', source: { kind: 'user' }, content: [{ type: 'text', text: 'Old request' }] }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+    ['turn/start', { turn: 2 }],
+    ['user/message', { id: 'active', source: { kind: 'user' }, content: [{ type: 'text', text: 'Current request' }] }],
+  ]);
+  let outcome = 'released';
+  const forceRequests = [];
+  const request = engine.request.bind(engine);
+  engine.request = (method, params) => {
+    if (method !== 'session/force-stop') return request(method, params);
+    forceRequests.push(params);
+    return Promise.resolve({ outcome });
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const projection = await client.call('orchestration.getThreadProjection', { threadId });
+  const [old, current] = projection.runs;
+  assert.equal(host.home.canForceStopFromRun(threadId, old.id), false);
+  assert.equal(host.home.canForceStopFromRun(threadId, current.id), true);
+  const stop = runId => client.call('orchestration.forceStopThread', { threadId, runId });
+  await assert.rejects(stop(old.id));
+  assert.deepEqual(forceRequests, []);
+  assert.deepEqual(await stop(current.id), { outcome: 'released', sharedWithThreadIds: [] });
+  assert.deepEqual(forceRequests, [{ sessionId: threadId, messageId: 'active' }]);
+  outcome = 'superseded';
+  await assert.rejects(stop(current.id));
+  assert.equal(forceRequests.length, 2);
 });
 
 test('permission request of Claude: shown in the chat as T3 shows Claude\'s (kind and text from the tool call), the answer goes to the engine', async () => {
@@ -3604,6 +5039,164 @@ test('permission request of Claude: shown in the chat as T3 shows Claude\'s (kin
   assert.deepEqual(engine.decisions.at(-1), { approvalId: 'appr-2', outcome: 'rejected' });
 });
 
+test('question attachments stay in the exact active answer draft and a withdrawn question never responds', async () => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const threadId = 'codex-question-file-test';
+  Object.assign(engine.seed(threadId, 'Codex question', []), { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
+  const original = engine.request.bind(engine);
+  const receipt = 'f4bca7e1-a6d2-48f5-9fbe-2fd670e71da3';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  engine.request = async (method, params) => {
+    if (method === 'session/question/attachments/status') {
+      return { supported: params.sessionId === threadId && ['with-files', 'withdrawn-files'].includes(params.requestId) };
+    }
+    if (method !== 'session/question/attachments/prepare') return original(method, params);
+    engine.requests.push({ method, params });
+    if (params.requestId === 'withdrawn-files') {
+      entered.resolve();
+      await release.promise;
+    }
+    return { receipt };
+  };
+  const { host, client } = connect(engine);
+  try {
+    const stream = await client.stream('orchestration.subscribeThread', { threadId });
+    await stream.until(value => value.kind === 'snapshot');
+    const ask = async requestId => {
+      engine.askQuestion({ requestId, sessionId: threadId, generation: 4, questions: [{ id: 'file', question: 'Which file should I read?' }, { id: 'other', question: 'Other detail?' }] });
+      await stream.until(value => value.kind === 'snapshot'
+        && value.projection.runtimeRequests.some(request => request.id === requestId && request.status === 'pending')
+        && host.home.canAttachToQuestion(threadId, requestId));
+    };
+    const mint = async (requestId, questionId = 'file') => {
+      const questionDraftKey = `${encodeURIComponent(JSON.stringify('hoh-local'))}:question-${encodeURIComponent(JSON.stringify(threadId))}-${encodeURIComponent(JSON.stringify([requestId, questionId]))}`;
+      const bytes = 'local evidence';
+      const scoped = await client.call('attachments.createUploadUrl', { type: 'file', name: 'evidence.txt', mimeType: 'text/plain', sizeBytes: bytes.length, questionDraftKey });
+      assert.equal((await host.receiveUpload(scoped.relativeUrl, 'text/plain', new Blob([bytes]))).status, 204);
+      return { type: 'file', id: scoped.attachmentId, name: 'evidence.txt', mimeType: 'text/plain', sizeBytes: bytes.length };
+    };
+    const respond = (requestId, attachmentsByQuestionId, commandId) => client.call('orchestration.dispatchCommand', {
+      type: 'runtime-request.respond', commandId, threadId, requestId, answers: { file: 'Read this', other: 'Other answer' }, attachmentsByQuestionId,
+    });
+
+    await ask('with-files');
+    const file = await mint('with-files');
+    await assert.rejects(respond('with-files', { other: [file] }, 'wrong-question'), /no longer here/);
+    assert.equal(engine.answers.length, 0);
+    await respond('with-files', { file: [file] }, 'answer-question');
+    const prepared = engine.requests.find(entry => entry.method === 'session/question/attachments/prepare').params;
+    assert.deepEqual(prepared, { sessionId: threadId, requestId: 'with-files', attachmentsByQuestionId: { file: [{ type: 'file', name: 'evidence.txt', data: 'bG9jYWwgZXZpZGVuY2U=' }] } });
+    assert.deepEqual(engine.answers, [{ requestId: 'with-files', answer: {
+      answers: [{ id: 'file', selected: [], custom: 'Read this' }, { id: 'other', selected: [], custom: 'Other answer' }], attachmentReceipt: receipt,
+    } }]);
+
+    await ask('withdrawn-files');
+    const withdrawn = await mint('withdrawn-files');
+    const sending = respond('withdrawn-files', { file: [withdrawn] }, 'respond-while-withdrawn');
+    const rejected = assert.rejects(sending, /no longer waiting for an answer/);
+    await entered.promise;
+    engine.notify('user-question.cancelled', { requestId: 'withdrawn-files', sessionId: threadId });
+    release.resolve();
+    await rejected;
+    assert.equal(host.home.canAttachToQuestion(threadId, 'withdrawn-files'), false);
+    assert.equal(engine.answers.length, 1);
+    assert.ok(!engine.requests.some(entry => entry.method === 'session/prompt'));
+  } finally { release.resolve(); host.stop(); client.close(); }
+});
+
+test('session-scoped approval requires a provider offer on the exact pending chat', async t => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const threadId = 'approval-scope-chat';
+  Object.assign(engine.seed(threadId, 'Scoped Codex approval', []), { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
+  engine.seed('another-chat', 'Other chat', []);
+  const sent = [];
+  engine.decideApproval = async (id, outcome, session) => { sent.push({ id, outcome, session }); };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const thread = await client.stream('orchestration.subscribeThread', { threadId });
+  await thread.until(value => value.kind === 'snapshot');
+  engine.notify('approval.pending', { sessionId: threadId, approvalId: 'native-scope', risk: 'unassessed',
+    humanText: 'Approve the exact command?', canAllowForSession: true });
+  const active = await thread.until(value => value.kind === 'snapshot'
+    && value.projection.runtimeRequests.some(request => request.id === 'native-scope'));
+  const card = itemsOf(active).find(item => item.requestId === 'native-scope');
+  assert.deepEqual(card.options.map(option => option.decision), ['decline', 'accept', 'acceptForSession']);
+  const decide = (chat, requestId, decision, commandId) => client.call('orchestration.dispatchCommand', {
+    type: 'runtime-request.respond', threadId: chat, requestId, commandId, decision,
+  });
+  await assert.rejects(decide('another-chat', 'native-scope', 'acceptForSession', 'wrong-chat'), /scope is unavailable/);
+  await assert.rejects(decide(threadId, 'native-scope', 'acceptAlways', 'permanent'), /scope is unavailable/);
+  assert.equal(sent.length, 0);
+  await decide(threadId, 'native-scope', 'acceptForSession', 'scoped-allow');
+  assert.deepEqual(sent, [{ id: 'native-scope', outcome: 'allowed-for-session', session: threadId }]);
+  const answered = await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests[0]?.status === 'resolved');
+  assert.equal(answered.projection.runtimeRequests[0].decision, 'acceptForSession');
+  await assert.rejects(decide(threadId, 'native-scope', 'acceptForSession', 'stale'), /scope is unavailable/);
+  engine.askApproval(threadId, 'single-approval', 'Allow once?');
+  await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.some(request => request.id === 'single-approval'));
+  await assert.rejects(decide(threadId, 'single-approval', 'acceptForSession', 'unsupported'), /scope is unavailable/);
+  assert.equal(sent.length, 1);
+});
+
+test('a standing file approval shows the complete scope as soon as the engine asks', async t => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const threadId = 'file-approval-scope-chat';
+  Object.assign(engine.seed(threadId, 'Codex file approval', []), { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const thread = await client.stream('orchestration.subscribeThread', { threadId });
+  await thread.until(value => value.kind === 'snapshot');
+  const approvalId = 'native-file-scope';
+  const humanText = 'Allow these file changes?';
+  const details = 'Changes:\nedit: /work/a.txt\nmove: /work/b.txt → /work/c.txt';
+  engine.notify('approval.pending', { sessionId: threadId, approvalId, risk: 'unassessed',
+    humanText, details, canAllowForSession: true });
+  const pending = await thread.until(value => value.kind === 'snapshot'
+    && itemsOf(value).some(item => item.requestId === approvalId));
+  const initialCard = itemsOf(pending).find(item => item.requestId === approvalId);
+  assert.equal(initialCard.prompt, `${humanText}\n${details}`);
+  assert.deepEqual(initialCard.options.at(-1), { decision: 'acceptForSession', label: 'Allow for this session' });
+  engine.emitEvent(threadId, 'approval/asked', { id: approvalId, toolName: 'edit_file' });
+  const attributed = await thread.until(value => value.kind === 'snapshot'
+    && value.projection.runtimeRequests.some(request => request.id === approvalId && request.kind === 'file-change'));
+  assert.equal(itemsOf(attributed).find(item => item.requestId === approvalId).prompt, `${humanText}\n${details}`);
+});
+
+test('Claude decline feedback stays on the exact pending request', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'claude-approval-feedback';
+  engine.seed(threadId, 'Claude permission', []);
+  engine.seed('other-feedback-chat', 'Other chat', []);
+  const replies = [];
+  engine.decideApproval = async (id, outcome, sessionId, feedback) => { replies.push({ id, outcome, sessionId, feedback }); };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.notify('approval.pending', { sessionId: threadId, approvalId: 'native-decline', risk: 'unassessed',
+    humanText: 'May I change the file?', supportsRejectionFeedback: true });
+  const pending = await stream.until(value => value.kind === 'snapshot'
+    && value.projection.runtimeRequests.some(request => request.id === 'native-decline'));
+  assert.equal(pending.projection.runtimeRequests[0].responseCapability.supportsFeedback, true);
+  const comment = 'Read the file.\nKeep its contents.';
+  const respond = (chat, requestId, decision, commandId, feedback) => client.call('orchestration.dispatchCommand', {
+    type: 'runtime-request.respond', threadId: chat, requestId, decision, commandId, feedback,
+  });
+  await assert.rejects(respond('other-feedback-chat', 'native-decline', 'decline', 'wrong-chat', comment), /feedback is unavailable/);
+  await assert.rejects(respond(threadId, 'native-decline', 'accept', 'accept-with-comment', comment), /feedback is unavailable/);
+  assert.equal(replies.length, 0);
+  await respond(threadId, 'native-decline', 'decline', 'return-comment', ` ${comment} `);
+  assert.deepEqual(replies, [{ id: 'native-decline', outcome: 'rejected', sessionId: threadId, feedback: comment }]);
+  await assert.rejects(respond(threadId, 'native-decline', 'decline', 'stale-comment', comment), /feedback is unavailable/);
+  engine.askApproval(threadId, 'plain-decline', 'Allow another command?');
+  await stream.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.some(request => request.id === 'plain-decline'));
+  await assert.rejects(respond(threadId, 'plain-decline', 'decline', 'unsupported-comment', comment), /feedback is unavailable/);
+  await respond(threadId, 'plain-decline', 'decline', 'plain-response', undefined);
+  assert.deepEqual(replies.at(-1), { id: 'plain-decline', outcome: 'rejected', sessionId: undefined, feedback: undefined });
+  assert.ok(!engine.requests.some(entry => entry.method === 'session/prompt'));
+});
+
 test('question of Claude: T3 question card, answers in the engine\'s form', async () => {
   const engine = new FakeEngine();
   engine.seed('chat-q', 'Q', [['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'спроси меня' }] }]]);
@@ -3626,7 +5219,7 @@ test('question of Claude: T3 question card, answers in the engine\'s form', asyn
   await assert.rejects(client.call('orchestration.dispatchCommand', {
     type: 'runtime-request.respond', commandId: 'c3-image', threadId: 'chat-q', requestId: 'q-3',
     answers: { detail: 'оставить черновик' }, attachmentsByQuestionId: { detail: [{ type: 'image', id: 'img-1' }] },
-  }), /Pictures cannot be sent with this answer/);
+  }), /Remove the attachments to submit this answer/);
   assert.equal((await client.call('orchestration.getThreadProjection', { threadId: 'chat-q' })).runtimeRequests.find(r => r.id === 'q-3').status, 'pending');
 
   const answerQuestion = engine.answerQuestion.bind(engine);
@@ -3867,7 +5460,7 @@ test('Codex: app-server models and effort are offered; executor and exact mode a
   assert.equal(engine.requests.some(request => request.method === 'hoh/executor/title/generate' && request.params.executor === 'claude'), false);
   await assert.rejects(client.call('orchestration.dispatchCommand', {
     type: 'thread.interaction-mode.set', commandId: 'codex-plan', threadId: 'cx-chat', interactionMode: 'plan',
-  }), /coming soon/i);
+  }), /did not offer Plan mode/i);
   assert.equal(host.home.entries()[0].providerInstanceId, 'codex');
 
   const incompatible = new FakeEngine({ codexDiscovery: {
@@ -3878,6 +5471,31 @@ test('Codex: app-server models and effort are offered; executor and exact mode a
   const failedCodex = failedConfig.providers.find(provider => provider.instanceId === 'codex');
   assert.equal(failedCodex.status, 'error');
   assert.match(failedCodex.message, /initialize returned an invalid response/);
+});
+
+test('Codex publishes Plan mode separately from access and displays a durable proposed plan', async t => {
+  const engine = new FakeEngine();
+  engine.codexDiscovery.supportsPlanMode = true;
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const configuration = await client.call('server.getConfig', {});
+  assert.equal(configuration.providers.find(provider => provider.instanceId === 'codex').showInteractionModeToggle, true);
+  assert.equal(configuration.providers.find(provider => provider.instanceId === 'pi').showInteractionModeToggle, false);
+  await client.call('orchestration.launchThread', {
+    commandId: 'native-plan-launch', threadId: 'native-plan-chat', projectId: 'hoh-project', title: 'Plan fixture',
+    modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' },
+    runtimeMode: 'auto', interactionMode: 'plan', workspaceStrategy: { type: 'root' },
+    initialMessage: { messageId: 'plan-request', text: 'Outline the change.', attachments: [] },
+  });
+  assert.equal(engine.requests.find(request => request.method === 'session/prompt').params.interactionMode, 'plan');
+  await tick(8);
+  engine.emitEvent('native-plan-chat', 'plugin:external-harness/launch', { interactionMode: 'plan', runtimeMode: 'auto' });
+  engine.emitEvent('native-plan-chat', 'plugin:external-harness/proposed-plan', { turn: 1, itemId: 'native-1', markdown: '# Outline' });
+  await tick(4);
+  const projected = await client.call('orchestration.getThreadProjection', { threadId: 'native-plan-chat' });
+  assert.equal(projected.thread.interactionMode, 'plan');
+  assert.equal(projected.thread.runtimeMode, 'auto');
+  assert.ok(JSON.stringify(projected).includes('# Outline'));
 });
 
 test('a saved Full access choice follows managed Codex permissions for new and existing chats', async () => {
@@ -4392,6 +6010,275 @@ test('Kimi output and failures keep their engine run during live updates and rep
     assert.deepEqual(messages.filter(message => message.role === 'assistant').map(message => message.runId), Array(2).fill(runs[0].id));
     assert.deepEqual(providerTurns.map(turn => [turn.model, turn.ordinal, turn.tokenUsage.usedTokens]), [[first, 1, 11]]);
   }
+});
+
+test('a queued external message keeps the current turn active and can be removed by its ID', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'claude-queue-active-owner';
+  engine.seed(threadId, 'Queue', [['plugin:external-harness/session', { harness: 'claude', model: 'claude-sonnet' }]]);
+  const request = engine.request.bind(engine);
+  const removed = [];
+  const resumed = [];
+  const edited = [];
+  let releaseReceipt;
+  let requestQueued;
+  const queueSubmitted = new Promise(resolve => { requestQueued = resolve; });
+  engine.request = async (method, params) => {
+    if (method === 'session/prompt' && params.messageId === 'queued') {
+      await new Promise(resolve => { releaseReceipt = resolve; requestQueued(); });
+    }
+    if (method === 'session/prompt') return { messageId: params.messageId };
+    if (method === 'session/queue/edit') {
+      edited.push(params);
+      return { updated: true };
+    }
+    if (method === 'session/queue/resume') {
+      resumed.push(params);
+      engine.emitEvent(threadId, 'plugin:external-harness/queue-hold', { sessionId: threadId, revision: 2, held: false });
+      return { resumed: true };
+    }
+    if (method !== 'hoh/queued-message/cancel') return request(method, params);
+    removed.push(params);
+    engine.emitEvent(threadId, 'plugin:external-harness/inbox-cancelled', { messageIds: [params.messageId] });
+    return { cancelled: true };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const dispatch = (type, commandId, fields = {}) =>
+    client.call('orchestration.dispatchCommand', { type, commandId, threadId, ...fields });
+  const send = (id, attachments = []) => dispatch('message.dispatch', `send-${id}`, { messageId: id, text: id, attachments });
+  const projection = () => client.call('orchestration.getThreadProjection', { threadId });
+
+  await send('first');
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  engine.emitEvent(threadId, 'user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
+  const { attachments } = await client.call('assets.persistChatAttachments', {
+    threadId, messageId: 'queued', attachments: [{
+      type: 'image', id: 'queued-image', name: 'red.png', mimeType: 'image/png',
+      sizeBytes: Buffer.from(png, 'base64').length, dataUrl: `data:image/png;base64,${png}`,
+    }],
+  });
+  const queued = send('queued', attachments);
+  await queueSubmitted;
+  assert.equal(host.home.canCancelQueuedMessage(threadId, 'run-queued'), false);
+  assert.equal(host.home.canEditQueuedMessage(threadId, 'run-queued'), false);
+  releaseReceipt();
+  await queued;
+  assert.equal(host.home.canCancelQueuedMessage(threadId, 'run-queued'), true);
+  assert.equal(host.home.canEditQueuedMessage(threadId, 'run-queued'), true);
+  await dispatch('queued-run.edit', 'edit-queued', { runId: 'run-queued', text: 'Updated queued input' });
+  assert.deepEqual(edited, [{
+    sessionId: threadId, messageId: 'queued', commandId: 'edit-queued', displayedText: 'Updated queued input',
+    contentBlocks: [
+      { type: 'image', name: 'red.png', mimeType: 'image/png', data: png },
+      { type: 'text', text: 'Updated queued input' },
+    ],
+  }]);
+  engine.emitEvent(threadId, 'assistant/message', { turn: 1, step: 1, message: { id: 'progress', content: [{ type: 'text', text: 'First progress' }] } });
+  const snapshot = await projection();
+  assert.deepEqual(snapshot.runs.map(run => [run.id, run.status]), [['run-first', 'running'], ['run-queued', 'queued']]);
+  assert.equal(snapshot.messages.find(message => message.id === 'queued').text, 'Updated queued input');
+  assert.equal(snapshot.messages.find(message => message.id === 'queued').attachments[0].id, attachments[0].id);
+  assert.equal(snapshot.messages.find(message => message.role === 'assistant').runId, 'run-first');
+  await dispatch('queued-run.cancel', 'remove-queued', { runId: 'run-queued' });
+  assert.deepEqual(removed, [{ sessionId: threadId, messageId: 'queued' }]);
+  assert.deepEqual((await projection()).runs.map(run => run.id), ['run-first']);
+
+  await send('next');
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitEvent(threadId, 'turn/start', { turn: 2 });
+  engine.emitEvent(threadId, 'user/message', { id: 'next', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] });
+  engine.emitEvent(threadId, 'assistant/message', { turn: 2, step: 1, message: { id: 'next-progress', content: [{ type: 'text', text: 'Next progress' }] } });
+  assert.deepEqual((await projection()).runs.map(run => [run.id, run.status]), [['run-first', 'completed'], ['run-next', 'running']]);
+
+  await send('awaiting-stop');
+  await assert.rejects(dispatch('queued-run.start', 'start-while-busy', { runId: 'run-awaiting-stop' }), /while the chat is stopped/);
+  await dispatch('run.interrupt', 'stop-active', { runId: 'run-next', holdQueue: true });
+  const stamp = engine.requests.findLast(request => request.method === 'session/cancel').params.hohStopGeneration;
+  assert.equal(stamp.runId, 'run-next');
+  assert.equal(stamp.holdQueue, true);
+  engine.emitEvent(threadId, 'plugin:external-harness/queue-hold', { sessionId: 'some-parent', revision: 99, held: true });
+  engine.emitEvent(threadId, 'plugin:external-harness/queue-hold', { sessionId: threadId, revision: 1, held: true });
+  engine.emitEvent(threadId, 'turn/end', { turn: 2, reason: { kind: 'aborted', cause: { kind: 'user' } } });
+  const pending = (await projection()).runs.find(run => run.id === 'run-awaiting-stop');
+  assert.equal(pending.status, 'queued');
+  assert.equal(pending.queueHeld, true);
+  assert.equal(host.home.canStartQueuedMessage(threadId, pending.id), true);
+  await dispatch('queued-run.start', 'start-selected', { runId: pending.id });
+  assert.deepEqual(resumed, [{ sessionId: threadId, messageId: 'awaiting-stop' }]);
+  engine.emitEvent(threadId, 'plugin:external-harness/queue-hold', { sessionId: threadId, revision: 1, held: true });
+  assert.equal((await projection()).runs.find(run => run.id === pending.id).queueHeld, undefined);
+});
+
+test('native user events match equal prompts by ID before either acknowledgement', () => {
+  const thread = new mod.threads.ThreadModel({ id: 'out-of-order', projectId: 'hoh-project', title: 'Queue', executor: 'claude', model: 'claude-sonnet', createdAt: 1000 });
+  thread.sendLocal('first', 'Same text', 1010, [], 'Same text', true);
+  thread.sendLocal('second', 'Same text', 1020, [], 'Same text', true);
+  thread.applyEvent({ type: 'turn/start', seq: 1, time: 1030, data: { turn: 1 } });
+  thread.applyEvent({ type: 'user/message', seq: 2, time: 1040, data: { id: 'second', source: { kind: 'user' }, content: [{ type: 'text', text: 'Same text' }] } });
+  assert.deepEqual(thread.projection().runs.map(run => [run.id, run.status]), [['run-first', 'queued'], ['run-second', 'running']]);
+  assert.equal(thread.engineStopRunId(thread.stopRunOrdinal()), 'run-second');
+  thread.receipt('second', 'second');
+  assert.equal(thread.hasJournalMessage('second'), true);
+  assert.equal(thread.hasJournalMessage('first'), false);
+
+  thread.applyEvent({ type: 'turn/end', seq: 3, time: 1050, data: { turn: 1, reason: { kind: 'completed' } } });
+  thread.sendFailed('first', 1060, new Error('RPC receipt lost'));
+  thread.applyEvent({ type: 'turn/start', seq: 4, time: 1070, data: { turn: 2 } });
+  thread.applyEvent({ type: 'user/message', seq: 5, time: 1080, data: { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'Same text' }] } });
+  thread.applyEvent({ type: 'assistant/message', seq: 6, time: 1090, data: { turn: 2, message: { id: 'done-first', content: [{ type: 'text', text: 'Done' }] } } });
+  thread.applyEvent({ type: 'turn/end', seq: 7, time: 1100, data: { turn: 2, reason: { kind: 'completed' } } });
+  assert.deepEqual(thread.projection().runs.map(run => [run.id, run.status]), [['run-first', 'completed'], ['run-second', 'completed']]);
+});
+
+test('opening a chat with a recovered queue preserves its exact draft and attachments', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'recovered-queue';
+  const image = { type: 'image', attachment: { attachmentId: `sha256:${'a'.repeat(64)}`, name: 'queue.png', mediaType: 'image/png', bytes: 42, width: 2, height: 2 } };
+  const file = { type: 'file', attachment: { attachmentId: `sha256:${'b'.repeat(64)}`, name: 'trace.log', bytes: 7 }, display: { id: 'trace-file', mimeType: 'text/plain' } };
+  const queued = (id, value, owner = threadId, extra = {}) => ({
+    sessionId: owner,
+    message: { role: 'user', id, content: [image, file, { type: 'text', text: value }], source: { kind: 'user', atelierQueuedUser: true, ...extra } },
+  });
+  engine.seed(threadId, 'Queue', [
+    ['plugin:external-harness/session', { harness: 'claude', model: 'claude-sonnet' }],
+    ['plugin:external-harness/queued-user', queued('inherited', 'Inherited prompt', 'parent-chat')],
+    ['plugin:external-harness/queued-user', queued('retained', 'Before edit', threadId, { freshContext: true })],
+    ['plugin:external-harness/queued-user', queued('removed', 'Cancelled prompt')],
+    ['plugin:external-harness/queued-user-edit', queued('retained', 'Expanded prompt', threadId, { queuedEditText: 'After edit', freshContext: true })],
+    ['plugin:external-harness/inbox-cancelled', { messageIds: ['removed'] }],
+    ['plugin:external-harness/queue-hold', { sessionId: threadId, revision: 1, held: true }],
+  ]);
+  const received = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/queue/edit') { received.push(params); return { updated: true }; }
+    if (method === 'session/queue/resume') { received.push(params); return { resumed: true }; }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const dispatch = (type, commandId, fields) =>
+    client.call('orchestration.dispatchCommand', { type, commandId, threadId, ...fields });
+  const projection = await client.call('orchestration.getThreadProjection', { threadId });
+  assert.deepEqual(projection.runs.map(run => [run.id, run.status, run.queueHeld]), [['run-retained', 'queued', true]]);
+  assert.deepEqual(projection.messages.map(message => message.text), ['After edit']);
+  assert.deepEqual(projection.messages[0].attachments.map(attachment => attachment.name), ['queue.png', 'trace.log']);
+  assert.equal(projection.turnItems.find(item => item.messageId === 'retained').freshContext, true);
+  assert.equal(host.home.canStartQueuedMessage(threadId, 'run-retained'), true);
+  assert.equal(engine.requests.some(item => item.method === 'session/prompt'), false);
+
+  await dispatch('queued-run.edit', 'edit-recovered', { runId: 'run-retained', text: 'Edited after restart' });
+  assert.deepEqual(received[0].contentBlocks, [image, file, { type: 'text', text: 'Edited after restart' }]);
+  await dispatch('queued-run.start', 'start-recovered', { runId: 'run-retained' });
+  assert.deepEqual(received[1], { sessionId: threadId, messageId: 'retained' });
+});
+
+test('a queued draft unconfirmed by a replacement engine can be explicitly retried', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'queued-across-engine-loss';
+  engine.seed(threadId, 'Queue', [['plugin:external-harness/session', { harness: 'claude', model: 'claude-sonnet' }]]);
+  const request = engine.request.bind(engine);
+  const submitted = [];
+  engine.request = async (method, params) => {
+    if (method !== 'session/prompt') return request(method, params);
+    submitted.push(params.messageId);
+    return { messageId: params.messageId };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const send = id => client.call('orchestration.dispatchCommand', { type: 'message.dispatch', commandId: `send-${id}`, threadId, messageId: id, text: id, attachments: [] });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  await send('first');
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  engine.emitEvent(threadId, 'user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] });
+  await send('queued-draft');
+  assert.deepEqual(host.home.pendingSendAttempts(threadId), []);
+  engine.open.clear();
+  engine.setStatus('restarting');
+  engine.setStatus('ready');
+  await stream.until(value => value.kind === 'snapshot' && value.projection.runs.some(run => run.id === 'run-queued-draft' && run.status === 'failed'));
+  assert.deepEqual(submitted, ['first', 'queued-draft']);
+  assert.equal(host.home.pendingSendAttempts(threadId)[0]?.canRetry, true);
+  await host.home.retrySend(threadId, 'queued-draft');
+  assert.equal(host.home.canCancelQueuedMessage(threadId, 'run-queued-draft'), true);
+  assert.deepEqual(host.home.pendingSendAttempts(threadId), []);
+  assert.deepEqual(submitted, ['first', 'queued-draft', 'queued-draft']);
+});
+
+test('engine restart only confirms queue admissions present in the recovered journal', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'queue-confirm-after-restart';
+  const session = engine.seed(threadId, 'Queue', [
+    ['plugin:external-harness/session', { harness: 'claude', model: 'claude-sonnet' }],
+  ]);
+  const queued = id => ({ sessionId: threadId, message: {
+    id, source: { kind: 'user', atelierQueuedUser: true }, content: [{ type: 'text', text: id }],
+  } });
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitEvent(threadId, 'plugin:external-harness/queued-user', queued('written'));
+  engine.emitEvent(threadId, 'plugin:external-harness/queued-user', queued('unsaved'));
+  await stream.until(value => value.kind === 'snapshot' && value.projection.runs.filter(run => run.status === 'queued').length === 2);
+
+  session.events.pop();
+  engine.open.clear();
+  engine.setStatus('restarting');
+  engine.persist(threadId, 'plugin:external-harness/queue-hold', { sessionId: threadId, revision: 1, held: true });
+  engine.setStatus('ready');
+  const snapshot = await stream.until(value => value.kind === 'snapshot'
+    && value.projection.runs.some(run => run.id === 'run-unsaved' && run.status === 'failed'));
+  assert.deepEqual(snapshot.projection.runs.map(run => [run.id, run.status, run.queueHeld]), [
+    ['run-written', 'queued', true], ['run-unsaved', 'failed', undefined],
+  ]);
+  assert.equal(engine.requests.some(item => item.method === 'session/prompt'), false);
+});
+
+test('a queued steer targets the exact open Codex turn and reuses an acknowledged command', async t => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const threadId = 'codex-queued-steer';
+  const message = (id, value) => ({
+    id, content: [{ type: 'text', text: value }], source: { kind: 'user', atelierQueuedUser: true },
+  });
+  engine.seed(threadId, 'Codex steer', [
+    ['plugin:external-harness/session', { harness: 'codex', model: 'gpt-6-sol' }],
+    ['plugin:external-harness/queued-user', { sessionId: threadId, message: message('active', 'Active') }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', message('active', 'Active')],
+    ['plugin:external-harness/steering-ready', { sessionId: threadId, messageId: 'active', turn: 1 }],
+    ['plugin:external-harness/queued-user', { sessionId: threadId, message: message('queued', 'Steer this') }],
+    ['plugin:external-harness/queued-user', { sessionId: threadId, message: message('later', 'Leave queued') }],
+  ]);
+  const delegated = [];
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method !== 'session/queue/steer') return original(method, params);
+    delegated.push(params);
+    engine.emitEvent(threadId, 'plugin:external-harness/queued-user-steer', { ...params, turn: 1, status: 'sending' });
+    engine.emitEvent(threadId, 'plugin:external-harness/queued-user-steer', { ...params, turn: 1, status: 'applied', message: message('queued', 'Steer this') });
+    return { steered: true };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitStatus(threadId, 'running');
+  const steer = (targetRunId = 'run-active', commandId = 'steer-selected') => client.call('orchestration.dispatchCommand', {
+    type: 'queued-message.promote-to-steer', threadId, queuedRunId: 'run-queued', targetRunId, commandId,
+  });
+  assert.equal(host.home.canSteerQueuedMessage(threadId, 'run-queued', 'run-active'), true);
+  await assert.rejects(steer('run-wrong', 'wrong-steer'), /no longer steer/);
+  await steer();
+  await steer();
+  assert.deepEqual(delegated, [{ sessionId: threadId, commandId: 'steer-selected', messageId: 'queued', targetMessageId: 'active' }]);
+  const snapshot = await client.call('orchestration.getThreadProjection', { threadId });
+  assert.deepEqual(snapshot.runs.map(run => [run.id, run.status]), [['run-active', 'running'], ['run-later', 'queued']]);
+  assert.equal(snapshot.turnItems.find(item => item.messageId === 'queued').inputIntent, 'promoted_queued_to_steer');
+  assert.equal(snapshot.messages.find(value => value.id === 'queued').runId, 'run-active');
 });
 
 test('Kimi Stop records the active turn and discards only queued prompts', async t => {
@@ -5696,9 +7583,12 @@ test('the reasoning level survives a confirmed Stop, reopening and a restart of 
 
 test('home screen data: working chats with real steps, a chat waiting for the person, finished ones; nothing when there is nothing', async () => {
   const engine = new FakeEngine();
-  const { host } = connect(engine);
+  const items = new Map();
+  const storage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value) };
+  const { host, client } = connect(engine, { storage });
   await host.start();
   assert.deepEqual(host.home.entries(), []);
+  assert.equal(host.home.entry('missing'), null);
   const user = (id, text) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text }] });
   const turn = (session, n, text) => { engine.emitEvent(session, 'turn/start', { turn: n }); engine.emitEvent(session, 'user/message', user(session + n, text)); };
   for (const id of ['w1', 'w2', 'p1', 'd1', 'd2']) Object.assign(engine.seed(id, id, []), { executor: 'claude', model: 'claude-sonnet' });
@@ -5714,12 +7604,17 @@ test('home screen data: working chats with real steps, a chat waiting for the pe
   for (const id of ['d1', 'd2']) { turn(id, 1, 'Done ' + id); engine.emitEvent(id, 'assistant/message', { turn: 1, step: 1, message: { id: 'a' + id, content: [{ type: 'text', text: 'ok' }] } }); engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } }); }
   host.flush();
   const by = Object.fromEntries(host.home.entries().map(entry => [entry.id, entry]));
+  assert.deepEqual(host.home.entry('p1'), by.p1);
   assert.deepEqual([by.w1.state, by.w1.steps, by.w2.state, by.p1.state, by.d1.state, by.d2.state], ['working', { done: 1, total: 2 }, 'working', 'waiting', 'waiting', 'waiting']);
   assert.deepEqual([by.d1.canComplete, by.d2.canComplete], [true, true]);
   assert.deepEqual(by.p1.request, { id: 'appr-h', kind: 'approval', requestKind: 'command', text: 'ignored' });
   assert(by.d1.doneAt > 0 && by.w1.doneAt === null);
   await host.home.complete('d1');
   assert.deepEqual([host.home.entries().find(entry => entry.id === 'd1').state, host.home.entries().find(entry => entry.id === 'd2').state], ['done', 'waiting']);
+  await client.call('orchestration.dispatchCommand', { type: 'thread.archive', commandId: 'archive-done', threadId: 'd1' });
+  assert.equal(host.home.entry('d1'), null);
+  await client.call('orchestration.dispatchCommand', { type: 'thread.unarchive', commandId: 'restore-done', threadId: 'd1' });
+  assert.equal(host.home.entry('d1').state, 'done');
   // The card's buttons are the chat's own answer.
   let changes = 0; host.home.subscribe(() => { changes++; });
   await host.home.answer('p1', 'appr-h', 'accept');
@@ -5992,16 +7887,19 @@ test('Codex subagents update the parent projection and replay from the journal',
   update({ id: 'cx-a', status: 'running', title: 'Backend Protocol', prompt: 'Check the schema' });
   update({ id: 'cx-b', status: 'running', title: '/root/frontend_chat' });
   const live = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents.length === 2)).projection;
-  assert.deepEqual(live.subagents.map(agent => [agent.title, agent.status, agent.runId, agent.childThreadId]), [
-    ['Backend Protocol', 'running', live.runs[0].id, null],
-    ['/root/frontend_chat', 'running', live.runs[0].id, null],
+  assert.deepEqual(live.subagents.map(agent => [agent.title, agent.status, agent.runId]), [
+    ['Backend Protocol', 'running', live.runs[0].id],
+    ['/root/frontend_chat', 'running', live.runs[0].id],
   ]);
+  assert.equal(new Set(live.subagents.map(agent => agent.childThreadId)).size, 2);
+  assert(live.subagents.every(agent => agent.childThreadId.startsWith('hoh-native-subagent-')));
   assert(live.subagents.every(agent => agent.startedAt && agent.completedAt === null));
   host.flush();
   assert.deepEqual(host.home.entries().find(entry => entry.id === id).agents.map(agent => [agent.name, agent.state]), [
-    ['Backend Protocol', 'working'], ['/root/frontend_chat', 'working'],
+    ['Backend Protocol', 'working'], ['Frontend chat', 'working'],
   ], 'Home shows native Codex agents while the parent turn is still running');
 
+  update({ id: 'cx-b', prompt: 'Проверить окно чата\nПодробности поручения' });
   update({ id: 'cx-a', status: 'completed', result: 'Schema checked' });
   const liveResult = (await thread.until(value => value.kind === 'snapshot' && value.projection.subagents[0]?.status === 'completed')).projection;
   assert.equal(liveResult.runs[0].status, 'running');
@@ -6021,7 +7919,7 @@ test('Codex subagents update the parent projection and replay from the journal',
   assert.equal(settled.runs[0].status, 'completed');
   host.flush();
   assert.deepEqual(host.home.entries().find(entry => entry.id === id).agents.map(agent => [agent.name, agent.state, agent.result]), [
-    ['Backend Protocol', 'done', 'Schema checked'], ['/root/frontend_chat', 'failed', 'Task failed'],
+    ['Backend Protocol', 'done', 'Schema checked'], ['Проверить окно чата', 'failed', 'Task failed'],
   ], 'Home keeps exact Codex outcomes and complete reports after the parent answer');
   assert.deepEqual(settled.messages.map(message => message.text), ['Review the protocol']);
   client.close();
@@ -6040,6 +7938,94 @@ test('Codex subagents update the parent projection and replay from the journal',
   } finally {
     restarted.host.stop();
   }
+});
+
+test('native child chats page only their own journal, update after the parent, and stay read-only', async t => {
+  const engine = new FakeEngine();
+  const parentId = 'codex-parent/with-route-characters';
+  engine.seed(parentId, 'Parent', []);
+  engine.persist(parentId, 'turn/start', { turn: 1 });
+  engine.persist(parentId, 'user/message', { id: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'parent only' }] });
+  const update = (id, patch, live = false) => engine[live ? 'emitEvent' : 'persist'](parentId, 'plugin:hoh-external-harness/subagent', {
+    harness: 'codex', update: { id, ...patch },
+  });
+  for (const id of ['one', 'two']) update(id, { title: 'Same title', status: 'running', prompt: id + ' assignment' });
+  update('two', { item: { id: 'same-item', kind: 'message', status: 'completed', text: 'sibling only' } });
+  for (let index = 0; index < 130; index++) {
+    update('one', { item: { id: String(index), kind: 'message', status: 'completed', text: 'child note ' + index } });
+  }
+  update('one', { item: { id: 'same-item', kind: 'tool', status: 'completed', title: 'Search', text: 'a'.repeat(30_000) } });
+  engine.persist(parentId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+  const initial = connect(engine);
+  const parent = await initial.client.call('orchestration.getThreadProjection', { threadId: parentId });
+  const [child, sibling] = parent.subagents.map(agent => agent.childThreadId);
+  assert.notEqual(child, sibling);
+  initial.client.close();
+  initial.host.stop();
+  engine.requests.length = 0;
+
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: child, acceptBoundedSnapshot: true });
+  const { projection, historyCursor } = await stream.until(frame => frame.kind === 'snapshot');
+  assert.equal(projection.thread.creationSource, 'provider');
+  assert.deepEqual(projection.thread.lineage, { parentThreadId: parentId, relationshipToParent: 'subagent', rootThreadId: parentId });
+  assert.equal(projection.nodes[0].status, 'running');
+  assert.equal(projection.runtimeRequests.length, 0);
+  assert(projection.messages.every(message => message.text.startsWith('child note')));
+  assert(historyCursor, 'the child uses its own bounded live window');
+  const older = await host.readTimeline(child, Number(historyCursor));
+  assert(older.items.some(row => row.item.text === 'one assignment' || row.item.text === 'child note 0'));
+  const tool = projection.turnItems.find(item => item.toolName === 'Search');
+  assert.equal(tool.outputOmitted, true);
+  const ownDetail = await client.call('orchestration.getTurnItem', { threadId: child, itemId: tool.id, revision: 'full-output:16384' });
+  assert.equal(ownDetail.item.output.length, 30_000 - 16_384);
+  const siblingHistory = await client.call('orchestration.getThreadProjection', { threadId: sibling });
+  const foreignItem = siblingHistory.turnItems.find(item => item.text === 'sibling only').id;
+  assert.equal((await client.call('orchestration.getTurnItem', { threadId: child, itemId: foreignItem })).item, null);
+  assert.equal((await host.readTimeline(child, Number(historyCursor), foreignItem)).addressedFound, false);
+
+  update('one', { status: 'completed', item: { id: 'late', kind: 'message', status: 'completed', text: 'late delivery' } }, true);
+  host.flush();
+  const later = await stream.until(frame => frame.kind === 'snapshot' && frame.projection.nodes[0].status === 'completed');
+  assert(later.projection.messages.some(message => message.text === 'late delivery'));
+  assert.equal((await client.call('orchestration.searchThread', { threadId: child, query: 'late delivery' })).totalMatches, 1);
+  assert.equal((await client.call('orchestration.searchThread', { threadId: child, query: 'sibling only' })).totalMatches, 0);
+  const childSnapshots = stream.values.length;
+  engine.emitEvent(parentId, 'assistant/message', { turn: 1, message: { id: 'later-parent', content: [{ type: 'text', text: 'parent update' }] } });
+  host.flush();
+  await tick(1);
+  assert.equal(stream.values.length, childSnapshots, 'a parent-only event leaves the child window alone');
+
+  engine.setStatus('restarting');
+  update('one', { item: { id: 'recovery-item', kind: 'message', status: 'completed', text: 'saved during reconnect' } });
+  engine.setStatus('ready');
+  await stream.until(frame => frame.kind === 'snapshot' && frame.projection.messages.some(message => message.text === 'saved during reconnect'));
+  assert.equal(engine.requests.some(({ method }) => method === 'session/resume'), false);
+
+  await assert.rejects(client.call('orchestration.launchThread', {
+    commandId: 'native-launch', threadId: child, projectId: 'hoh-project', title: 'Child',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    interactionMode: 'default', workspaceStrategy: { type: 'root' },
+  }), /read-only/);
+  await assert.rejects(client.call('orchestration.dispatchCommand', {
+    type: 'thread.create', commandId: 'native-create', threadId: child, projectId: 'hoh-project', title: 'Child',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    interactionMode: 'default', workspaceStrategy: { type: 'root' },
+  }), /read-only/);
+  for (const command of [
+    { type: 'thread.stop', threadId: child },
+    { type: 'runtime-request.respond', threadId: child, requestId: 'parent-approval', decision: 'accept' },
+    ...[[child, 'fork-copy'], [parentId, child]].map(([sourceThreadId, targetThreadId]) => ({
+      type: 'thread.fork', sourceThreadId, targetThreadId, sideChat: true, sourcePoint: { type: 'latest_stable' },
+    })),
+  ]) {
+    await assert.rejects(client.call('orchestration.dispatchCommand', { ...command, commandId: 'native-' + command.type }), /read-only/);
+  }
+  assert.equal(engine.requests.some(({ method }) => method === 'session/create'), false);
+  assert.equal(engine.requests.some(({ method }) => method === 'session/cancel'), false);
+  assert.deepEqual(engine.decisions, []);
 });
 
 test('Home preserves an interrupted Claude agent state and its full report', async () => {
@@ -6115,9 +8101,10 @@ test('parallel subagent text and tools stay nested under their Task, drive each 
   engine.emitEvent('chat-nested', 'approval/asked', { id: 'approval-from-beta', toolName: 'Bash', callId: 'bash-beta' });
 
   const snapshot = await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests[0]?.id === 'approval-from-beta');
-  assert.deepEqual(snapshot.projection.subagents.map(agent => [agent.title, agent.status, agent.childThreadId]), [
-    ['Alpha', 'running', null], ['Beta', 'running', null],
+  assert.deepEqual(snapshot.projection.subagents.map(agent => [agent.title, agent.status]), [
+    ['Alpha', 'running'], ['Beta', 'running'],
   ]);
+  assert(snapshot.projection.subagents.every(agent => agent.childThreadId.startsWith('hoh-native-subagent-')));
   host.flush();
   const items = itemsOf(snapshot);
   const alpha = items.find(item => item.type === 'dynamic_tool' && item.toolName === 'Agent');
@@ -7040,6 +9027,86 @@ test('restart after Stop: the first shell snapshot keeps all cached chats when t
   restarted.host.stop();
 });
 
+test('inventory recovers missing and changed rows while a binding is stalled, and rechecks quiet preferences at the end', async () => {
+  const engine = new FakeEngine();
+  const ids = ['stalled', 'changed', 'quiet', 'retry', ...Array.from({ length: 20 }, (_, i) => 'steady-' + i)];
+  for (const id of ids) Object.assign(engine.seed(id, id, []), { model: 'initial', runtimeMode: 'confirm' });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let scans = 0;
+  let active = 0;
+  let peak = 0;
+  const checks = new Map();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/list' && ++scans === 2) {
+      Object.assign(engine.seed('late', 'Late', []), { model: 'late' });
+      Object.assign(engine.store.get('changed'), { model: 'updated', updatedAt: engine.tick() });
+      engine.store.get('quiet').runtimeMode = 'full'; // A preference can change without a new journal event.
+    }
+    if (method !== 'hoh/executor/access/get' || params.executor !== 'codex' || !params.sessionId) return request(method, params);
+    const id = params.sessionId;
+    const count = (checks.get(id) ?? 0) + 1;
+    checks.set(id, count);
+    peak = Math.max(peak, ++active);
+    try {
+      if (id === 'stalled') await gate;
+      if (id === 'retry' && count === 1) throw new Error('Temporary refusal');
+      return await request(method, params);
+    } finally { active--; }
+  };
+  const { host, client } = connect(engine, { loadRetries: 4, loadRetryMs: 8 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'quiet' && value.thread.runtimeMode === 'full-access');
+    assert.equal(scans, 2, 'the current engine needs one follow-up list after startup');
+    assert.equal(host.thread('changed').model, 'updated');
+    assert.equal(host.thread('late').bindingKnown, true);
+    assert.equal(host.thread('retry').bindingKnown, true);
+    assert.equal(checks.get('stalled'), 1);
+    assert.equal(checks.get('steady-15'), 2, 'initial check and final revalidation');
+    assert(peak < ids.length, 'startup reserves bridge slots for interactive requests');
+  } finally { release(); host.stop(); client.close(); }
+});
+
+test('a replacement engine revalidates a binding even when the list timestamp is unchanged, and rejects late inventory replies', async () => {
+  const engine = new FakeEngine();
+  const id = 'changed-binding';
+  const session = Object.assign(engine.seed(id, 'Same journal', []), { executor: 'claude', model: 'old', runtimeMode: 'full' });
+  const request = engine.request.bind(engine);
+  let hold = false;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let entered;
+  const delayed = new Promise(resolve => { entered = resolve; });
+  engine.request = async (method, params) => {
+    const reply = await request(method, params);
+    if (hold && method === 'hoh/executor/access/get' && params.sessionId === id && params.executor === 'codex') {
+      hold = false;
+      entered();
+      await gate;
+    }
+    return reply;
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads[0]?.modelSelection.model === 'old');
+    hold = true;
+    engine.setStatus('ready');
+    await delayed;
+    engine.setStatus('restarting');
+    assert.equal(host.thread(id).shell().runtimeMode, 'unknown');
+    Object.assign(session, { executor: 'codex', model: 'new', runtimeMode: 'confirm' });
+    engine.setStatus('ready');
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.modelSelection.model === 'new');
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(host.thread(id).shell().modelSelection, { instanceId: 'codex', model: 'new' });
+    assert.equal(host.thread(id).shell().runtimeMode, 'approval-required');
+  } finally { release(); host.stop(); client.close(); }
+});
+
 test('the durable thread inventory rejects malformed rows and never saves an unsent empty draft', async () => {
   const items = new Map([[mod.host.STORAGE_KEY, JSON.stringify({
     version: 1,
@@ -7750,6 +9817,72 @@ test('Codex command approval shows the command once and restores the work item a
   assert.equal(pending.turnItems.filter(item=>item.type==='command_execution').length,0);
   t.approvalResolved({approvalId:'ask',outcome:'allowed-once'},1005);
   assert.equal(t.projection().turnItems.filter(item=>item.type==='command_execution').length,1);
+});
+
+test('paging through nested work keeps global positions, open streams, and pending approvals', () => {
+  const thread = new mod.threads.ThreadModel({ id: 'paged', createdAt: 1000, model: 'codex', mode: 'confirm', executor: 'codex' });
+  let seq = 0;
+  const event = (type, data) => thread.applyEvent({ seq: ++seq, time: 1000 + seq, type, data });
+  const call = (callId, name, parentCallId) => event('tool/call', { turn: 1, callId, name, parentCallId, arguments: { command: callId } });
+  // A transient card dismissed between turns leaves a hole in the ordinals.
+  thread.approvalPending({ approvalId: 'old' }, 1000);
+  thread.approvalResolved({ approvalId: 'old', outcome: 'rejected' }, 1001);
+  thread.sendLocal('u', 'Investigate', 1002);
+  call('run-command', 'Bash');
+  event('approval/asked', { id: 'ask', callId: 'run-command', toolName: 'Bash' });
+  thread.approvalPending({ approvalId: 'ask' }, 1003);
+  thread.applyStreamFrame({ attemptId: 'stream', type: 'start', turn: 1, step: 1 }, 1004);
+  thread.applyStreamFrame({ attemptId: 'stream', type: 'chunk', index: 0, chunk: { type: 'text-delta', text: 'Working' } }, 1005);
+  call('read', 'Read');
+  call('agent', 'Agent');
+  call('child', 'Bash', 'agent');
+  call('last', 'Grep');
+
+  const full = thread.projection();
+  const recent = thread.timelineSnapshot(2);
+  const boundary = Number(recent.historyCursor);
+  const keep = item => item.ordinal >= boundary || item.streaming === true || item.requestId === 'ask';
+  assert.deepEqual(recent.projection.turnItems, full.turnItems.filter(keep));
+  assert.deepEqual(recent.projection.visibleTurnItems, full.visibleTurnItems.filter(row => keep(row.item)));
+  assert.deepEqual(recent.projection.runtimeRequests, full.runtimeRequests);
+  assert.deepEqual(recent.projection.visibleTurnItems.map(row => row.item.type), ['approval_request', 'assistant_message', 'dynamic_tool', 'file_search']);
+  const child = recent.projection.turnItems.find(item => item.parentItemId !== null);
+  assert.equal(child.input, 'child');
+  assert.match(recent.projection.visibleTurnItems.at(-2).item.output, /Command: child/);
+  const beforeChild = thread.earlierTimeline(child.ordinal, 2);
+  const end = full.visibleTurnItems.findIndex(row => row.item.ordinal > child.ordinal);
+  assert.deepEqual(beforeChild.items, full.visibleTurnItems.slice(end - 4, end));
+  assert.equal(recent.latestLocalTurnOrdinal, full.turnItems.at(-1).ordinal);
+
+  thread.approvalResolved({ approvalId: 'ask', outcome: 'allowed-once' }, 1010);
+  thread.applyStreamFrame({ attemptId: 'stream', type: 'end' }, 1010);
+  const refreshed = thread.timelineSnapshot(2, boundary).projection;
+  assert.deepEqual(refreshed.visibleTurnItems, thread.projection().visibleTurnItems.filter(row => row.item.ordinal >= boundary));
+});
+
+test('nested agent transcripts match live observation when the journal is replayed in a burst', () => {
+  const make = () => new mod.threads.ThreadModel({ id: 'nested', createdAt: 1000, model: 'claude', mode: 'confirm' });
+  const live = make();
+  const replay = make();
+  const children = [
+    { callId: 'outer', name: 'Agent' },
+    { callId: 'inner', name: 'Agent', parentCallId: 'outer' },
+    { callId: 'inspect', name: 'Bash', parentCallId: 'inner', arguments: { command: 'Inspect the nested project' } },
+    { callId: 'sibling', name: 'Read', parentCallId: 'outer' },
+  ];
+  for (const [seq, child] of children.entries()) {
+    const event = { seq, time: 1001 + seq, type: 'tool/call', data: { turn: 1, ...child } };
+    live.applyEvent(event);
+    live.projection();
+    replay.applyEvent(event);
+    if (seq === 2) {
+      // The next sibling changes the outer Task, so check both sides of that update.
+      assert.deepEqual(replay.projection().turnItems, live.projection().turnItems);
+    }
+  }
+  const expected = live.projection().turnItems;
+  assert.match(expected[0].output, /Inspect the nested project/);
+  assert.deepEqual(replay.projection().turnItems, expected);
 });
 
 test('Stop timestamp remains fixed across delayed engine end and a new host', async () => {
@@ -8502,16 +10635,24 @@ test('cold nested tool results with the same tool name stay on their original Ta
   }
 });
 
-test('Claude subagent stop binds two live telemetry identities and rejects foreign or completed tasks', async () => {
+test('Claude subagent stop binds two live telemetry identities and rejects foreign or completed tasks', { timeout: 5000 }, async () => {
   const engine = new FakeEngine();
   const id = 'claude-native-stop';
   engine.seed(id, 'Claude native stop', [
     ['plugin:external-harness/session', { harness: 'claude', nativeSessionId: 'native-session' }],
   ]);
   const stopCalls = [];
+  const accessStarted = Promise.withResolvers();
+  const accessResult = Promise.withResolvers();
+  let holdAccess = false;
   const request = engine.request.bind(engine);
   engine.request = async (method, params) => {
     if (method === 'hoh/subagent/stop') { stopCalls.push(structuredClone(params)); return { stopped: true }; }
+    if (method === 'hoh/executor/access/get' && params.sessionId === id) {
+      if (!holdAccess) return { session: null };
+      accessStarted.resolve();
+      return accessResult.promise;
+    }
     return request(method, params);
   };
   const { host, client } = connect(engine);
@@ -8523,7 +10664,7 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     },
   });
   const subagentId = (callId) => `subagent-claude-item-tool-1:${callId}`;
-  const dispatchStop = (callId, runId = 'run-msg-msg-stop') => host.dispatch({
+  const dispatchStop = (callId, runId = 'run-msg-msg-stop') => client.call('orchestration.dispatchCommand', {
     type: 'subagent.stop', commandId: `stop-${callId}`, threadId: id, runId, subagentId: subagentId(callId),
   });
   try {
@@ -8543,9 +10684,18 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     engine.emitEvent(id, 'plugin:hoh-external-harness/telemetry', telemetry('task-beta', 'toolu-beta'));
     engine.emitEvent(id, 'plugin:hoh-external-harness/telemetry', telemetry('task-foreign', 'toolu-foreign'));
     await tick(5);
+    holdAccess = true;
+    const projection = client.call('orchestration.getThreadProjection', { threadId: id });
+    await accessStarted.promise;
+    const alpha = dispatchStop('toolu-alpha');
+    // Let the wire deliver the command while an authoritative projection still awaits access.
+    await tick();
+    assert.equal(stopCalls.length, 1, 'child Stop reaches the engine before the access read resolves');
+    await alpha;
     await assert.rejects(dispatchStop('toolu-foreign'), /no longer available to stop/);
-    await dispatchStop('toolu-alpha');
     await dispatchStop('toolu-beta');
+    accessResult.resolve({ session: null });
+    await projection;
     assert.deepEqual(stopCalls, [
       { sessionId: id, taskId: 'task-alpha', toolUseId: 'toolu-alpha' },
       { sessionId: id, taskId: 'task-beta', toolUseId: 'toolu-beta' },
@@ -8560,7 +10710,317 @@ test('Claude subagent stop binds two live telemetry identities and rejects forei
     for (const event of engine.store.get(id).events) replay.applyEvent(event);
     assert.equal(replay.projection().subagents.find(agent => agent.id === subagentId('toolu-beta')).nativeTaskRef, null,
       'replayed active telemetry does not restore process control');
+    engine.setStatus('restarting');
+    await assert.rejects(dispatchStop('toolu-beta'), /no longer available to stop/);
+    assert.equal(stopCalls.length, 2, 'a previous engine launch cannot authorize a child Stop');
   } finally {
+    accessResult.resolve({ session: null });
     host.stop(); client.close();
   }
+});
+
+test('a saved send waits for the current chat binding and keeps its original request after a refusal', async () => {
+  const threadId = 'saved-binding';
+  const messageId = 'pending-message';
+  const contentBlocks = [{ type: 'text', text: 'Keep my pending request' }];
+  const attempt = { threadId, messageId, text: contentBlocks[0].text, executor: 'claude', hasAttachments: false,
+    request: { contentBlocks, interactionMode: 'default' } };
+  const values = new Map([['hoh-host.send-attempts.v1', JSON.stringify([attempt])]]);
+  const engine = new FakeEngine();
+  Object.assign(engine.seed(threadId, 'Pending request', []), { executor: 'claude', model: 'claude-sonnet', runtimeMode: 'confirm' });
+  const request = engine.request.bind(engine);
+  let bound = false;
+  engine.request = (method, params) => method === 'hoh/executor/access/get' && params.sessionId === threadId && !bound
+    ? Promise.resolve({ session: null }) : request(method, params);
+  const { host, client } = connect(engine, {
+    storage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) },
+  });
+  try {
+    await host.start();
+    await assert.rejects(host.home.retrySend(threadId, messageId), /executor and access mode are unavailable/);
+    const prompts = () => engine.requests.filter(entry => entry.method === 'session/prompt');
+    assert.equal(prompts().length, 0);
+    assert.deepEqual(host.home.pendingSendAttempts(threadId).map(entry => entry.messageId), [messageId]);
+    bound = true;
+    await host.home.retrySend(threadId, messageId);
+    assert.deepEqual(prompts().map(({ params }) => [params.messageId, params.contentBlocks]), [[messageId, contentBlocks]]);
+    assert.deepEqual(host.home.pendingSendAttempts(threadId), []);
+  } finally { client.close(); host.stop(); }
+});
+
+test('expanded command output follows the exact live command and settles from its journal', async t => {
+  const threadId = 'running-command';
+  const engine = new FakeEngine();
+  const session = engine.seed(threadId, 'Live command', [['plugin:external-harness/session', { harness: 'codex', model: 'gpt-6-sol' }]]);
+  Object.assign(session, { executor: 'codex', model: 'gpt-6-sol', runtimeMode: 'confirm' });
+  const request = engine.request.bind(engine);
+  const reads = [];
+  let live = 'First part\n';
+  engine.request = async (method, params) => {
+    if (method !== 'hoh/executor/command-output') return request(method, params);
+    reads.push(params);
+    return { output: { text: live, truncated: false } };
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { host.stop(); client.close(); });
+  const get = () => client.call('orchestration.getThreadProjection', { threadId });
+  await get();
+  engine.emitStatus(threadId, 'running');
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  engine.emitEvent(threadId, 'user/message', { id: 'human', source: { kind: 'user' }, content: [{ type: 'text', text: 'Watch the job' }] });
+  engine.emitEvent(threadId, 'tool/call', { turn: 1, callId: 'live-cmd', name: 'Bash', arguments: { command: 'printf progress' } });
+  const itemId = (await get()).turnItems.find(item => item.type === 'command_execution').id;
+  const open = () => client.stream('orchestration.subscribeCommandOutput', { threadId, itemId });
+  const first = await open();
+  assert.deepEqual(await first.until(value => value.text === live), { kind: 'replace', text: live, truncated: false, running: true });
+  assert.deepEqual(reads[0], { sessionId: threadId, turn: 1, callId: 'live-cmd' });
+  assert.equal((await get()).turnItems.find(item => item.id === itemId).output, undefined);
+
+  client.interrupt(first);
+  await tick(50);
+  const paused = reads.length;
+  await tick(350);
+  assert.equal(reads.length, paused);
+  live = 'First part\nSecond part\n';
+  const second = await open();
+  await second.until(value => value.running && value.text === live);
+  engine.emitEvent(threadId, 'tool/result', {
+    turn: 1, message: { toolCallId: 'live-cmd', content: [{ type: 'text', text: 'Finished output' }] },
+  });
+  assert.deepEqual(await second.until(value => !value.running), {
+    kind: 'replace', text: 'Finished output', truncated: false, running: false,
+  });
+});
+
+test('warm chat search, tool output, export and Mark Done work while its access check is pending', { timeout: 5000 }, async t => {
+  const threadId = 'warm-find-and-tool';
+  const engine = new FakeEngine();
+  const session = engine.seed(threadId, 'Cached conversation', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'stored-prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Find the copper plate' }] }],
+    ['tool/call', { turn: 1, callId: 'inspect', name: 'custom_audit', arguments: {} }],
+    ['tool/result', { turn: 1, message: { toolCallId: 'inspect', content: [{ type: 'text', text: 'Stored tool output' }] } }],
+    ['assistant/message', { turn: 1, message: { id: 'answer', content: [{ type: 'text', text: 'The result is ready' }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  Object.assign(session, { executor: 'claude', model: 'claude-sonnet', runtimeMode: 'confirm' });
+  const pending = Promise.withResolvers();
+  let hold = false;
+  let checks = 0;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+      if (!hold) return { session: null };
+      checks++;
+      await pending.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { pending.resolve(); host.stop(); client.close(); });
+  const projection = await client.call('orchestration.getThreadProjection', { threadId });
+  const itemId = projection.turnItems.find(item => item.toolName === 'custom_audit').id;
+  assert.equal(projection.thread.runtimeMode, 'unknown');
+  hold = true;
+  const [found, detail, exported, completed] = await Promise.all([
+    client.call('orchestration.searchThread', { threadId, query: 'copper plate' }),
+    client.call('orchestration.getTurnItem', { threadId, itemId }),
+    host.home.exportConversation(threadId),
+    host.home.complete(threadId, 1),
+  ]);
+  assert.equal(checks, 1);
+  assert.equal(found.match.entryId, 'msg-stored-prompt');
+  assert.equal(detail.item.output, 'Stored tool output');
+  assert.equal(exported.messages.at(-1).text, 'The result is ready');
+  assert.equal(completed, true);
+});
+
+test('closed chat catalog defaults leave usage unassigned until the resumed session reports its own model', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'catalog-preview';
+  Object.assign(engine.seed(id, 'Chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }],
+    ['turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]), { executor: 'claude', model: 'resumed-B', runtimeMode: 'confirm' });
+  engine.discovery.models = [{ id: 'catalog-A', displayName: 'Catalog A', isDefault: true }];
+  const catalog = Promise.withResolvers();
+  const followup = Promise.withResolvers();
+  const homeRead = Promise.withResolvers();
+  const inventoryRead = Promise.withResolvers();
+  let lists = 0;
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/list' && ++lists === 2) await followup.promise;
+    if (method === 'hoh/executor/discover' && params.executor === 'claude') await catalog.promise;
+    const result = await request(method, params);
+    if (method === 'hoh/executor/access/get' && params.sessionId === id && !engine.open.has(id)) {
+      if (params.executor === 'codex') {
+        if (lists === 1) return { ...result, session: null };
+        inventoryRead.resolve();
+      } else homeRead.resolve();
+      return { ...result, session: { ...result.session, model: undefined } };
+    }
+    return result;
+  };
+  const { host, client } = connect(engine, { loadRetries: 1, loadRetryMs: 1 });
+  const runModels = () => [...host.thread(id).usageTurns()].map(turn => turn.model);
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await homeRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(runModels(), ['unknown']);
+    followup.resolve();
+    await inventoryRead.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(runModels(), ['unknown'], 'an inventory binding without a per-session model');
+    catalog.resolve();
+    await shell.until(value => value.kind === 'thread.updated' && value.thread.modelSelection.model === 'catalog-A');
+    assert.equal(engine.open.has(id), false);
+    assert.deepEqual(runModels(), ['unknown'], 'a catalog model is only the display choice');
+    const opened = await client.call('orchestration.getThreadProjection', { threadId: id });
+    assert.equal(opened.thread.modelSelection.model, 'resumed-B');
+    assert.equal(opened.runs[0].modelSelection.model, 'resumed-B');
+    assert.equal(opened.providerTurns[0].model, 'resumed-B');
+    assert.deepEqual(runModels(), ['resumed-B']);
+  } finally { followup.resolve(); catalog.resolve(); host.stop(); client.close(); }
+});
+
+test('a late Home binding without a per-chat model keeps the closed chat catalog display', { timeout: 5000 }, async () => {
+  const engine = new FakeEngine();
+  const id = 'home-catalog';
+  Object.assign(engine.seed(id, 'Chat', []), { executor: 'claude', runtimeMode: 'confirm' });
+  const homeRead = Promise.withResolvers();
+  const homeReply = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === id && params.executor === 'claude') {
+      homeRead.resolve();
+      await homeReply.promise;
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  try {
+    const shell = await client.stream('orchestration.subscribeShell', {});
+    await homeRead.promise;
+    const thread = host.thread(id);
+    assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+    homeReply.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+    assert.equal(thread.hasConfirmedModel, false);
+    assert.equal(engine.open.has(id), false);
+    client.interrupt(shell);
+  } finally { homeReply.resolve(); host.stop(); client.close(); }
+});
+
+for (const launchBeforeBinding of [false, true]) {
+  test(`a new live chat without a reported model attributes usage only after model discovery (launch before binding: ${launchBeforeBinding})`, { timeout: 5000 }, async () => {
+    const engine = new FakeEngine();
+    const id = 'live-missing-model';
+    const firstRead = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    let reads = 0;
+    engine.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === 'hoh/executor/access/get' && params.sessionId === id && ++reads === 1) {
+        firstRead.resolve();
+        await reply.promise;
+      }
+      return result;
+    };
+    const { host, client } = connect(engine, { loadRetries: 0 });
+    try {
+      await client.call('server.getConfig', {});
+      const session = Object.assign(engine.seed(id, 'Live chat', []), { executor: 'claude', runtimeMode: 'confirm' });
+      engine.emitEvent(id, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] });
+      await firstRead.promise;
+      if (launchBeforeBinding) engine.emitEvent(id, 'plugin:external-harness/launch', { runtimeMode: 'confirm', interactionMode: 'default' });
+      reply.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      engine.emitEvent(id, 'turn/usage', { turn: 1, usage: { inputTokens: 10, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 1 } });
+      const thread = host.thread(id);
+      assert.equal(thread.bindingKnown, true);
+      assert.equal(thread.shell().modelSelection.model, 'claude-sonnet');
+      assert.deepEqual([...thread.usageTurns()].map(turn => turn.model), ['unknown']);
+      session.model = 'verified-live-B';
+      engine.emitStatus(id, 'idle');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual([...thread.usageTurns()].map(turn => turn.model), ['verified-live-B']);
+    } finally { reply.resolve(); host.stop(); client.close(); }
+  });
+}
+
+test('a late Codex binding starts the pending automatic title after the first turn completes', async t => {
+  const threadId = 'late-codex-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const attempts = [];
+  const request = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) await binding.promise;
+    if (method === 'hoh/executor/title/generate') {
+      attempts.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'turn/start', { turn: 1 });
+  await request('session/chat-title/set', { sessionId: threadId, chatTitle: { kind: 'pending', title: 'Check the workspace selection' } });
+  engine.emitEvent(threadId, 'user/message', { id: 'first', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, false);
+  assert.deepEqual(attempts, []);
+
+  binding.resolve();
+  await tick(0);
+  assert.equal(host.thread(threadId).bindingKnown, true);
+  assert.deepEqual(attempts, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Workspace selection' });
+});
+
+test('manual chat title generation joins the pending binding lookup of a newly discovered chat', async t => {
+  const threadId = 'manual-title-pending-binding';
+  const engine = new FakeEngine();
+  const binding = Promise.withResolvers();
+  const lookup = Promise.withResolvers();
+  const request = engine.request.bind(engine);
+  const executors = [];
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+      lookup.resolve();
+      await binding.promise;
+    }
+    if (method === 'hoh/executor/title/generate') {
+      executors.push(params.executor);
+      return { title: 'Workspace selection' };
+    }
+    return request(method, params);
+  };
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { binding.resolve(); host.stop(); client.close(); });
+  await client.call('server.getConfig', {});
+  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+  engine.open.add(threadId);
+  engine.emitEvent(threadId, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+  await lookup.promise;
+
+  const rename = host.chatTitles.rename(threadId);
+  void rename.catch(() => {});
+  await tick(0);
+  assert.deepEqual(executors, []);
+  binding.resolve();
+  assert.equal(await rename, 'Workspace selection');
+  assert.deepEqual(executors, ['codex']);
+  assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
 });

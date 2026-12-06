@@ -67,6 +67,45 @@
             "seedEndSeq"
           ]
         },
+        "forkOrigin": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "rootSessionId": {
+              "type": "string"
+            },
+            "sourceTurnEndSeq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "rootSessionId",
+            "sourceTurnEndSeq"
+          ]
+        },
+        "delegation": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "rootSessionId": {
+              "type": "string"
+            },
+            "modelInitiated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "rootSessionId"
+          ]
+        },
         "chatTitle": {
           "type": "object",
           "properties": {

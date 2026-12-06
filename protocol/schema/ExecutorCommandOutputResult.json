@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorCommandOutputResult",
+  "type": "object",
+  "properties": {
+    "output": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CommandOutputSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "CommandOutputSnapshot": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text",
+        "truncated"
+      ]
+    }
+  },
+  "x-method": "hoh/executor/command-output"
+}

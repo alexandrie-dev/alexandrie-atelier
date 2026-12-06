@@ -1,0 +1,10 @@
+--- a/web/routes/_chat.usage.tsx
++++ b/web/routes/_chat.usage.tsx
+@@ -1,3 +1 @@
+-import { createFileRoute } from "@tanstack/react-router";
+-
+-import { UsagePage } from "../components/usage/UsagePage";
++import { createFileRoute, lazyRouteComponent } from "@tanstack/react-router";
+@@ -6 +4 @@
+-  component: UsagePage,
++  component: lazyRouteComponent(() => import("../components/usage/UsagePage"), "UsagePage"),

@@ -333,10 +333,9 @@ test('T3 client: @, / and $ before the first turn, and a picture — all decode'
     // How this T3 sends pictures: an upload address, then the bytes there (answered in the window).
     const minted = await run(client['attachments.createUploadUrl']({ name: 'red.png', mimeType: 'image/png', sizeBytes: Buffer.from(png, 'base64').length }));
     assert.match(minted.relativeUrl, /^\/api\/attachments\/upload\/img-/);
-    const file = await runExit(client['attachments.createUploadUrl']({ type: 'file', name: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 28 }));
-    assert(Exit.isFailure(file));
-    assert.equal(Cause.squash(file.cause)._tag, 'EnvironmentAuthorizationError');
-    assert.match(Cause.squash(file.cause).message, /does not support file attachments/);
+    const file = await run(client['attachments.createUploadUrl']({ type: 'file', name: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 28 }));
+    assert.match(file.relativeUrl, /^\/api\/attachments\/upload\/file-/);
+    await run(client['attachments.delete']({ attachmentId: file.attachmentId }));
     const missing = await runExit(client['assets.createUrl']({ resource: { _tag: 'attachment', attachmentId: minted.attachmentId } }));
     assert(Exit.isFailure(missing));
     assert.equal(Cause.squash(missing.cause)._tag, 'AssetAttachmentNotFoundError');
@@ -405,9 +404,11 @@ test('T3 client: list, new chat, streamed answer, tool step, permission, questio
     const titles = await run(client['orchestration.getThreadTitles']({ threadIds: ['thread-1', 'nope'] }));
     assert.deepEqual({ ...titles }, { 'thread-1': 'Hello' });
     const cancels = engine.requests.filter(request => request.method === 'session/cancel').length;
-    const force = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
-    assert.equal(force._tag, 'Failure');
-    assert.equal(Cause.squash(force.cause)._tag, 'OrchestrationV2ForceStopThreadError');
+    const force = await run(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
+    assert.deepEqual(force, { outcome: 'released', sharedWithThreadIds: [] });
+    const stale = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1', runId: 'earlier-run' }));
+    assert.equal(stale._tag, 'Failure');
+    assert.equal(Cause.squash(stale.cause).reason, 'superseded');
     assert.equal(engine.requests.filter(request => request.method === 'session/cancel').length, cancels);
     await run(client['orchestration.dispatchCommand']({ type: 'thread.runtime-mode.set', commandId: 'c-4', threadId: 'thread-1', runtimeMode: 'full-access' }));
     await run(client['orchestration.dispatchCommand']({ type: 'thread.model-selection.set', commandId: 'c-5', threadId: 'thread-1', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' } }));

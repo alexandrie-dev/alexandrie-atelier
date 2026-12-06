@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the copy_file_path command without any pre-configured scope."
         },
         {
+          "description": "Enables the create_named_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-named-project",
+          "markdownDescription": "Enables the create_named_project command without any pre-configured scope."
+        },
+        {
           "description": "Enables the desktop_ui_ready command without any pre-configured scope.",
           "type": "string",
           "const": "allow-desktop-ui-ready",
@@ -271,6 +277,12 @@
           "type": "string",
           "const": "allow-list-marketplace-plugins",
           "markdownDescription": "Enables the list_marketplace_plugins command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the new_projects_root command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-new-projects-root",
+          "markdownDescription": "Enables the new_projects_root command without any pre-configured scope."
         },
         {
           "description": "Enables the open_external_ui_plugin command without any pre-configured scope.",
@@ -327,6 +339,12 @@
           "markdownDescription": "Enables the project_git command without any pre-configured scope."
         },
         {
+          "description": "Enables the project_git_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-git-write",
+          "markdownDescription": "Enables the project_git_write command without any pre-configured scope."
+        },
+        {
           "description": "Enables the project_list_entries command without any pre-configured scope.",
           "type": "string",
           "const": "allow-project-list-entries",
@@ -343,6 +361,24 @@
           "type": "string",
           "const": "allow-project-read-file",
           "markdownDescription": "Enables the project_read_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_save_plan command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-save-plan",
+          "markdownDescription": "Enables the project_save_plan command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_search_contents command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-search-contents",
+          "markdownDescription": "Enables the project_search_contents command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_worktree command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-worktree",
+          "markdownDescription": "Enables the project_worktree command without any pre-configured scope."
         },
         {
           "description": "Enables the question_answer command without any pre-configured scope.",
@@ -447,6 +483,12 @@
           "markdownDescription": "Denies the copy_file_path command without any pre-configured scope."
         },
         {
+          "description": "Denies the create_named_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-named-project",
+          "markdownDescription": "Denies the create_named_project command without any pre-configured scope."
+        },
+        {
           "description": "Denies the desktop_ui_ready command without any pre-configured scope.",
           "type": "string",
           "const": "deny-desktop-ui-ready",
@@ -495,6 +537,12 @@
           "markdownDescription": "Denies the list_marketplace_plugins command without any pre-configured scope."
         },
         {
+          "description": "Denies the new_projects_root command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-new-projects-root",
+          "markdownDescription": "Denies the new_projects_root command without any pre-configured scope."
+        },
+        {
           "description": "Denies the open_external_ui_plugin command without any pre-configured scope.",
           "type": "string",
           "const": "deny-open-external-ui-plugin",
@@ -537,6 +585,12 @@
           "markdownDescription": "Denies the project_git command without any pre-configured scope."
         },
         {
+          "description": "Denies the project_git_write command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-git-write",
+          "markdownDescription": "Denies the project_git_write command without any pre-configured scope."
+        },
+        {
           "description": "Denies the project_list_entries command without any pre-configured scope.",
           "type": "string",
           "const": "deny-project-list-entries",
@@ -553,6 +607,24 @@
           "type": "string",
           "const": "deny-project-read-file",
           "markdownDescription": "Denies the project_read_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_save_plan command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-save-plan",
+          "markdownDescription": "Denies the project_save_plan command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_search_contents command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-search-contents",
+          "markdownDescription": "Denies the project_search_contents command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_worktree command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-worktree",
+          "markdownDescription": "Denies the project_worktree command without any pre-configured scope."
         },
         {
           "description": "Denies the question_answer command without any pre-configured scope.",

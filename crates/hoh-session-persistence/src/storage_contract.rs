@@ -3,7 +3,7 @@ use crate::errors::*;
 use hoh_error::BoxError;
 use hoh_session::{
     KNOWN_SESSION_EVENT_TYPES, MAX_SAFE_INTEGER, SESSION_FORMAT_VERSION, SessionError,
-    SessionEvent, SessionHeader, SessionId, adopt_session_event,
+    SessionEvent, SessionHeader, SessionId, validate_session_event,
 };
 use hoh_util_values::{js_number_string, js_string, snapshot_json_value};
 use serde_json::Value;
@@ -75,8 +75,8 @@ pub fn validate_stored_events<'a>(
         }
     }
     for event in events.iter() {
-        // SessionEvent already exposes an immutable graph; adoption validates it.
-        if let Err(cause) = adopt_session_event(event.clone()) {
+        // Stored events expose an immutable graph and can be validated in place.
+        if let Err(cause) = validate_session_event(event) {
             if cause.is::<SessionFormatUnsupportedError>() {
                 return Err(cause);
             }

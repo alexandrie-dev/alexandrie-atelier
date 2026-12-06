@@ -38,7 +38,7 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
 
 test('discovers a new publication on open and installs it after a failed check is retried', async () => {
   const release = { ...listings[0], id: 'release-board', name: 'Release Board', version: '2.0.0' };
-  const plugin = { id: release.id, name: release.name, version: release.version, digest: release.digest };
+  const plugin = { id: release.id, name: release.name, version: release.version, digest: 'sha256:entry', manifestDigest: release.digest };
   let packages = [];
   let checks = 0;
   const calls = [];
@@ -86,7 +86,7 @@ test('shows release version and permissions before binding install to that exact
   let installedDigest;
   let installs = 0;
   const catalog = { packages: [{
-    id: 'cabinet', version: '0.0.3', digest: listings[0].previousDigests[0],
+    id: 'cabinet', version: '0.0.3', digest: 'sha256:page-entry', manifestDigest: listings[0].previousDigests[0],
     permissions: ['page', 'secretaryChat', 'storage'],
   }], rejected: [], prepared: null };
   const h = componentHarness(page, 'PluginMarketplace', mocks({
@@ -155,6 +155,24 @@ test('shows the catalog failure reason and one retry action', async () => {
   h.unmount();
 });
 
+test('a withdrawn selection refreshes both inventories and keeps its failure visible', async () => {
+  let published = listings;
+  let localChecks = 0;
+  const modules = mocks({
+    refresh: async () => { localChecks++; },
+    install: async () => { throw 'This plugin is no longer in the Marketplace.'; },
+  });
+  modules['./external-ui-sdk'].useMarketplaceListings = () => ({ listings: published, status: 'ready', error: '' });
+  modules['./external-ui-sdk'].refreshMarketplaceListings = async () => { published = []; };
+  const h = componentHarness(page, 'PluginMarketplace', modules);
+  h.nodes().find(node => node.props['aria-label'] === 'Install Cabinet').props.onClick();
+  await h.settle();
+  assert.equal(localChecks, 1);
+  assert.match(h.text(), /No plugins are currently published/);
+  assert.match(h.text(), /This plugin is no longer in the Marketplace/);
+  h.unmount();
+});
+
 test('repairs a rejected official plugin from Marketplace after explicit permission approval', async () => {
   let attempts = 0;
   const calls = [];
@@ -194,8 +212,32 @@ test('repairs a rejected official plugin from Marketplace after explicit permiss
   h.unmount();
 });
 
+test('a changed repair release requires review of the newly published permissions', async () => {
+  let published = listings;
+  const modules = mocks({
+    catalog: { packages: [], rejected: [{ id: 'cabinet', reason: 'Unreadable manifest' }], prepared: null },
+    install: async () => { throw 'The Marketplace release changed'; },
+  });
+  modules['./external-ui-sdk'].useMarketplaceListings = () => ({ listings: published, status: 'ready', error: '' });
+  modules['./external-ui-sdk'].refreshMarketplaceListings = async () => {
+    published = [{ ...listings[0], version: '1.2.0', permissions: ['page'] }];
+  };
+  const h = componentHarness(page, 'PluginMarketplace', modules);
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet').props.onClick();
+  await h.settle();
+  await h.click('Allow permissions and repair');
+  assert.doesNotMatch(h.text(), /Repair Cabinet\?/);
+  assert.match(h.text(), /The Marketplace release changed/);
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet').props.onClick();
+  await h.settle();
+  assert.match(h.text(), /cabinet · v1\.2\.0/);
+  assert.doesNotMatch(h.text(), /Secretary chat —/);
+  h.unmount();
+});
+
 test('blocks a prepared package when a rejected installed folder owns its ID', async () => {
   const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
+  const liveRelease = { ...listings[0], version: '1.2.0', digest: 'sha256:updated' };
   const h = componentHarness(file, 'ExternalUiPlugins', {
     '@tauri-apps/api/core': { invoke: async () => {} },
     '~/components/ui/alert-dialog': {
@@ -217,12 +259,15 @@ test('blocks a prepared package when a rejected installed folder owns its ID', a
       } }),
     },
     './pages': { pages: { open() {}, current: () => 'plugins' }, workspacePage: () => '' },
-  }, { excludedPackages: new Set() });
+  }, { excludedPackages: new Set(), releases: [liveRelease] });
   await h.settle();
   assert.match(h.text(), /Unsupported manifest version/);
   const unavailable = h.nodes().find(node => node.type === 'button' && node.props['aria-label'] === 'Cannot install Cabinet');
   assert.ok(unavailable);
   assert.ok(unavailable.disabled);
+  const repair = h.nodes().flatMap(node => [node.props.children].flat())
+    .find(child => child?.type?.name === 'RejectedPluginRemove');
+  assert.equal(repair.props.knownRelease, liveRelease);
   h.unmount();
 });
 

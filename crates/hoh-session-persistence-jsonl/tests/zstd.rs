@@ -550,7 +550,7 @@ async fn refuses_materialization_when_an_opposite_artifact_appears_after_create(
 }
 
 #[tokio::test(start_paused = true)]
-async fn stops_multi_frame_inspection_when_cancellation_arrives_at_a_slice_deadline() {
+async fn stops_multi_frame_inspection_when_the_reader_cancels() {
     let f = Fixture::new(JsonlCompression::Zstd).await;
     let (_, bytes) = f.store(&meta("cancel-frames"), &log()).await;
     let c = hoh_timeout::AbortController::new();
@@ -567,39 +567,25 @@ async fn stops_multi_frame_inspection_when_cancellation_arrives_at_a_slice_deadl
         .await
         .is_pending()
     );
-    tokio::time::advance(std::time::Duration::from_millis(501)).await;
     c.abort_with(std::io::Error::other(
         "cancel after Zstandard decode starts",
     ));
     fail(pending.await, "cancel after Zstandard decode starts");
     f.finish().await;
 }
-#[tokio::test(start_paused = true)]
-async fn continues_decoding_every_frame_after_a_slice_deadline_yields() {
+#[tokio::test]
+async fn returns_every_frame_of_a_long_session_in_order() {
     let f = Fixture::new(JsonlCompression::Zstd).await;
-    let (_, bytes) = f.store(&meta("yield-frames"), &log()).await;
-    let backend = f.backend.clone();
-    let pending = hoh_session_persistence_jsonl::testing::read_zstd_prefix(&backend, &bytes, None);
-    tokio::pin!(pending);
-    assert!(
-        std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(
-            pending.as_mut(),
-            cx
-        )))
+    let rows = (0..160)
+        .map(|seq| {
+            json!({"seq":seq,"time":seq+1,"type":"plugin:example/progress","ignorable":true,"data":{"step":seq}})
+        })
+        .collect::<Vec<_>>();
+    let (_, bytes) = f.store(&meta("many-frames"), &rows).await;
+    let scan = hoh_session_persistence_jsonl::testing::read_zstd_prefix(&f.backend, &bytes, None)
         .await
-        .is_pending()
-    );
-    tokio::time::advance(std::time::Duration::from_millis(501)).await;
-    assert_eq!(
-        pending
-            .await
-            .unwrap()
-            .events
-            .iter()
-            .map(|e| e.as_value().clone())
-            .collect::<Vec<_>>(),
-        log()
-    );
+        .unwrap();
+    assert!(scan.events.iter().map(|event| event.as_value()).eq(&rows));
     f.finish().await;
 }
 #[tokio::test]

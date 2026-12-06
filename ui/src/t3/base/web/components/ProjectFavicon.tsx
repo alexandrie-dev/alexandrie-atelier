@@ -3,7 +3,7 @@ import {
   getProjectFaviconResourceKey,
   isProjectFaviconFallbackUrl,
 } from "@t3tools/shared/projectFavicon";
-import { FolderCodeIcon } from "lucide-react";
+import { FolderCodeIcon, MessageSquareDashedIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import { createElement, lazy, Suspense, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -13,7 +13,7 @@ import { projectIconColorClassName } from "../projectIconColors";
 import { ProjectMonogram } from "./ProjectMonogram";
 import { cn } from "~/lib/utils";
 
-// All lucide icons load as one chunk, only once a project uses a lucide override.
+// Custom icons share a lazy catalog. The built-in chats folder uses its icon on every launch.
 const LucideProjectIcon = lazy(() =>
   import("../lib/lucideIconByName").then(({ lucideIconByName }) => ({
     default: function LucideProjectIcon(props: { name: string; className: string }) {
@@ -63,14 +63,16 @@ export function ProjectFavicon(input: {
       colorClassName,
       input.className,
     );
+    const glyphClassName = cn("size-full", colorClassName);
     return (
       <span aria-hidden="true" className={iconClassName}>
-        <Suspense fallback={<DynamicProjectIconFallback />}>
-          <LucideProjectIcon
-            name={project.projectIcon.name}
-            className={cn("size-full", colorClassName)}
-          />
-        </Suspense>
+        {project.projectIcon.name === "message-square-dashed" ? (
+          <MessageSquareDashedIcon className={glyphClassName} />
+        ) : (
+          <Suspense fallback={<DynamicProjectIconFallback />}>
+            <LucideProjectIcon name={project.projectIcon.name} className={glyphClassName} />
+          </Suspense>
+        )}
       </span>
     );
   }

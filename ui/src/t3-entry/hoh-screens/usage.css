@@ -4,20 +4,10 @@
 }
 
 .hoh-usage__provider {
-  --quota-fill: color-mix(in oklab, var(--foreground) 37%, var(--muted));
-  --quota-stripe: color-mix(in oklab, var(--foreground) 24%, transparent);
+  --quota-fill: color-mix(in oklab, var(--primary) 55%, var(--muted));
+  --quota-stripe: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
   display: grid;
   gap: .75rem;
-}
-
-.hoh-usage__provider[data-provider="claude"] {
-  --quota-fill: color-mix(in oklab, #d97757 34%, var(--muted));
-  --quota-stripe: color-mix(in oklab, #d97757 30%, transparent);
-}
-
-.hoh-usage__provider[data-provider="kimi"] {
-  --quota-fill: color-mix(in oklab, #459cff 38%, var(--muted));
-  --quota-stripe: color-mix(in oklab, #459cff 30%, transparent);
 }
 
 .hoh-usage__provider-header,
@@ -50,8 +40,10 @@
   align-items: center;
   gap: 1rem;
   padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: .625rem;
+  border: 1px solid var(--hoh-surface-edge);
+  border-radius: var(--radius-lg);
+  background: var(--hoh-surface-raised);
+  color: var(--contrast-card-foreground);
 }
 
 .hoh-usage__window-title {
@@ -61,7 +53,7 @@
 
 .hoh-usage__window-title strong {
   margin-inline-end: .375rem;
-  color: var(--foreground);
+  color: var(--contrast-card-foreground);
   font-size: 2rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -117,7 +109,8 @@
   gap: .25rem;
   padding: .125rem .375rem;
   border-radius: .25rem;
-  background: var(--background);
+  background: var(--popover);
+  color: var(--contrast-popover-foreground);
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }

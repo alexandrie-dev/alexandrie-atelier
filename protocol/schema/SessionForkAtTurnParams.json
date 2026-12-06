@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionForkAtTurnParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "targetSessionId": {
+      "type": "string"
+    },
+    "turnEndSeq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "targetSessionId",
+    "turnEndSeq",
+    "title"
+  ]
+}

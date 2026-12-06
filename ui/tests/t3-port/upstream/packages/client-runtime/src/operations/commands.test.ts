@@ -781,6 +781,26 @@ describe("V2 environment commands", () => {
       }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("stops a known native child without requesting its parent projection", () =>
+    Effect.gen(function* () {
+      const subagentId = NodeId.make("known-native-child");
+      const runId = RunId.make("displayed-owner-run");
+      const commands: OrchestrationV2Command[] = [];
+      const projectionRequests: ThreadId[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [], projectionRequests });
+      yield* interruptThreadTurn({
+        commandId: CommandId.make("known-native-stop"),
+        threadId: v2ThreadId,
+        subagentId,
+        nativeSubagentRunId: runId,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(projectionRequests).toEqual([]);
+      expect(commands).toEqual([
+        { type: "subagent.stop", commandId: "known-native-stop", threadId: v2ThreadId, runId, subagentId },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect(
     "an app-owned subagent stop asks the parent to clear an orphan, then stops the child",
     () =>
