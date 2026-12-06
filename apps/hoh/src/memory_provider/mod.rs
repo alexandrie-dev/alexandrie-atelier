@@ -64,6 +64,7 @@ impl MemoryProviderInfo {
             name: registration.name.clone(),
             version: registration.version.clone(),
             repository: registration.repository.clone(),
+            managed: provider.is_managed(),
         })
     }
 }
@@ -73,6 +74,7 @@ pub(crate) struct ProviderDescription {
     pub name: String,
     pub version: String,
     pub repository: Option<String>,
+    pub managed: bool,
 }
 
 pub(crate) struct MemoryProviderInfoKey;

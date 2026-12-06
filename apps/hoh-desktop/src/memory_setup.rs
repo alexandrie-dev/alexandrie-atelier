@@ -607,7 +607,9 @@ pub async fn memory_setup(
         install(&home, connection, |event| { let _ = on_progress.send(event); }, || {
             let result = engine.request("hoh/plugins/list", json!({}))?;
             if result.as_array().is_some_and(|plugins| plugins.iter().any(|plugin|
-                plugin["id"] == "mem0" && plugin["manifest"]["version"] == version.as_str()
+                plugin["id"] == "mem0"
+                    && plugin["manifest"]["managed"] == true
+                    && plugin["manifest"]["version"] == version.as_str()
             )) {
                 Ok(())
             } else {

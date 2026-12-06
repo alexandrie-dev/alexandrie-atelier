@@ -251,6 +251,10 @@ impl ProviderClient {
         Ok(provider.registered().await.then_some(provider))
     }
 
+    pub(super) fn is_managed(&self) -> bool {
+        matches!(self.transport, Transport::Managed { .. })
+    }
+
     pub(super) async fn provider_unchanged(&self) -> bool {
         #[cfg(unix)]
         if matches!(self.transport, Transport::Socket { .. })

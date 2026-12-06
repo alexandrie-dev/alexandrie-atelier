@@ -117,6 +117,7 @@ impl Plugin for PluginInventory {
                             "name": provider.name,
                             "version": provider.version,
                             "runtime": "external-memory-provider",
+                            "managed": provider.managed,
                             "description": "Shared personal and project memory for Atelier conversations.",
                             "permissions": { "observe": ["Scoped conversation text"], "network": ["Private connection to Mem0 Memory"] },
                             "panel": {"title": "Conversation memory", "record": "capture", "fields": [

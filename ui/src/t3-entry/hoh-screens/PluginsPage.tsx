@@ -306,7 +306,8 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
       (item.digest === digest || item.previousDigests?.includes(digest)));
     const activeProvider = plugins?.find(item => item.id === plugin.id &&
       item.manifest.runtime === 'external-memory-provider');
-    const memoryProvider = activeProvider?.manifest.version === plugin.version ? activeProvider : undefined;
+    const memoryProvider = activeProvider && !activeProvider.manifest.managed &&
+      activeProvider.manifest.version === plugin.version ? activeProvider : undefined;
     if (!listing && !activeProvider) return [];
     const name = listing?.name ?? activeProvider?.manifest.name ?? plugin.name ?? plugin.id;
     const title = activeProvider && !memoryProvider ? `${name} setup page` : name;
