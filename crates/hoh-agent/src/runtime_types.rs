@@ -262,6 +262,19 @@ impl DeletionGate {
     }
 }
 
+/// A bounded, redacted view of an active command's output.
+#[derive(Clone, Debug, Default)]
+pub struct LiveCommandOutput {
+    pub text: String,
+    pub truncated: bool,
+}
+
+pub const WINDOW_QUEUED_PROMPT: &str = "atelierQueuedUser";
+pub const DELEGATED_COMPLETION_SOURCE: &str = "delegated-completion";
+pub const WINDOW_QUEUE_ADMITTED: &str = "plugin:external-harness/queued-user";
+pub const WINDOW_QUEUE_EDITED: &str = "plugin:external-harness/queued-user-edit";
+pub const WINDOW_QUEUE_STEER: &str = "plugin:external-harness/queued-user-steer";
+
 /// The live-agent handle. `Agent` of `@deepseek-ai/dsh-agent` with the runtime face merged in.
 pub trait Agent: Send + Sync + 'static {
     /// Session-backed Agent identity.
@@ -276,13 +289,20 @@ pub trait Agent: Send + Sync + 'static {
     fn inbox(&self) -> &dyn Inbox;
     /// The current lifecycle state, mirrored on every `agent/status` transition.
     fn status(&self) -> AgentStatus;
+    fn live_command_output(&self, _turn: u64, _call_id: &str) -> Option<LiveCommandOutput> {
+        None
+    }
     /// Agent-scoped context; its contributions are agent-local and unwind on disposal.
     fn ctx(&self) -> &Context;
     /// Atomically refuse new input and reserve an idle agent for deletion.
     fn reserve_deletion(&self) -> Result<(), BoxError> {
         Err("Agent does not support safe deletion".into())
     }
-    /// Release a reservation when deletion fails before disposal.
+    /// Reserve an idle provider for restart, including its background work.
+    fn reserve_provider_restart(&self) -> Result<(), BoxError> {
+        self.reserve_deletion()
+    }
+    /// Release an idle reservation when the agent will remain in use.
     fn release_deletion(&self) {}
 
     /// Clear queued and steering work — unless `keep_inbox` — and abort the active turn or
@@ -290,6 +310,53 @@ pub trait Agent: Send + Sync + 'static {
     /// wins; with no active activity this is a no-op. Queue-write failures still abort the activity
     /// and propagate to the caller.
     fn cancel(&self, cause: AgentCancelCause, options: CancelOptions) -> Result<(), BoxError>;
+    /// Cancel only the input identified by `id`. A supporting agent handles stale targets as
+    /// a no-op and returns `true`. `false` means the agent uses the legacy unscoped API.
+    fn cancel_prompt(
+        &self,
+        _id: &MessageId,
+        _cause: AgentCancelCause,
+        _options: CancelOptions,
+    ) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+    /// Interrupt the addressed turn and hold its queue until a user resumes it.
+    /// A supporting agent handles stale targets as a no-op.
+    fn interrupt_and_hold_queue(&self, _id: &MessageId) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+    /// Release a held queue. If an input is selected, move it first while the agent is idle.
+    fn resume_prompt_queue(
+        &self,
+        _first: Option<&MessageId>,
+        _explicit: bool,
+    ) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+    fn replace_queued_prompt(
+        &self,
+        id: &MessageId,
+        message: UserMessage,
+    ) -> Result<bool, BoxError> {
+        self.inbox().replace(id, message)
+    }
+    fn remove_queued_prompt(&self, _id: &MessageId) -> Result<Option<bool>, BoxError> {
+        Ok(None)
+    }
+    /// Move one queued prompt into the addressed in-flight native turn.
+    fn steer_queued_prompt<'a>(
+        &'a self,
+        _id: &'a MessageId,
+        _target: &'a MessageId,
+        _command_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+    /// Stop the native process owned by the latest claimed prompt and wait for its release.
+    /// `None` means this agent has no matching process or does not own one.
+    fn force_stop_provider(&self, _id: &MessageId) -> Option<BoxFuture<'static, ()>> {
+        None
+    }
     /// Resolve after the current whole-agent activity reaches quiescence.
     fn when_idle(&self) -> BoxFuture<'static, ()>;
     /// Run one non-turn maintenance task from the true idle phase; fails synchronously when
@@ -300,6 +367,18 @@ pub trait Agent: Send + Sync + 'static {
     -> Result<(), BoxError>;
     /// Queue an ordinary follow-up turn and wake the driver.
     fn followup(&self, message: UserMessage) -> Result<(), BoxError>;
+    /// Admit a delegated completion only in an idle chat with an unheld queue.
+    fn offer_idle_delegated_completion(&self, _message: UserMessage) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+    /// Whether a follow-up marked `source.freshContext` can start its own model context.
+    fn supports_fresh_context(&self) -> bool {
+        false
+    }
+    /// Whether this agent can include saved file references in ordinary question answers.
+    fn supports_question_attachments(&self) -> bool {
+        false
+    }
     /// Submit steering for the nearest step.
     fn steer(&self, message: UserMessage) -> Result<(), BoxError>;
     /// Queue model-facing context for the next pre-step without waking the driver.

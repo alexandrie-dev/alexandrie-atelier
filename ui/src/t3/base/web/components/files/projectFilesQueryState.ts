@@ -88,8 +88,10 @@ export function setProjectFileQueryData(
   cwd: string,
   relativePath: string,
   contents: string,
+  fileRevision?: string,
 ): void {
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const revision = appAtomRegistry.get(atom)?.data.fileRevision ?? fileRevision;
   if (!unsavedFileMounts.has(atom)) {
     unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
   }
@@ -100,8 +102,22 @@ export function setProjectFileQueryData(
       contents,
       byteLength: new TextEncoder().encode(contents).byteLength,
       truncated: false,
+      ...(revision === undefined ? {} : { fileRevision: revision }),
     },
   });
+}
+
+export function advanceProjectFileRevision(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+  fileRevision: string,
+): void {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const optimistic = appAtomRegistry.get(atom);
+  if (optimistic && !optimistic.saved) {
+    appAtomRegistry.set(atom, { ...optimistic, data: { ...optimistic.data, fileRevision } });
+  }
 }
 
 export function getOptimisticProjectFileQueryData(

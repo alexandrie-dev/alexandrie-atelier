@@ -41,6 +41,10 @@ use crate::{Choices, Config};
 /// `hoh-agent`, whose registry refuses to continue such a session on the loop.
 pub use hoh_agent::EXECUTOR_BINDING_RECORD as BINDING_RECORD;
 
+pub(crate) fn supports_fresh_context(executor: &str) -> bool {
+    matches!(executor, "codex" | "claude")
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -73,8 +77,8 @@ pub(crate) struct Launched {
 }
 
 impl Launched {
-    fn visible_access(&self) -> AccessMode {
-        if self.interaction_mode == crate::InteractionMode::Plan {
+    fn visible_access(&self, executor: &str) -> AccessMode {
+        if executor == "claude" && self.interaction_mode == crate::InteractionMode::Plan {
             AccessMode::Confirm
         } else {
             self.access
@@ -100,7 +104,7 @@ impl Shared {
             .rev()
             .map(|(_, launched)| launched)
             .find(|launched| launched.session.strong_count() > 0)
-            .map(|launched| (launched.visible_access(), launched.flags.clone()))
+            .map(|launched| (launched.visible_access(&self.name), launched.flags.clone()))
     }
 
     /// The mode and switches of the native session of conversation `session`, if it still runs.
@@ -108,17 +112,17 @@ impl Shared {
         lock(&self.launched)
             .iter()
             .find(|(id, launched)| id == session && launched.session.strong_count() > 0)
-            .map(|(_, launched)| (launched.visible_access(), launched.flags.clone()))
+            .map(|(_, launched)| (launched.visible_access(&self.name), launched.flags.clone()))
     }
 
-    pub(crate) fn running_mode_of(&self, session: &str) -> Option<(AccessMode, bool)> {
+    pub(crate) fn running_mode_of(&self, session: &str) -> Option<(AccessMode, crate::InteractionMode)> {
         lock(&self.launched)
             .iter()
             .find(|(id, launched)| id == session && launched.session.strong_count() > 0)
             .map(|(_, launched)| {
                 (
-                    launched.visible_access(),
-                    launched.interaction_mode == crate::InteractionMode::Plan,
+                    launched.visible_access(&self.name),
+                    launched.interaction_mode,
                 )
             })
     }
@@ -133,8 +137,9 @@ impl Shared {
     /// Conversation `session` has worked in its folder: its native session is recorded, or its
     /// process runs. Until then (a new chat) its folder may still change.
     pub(crate) fn started_in_folder(&self, session: &Session) -> bool {
-        recorded_native(&session.snapshot_events(None, None)).is_some()
-            || self.running_launch_of(session.id().as_ref()).is_some()
+        session.snapshot_events(None, None).iter().any(|event| {
+            event.event_type() == BINDING_RECORD && event.data()["nativeSessionId"].is_string()
+        }) || self.running_launch_of(session.id().as_ref()).is_some()
     }
 
     /// The grace of a stop: a graceful end, then SIGTERM, then a kill.

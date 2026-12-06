@@ -154,7 +154,7 @@ pub fn settings_roots(folder: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
 
 fn read_setting(path: &Path) -> std::io::Result<Vec<u8>> {
     const LIMIT: u64 = 1024 * 1024;
-    let file = open_setting(path)?;
+    let file = open_without_final_link(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || is_path_redirect(&meta) || meta.len() > LIMIT {
         return Err(std::io::Error::other(
@@ -170,7 +170,7 @@ fn read_setting(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 #[cfg(unix)]
-fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_without_final_link(path: &Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, open};
 
     open(
@@ -183,7 +183,7 @@ fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(windows)]
-fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_without_final_link(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
@@ -194,7 +194,7 @@ fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_setting(_path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_without_final_link(_path: &Path) -> std::io::Result<std::fs::File> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 

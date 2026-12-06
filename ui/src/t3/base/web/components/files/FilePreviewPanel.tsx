@@ -16,7 +16,9 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
-import { AuthFilesystemWriteScope } from "@t3tools/contracts";
+import { AuthFilesystemWriteScope, ProjectWriteFileError } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { readLocalApi } from "~/localApi";
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
@@ -137,6 +139,7 @@ import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskList";
 import { dispatchPreviewAction } from "../preview/previewActionBus";
 import {
   changeFileSaveSession,
+  discardFileSaveSession,
   retryFileSaveSession,
   useFileSaveSession,
 } from "./fileSaveSessions";
@@ -855,6 +858,7 @@ interface EditableFileSurfaceProps {
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   contents: string;
+  fileRevision?: string | undefined;
   resolvedTheme: "light" | "dark";
   revealRequestId: number;
   wordWrap: boolean;
@@ -862,6 +866,8 @@ interface EditableFileSurfaceProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   onEditorChange: (editor: FileEditor | null) => void;
 }
+
+const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
 
 interface FileSelectionOverride {
   revealRequestId: number;
@@ -875,6 +881,7 @@ function EditableFileSurface({
   relativePath,
   composerDraftTarget,
   contents,
+  fileRevision,
   resolvedTheme,
   revealRequestId,
   wordWrap,
@@ -931,7 +938,7 @@ function EditableFileSurface({
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
     if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, fileRevision);
     changeFileSaveSession(saveTarget, file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -1168,6 +1175,7 @@ function RenderedMarkdownSurface({
   cwd,
   relativePath,
   contents,
+  fileRevision,
   threadRef,
   workspaceMutationId,
   readOnly,
@@ -1206,7 +1214,7 @@ function RenderedMarkdownSurface({
                   contents;
                 const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
                 if (nextContents === currentContents) return;
-                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, fileRevision);
                 changeFileSaveSession(saveTarget, nextContents);
               }
         }
@@ -1267,12 +1275,28 @@ export default function FilePreviewPanel({
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveFailures, setSaveFailures] = useState<Record<string, { conflict: boolean; message?: string }>>({});
   const [retryingSave, setRetryingSave] = useState(false);
   const handleFileSavePendingChange = useStableCallback(
     (path: string, pending: boolean, saveError?: unknown) => {
       onPendingChange(path, pending);
-      setSaveFailed(saveError !== undefined);
+      const cause = typeof saveError === "object" && saveError !== null
+        && "cause" in saveError && Cause.isCause(saveError.cause)
+        ? Cause.squash(saveError.cause)
+        : saveError;
+      setSaveFailures((current) => {
+        if (cause !== undefined) return {
+          ...current,
+          [path]: {
+            conflict: isProjectWriteFileError(cause) && cause.failure === "file_changed",
+            ...(environmentId === "hoh-local" && cause instanceof Error ? { message: cause.message } : {}),
+          },
+        };
+        if (!Object.hasOwn(current, path)) return current;
+        const next = { ...current };
+        delete next[path];
+        return next;
+      });
       if (!pending || saveError !== undefined) setRetryingSave(false);
     },
   );
@@ -1307,10 +1331,7 @@ export default function FilePreviewPanel({
     attachment !== undefined || (relativePath !== null && isHostPath(relativePath));
   const fileAccess = useFilesystemReadAccess(environmentId, m);
   const { canReadFiles } = fileAccess;
-  // Atelier's local workspace bridge can read files and launch an editor. The legacy
-  // orchestration grant must not imply a file-writing method the bridge cannot provide.
   const hasFileWriteScope = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  const canWriteFiles = environmentId !== "hoh-local" && hasFileWriteScope;
   const file = useProjectFileQuery(
     environmentId,
     cwd,
@@ -1318,6 +1339,8 @@ export default function FilePreviewPanel({
     attachment === undefined && relativePath !== null,
     m,
   );
+  const canWriteFiles = hasFileWriteScope && (environmentId !== "hoh-local" || file.data?.fileRevision !== undefined);
+  const saveFailure = relativePath && Object.hasOwn(saveFailures, relativePath) ? saveFailures[relativePath] : undefined;
   const [fileRefreshRevision, setFileRefreshRevision] = useState(0);
   const [manualImageRefresh, setManualImageRefresh] = useState<{
     path: string;
@@ -1707,10 +1730,21 @@ export default function FilePreviewPanel({
           <T>This isolated HTML preview supports embedded images, styles, and fonts. For separate local resources, ask your agent to make the file self-contained; preview isolation stays enabled.</T>
         </div>
       ) : null}
-      {saveFailed && relativePath && attachment === undefined ? (
+      {saveFailure && relativePath && attachment === undefined ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-2 text-xs text-warning-foreground" role="alert">
-          <span className="min-w-0 flex-1"><T>Your draft is still here, but it could not be saved.</T></span>
-          {retryingSave ? (
+          <span className="min-w-0 flex-1">
+            {saveFailure.conflict
+              ? gt("The file changed on disk. Your unsaved edits are still here.")
+              : saveFailure.message || gt("Your draft is still here, but it could not be saved.")}
+          </span>
+          {saveFailure.conflict ? (
+            <Button type="button" size="sm" variant="outline" onClick={async () => {
+              const confirmed = await readLocalApi()?.dialogs.confirm(gt("Discard your unsaved edits and reload this file?"));
+              if (confirmed && discardFileSaveSession({ environmentId, cwd, relativePath })) file.refresh();
+            }}>
+              <T>Reload from disk…</T>
+            </Button>
+          ) : retryingSave ? (
             <span className="shrink-0" role="status"><T>Retrying save…</T></span>
           ) : (
             <Button
@@ -1942,6 +1976,7 @@ export default function FilePreviewPanel({
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}
+                fileRevision={file.data.fileRevision}
                 workspaceMutationId={workspaceMutationId}
                 readOnly={file.data.truncated || isHostFile || !canWriteFiles}
                 onPendingChange={handleFileSavePendingChange}
@@ -1971,6 +2006,7 @@ export default function FilePreviewPanel({
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
+                  fileRevision={file.data.fileRevision}
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}

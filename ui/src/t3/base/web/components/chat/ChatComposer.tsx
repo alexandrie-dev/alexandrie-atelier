@@ -293,6 +293,7 @@ import {
 } from "./preparingComposerImages";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
+import { HOH_ENVIRONMENT_ID as ATELIER_ENVIRONMENT_ID } from "../../../../../hoh-host/config";
 import { usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -2540,6 +2541,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const independentPlanMode = environmentId === ATELIER_ENVIRONMENT_ID && selectedProvider === "codex";
+  const planActive = (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan";
   const composerControls = (
     <ComposerControlsBar
       environmentId={environmentId}
@@ -2557,10 +2560,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onPromptEdit={editPromptFromTraitsStable}
       compatibleRuntimeMode={compatibleRuntimeMode}
       currentRuntimeMode={props.currentRuntimeMode}
-      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true}
-      planActive={(composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan"}
+      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true || (independentPlanMode && planActive)}
+      independentPlanMode={independentPlanMode}
+      planActive={planActive}
       currentPlanActive={props.currentRuntimeMode !== undefined && activeThread?.interactionMode === "plan"}
-      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan" ? "default" : "plan")}
+      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, planActive ? "default" : "plan")}
       defaultRuntimeMode={props.defaultRuntimeMode}
       compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
       handleRuntimeModeChange={(mode) => {
@@ -2584,12 +2588,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               // The default may already be Full, in which case the parent sees no mode change.
               useComposerDraftStore.getState().setRuntimeMode(composerDraftTarget, mode);
             }
-            setComposerDraftInteractionMode(composerDraftTarget, "default");
+            if (!independentPlanMode) setComposerDraftInteractionMode(composerDraftTarget, "default");
             handleRuntimeModeChange(mode);
           })();
           return;
         }
-        setComposerDraftInteractionMode(composerDraftTarget, "default");
+        if (!independentPlanMode) setComposerDraftInteractionMode(composerDraftTarget, "default");
         handleRuntimeModeChange(mode);
       }}
       composerControlsCollapsed={composerControlsCollapsed}

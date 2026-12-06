@@ -134,7 +134,7 @@ button.chat-pick:disabled { opacity: var(--opacity-disabled); cursor: default; }
 .ap-history-list { display: flex; flex-direction: column; gap: var(--space-2); inline-size: min(var(--col), var(--chat-full)); margin-inline: auto; }
 .ap-history-row { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-card); background: var(--color-raised); }
 .ap-history-icon { flex: none; color: var(--color-muted); }
-.ap-history-row[data-outcome='allowed-once'] .ap-history-icon { color: var(--color-work); }
+.ap-history-row:is([data-outcome='allowed-once'], [data-outcome='allowed-for-session']) .ap-history-icon { color: var(--color-work); }
 .ap-history-text { flex: 1; min-inline-size: var(--chat-zero); overflow-wrap: anywhere; font-size: var(--text-md); line-height: var(--lh-md); }
 .ap-history-what { color: var(--color-fg); font-size: var(--text-title); line-height: var(--lh-title); font-weight: var(--font-weight-semibold); }
 .ap-history-meta, .ap-history-reason { color: var(--color-muted); font-size: var(--text-sm); line-height: var(--lh-sm); margin-block-start: var(--space-1); }

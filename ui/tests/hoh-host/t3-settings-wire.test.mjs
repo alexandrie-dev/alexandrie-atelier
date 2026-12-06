@@ -26,6 +26,45 @@ function preferences() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 }
 
+test('named projects retain independent defaults for the model, permissions and workspace', async () => {
+  const storage = preferences();
+  const first = connect(storage);
+  const firstProject = {
+    defaultModelSelection: { instanceId: 'codex', model: 'gpt-6-sol' },
+    defaultRuntimeMode: 'auto-accept-edits', defaultThreadEnvMode: 'worktree', newWorktreesStartFromOrigin: true,
+  };
+  const secondProject = { defaultModelSelection: null, defaultRuntimeMode: 'approval-required', defaultThreadEnvMode: 'local' };
+  try {
+    const before = await first.client.call('server.getSettings', {});
+    const saved = await first.client.call('server.updateSettings', { patch: { projectSettingsOverrides: {
+      'p-first': firstProject, 'p-second': secondProject,
+    } } });
+    assert.deepEqual(saved.projectSettingsOverrides, { 'p-first': firstProject, 'p-second': secondProject });
+    assert.deepEqual(saved.defaultModelSelection, before.defaultModelSelection);
+    assert.equal(saved.defaultRuntimeMode, before.defaultRuntimeMode);
+  } finally { first.close(); }
+  const restarted = connect(storage);
+  try {
+    const settings = await restarted.client.call('server.getSettings', {});
+    assert.deepEqual(settings.projectSettingsOverrides, { 'p-first': firstProject, 'p-second': secondProject });
+  } finally { restarted.close(); }
+});
+
+test('prompt suggestions are opt-in and persist in the existing window preferences', async () => {
+  const storage = preferences();
+  const first = connect(storage);
+  try {
+    assert.equal((await first.client.call('server.getSettings')).promptSuggestionsEnabled, false);
+    const changed = await first.client.call('server.updateSettings', { patch: { promptSuggestionsEnabled: true } });
+    assert.equal(changed.promptSuggestionsEnabled, true);
+  } finally { first.close(); }
+  const reopened = connect(storage);
+  try {
+    assert.equal((await reopened.client.call('server.getSettings')).promptSuggestionsEnabled, true);
+    assert.equal((await reopened.client.call('server.updateSettings', { patch: { promptSuggestionsEnabled: false } })).promptSuggestionsEnabled, false);
+  } finally { reopened.close(); }
+});
+
 // T3: "keeps concurrent adds and removes of the same favorite idempotent".
 test('favorite updates are idempotent across the wire and restart', async () => {
   const storage = preferences();
@@ -126,4 +165,37 @@ test('a stale empty migration preserves previously added favorites', async () =>
     const removed = await connection.client.call('server.updateSettings', { patch: { setModelFavorites: [{ ...add('sol'), favorite: false }] } });
     assert.deepEqual(removed.favorites, [{ provider: 'codex', model: 'astra' }]);
   } finally { connection.close(); }
+});
+
+test('project action settings keep project-specific edits and deliberate resets across restart', async () => {
+  const storage = preferences();
+  const standard = { id: 'check', name: 'Check', icon: 'play', command: 'pwd', runOnWorktreeCreate: false };
+  const imported = { ...standard, id: 'build', name: 'Build', command: 'printf ok', runOnWorktreeCreate: true, runOnSettle: true };
+  const manual = { ...standard, id: 'build', name: 'Build', command: 'printf ok' };
+  const first = connect(storage);
+  try {
+    await first.client.call('server.updateSettings', { patch: {
+      defaultProjectScripts: [standard],
+      projectSettingsOverrides: { parcel: { defaultProjectScripts: [imported] }, empty: { defaultProjectScripts: [] } },
+    } });
+  } finally { first.close(); }
+
+  const next = connect(storage);
+  try {
+    const saved = await next.client.call('server.getSettings', {});
+    assert.deepEqual(saved.defaultProjectScripts, [standard]);
+    assert.deepEqual(saved.projectSettingsOverrides, {
+      parcel: { defaultProjectScripts: [manual] },
+      empty: { defaultProjectScripts: [] },
+    });
+    const updated = await next.client.call('server.updateSettings', { patch: { projectScriptOverrides: { parcel: null } } });
+    assert.deepEqual(updated.projectSettingsOverrides, { empty: { defaultProjectScripts: [] } });
+  } finally { next.close(); }
+
+  const restarted = connect(storage);
+  try {
+    const saved = await restarted.client.call('server.getSettings', {});
+    assert.deepEqual(saved.defaultProjectScripts, [standard]);
+    assert.deepEqual(saved.projectSettingsOverrides, { empty: { defaultProjectScripts: [] } });
+  } finally { restarted.close(); }
 });

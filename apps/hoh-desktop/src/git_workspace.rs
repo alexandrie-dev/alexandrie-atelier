@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 )]
 pub enum GitQuery {
     Status,
+    RepositoryRemotes {
+        identity: Option<CheckoutIdentity>,
+    },
     ListRefs {
         query: Option<String>,
         cursor: Option<usize>,
@@ -37,6 +40,86 @@ pub enum GitQuery {
         old_path: String,
         new_path: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum WorktreeRequest {
+    Create {
+        thread_id: String,
+        base_ref: String,
+        branch: Option<String>,
+    },
+    Reuse {
+        worktree_path: String,
+        branch: Option<String>,
+    },
+    Remove {
+        thread_id: String,
+        worktree_path: String,
+        identity: CheckoutIdentity,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCheckout {
+    path: String,
+    branch: Option<String>,
+    head: Option<String>,
+    repository_id: String,
+    checkout_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum GitMutation {
+    Commit {
+        message: String,
+        file_paths: Option<Vec<String>>,
+    },
+    SwitchRef {
+        ref_name: String,
+    },
+    Pull,
+    Push,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutIdentity {
+    repository_id: String,
+    checkout_id: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct GitMutationError {
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+impl From<String> for GitMutationError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reason: None,
+        }
+    }
+}
+
+impl From<&str> for GitMutationError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -84,6 +167,7 @@ fn not_a_repo() -> Value {
 fn no_repository(query: GitQuery, cwd: &str) -> Result<Value, String> {
     match query {
         GitQuery::Status => Ok(not_a_repo()),
+        GitQuery::RepositoryRemotes { .. } => Ok(json!({ "remotes": [] })),
         GitQuery::ListRefs { .. } => Ok(json!({
             "isRepo": false, "hasPrimaryRemote": false, "refs": [], "nextCursor": null, "totalCount": 0
         })),
@@ -133,3 +217,12 @@ pub async fn project_git(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
+
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+pub(crate) use local::checkout_worktree;
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+pub(crate) use local::find_git;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use local::ignored_content_paths;
+#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+pub(crate) use local::{mutate, require_checkout_identity};

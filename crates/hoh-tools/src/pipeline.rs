@@ -672,15 +672,17 @@ impl ToolExecutionPipeline {
                 ),
                 approval_cancelled: true,
             },
-            ApprovalOutcome::Unavailable => ToolAskResolution {
-                decision: approval_denial(
-                    format!(
-                        "tool \"{name}\" requires approval, but no approval channel is available"
+            ApprovalOutcome::Unavailable | ApprovalOutcome::AllowedForSession => {
+                ToolAskResolution {
+                    decision: approval_denial(
+                        format!(
+                            "tool \"{name}\" requires approval, but no approval channel is available"
+                        ),
+                        APPROVAL_UNAVAILABLE,
                     ),
-                    APPROVAL_UNAVAILABLE,
-                ),
-                approval_cancelled: false,
-            },
+                    approval_cancelled: false,
+                }
+            }
         })
     }
 

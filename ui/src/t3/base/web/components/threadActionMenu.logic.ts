@@ -300,7 +300,7 @@ export function buildThreadActionMenuItems(
       icon: "trash",
     },
   ];
-  const availableItems = items.filter((item) => !["regenerate-title", "settle", "unsettle", "snooze", "unsnooze", "auto-settle"].includes(item.id));
+  const availableItems = items.filter((item) => item.id !== "regenerate-title" && item.id !== "auto-settle");
   return state.canOperate
     ? availableItems
     : availableItems.map((item) =>

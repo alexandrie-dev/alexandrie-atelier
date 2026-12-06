@@ -38,7 +38,9 @@ diagnostic and asks the user to choose an allowed mode.
 The adapter records the children of the current thread from Codex collaboration items
 and known child-thread notifications. Both `collabAgentToolCall` and `subAgentActivity`
 are supported. The external harness journals those updates even between parent turns.
-Child tool output, token usage, and turn boundaries stay out of the parent conversation.
+Verified child text and tool items are journaled separately by child thread, turn and item.
+They can be opened from the parent timeline. Child token usage and turn boundaries stay out
+of the parent conversation. Older journals retain the assignment and any reported result.
 Process retirement records an interruption for any subagents still active in the journal.
 An edited chat settles inherited active subagents at its fork boundary.
 Cold recovery also settles active records left by an engine crash.

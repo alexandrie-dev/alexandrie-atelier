@@ -76,8 +76,6 @@ export const VISIBLE_SETTINGS_ITEMS: Readonly<Record<string, readonly string[]>>
 export const HIDDEN_COMPONENTS: Readonly<Record<string, readonly string[]>> = {
   // Выбор значка среды не поддерживается движком.
   'components/settings/EnvironmentIconPicker.tsx': ['EnvironmentIconMenu'],
-  // «Add project script» и кнопки скриптов проекта.
-  'components/ProjectScriptsControl.tsx': ['default'],
   // Микрофон в поле ввода (голосовой ввод) и полоска записи.
   'components/chat/ComposerSpeechButton.tsx': ['ComposerSpeechButton', 'ComposerSpeechRecordingPill'],
   // T3 рисует несохранённый composer draft отдельной карточкой; Recent chats начинается только с первого сообщения.
@@ -124,7 +122,7 @@ export const HIDDEN_AREAS: readonly HiddenArea[] = [
   { id: 'secrets', title: 'настройки внешних хранилищ секретов, включая 1Password', how: ['host', 'route', 'nav'] },
   { id: 'github-star', title: 'GitHub-звезда/конфетти', how: ['host'] },
   { id: 'voice', title: 'голосовой ввод', how: ['host', 'route', 'nav', 'component'] },
-  { id: 'project-scripts', title: 'скрипты проекта («Add project script»)', how: ['component'] },
+  { id: 'project-script-lifecycle', title: 'автозапуск действий проекта и открытие браузера', how: ['component'] },
   { id: 'other-providers', title: 'Сторонние поставщики, «Add provider», Runtime, Environment, Usage providers и Advanced', how: ['component'] },
   { id: 'theme-names', title: 'имена тем «T3 Code» и «T3 Chat» в Appearance → Themes → «Default» и «Chat»', how: ['component'] },
   { id: 'settings', title: 'разделы настроек вне VISIBLE_SETTINGS', how: ['route', 'nav'] },

@@ -1,6 +1,6 @@
 //! Window-facing methods that the SDK protocol lacks: `session/list`, `session/events`,
 //! `session/cancel`, plus dispatch of `hoh/*` methods registered by sibling plugins.
-use super::{HarnessSdkJsonRpcServer, SessionRecord, lock};
+use super::{HarnessSdkJsonRpcServer, SessionRecord, delegate_task, lock};
 use crate::{
     HohPrivilegedApprover, HohRpcMethods,
     error::{HohMethodNotFound, error, type_error},
@@ -14,11 +14,15 @@ use hoh_llm::MessageId;
 use hoh_protocol::{
     KimiStopGeneration, SessionChatTitle, SessionChatTitleKind, SessionChatTitleSetParams,
     SessionChatTitleSetResult, SessionEventFragment, SessionEventsParams, SessionEventsResult,
-    SessionForkForEditParams, SessionForkForEditResult, SessionForkSideChatParams,
+    SessionForceStopOutcome, SessionForceStopParams, SessionForceStopResult,
+    SessionForkAtTurnParams, SessionForkAtTurnResult, SessionForkForEditParams,
+    SessionForkForEditResult, SessionForkOrigin, SessionForkSideChatParams,
     SessionForkSideChatResult, SessionIdResult, SessionListDiagnostic, SessionListParams,
-    SessionListResult, SessionRecoveryCandidate, SessionRecoveryRestoreParams,
-    SessionRecoveryRestoreResult, SessionSideChat, SessionSummary, SessionTrashEntry,
-    SessionTrashListResult, SessionTrashRestoreParams, SessionWaitParams, StopGeneration,
+    SessionListResult, SessionQueueEditParams, SessionQueueEditResult, SessionQueueResumeParams,
+    SessionQueueResumeResult, SessionRecoveryCandidate,
+    SessionRecoveryRestoreParams, SessionRecoveryRestoreResult, SessionSideChat, SessionSummary,
+    SessionTrashEntry, SessionTrashListResult, SessionTrashRestoreParams, SessionWaitParams,
+    StopGeneration,
 };
 use hoh_session::{
     AgentCancelCause, MAX_SAFE_INTEGER, SessionEvent, SessionId, SessionLogOffset, SessionSeq,
@@ -37,7 +41,7 @@ static SESSION_LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 use std::{
     collections::HashSet,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_EVENTS_PER_PAGE: u32 = 1000;
@@ -47,9 +51,12 @@ const MAX_SESSION_EVENTS_PAGE_BYTES: usize = 1024 * 1024;
 const DEFAULT_EMPLOYEE_ID: &str = "default";
 const TITLE_CHARS: usize = 80;
 const SIDE_CHAT_RECORD: &str = "plugin:hoh-window/side-chat";
-const CHAT_TITLE_RECORD: &str = "plugin:hoh-window/chat-title";
+pub(super) const CHAT_TITLE_RECORD: &str = "plugin:hoh-window/chat-title";
 
-fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, BoxError> {
+pub(super) fn params_of<T: serde::de::DeserializeOwned>(
+    method: &str,
+    params: Value,
+) -> Result<T, BoxError> {
     serde_json::from_value(params).map_err(|e| type_error(format!("{method}: {e}")))
 }
 
@@ -127,7 +134,7 @@ fn bounded_session_events_page(
 
 /// Title for the session list: the logged title, else a header title, else the first
 /// human message, so a session that never got a generated title is still recognisable.
-fn title_of(header: &Value, events: &[Arc<SessionEvent>]) -> String {
+pub(super) fn title_of(header: &Value, events: &[Arc<SessionEvent>]) -> String {
     // Latest `session/title` event (owner: hoh-session-title; read here without its crate).
     if let Some(title) = events
         .iter()
@@ -157,7 +164,7 @@ fn title_of(header: &Value, events: &[Arc<SessionEvent>]) -> String {
         .unwrap_or_default()
 }
 
-fn side_chat_seed_end(events: &[Arc<SessionEvent>]) -> Option<usize> {
+pub(super) fn side_chat_seed_end(events: &[Arc<SessionEvent>]) -> Option<usize> {
     let cut = events.iter().rposition(|event| {
         event.event_type() == "session/end-seed" && event.data()["inherited"] == true
     })?;
@@ -167,7 +174,30 @@ fn side_chat_seed_end(events: &[Arc<SessionEvent>]) -> Option<usize> {
         .then_some(cut)
 }
 
-fn chat_title_of(id: &SessionId, events: &[Arc<SessionEvent>]) -> Option<(SessionChatTitle, u64)> {
+const FORK_ORIGIN_RECORD: &str = "plugin:hoh-window/fork-origin";
+
+pub(super) fn fork_origin_of(
+    id: &SessionId,
+    events: &[Arc<SessionEvent>],
+) -> Option<SessionForkOrigin> {
+    events
+        .iter()
+        .rev()
+        .take_while(|event| {
+            event.event_type() != "session/end-seed" || event.data()["inherited"] != true
+        })
+        .find(|event| {
+            event.event_type() == FORK_ORIGIN_RECORD
+                && event.ignorable()
+                && event.data()["sessionId"] == id.as_ref()
+        })
+        .and_then(|event| serde_json::from_value(event.data()["origin"].clone()).ok())
+}
+
+pub(super) fn chat_title_of(
+    id: &SessionId,
+    events: &[Arc<SessionEvent>],
+) -> Option<(SessionChatTitle, u64)> {
     events
         .iter()
         .rev()
@@ -240,6 +270,9 @@ fn summary_of(
             .as_i64()
             .and_then(|value| u64::try_from(value).ok()),
         side_chat,
+        fork_origin: fork_origin_of(id, events)
+            .filter(|origin| side_parent == Some(origin.parent_session_id.as_str())),
+        delegation: delegate_task::lineage_of(id, header, events),
         chat_title,
         chat_title_seq,
         chat_title_read: journal.is_some().then_some(true),
@@ -281,19 +314,43 @@ fn edit_boundary<'a>(
 
 enum ForkBoundary {
     Edit(String),
-    SideChat,
+    SideChat { include_active_prompt: bool },
+    CompletedTurn { seq: SessionSeq, title: String },
 }
 
-fn latest_stable_boundary(events: &[Arc<SessionEvent>]) -> Option<&SessionEvent> {
-    let end = events
+fn side_chat_boundary(
+    events: &[Arc<SessionEvent>],
+    include_active_prompt: bool,
+) -> Option<&SessionEvent> {
+    let completed = events
         .iter()
         .rposition(|event| event.event_type() == "turn/end");
-    let before_first_turn = events
+    let after_completed = completed.map_or(0, |index| index + 1);
+    let active_start = events[after_completed..]
         .iter()
         .position(|event| event.event_type() == "turn/start")
-        .and_then(|index| index.checked_sub(1));
-    end.or(before_first_turn)
-        .and_then(|index| events.get(index))
+        .map(|index| index + after_completed);
+    // Include the prompt that reached the worker even during the first turn. Model output
+    // and tools for the open turn still belong to the parent.
+    let active_prompt = active_start
+        .filter(|_| include_active_prompt)
+        .and_then(|start| {
+            events[start + 1..]
+                .iter()
+                .take_while(|event| {
+                    !matches!(event.event_type(), "assistant/message" | "tool/call")
+                })
+                .find(|event| {
+                    event.event_type() == "user/message" && event.data()["source"]["kind"] == "user"
+                })
+        });
+    let before_first_turn = active_start.and_then(|index| index.checked_sub(1));
+    active_prompt
+        .or_else(|| {
+            completed
+                .or(before_first_turn)
+                .and_then(|index| events.get(index))
+        })
         .map(Arc::as_ref)
 }
 
@@ -471,12 +528,75 @@ impl HarnessSdkJsonRpcServer {
             .fork_session(
                 params.session_id,
                 params.target_session_id,
-                ForkBoundary::SideChat,
+                ForkBoundary::SideChat {
+                    include_active_prompt: params.include_active_prompt.unwrap_or_default(),
+                },
             )
             .await?;
         Ok(serde_json::to_value(SessionForkSideChatResult {
             session_id,
             seed_end_seq,
+        })?)
+    }
+
+    pub(super) async fn session_fork_at_turn(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionForkAtTurnParams = params_of("session/fork-at-turn", params)?;
+        let seq = SessionSeq::new(params.turn_end_seq)?;
+        let title = params.title.trim();
+        if title.is_empty()
+            || params.target_session_id.is_empty()
+            || params.session_id == params.target_session_id
+        {
+            return Err(type_error(
+                "A response fork requires a title and a distinct target session id.",
+            ));
+        }
+        let fork = self
+            .fork_session(
+                params.session_id.clone(),
+                params.target_session_id.clone(),
+                ForkBoundary::CompletedTurn {
+                    seq,
+                    title: title.to_owned(),
+                },
+            )
+            .await;
+        if let Err(failure) = fork {
+            let id = SessionId::from(params.target_session_id.as_str());
+            let pending = lock(&self.inner.state).creations.get(&id).cloned();
+            if let Some(pending) = pending {
+                let _ = pending.await;
+            }
+            let unavailable = {
+                let state = lock(&self.inner.state);
+                state.shutting_down || state.deleted.contains(&id) || state.deleting.contains(&id)
+            };
+            if unavailable {
+                return Err(failure);
+            }
+            let inventory = self
+                .session_inventory(SessionListParams {
+                    session_id: Some(params.target_session_id.clone()),
+                    employee_id: None,
+                    headers_only: None,
+                })
+                .await;
+            if !inventory.is_ok_and(|inventory| {
+                inventory.sessions.into_iter().any(|session| {
+                    session.id == params.target_session_id
+                        && session.fork_origin.is_some_and(|origin| {
+                            origin.parent_session_id == params.session_id
+                                && origin.source_turn_end_seq == params.turn_end_seq
+                        })
+                })
+            }) {
+                return Err(failure);
+            }
+        }
+        Ok(serde_json::to_value(SessionForkAtTurnResult {
+            session_id: params.target_session_id,
+            seed_end_seq: seq.get() + 1,
         })?)
     }
 
@@ -494,17 +614,21 @@ impl HarnessSdkJsonRpcServer {
         let source = self
             .live_agent(&source_id)
             .ok_or_else(|| error("Open the source chat before branching."))?;
-        let side_chat = matches!(boundary, ForkBoundary::SideChat);
-        if !side_chat && source.status() != AgentStatus::Idle {
+        let side_chat = matches!(boundary, ForkBoundary::SideChat { .. });
+        if matches!(&boundary, ForkBoundary::Edit(_)) && source.status() != AgentStatus::Idle {
             return Err(error("Stop the current turn before editing a message."));
         }
         let session = source.session();
         let source_header = session.header();
         let events = session.snapshot_events(None, None);
-        if side_chat && (is_subagent(&source_header) || side_chat_seed_end(&events).is_some()) {
-            return Err(error(
-                "Side chats must start from a top-level conversation.",
-            ));
+        if (side_chat || matches!(&boundary, ForkBoundary::CompletedTurn { .. }))
+            && (is_subagent(&source_header) || side_chat_seed_end(&events).is_some())
+        {
+            return Err(error(if side_chat {
+                "Side chats must start from a top-level conversation."
+            } else {
+                "Fork a response from a main conversation."
+            }));
         }
         let selection = source
             .model()
@@ -516,18 +640,33 @@ impl HarnessSdkJsonRpcServer {
                 )
             })
             .ok_or_else(|| error("Branching requires a Claude, Codex, Pi or Kimi conversation."))?;
-        let (prefix, attachments, edited_message) = match boundary {
+        let (prefix, attachments, edited_message) = match &boundary {
             ForkBoundary::Edit(message_id) => {
-                let (prefix, attachments) = edit_boundary(&events, &message_id)?;
+                let (prefix, attachments) = edit_boundary(&events, message_id)?;
                 (
                     prefix,
                     attachments,
                     Some(MessageId::from(message_id.as_str())),
                 )
             }
-            ForkBoundary::SideChat => (
-                latest_stable_boundary(&events)
+            ForkBoundary::SideChat {
+                include_active_prompt,
+            } => (
+                side_chat_boundary(&events, *include_active_prompt)
                     .ok_or_else(|| error("Start the first message before opening a side chat."))?,
+                Vec::new(),
+                None,
+            ),
+            ForkBoundary::CompletedTurn { seq, .. } => (
+                events
+                    .iter()
+                    .find(|event| {
+                        event.seq() == *seq
+                            && event.event_type() == "turn/end"
+                            && event.data()["reason"]["kind"] == "completed"
+                    })
+                    .map(Arc::as_ref)
+                    .ok_or_else(|| error("The selected completed turn is unavailable."))?,
                 Vec::new(),
                 None,
             ),
@@ -553,6 +692,29 @@ impl HarnessSdkJsonRpcServer {
                 "seq": SessionLogOffset::new(seed.len() as u64)?,
                 "time": prefix.time(),
                 "data": {},
+                "ignorable": true,
+            }))));
+        } else if let ForkBoundary::CompletedTurn { title, .. } = boundary {
+            let root_session_id = fork_origin_of(&source_id, &events)
+                .map(|origin| origin.root_session_id)
+                .unwrap_or_else(|| source_id.to_string());
+            let origin = SessionForkOrigin {
+                parent_session_id: source_id.to_string(),
+                root_session_id,
+                source_turn_end_seq: prefix.seq().get(),
+            };
+            seed.push(Arc::new(SessionEvent::from_value(json!({
+                "type": FORK_ORIGIN_RECORD,
+                "seq": SessionLogOffset::new(seed.len() as u64)?,
+                "time": prefix.time(),
+                "data": {"sessionId": id.as_ref(), "origin": origin},
+                "ignorable": true,
+            }))));
+            seed.push(Arc::new(SessionEvent::from_value(json!({
+                "type": CHAT_TITLE_RECORD,
+                "seq": SessionLogOffset::new(seed.len() as u64)?,
+                "time": prefix.time(),
+                "data": {"sessionId": id.as_ref(), "kind": SessionChatTitleKind::Manual, "title": title},
                 "ignorable": true,
             }))));
         }
@@ -604,7 +766,13 @@ impl HarnessSdkJsonRpcServer {
         };
         let creation = {
             let mut state = lock(&self.inner.state);
-            if state.shutting_down || state.deleting.contains(&source_id) {
+            if state.shutting_down
+                || state.deleting.contains(&source_id)
+                || !state
+                    .sessions
+                    .get(&source_id)
+                    .is_some_and(|current| Arc::ptr_eq(&current.handle.agent, &source))
+            {
                 return Err(error("The source chat is closing."));
             }
             if state.sessions.contains_key(&id)
@@ -704,6 +872,13 @@ impl HarnessSdkJsonRpcServer {
     pub(super) async fn session_list(&self, params: Value) -> Result<Value, BoxError> {
         self.assert_initialized()?;
         let params: SessionListParams = params_of("session/list", params)?;
+        Ok(serde_json::to_value(self.session_inventory(params).await?)?)
+    }
+
+    async fn session_inventory(
+        &self,
+        params: SessionListParams,
+    ) -> Result<SessionListResult, BoxError> {
         let only = params.session_id.as_deref().map(SessionId::from);
         let headers_only = params.headers_only.unwrap_or(false);
         let full_inventory = params.session_id.is_none() && params.employee_id.is_none();
@@ -843,12 +1018,12 @@ impl HarnessSdkJsonRpcServer {
             }
         }
         let inventory_complete = full_inventory && inventory_scanned && diagnostics.is_empty();
-        Ok(serde_json::to_value(SessionListResult {
+        Ok(SessionListResult {
             sessions,
             inventory_complete: Some(inventory_complete),
             inventory_generation,
             diagnostics,
-        })?)
+        })
     }
 
     pub(super) async fn session_recovery_restore(&self, params: Value) -> Result<Value, BoxError> {
@@ -1058,7 +1233,7 @@ impl HarnessSdkJsonRpcServer {
         result
     }
 
-    pub(super) fn cancel_queued_message(&self, params: Value) -> Result<Value, BoxError> {
+    pub(super) async fn cancel_queued_message(&self, params: Value) -> Result<Value, BoxError> {
         self.assert_initialized()?;
         let params: hoh_protocol::QueuedMessageCancelParams =
             params_of("hoh/queued-message/cancel", params)?;
@@ -1070,37 +1245,50 @@ impl HarnessSdkJsonRpcServer {
             return Err(type_error("Invalid queued message identity."));
         }
         let id = SessionId::from(params.session_id.as_str());
-        let agent = self
-            .live_agent(&id)
+        let record = self
+            .live_session(&id)
             .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
-        let is_kimi = agent.session().own_events().iter().any(|event| {
-            event.event_type() == "plugin:external-harness/session"
-                && event.data()["harness"] == "kimi"
-        });
-        if !is_kimi {
-            return Err(error(
-                "Addressed queued-message cancellation is available only for Kimi sessions.",
-            ));
+        self.assert_live_agent(&record, &id)?;
+        let agent = &record.handle.agent;
+        let native_id = MessageId::from(params.message_id.as_str());
+        let cancelled = {
+            let _admission = lock(&record.prompt_cancellation);
+            match agent.remove_queued_prompt(&native_id)? {
+                Some(cancelled) => cancelled,
+                None => {
+                    let events = agent.session().own_events();
+                    let harness = events.iter().rev()
+                        .find(|event| event.event_type() == "plugin:external-harness/session")
+                        .and_then(|event| event.data()["harness"].as_str())
+                        .ok_or_else(|| error("Addressed queued-message cancellation requires an external agent session."))?;
+                    let cancelled = agent.inbox().remove(&native_id)?;
+                    if cancelled {
+                        let event_type = if harness == "kimi" {
+                            "plugin:external-harness/kimi-inbox-cancelled"
+                        } else {
+                            "plugin:external-harness/inbox-cancelled"
+                        };
+                        append_plugin_record(agent.session(), event_type, json!({"messageIds": [params.message_id]}))?;
+                    }
+                    cancelled
+                }
+            }
+        };
+        if cancelled
+            || agent
+                .session()
+                .own_events()
+                .iter()
+                .any(|event| super::merge_back::cancelled(event, native_id.as_ref()))
+        {
+            self.flush_queue_change(&record).await?;
         }
-        let native_id = params.message_id.as_str().into();
-        // Inbox::remove is an atomic membership check: once the worker claims this message it
-        // returns false. Never call Agent::cancel here; that would stop the active parent turn.
-        if !agent.inbox().remove(&native_id)? {
-            return Ok(serde_json::to_value(
-                hoh_protocol::QueuedMessageCancelResult { cancelled: false },
-            )?);
-        }
-        append_plugin_record(
-            agent.session(),
-            "plugin:external-harness/kimi-inbox-cancelled",
-            json!({"messageIds": [params.message_id]}),
-        )?;
         Ok(serde_json::to_value(
-            hoh_protocol::QueuedMessageCancelResult { cancelled: true },
+            hoh_protocol::QueuedMessageCancelResult { cancelled },
         )?)
     }
 
-    pub(super) fn session_cancel(&self, mut params: Value) -> Result<Value, BoxError> {
+    pub(super) async fn session_cancel(&self, mut params: Value) -> Result<Value, BoxError> {
         self.assert_initialized()?;
         let stop = KimiStopGeneration::from_params(&params).map_err(type_error)?;
         let hoh_stop = StopGeneration::from_params(&params).map_err(type_error)?;
@@ -1113,46 +1301,267 @@ impl HarnessSdkJsonRpcServer {
         let record = self
             .live_session(&id)
             .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
-        let mut cancellation = lock(&record.prompt_cancellation);
-        let matches_active_run = hoh_stop
-            .as_ref()
-            .is_some_and(|stop| cancellation.stop_targets_active_run(stop));
-        if let Some(stop) = hoh_stop.as_ref() {
-            if cancellation.stop_source.as_deref() == Some(&stop.source)
-                && stop.generation <= cancellation.stop_generation
-            {
-                return Ok(json!({}));
+        let agent = &record.handle.agent;
+        (|| -> Result<(), BoxError> {
+            let mut cancellation = lock(&record.prompt_cancellation);
+            let matches_active_run = hoh_stop
+                .as_ref()
+                .is_some_and(|stop| cancellation.stop_targets_active_run(stop));
+            if hoh_stop.as_ref().is_some_and(|stop| {
+                cancellation.stop_source.as_deref() == Some(&stop.source)
+                    && stop.generation <= cancellation.stop_generation
+            }) || stop.as_ref().is_some_and(|stop| {
+                cancellation
+                    .stops
+                    .get(&stop.source)
+                    .is_some_and(|latest| stop.generation <= *latest)
+            }) {
+                return Ok(());
             }
-        }
-        if stop.as_ref().is_some_and(|stop| {
-            cancellation
-                .stops
-                .get(&stop.source)
-                .is_some_and(|latest| stop.generation <= *latest)
-        }) {
-            return Ok(json!({}));
-        }
-        // A stale target still advances the admission fence, so a prompt prepared
-        // before this Stop cannot start late. It never cancels a newer active run.
-        if hoh_stop.is_none() || matches_active_run {
-            record
-                .handle
-                .agent
-                .cancel(AgentCancelCause::User, CancelOptions::default())?;
-        }
-        cancellation.generation += 1;
-        if let Some(stop) = hoh_stop {
-            cancellation.stop_source = Some(stop.source);
-            cancellation.stop_generation = stop.generation;
-            if matches_active_run {
-                cancellation.active_run_id = None;
-                cancellation.active_message_run_id = None;
+            // Advance the admission fence even when a newer run owns the active turn.
+            let handled = match hoh_stop.as_ref().and_then(|stop| {
+                cancellation
+                    .message_for_run(stop)
+                    .map(|id| (id, stop.hold_queue))
+            }) {
+                Some((id, true)) => agent.interrupt_and_hold_queue(&id)?,
+                Some((id, false)) => {
+                    agent.cancel_prompt(&id, AgentCancelCause::User, CancelOptions::default())?
+                }
+                None => false,
+            };
+            if !handled && (hoh_stop.is_none() || matches_active_run) {
+                agent.cancel(AgentCancelCause::User, CancelOptions::default())?;
             }
-        }
-        if let Some(stop) = stop {
-            cancellation.stops.insert(stop.source, stop.generation);
-        }
+            cancellation.generation += 1;
+            if let Some(stop) = hoh_stop {
+                cancellation.stop_source = Some(stop.source);
+                cancellation.stop_generation = stop.generation;
+                if matches_active_run {
+                    cancellation.active_run_id = None;
+                    cancellation.active_message_run_id = None;
+                }
+            }
+            if let Some(stop) = stop {
+                cancellation.stops.insert(stop.source, stop.generation);
+            }
+            Ok(())
+        })()?;
+        self.flush_queue_change(&record).await?;
         Ok(json!({}))
+    }
+
+    pub(super) fn session_queue_resume(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionQueueResumeParams = params_of("session/queue/resume", params)?;
+        if params.session_id.trim().is_empty()
+            || params.message_id.as_ref().is_some_and(|id| {
+                id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+            })
+        {
+            return Err(type_error("Invalid queued message identity."));
+        }
+        let id = SessionId::from(params.session_id);
+        let record = self
+            .live_session(&id)
+            .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
+        self.assert_live_agent(&record, &id)?;
+        let _admission = lock(&record.prompt_cancellation);
+        let message = params.message_id.as_deref().map(MessageId::from);
+        let resumed = record
+            .handle
+            .agent
+            .resume_prompt_queue(message.as_ref(), true)?;
+        Ok(serde_json::to_value(SessionQueueResumeResult { resumed })?)
+    }
+
+    pub(super) async fn session_queue_steer(&self, params: Value) -> Result<Value, BoxError> {
+        let params: hoh_protocol::SessionQueueSteerParams =
+            params_of("session/queue/steer", params)?;
+        self.assert_initialized()?;
+        if params.session_id.trim().is_empty()
+            || params.message_id == params.target_message_id
+            || [
+                &params.message_id,
+                &params.target_message_id,
+                &params.command_id,
+            ]
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+        {
+            return Err(type_error("Invalid queued steer identity."));
+        }
+        let id = SessionId::from(params.session_id);
+        let record = self
+            .live_session(&id)
+            .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
+        self.assert_live_agent(&record, &id)?;
+        let steered = record
+            .handle
+            .agent
+            .steer_queued_prompt(
+                &MessageId::from(params.message_id),
+                &MessageId::from(params.target_message_id),
+                &params.command_id,
+            )
+            .await?;
+        Ok(serde_json::to_value(
+            hoh_protocol::SessionQueueSteerResult { steered },
+        )?)
+    }
+
+    pub(super) async fn session_queue_edit(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionQueueEditParams = params_of("session/queue/edit", params)?;
+        if params.session_id.trim().is_empty()
+            || [&params.message_id, &params.command_id]
+                .iter()
+                .any(|id| id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+            || params.content_blocks.is_empty()
+        {
+            return Err(type_error("Invalid queued message edit."));
+        }
+        let id = SessionId::from(params.session_id);
+        let record = self
+            .live_session(&id)
+            .ok_or_else(|| error(format!("unknown SDK session: {id}")))?;
+        let agent = &record.handle.agent;
+        if !agent.session().own_events().iter().any(|event| {
+            matches!(
+                event.event_type(),
+                "plugin:external-harness/session" | hoh_agent::WINDOW_QUEUE_ADMITTED
+            )
+        }) {
+            return Err(error("Queued editing requires an external agent session."));
+        }
+        let blocks = params
+            .content_blocks
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let content = super::durable_prompt_content(&self.inner.ctx, blocks).await?;
+        let presentation = params.prompt_presentation.map(serde_json::to_value).transpose()?;
+        let content_value = serde_json::to_value(&content)?;
+        let fingerprint = super::prompt_fingerprint(&content_value, presentation.as_ref(), false);
+        let message_id = MessageId::from(params.message_id.as_str());
+        self.assert_live_agent(&record, &id)?;
+        let updated = (|| -> Result<bool, BoxError> {
+            let mut cancellation = lock(&record.prompt_cancellation);
+            let events = agent.session().own_events();
+            let persisted = events.iter().find(|event| {
+                event.event_type() == hoh_agent::WINDOW_QUEUE_EDITED
+                    && event.ignorable()
+                    && event.data()["sessionId"] == id.as_ref()
+                    && event.data()["message"]["source"]["queuedEditCommand"] == params.command_id
+            });
+            let same_edit = if let Some(event) = persisted {
+                let accepted = &event.data()["message"];
+                Some(
+                    accepted["id"] == message_id.as_ref()
+                        && accepted["content"] == content_value
+                        && accepted["source"].get("promptPresentation") == presentation.as_ref()
+                        && accepted["source"]["queuedEditText"] == params.displayed_text,
+                )
+            } else {
+                cancellation.queued_edits.get(&params.command_id).map(
+                    |(previous_id, previous_hash, previous_text)| {
+                        previous_id == &message_id
+                            && *previous_hash == fingerprint
+                            && previous_text == &params.displayed_text
+                    },
+                )
+            };
+            let waiting = agent
+                .inbox()
+                .next_turn()
+                .into_iter()
+                .find(|queued| queued.id == message_id && queued.source.kind == "user");
+            if let Some(same_edit) = same_edit {
+                if !same_edit {
+                    return Err(error("This queued edit ID belongs to another request."));
+                }
+                return Ok(waiting.is_some_and(|message| {
+                    message
+                        .source
+                        .data
+                        .get("queuedEditCommand")
+                        .and_then(Value::as_str)
+                        == Some(params.command_id.as_str())
+                }));
+            }
+            let Some(mut message) = waiting else {
+                return Ok(false);
+            };
+            // An edit preserves the fresh-context boundary chosen at admission.
+            let fresh_context = message.source.data.get("freshContext") == Some(&Value::Bool(true));
+            let admitted_fingerprint = if fresh_context {
+                super::prompt_fingerprint(&content_value, presentation.as_ref(), true)
+            } else {
+                fingerprint
+            };
+            message.content = content;
+            message.source.data.remove("promptPresentation");
+            if let Some(presentation) = presentation {
+                message
+                    .source
+                    .data
+                    .insert("promptPresentation".into(), presentation);
+            }
+            message
+                .source
+                .data
+                .insert("queuedEditText".into(), json!(params.displayed_text));
+            message
+                .source
+                .data
+                .insert("queuedEditCommand".into(), json!(params.command_id));
+            let updated = agent.replace_queued_prompt(&message_id, message)?;
+            if updated {
+                cancellation
+                    .admitted_prompts
+                    .insert(message_id.clone(), admitted_fingerprint);
+                cancellation.queued_edits.insert(
+                    params.command_id,
+                    (message_id, fingerprint, params.displayed_text),
+                );
+            }
+            Ok(updated)
+        })()?;
+        if updated {
+            self.flush_queue_change(&record).await?;
+        }
+        Ok(serde_json::to_value(SessionQueueEditResult { updated })?)
+    }
+
+    pub(super) async fn session_force_stop(&self, params: Value) -> Result<Value, BoxError> {
+        self.assert_initialized()?;
+        let params: SessionForceStopParams = params_of("session/force-stop", params)?;
+        if params.session_id.trim().is_empty()
+            || params.message_id.trim().is_empty()
+            || params.message_id.len() > 128
+            || params.message_id.chars().any(char::is_control)
+        {
+            return Err(type_error("Invalid prompt identity for force stop."));
+        }
+        let id = SessionId::from(params.session_id);
+        let message = MessageId::from(params.message_id.as_str());
+        let stop = self
+            .live_agent(&id)
+            .and_then(|agent| agent.force_stop_provider(&message));
+        let outcome = match stop {
+            Some(stop) => {
+                if tokio::time::timeout(Duration::from_secs(2), stop)
+                    .await
+                    .is_ok()
+                {
+                    SessionForceStopOutcome::Released
+                } else {
+                    SessionForceStopOutcome::Releasing
+                }
+            }
+            None => SessionForceStopOutcome::Superseded,
+        };
+        Ok(serde_json::to_value(SessionForceStopResult { outcome })?)
     }
 
     /// Host mode asks the user before a privileged call runs. Outside host mode no mac can be

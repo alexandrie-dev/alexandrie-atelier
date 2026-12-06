@@ -23,6 +23,33 @@
         "default",
         "plan"
       ]
+    },
+    "freshContext": {
+      "description": "Begin a new native conversation for this message in the same Atelier chat.",
+      "type": "boolean"
+    },
+    "promptPresentation": {
+      "description": "Local text and reference chips for the timeline. Model input is carried in contentBlocks.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "minItems": 1,
+          "maxItems": 200
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "records"
+      ]
     }
   },
   "additionalProperties": false,

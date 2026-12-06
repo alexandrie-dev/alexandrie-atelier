@@ -88,6 +88,59 @@ async fn idempotent_prompt_returns_receipt_only_for_identical_durable_message() 
 }
 
 #[tokio::test]
+async fn prompt_presentation_is_durable_and_part_of_the_message_identity() {
+    let h = Env::new().await;
+    h.initialize().await;
+    let presentation = json!({
+        "text": "[Existing chat](t3-context://v1/thread/chat-x)",
+        "records": [{"version":1,"kind":"thread","contextId":"chat-x","environmentId":"hoh-local","threadId":"old-chat","label":"Existing chat","title":"Existing chat"}]
+    });
+    let request = json!({
+        "sessionId": "context-presentation", "messageId": "with-context",
+        "contentBlocks": [{"type":"text","text":"The selected excerpt reached the agent."}],
+        "promptPresentation": presentation,
+    });
+    let accepted = h
+        .server
+        .handle_request("session/prompt", request.clone())
+        .await
+        .unwrap();
+    h.wait("context-presentation").await;
+    let agent = h.agent("context-presentation");
+    let saved = agent
+        .session()
+        .own_events()
+        .iter()
+        .find(|event| event.event_type() == "user/message")
+        .unwrap()
+        .data()
+        .clone();
+    assert_eq!(saved["source"]["promptPresentation"], presentation);
+    assert_eq!(saved["content"], request["contentBlocks"]);
+    assert_eq!(
+        h.server
+            .handle_request("session/prompt", request.clone())
+            .await
+            .unwrap(),
+        accepted
+    );
+    let mut changed_display = request;
+    changed_display["promptPresentation"]["text"] = json!("A different display label");
+    let error = h
+        .server
+        .handle_request("session/prompt", changed_display)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("already accepted with different content"),
+        "{error}"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn queued_kimi_message_cancellation_removes_only_the_exact_unclaimed_inbox_item() {
     let h = Env::new().await;
     h.initialize().await;
@@ -121,7 +174,11 @@ async fn queued_kimi_message_cancellation_removes_only_the_exact_unclaimed_inbox
         .unwrap();
     assert_eq!(result, json!({"cancelled":true}));
     assert!(agent.inbox().next_turn().is_empty());
-    assert_eq!(agent.status(), AgentStatus::Idle, "addressed cancellation must not stop the parent agent");
+    assert_eq!(
+        agent.status(),
+        AgentStatus::Idle,
+        "addressed cancellation must not stop the parent agent"
+    );
     assert!(agent.session().own_events().iter().any(|event| {
         event.event_type() == "plugin:external-harness/kimi-inbox-cancelled"
             && event.data()["messageIds"][0] == "kimi-native-queued-id"
@@ -951,20 +1008,21 @@ async fn cancel_invalidates_a_model_prompt_waiting_on_attachment_storage() {
     h.wait("cancel-admission").await;
     assert!(!types(&agent).iter().any(|kind| kind == "user/message"));
 
-    h.server.handle_request(
-        "session/prompt",
-        json!({
-            "sessionId": "cancel-admission",
-            "messageId": "after-stop",
-            "executorModel": "kimi-code/pro",
-            "hohStopGeneration": {
-                "source": "window-a",
-                "generation": 1,
-                "runId": "run-after-stop"
-            },
-            "contentBlocks": [{"type":"text","text":"Sent after Stop"}]
-        }),
-    )
+    h.server
+        .handle_request(
+            "session/prompt",
+            json!({
+                "sessionId": "cancel-admission",
+                "messageId": "after-stop",
+                "executorModel": "kimi-code/pro",
+                "hohStopGeneration": {
+                    "source": "window-a",
+                    "generation": 1,
+                    "runId": "run-after-stop"
+                },
+                "contentBlocks": [{"type":"text","text":"Sent after Stop"}]
+            }),
+        )
         .await
         .unwrap();
     h.wait("cancel-admission").await;

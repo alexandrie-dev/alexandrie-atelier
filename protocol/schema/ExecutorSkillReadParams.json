@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorSkillReadParams",
+  "type": "object",
+  "properties": {
+    "executor": {
+      "type": "string"
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "skillId": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "executor",
+    "cwd",
+    "skillId"
+  ]
+}

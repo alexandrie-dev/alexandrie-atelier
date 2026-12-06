@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQuestionAttachmentsPrepareResult",
+  "type": "object",
+  "properties": {
+    "receipt": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "receipt"
+  ],
+  "x-method": "session/question/attachments/prepare"
+}

@@ -1,5 +1,5 @@
 //! Native host approval path. Cryptographic records stay owned by `hoh-protocol`.
-use crate::{ApprovalOutcome, ApprovalRequest};
+use crate::{ApprovalAnswer, ApprovalOutcome, ApprovalRequest};
 use futures_util::future::BoxFuture;
 use hoh_error::BoxError;
 use hoh_kernel::Context;
@@ -46,14 +46,14 @@ impl HostApprovalMode {
         context: &Context,
         approval: Arc<ApprovalRequest>,
         approval_id: &str,
-    ) -> ApprovalOutcome {
+    ) -> ApprovalAnswer {
         let request = match build_request(&approval, approval_id, now_ms()) {
             Ok(request) => request,
             Err(error) => {
                 context
                     .logger()
                     .warn(format!("host approval request was invalid: {error}"));
-                return ApprovalOutcome::Unavailable;
+                return ApprovalOutcome::Unavailable.into();
             }
         };
         self.ask(context, request, approval.signal.as_ref()).await
@@ -66,19 +66,29 @@ impl HostApprovalMode {
         context: &Context,
         request: HostApprovalRequest,
         signal: Option<&AbortSignal>,
-    ) -> ApprovalOutcome {
+    ) -> ApprovalAnswer {
+        let can_allow_for_session = hoh_protocol::approval::offers_session_approval(&request);
         let pending = ApprovalPending {
             approval_id: request.approval_id.clone(),
             session_id: request.session_id.clone(),
             risk: request.risk.clone(),
             human_text: request.human_text.clone(),
             expires_at: request.expires_at,
+            details: if can_allow_for_session && request.tool_name == "edit_file" {
+                request.details.clone()
+            } else {
+                None
+            },
+            can_allow_for_session,
+            supports_rejection_feedback: hoh_protocol::approval::offers_rejection_feedback(
+                &request,
+            ),
         };
         if let Err(error) = self.notify("approval.pending", &pending) {
             context.logger().warn(format!(
                 "host approval pending notification failed: {error}"
             ));
-            return ApprovalOutcome::Unavailable;
+            return ApprovalOutcome::Unavailable.into();
         }
 
         let mut deadline = match deadline(
@@ -91,7 +101,11 @@ impl HostApprovalMode {
                 context
                     .logger()
                     .warn(format!("host approval deadline failed: {error}"));
-                return self.finish(context, &request.approval_id, ApprovalOutcome::Unavailable);
+                return self.finish(
+                    context,
+                    &request.approval_id,
+                    ApprovalOutcome::Unavailable.into(),
+                );
             }
         };
         let params = match serde_json::to_value(&request) {
@@ -100,19 +114,23 @@ impl HostApprovalMode {
                 context.logger().warn(format!(
                     "host approval request serialization failed: {error}"
                 ));
-                return self.finish(context, &request.approval_id, ApprovalOutcome::Unavailable);
+                return self.finish(
+                    context,
+                    &request.approval_id,
+                    ApprovalOutcome::Unavailable.into(),
+                );
             }
         };
         let answer = self
             .peer
             .request("approval/request", params, Some(deadline.signal.clone()));
-        let outcome = tokio::select! {
+        let reply = tokio::select! {
             biased;
-            _ = deadline.signal.cancelled() => ApprovalOutcome::Cancelled,
+            _ = deadline.signal.cancelled() => ApprovalOutcome::Cancelled.into(),
             answer = answer => self.verify_answer(context, &request, answer),
         };
         deadline.dispose();
-        self.finish(context, &request.approval_id, outcome)
+        self.finish(context, &request.approval_id, reply)
     }
 
     /// Ask for one privileged JSON-RPC method call; only `allowed-once` lets it run.
@@ -126,7 +144,7 @@ impl HostApprovalMode {
         let expires_at = now_ms().saturating_add(HOST_APPROVAL_LIFETIME.as_millis() as u64);
         let request = crate::method::build_method_request(method, params, approval_id, expires_at)
             .map_err(|error| format!("{method} cannot be approved: {error}"))?;
-        match self.ask(context, request, None).await {
+        match self.ask(context, request, None).await.outcome {
             ApprovalOutcome::AllowedOnce => Ok(()),
             outcome => Err(format!("{method} was not approved: {}", outcome.as_str()).into()),
         }
@@ -137,7 +155,7 @@ impl HostApprovalMode {
         context: &Context,
         request: &HostApprovalRequest,
         answer: Result<Value, BoxError>,
-    ) -> ApprovalOutcome {
+    ) -> ApprovalAnswer {
         let decision = match answer.map_err(|error| error.to_string()).and_then(|value| {
             serde_json::from_value::<HostApprovalDecision>(value).map_err(|error| error.to_string())
         }) {
@@ -146,7 +164,7 @@ impl HostApprovalMode {
                 context
                     .logger()
                     .warn(format!("host approval answer was unavailable: {error}"));
-                return ApprovalOutcome::Unavailable;
+                return ApprovalOutcome::Unavailable.into();
             }
         };
         if let Err(error) =
@@ -155,27 +173,30 @@ impl HostApprovalMode {
             context
                 .logger()
                 .warn(format!("host approval answer was rejected: {error}"));
-            return ApprovalOutcome::Unavailable;
+            return ApprovalOutcome::Unavailable.into();
         }
-        from_protocol(decision.outcome)
+        ApprovalAnswer {
+            outcome: from_protocol(decision.outcome),
+            feedback: decision.feedback,
+        }
     }
 
     fn finish(
         &self,
         context: &Context,
         approval_id: &str,
-        outcome: ApprovalOutcome,
-    ) -> ApprovalOutcome {
+        reply: ApprovalAnswer,
+    ) -> ApprovalAnswer {
         let resolved = ApprovalResolved {
             approval_id: approval_id.to_owned(),
-            outcome: to_protocol(outcome),
+            outcome: to_protocol(reply.outcome),
         };
         if let Err(error) = self.notify("approval.resolved", &resolved) {
             context.logger().warn(format!(
                 "host approval resolved notification failed: {error}"
             ));
         }
-        outcome
+        reply
     }
 
     fn notify<T: serde::Serialize>(
@@ -258,6 +279,12 @@ fn build_request(
     if let Some(reason) = &reason {
         params.insert("reason".into(), Value::String(reason.clone()));
     }
+    if approval.can_allow_for_session {
+        params.insert("canAllowForSession".into(), Value::Bool(true));
+    }
+    if approval.supports_rejection_feedback {
+        params.insert("supportsRejectionFeedback".into(), Value::Bool(true));
+    }
     let action = json!({"method":"approval/request","params":params});
     let request = HostApprovalRequest {
         session_id: approval.agent.session().id().to_string(),
@@ -326,6 +353,7 @@ fn now_ms() -> u64 {
 fn from_protocol(outcome: ProtocolOutcome) -> ApprovalOutcome {
     match outcome {
         ProtocolOutcome::AllowedOnce => ApprovalOutcome::AllowedOnce,
+        ProtocolOutcome::AllowedForSession => ApprovalOutcome::AllowedForSession,
         ProtocolOutcome::Rejected => ApprovalOutcome::Rejected,
         ProtocolOutcome::Cancelled => ApprovalOutcome::Cancelled,
         ProtocolOutcome::Unavailable => ApprovalOutcome::Unavailable,
@@ -335,6 +363,7 @@ fn from_protocol(outcome: ProtocolOutcome) -> ApprovalOutcome {
 fn to_protocol(outcome: ApprovalOutcome) -> ProtocolOutcome {
     match outcome {
         ApprovalOutcome::AllowedOnce => ProtocolOutcome::AllowedOnce,
+        ApprovalOutcome::AllowedForSession => ProtocolOutcome::AllowedForSession,
         ApprovalOutcome::Rejected => ProtocolOutcome::Rejected,
         ApprovalOutcome::Cancelled => ProtocolOutcome::Cancelled,
         ApprovalOutcome::Unavailable => ProtocolOutcome::Unavailable,

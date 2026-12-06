@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/executor/session/restart","method":"hoh/executor/session/restart","params":{"sessionId":"chat-a"}}
