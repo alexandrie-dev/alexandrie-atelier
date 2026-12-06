@@ -181,6 +181,25 @@ mod startup_notice_tests {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let mut args = std::env::args_os();
+        if args
+            .next()
+            .is_some_and(|program| program.to_str().is_none())
+        {
+            // GTK 3 reads argv[0] as UTF-8. Re-exec the same binary with a valid name.
+            let error = std::process::Command::new("/proc/self/exe")
+                .arg0("hoh-desktop")
+                .args(args)
+                .exec();
+            eprintln!("Failed to restart Atelier with a UTF-8 launch name: {error}");
+            std::process::exit(1);
+        }
+    }
+
     #[cfg(all(feature = "probe", target_os = "linux"))]
     hoh_desktop::probe::trace("process:start");
     let context = tauri::generate_context!();
