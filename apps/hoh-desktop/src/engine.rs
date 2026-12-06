@@ -313,6 +313,10 @@ pub(crate) fn process_exited(child: &mut Child) -> bool {
 }
 
 pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
+    kill_and_wait_status(child).map(drop)
+}
+
+pub(crate) fn kill_and_wait_status(child: &mut Child) -> io::Result<ExitStatus> {
     // The child is not reaped yet, so its process-group id cannot have been reused.
     #[cfg(unix)]
     let group = -(child.id() as libc::pid_t);
@@ -323,7 +327,7 @@ pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
         None
     };
     let _ = child.kill();
-    wait_for_exit(child, Instant::now() + SHUTDOWN_GRACE)?;
+    let status = wait_for_exit(child, Instant::now() + SHUTDOWN_GRACE)?;
     #[cfg(unix)]
     if let Some(error) = group_error {
         // Darwin can return EPERM when the unreaped child is the only member left.
@@ -333,11 +337,11 @@ pub(crate) fn kill_and_wait(child: &mut Child) -> io::Result<()> {
             && unsafe { libc::kill(group, 0) } < 0
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         {
-            return Ok(());
+            return Ok(status);
         }
         return Err(error);
     }
-    Ok(())
+    Ok(status)
 }
 impl Drop for StdioTransport {
     fn drop(&mut self) {

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/merge-back","method":"session/merge-back","params":{"sessionId":"session-1","sourceSessionId":"session-fork-1","sourceTurnEndSeq":21,"commandId":"merge-1"}}

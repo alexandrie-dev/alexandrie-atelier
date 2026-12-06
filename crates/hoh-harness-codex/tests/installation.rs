@@ -114,6 +114,7 @@ fn start_params(temp: &TempDir) -> StartParams {
         service_tier: None,
         interaction_mode: Default::default(),
         policy: Default::default(),
+        managed_delegation: false,
         resume: None,
     }
 }

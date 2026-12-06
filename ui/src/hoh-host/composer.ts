@@ -3,7 +3,8 @@
 // and pictures (T3 uploads them: `attachments.createUploadUrl`, then the bytes to that address; the older
 // `assets.persistChatAttachments` with data URLs too; then the bytes go to the engine with `session/prompt`).
 
-import type { HohExecutor } from './config.ts';
+import { isHohExecutor, type HohExecutor } from './config.ts';
+import { DELEGATED_COMPLETION_SOURCE } from './delegated-tasks.ts';
 
 /** T3's send-turn limits (packages/contracts/src/chatAttachment.ts). */
 export const MAX_ATTACHMENTS = 100;
@@ -20,7 +21,7 @@ const MAX_IMAGE_DATA_URL_CHARS = 14_000_000;
 export const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
 
 /** A picture the window gave, kept until its message goes to the engine (which keeps its own copy). */
-export interface KeptImage { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number; readonly data: string }
+export interface KeptImage { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number; readonly data: string; readonly questionDraftKey?: string }
 
 /** The decoded size of canonical base64, or null when it is not canonical base64. */
 function base64Bytes(data: string): number | null {
@@ -74,6 +75,7 @@ export interface UploadSlot {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly expiresAt: number;
+  readonly questionDraftKey?: string;
   receiving?: boolean;
 }
 
@@ -84,6 +86,7 @@ export interface KeptFile {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly blob: Blob;
+  readonly questionDraftKey?: string;
 }
 
 export type KeptAttachment = KeptImage | KeptFile;
@@ -145,6 +148,35 @@ export function journalFiles(blocks: unknown): { file: ShownFile; reference: Fil
   });
 }
 
+export function journalQueuedPrompt(sessionId: string, event: { type?: unknown; data?: any }) {
+  if (event.type !== 'plugin:external-harness/queued-user' && event.type !== 'plugin:external-harness/queued-user-edit') return;
+  const message = event.data?.message;
+  if (event.data?.sessionId !== sessionId || typeof message?.id !== 'string' || !message.id
+    || !['user', DELEGATED_COMPLETION_SOURCE].includes(message.source?.kind)
+    || message.source.atelierQueuedUser !== true || !Array.isArray(message.content)) return;
+  return { message, edited: event.type === 'plugin:external-harness/queued-user-edit' };
+}
+
+export function queuedJournalAttachments(blocks: readonly any[]) {
+  return blocks.flatMap<{ attachment: ShownFile | Omit<KeptImage, 'data'>; block: Record<string, unknown> }>((block, index) => {
+    if (block?.type === 'file') {
+      const saved = journalFiles([block])[0];
+      return saved ? [{ attachment: saved.file, block }] : [];
+    }
+    if (block?.type !== 'image') return [];
+    const ref = block.attachment;
+    if (typeof ref?.attachmentId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(ref.attachmentId)
+      || !IMAGE_TYPES.has(ref.mediaType) || !Number.isSafeInteger(ref.bytes) || ref.bytes < 1 || ref.bytes > MAX_IMAGE_BYTES) return [];
+    return [{
+      attachment: {
+        type: 'image', id: `queued-image-${ref.attachmentId.slice(7)}-${index}`,
+        name: typeof ref.name === 'string' && ref.name ? ref.name : 'image', mimeType: ref.mediaType, sizeBytes: ref.bytes,
+      },
+      block,
+    }];
+  });
+}
+
 export function bytesOfBase64(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
@@ -159,8 +191,29 @@ export function base64Of(bytes: Uint8Array): string {
   return btoa(text);
 }
 
+export const SKILL_PREVIEW_PREFIX = 'hoh-skill:';
+const SKILL_PREVIEW_ID = /^[a-f0-9]{64}$/;
+
+/** T3 carries local skill references in its path field. The provider file stays in the engine. */
+export function skillPreviewRequest(path: string) {
+  if (typeof path !== 'string' || path.length > 16_384 || !path.startsWith(SKILL_PREVIEW_PREFIX)) return undefined;
+  try {
+    const route: unknown = JSON.parse(decodeURIComponent(path.slice(SKILL_PREVIEW_PREFIX.length)));
+    if (!Array.isArray(route) || route.length !== 3) return undefined;
+    const [executor, cwd, skillId] = route;
+    if (typeof executor === 'string' && isHohExecutor(executor)
+      && typeof cwd === 'string' && cwd.length > 0
+      && typeof skillId === 'string' && SKILL_PREVIEW_ID.test(skillId)) {
+      return { executor, cwd, skillId };
+    }
+  } catch {
+    // Older catalogs and skills with no source only carry the skill name.
+  }
+  return undefined;
+}
+
 /** The engine's answer to `hoh/executor/commands` as T3's workspace snapshot of that folder (contracts/server.ts). */
-export function workspaceSnapshot(cwd: string, checkedAt: string, found: any) {
+export function workspaceSnapshot(cwd: string, checkedAt: string, found: any, executor?: HohExecutor) {
   const list = (value: unknown) => (Array.isArray(value) ? value : []).filter((entry: any) => typeof entry?.name === 'string' && entry.name.trim());
   return {
     cwd, checkedAt,
@@ -169,9 +222,13 @@ export function workspaceSnapshot(cwd: string, checkedAt: string, found: any) {
       ...(typeof command.description === 'string' && command.description.trim() ? { description: command.description.trim() } : {}),
       ...(typeof command.argumentHint === 'string' && command.argumentHint.trim() ? { input: { hint: command.argumentHint.trim() } } : {}),
     })),
-    // The engine exposes skill names, so there is no instruction file to open here.
     skills: list(found?.skills).map((skill: any) => ({
-      name: skill.name.trim(), path: `hoh-skill:${skill.name.trim()}`, enabled: true,
+      name: skill.name.trim(),
+      path: SKILL_PREVIEW_PREFIX + (executor && found?.executor === executor && typeof found?.cwd === 'string'
+        && typeof skill.previewId === 'string' && SKILL_PREVIEW_ID.test(skill.previewId)
+        ? encodeURIComponent(JSON.stringify([executor, found.cwd, skill.previewId]))
+        : skill.name.trim()),
+      enabled: true,
       ...(typeof skill.description === 'string' && skill.description.trim() ? { description: skill.description.trim() } : {}),
     })),
     ...(typeof found?.skillsError === 'string' && found.skillsError.trim() ? { skillsError: found.skillsError.trim() } : {}),

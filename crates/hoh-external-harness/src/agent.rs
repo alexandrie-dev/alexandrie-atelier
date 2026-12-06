@@ -30,8 +30,8 @@ use hoh_llm::{
 };
 use hoh_scope::ScopeKey;
 use hoh_session::{
-    AgentCancelCause, Session, SessionEvent, SessionId, SessionSeq, SurfaceIntent, SurfaceOp,
-    append_plugin_record,
+    AgentCancelCause, Session, SessionEvent, SessionId, SessionSeq, Sessions, SurfaceIntent,
+    SurfaceOp, append_plugin_record,
 };
 use hoh_timeout::{AbortController, AbortSignal};
 use hoh_user_approval::{ApprovalOutcome, ApprovalRequest, DisplayReason};
@@ -44,13 +44,13 @@ use tokio_util::sync::CancellationToken;
 use crate::contract::{
     AccessMode, ApprovalDecision, ApprovalMode, EndReason, FileChange, FileChangeKind,
     HarnessAction, HarnessBackgroundTask, HarnessEvent, HarnessFailure, HarnessGoal,
-    HarnessGoalStatus, HarnessPolicy, HarnessQuestion, HarnessResponse, HarnessSubagentStatus,
-    HarnessSubagentUpdate, HarnessTelemetry, HarnessTelemetryRecord, HarnessWorkflowProgress,
-    InteractionMode, ItemOutcome, NativeSessionId, NetworkAccess, PromptImage, PromptParams,
-    QuestionAnswer, RespondParams, SUBAGENT_RECORD, SandboxMode, StartParams, TELEMETRY_RECORD,
-    code,
+    HarnessGoalStatus, HarnessPolicy, HarnessQuestion, HarnessResponse, HarnessSubagentItem,
+    HarnessSubagentStatus, HarnessSubagentUpdate, HarnessTelemetry, HarnessTelemetryRecord,
+    HarnessWorkflowProgress, InteractionMode, ItemOutcome, NativeSessionId, NetworkAccess,
+    PromptImage, PromptParams, QuestionAnswer, RespondParams, SUBAGENT_RECORD, SandboxMode,
+    StartParams, TELEMETRY_RECORD, code,
 };
-use crate::executor::{BINDING_RECORD, Launched, Shared};
+use crate::executor::{BINDING_RECORD, Launched, Shared, supports_fresh_context};
 use crate::harness::HarnessSession;
 use crate::redact::{ready_to_show, redact, redact_value};
 
@@ -77,6 +77,20 @@ fn telemetry_text(text: &str) -> String {
         text.truncate(end);
     }
     text
+}
+
+fn scrub_subagent_item(item: &mut HarnessSubagentItem) -> bool {
+    if item.id.is_empty() || item.id.len() > 1024 {
+        return false;
+    }
+    item.title = item.title.as_deref().map(telemetry_text);
+    item.input = item.input.as_deref().map(telemetry_text);
+    let mut text = redact(&item.text);
+    if text.len() > MAX_OUTPUT_CHARS {
+        text.truncate(text.floor_char_boundary(MAX_OUTPUT_CHARS));
+    }
+    item.text = text;
+    true
 }
 
 fn scrub_background_task(task: &mut HarnessBackgroundTask) {
@@ -245,8 +259,10 @@ const NEVER_RULE: &str = "This applies only to commands whose working folder, ar
 const TASK_SETTLE: Duration = Duration::from_secs(10);
 /// The `turn/end` error code of a turn whose opening events could not be written.
 const TURN_OPEN_FAILED: &str = "turn-open-failed";
+const FRESH_BINDING_REQUIRED: &str = "The executor did not create an isolated native conversation.";
 /// The model an answer is attributed to when none was selected: the harness's own default.
 const DEFAULT_MODEL: &str = "default";
+const QUEUE_HOLD_RECORD: &str = "plugin:external-harness/queue-hold";
 
 pub(crate) struct ExternalAgent {
     me: Weak<ExternalAgent>,
@@ -258,6 +274,8 @@ pub(crate) struct ExternalAgent {
     options: AgentOptions,
     model: ExternalModel,
     inbox: ExternalInbox,
+    recovery_queue_hold: Option<QueueHold>,
+    uncertain_steers: Vec<Value>,
     deletion_gate: hoh_agent::DeletionGate,
     status: watch::Sender<AgentStatus>,
     wake: Notify,
@@ -268,7 +286,10 @@ pub(crate) struct ExternalAgent {
 #[derive(Default)]
 struct State {
     last_turn: u64,
+    command_outputs: HashMap<String, CommandOutputBuffer>,
     native: Option<NativeSessionId>,
+    /// Binding reset in this chat. Seeded history before it is no longer model context.
+    fresh_context_boundary: Option<SessionSeq>,
     goal_resume_pending: bool,
     /// The model the last binding record names.
     recorded_model: Option<String>,
@@ -278,12 +299,19 @@ struct State {
     active_subagents: HashSet<String>,
     /// The open turn.
     abort: Option<Arc<AbortController>>,
+    claimed_prompt: Option<MessageId>,
+    last_started_prompt: Option<MessageId>,
+    provider_stop: ProviderStop,
+    discard_claimed_input: bool,
     cause: Option<AgentCancelCause>,
     /// A wake asked for work that sits only in the next-step list.
     wake_pending: bool,
+    editing_queue: bool,
+    recovered_queue: bool,
     /// The input of a turn that could not be opened went back to the inbox: it waits for the
     /// next wake instead of being retried at once.
     held: bool,
+    queue_hold: QueueHold,
     /// The session is being unloaded: no turn starts any more.
     closed: bool,
     /// The effort level of the turns (HOH-40): the one the last prompt named, when the harness
@@ -296,6 +324,57 @@ struct State {
     access: AccessMode,
     /// T3's interaction mode for the current turn. A wake without a prompt keeps it.
     interaction_mode: InteractionMode,
+}
+
+#[derive(Clone, Copy, Default)]
+struct QueueHold {
+    revision: u64,
+    held: bool,
+}
+
+impl QueueHold {
+    fn restore(session: &Session) -> Self {
+        session
+            .own_events()
+            .iter()
+            .filter(|event| event.event_type() == QUEUE_HOLD_RECORD)
+            .filter_map(|event| {
+                let data = event.data();
+                if data["sessionId"] != session.id().as_ref() {
+                    return None;
+                }
+                Some(Self {
+                    revision: data["revision"].as_u64()?,
+                    held: data["held"].as_bool()?,
+                })
+            })
+            .max_by_key(|hold| hold.revision)
+            .unwrap_or_default()
+    }
+
+    fn set(&mut self, held: bool) -> Option<Self> {
+        if self.held == held {
+            return None;
+        }
+        self.held = held;
+        self.revision += 1;
+        Some(*self)
+    }
+}
+
+#[derive(Clone, Default)]
+struct ProviderStop {
+    requested: CancellationToken,
+    finished: CancellationToken,
+}
+
+struct QueueEdit<'a>(&'a ExternalAgent);
+
+impl Drop for QueueEdit<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).editing_queue = false;
+        self.0.wake.notify_one();
+    }
 }
 
 pub(crate) struct NewAgent {
@@ -343,12 +422,26 @@ fn recorded_active_subagents(session: &Session, harness: &str) -> HashSet<String
     active
 }
 
+fn fresh_context_message_id(event: &SessionEvent) -> Option<&str> {
+    (event.event_type() == BINDING_RECORD && event.data()["nativeSessionId"].is_null())
+        .then(|| event.data()["freshContextMessageId"].as_str())
+        .flatten()
+}
+
 impl ExternalAgent {
     pub(crate) fn new(init: NewAgent) -> Arc<ExternalAgent> {
         init.shared
             .choices
             .serve_prompts(init.session.id().as_ref(), &init.shared.name);
         let access = init.shared.access_for(init.session.id().as_ref());
+        let queue = crate::queued_prompts::recover(&init.session, &init.shared.name);
+        let mut queue_hold = QueueHold::restore(&init.session);
+        let recovered_queue = !queue.pending.is_empty();
+        let recovery_queue_hold = if recovered_queue {
+            queue_hold.set(true)
+        } else {
+            None
+        };
         let model = ExternalModel {
             provider: init.shared.name.clone(),
             model: Mutex::new(init.model.clone()),
@@ -360,6 +453,13 @@ impl ExternalAgent {
         } else {
             HashSet::new()
         };
+        let fresh_context_boundary = init
+            .session
+            .own_events()
+            .iter()
+            .rev()
+            .find(|event| fresh_context_message_id(event).is_some())
+            .map(|event| event.seq());
         Arc::new_cyclic(|me| ExternalAgent {
             me: me.clone(),
             id: init.session.id().clone(),
@@ -369,16 +469,26 @@ impl ExternalAgent {
             scope_key: init.scope_key,
             options: init.options,
             model,
-            inbox: ExternalInbox::default(),
+            inbox: ExternalInbox {
+                state: Mutex::new(InboxState {
+                    next_turn: queue.pending,
+                    ..InboxState::default()
+                }),
+            },
+            recovery_queue_hold,
+            uncertain_steers: queue.uncertain_steers,
             deletion_gate: hoh_agent::DeletionGate::default(),
             status: watch::channel(AgentStatus::Idle).0,
             wake: Notify::new(),
             state: Mutex::new(State {
                 last_turn: init.last_turn,
                 native: init.native,
+                fresh_context_boundary,
                 recorded_model: init.model,
                 access,
                 active_subagents,
+                queue_hold,
+                recovered_queue,
                 ..State::default()
             }),
             revision: AtomicU64::new(0),
@@ -468,7 +578,7 @@ impl ExternalAgent {
 
     /// Record the native id durably with the model it runs, when either is new (`replaces`: a
     /// lost id it replaces).
-    fn record_native(&self, id: &NativeSessionId, replaces: Option<&NativeSessionId>) {
+    fn record_native(&self, id: &NativeSessionId, replaces: Option<&NativeSessionId>) -> bool {
         let model = lock(&self.model.model).clone();
         {
             let state = lock(&self.state);
@@ -476,8 +586,15 @@ impl ExternalAgent {
                 && state.recorded_model == model
                 && replaces.is_none()
             {
-                return;
+                return true;
             }
+        }
+        if self.is_retired_native(id) {
+            self.ctx.logger().warn(format_args!(
+                "{} tried to reinstate a retired native conversation",
+                self.shared.name
+            ));
+            return false;
         }
         let mut data = json!({"harness": self.shared.name, "nativeSessionId": id});
         if let Some(model) = &model {
@@ -501,6 +618,58 @@ impl ExternalAgent {
                 .logger()
                 .warn(format_args!("cannot record native session id: {error}")),
         }
+        true
+    }
+
+    fn is_retired_native(&self, id: &NativeSessionId) -> bool {
+        let boundary = lock(&self.state).fresh_context_boundary;
+        boundary.is_some_and(|boundary| {
+            self.session
+                .snapshot_events(None, None)
+                .iter()
+                .any(|event| {
+                    event.seq() < boundary
+                        && event.event_type() == BINDING_RECORD
+                        && event.data()["nativeSessionId"].as_str() == Some(id.as_ref())
+                })
+        })
+    }
+
+    async fn reset_native_context(
+        &self,
+        live: &mut Option<LiveSession>,
+        message_id: &MessageId,
+    ) -> Result<(), BoxError> {
+        let events = self.session.own_events();
+        let latest = events
+            .iter()
+            .rev()
+            .find(|event| event.event_type() == BINDING_RECORD);
+        // If a write failed before the user message, a retry of the same claim keeps its reset.
+        let boundary = match latest {
+            Some(event) if fresh_context_message_id(event) == Some(message_id.as_ref()) => {
+                event.seq()
+            }
+            _ => append_plugin_record(
+                &self.session,
+                BINDING_RECORD,
+                json!({"harness": self.shared.name, "nativeSessionId": null, "freshContextMessageId": message_id}),
+            )?,
+        };
+        {
+            let mut state = lock(&self.state);
+            state.fresh_context_boundary = Some(boundary);
+            state.native = None;
+            state.goal_resume_pending = false;
+            state.control = None;
+        }
+        if let Some(mut old) = live.take() {
+            self.shared.forget_launch(self.id.as_ref(), &old.control);
+            self.terminate_harness(&mut old).await;
+        }
+        // Persist the reset before journaling the accepted prompt or starting its provider.
+        self.shared.sessions.flush(&self.session).await?;
+        Ok(())
     }
 
     /// Preserve bounded, redacted provider telemetry as an ignorable session record. The
@@ -533,6 +702,13 @@ impl ExternalAgent {
         ] {
             *field = field.as_deref().map(telemetry_text);
         }
+        if update
+            .item
+            .as_mut()
+            .is_some_and(|item| !scrub_subagent_item(item))
+        {
+            return;
+        }
         let data = json!({"harness": self.shared.name, "update": update});
         if let Err(error) = append_plugin_record(&self.session, SUBAGENT_RECORD, data) {
             self.ctx
@@ -554,9 +730,27 @@ impl ExternalAgent {
         }
     }
 
-    async fn terminate_harness(&self, session: &LiveSession) {
+    async fn terminate_harness(&self, session: &mut LiveSession) {
         session.control.terminate(self.terminate_grace()).await;
-        // Stop may discard the receiver with terminal native events still queued.
+        // The adapter can finish producing child items after its process has already exited.
+        // Wait for that terminal frame only for providers that produce this separate history.
+        if !session.dead && matches!(self.shared.name.as_str(), "claude" | "codex") {
+            let _ = tokio::time::timeout(self.terminate_grace(), async {
+                while let Some(event) = session.events.recv().await {
+                    match event {
+                        HarnessEvent::SubagentUpdated { update } => self.record_subagent(update),
+                        HarnessEvent::SessionEnded { .. } => break,
+                        _ => {}
+                    }
+                }
+            })
+            .await;
+        }
+        while let Ok(event) = session.events.try_recv() {
+            if let HarnessEvent::SubagentUpdated { update } = event {
+                self.record_subagent(update);
+            }
+        }
         self.interrupt_subagents();
     }
 
@@ -593,7 +787,12 @@ impl ExternalAgent {
     /// Take the next turn's input and open its abort under one lock.
     fn begin_turn(&self) -> Option<(TurnInput, Arc<AbortController>)> {
         let mut state = lock(&self.state);
-        if state.closed || (state.held && !state.wake_pending) {
+        if state.closed
+            || state.provider_stop.requested.is_cancelled()
+            || state.queue_hold.held
+            || state.editing_queue
+            || (state.held && !state.wake_pending)
+        {
             return None;
         }
         let input = self.inbox.take_turn(state.wake_pending);
@@ -604,6 +803,9 @@ impl ExternalAgent {
         state.held = false;
         let abort = Arc::new(AbortController::new());
         state.abort = Some(abort.clone());
+        state.claimed_prompt = input.primary_prompt().map(|message| message.id.clone());
+        state.last_started_prompt = state.claimed_prompt.clone();
+        state.discard_claimed_input = false;
         state.cause = None;
         Some((input, abort))
     }
@@ -620,7 +822,9 @@ impl ExternalAgent {
 
     fn end_turn(&self) {
         let mut state = lock(&self.state);
+        state.command_outputs.clear();
         state.abort = None;
+        state.claimed_prompt = None;
         state.cause = None;
     }
 
@@ -632,6 +836,12 @@ impl ExternalAgent {
     }
 
     pub(crate) async fn drive(self: Arc<Self>, token: CancellationToken) {
+        self.record_queue_hold(self.recovery_queue_hold);
+        for receipt in &self.uncertain_steers {
+            if let Err(failure) = append_plugin_record(&self.session, hoh_agent::WINDOW_QUEUE_STEER, receipt.clone()) {
+                self.ctx.logger().warn(format_args!("cannot record an unconfirmed steer: {failure}"));
+            }
+        }
         // The session store is attached by now. A restored agent has no live
         // process, so settle any active subagents left in the journal by a crash.
         self.interrupt_subagents();
@@ -643,9 +853,17 @@ impl ExternalAgent {
             if token.is_cancelled() {
                 break;
             }
+            let stop = lock(&self.state).provider_stop.clone();
+            if stop.requested.is_cancelled() {
+                self.release_provider(&mut live).await;
+                lock(&self.state).provider_stop = ProviderStop::default();
+                stop.finished.cancel();
+                continue;
+            }
             let Some((input, abort)) = self.begin_turn() else {
                 self.emit_status(AgentStatus::Idle);
                 tokio::select! {
+                    () = stop.requested.cancelled() => continue,
                     () = &mut notified => continue,
                     () = token.cancelled() => break,
                     event = async {
@@ -660,12 +878,16 @@ impl ExternalAgent {
                                     self.forget_harness(session);
                                 }
                                 Some(HarnessEvent::NativeSession { native_session_id }) => {
-                                    self.record_native(&native_session_id, None);
+                                    if !self.record_native(&native_session_id, None) {
+                                        self.terminate_harness(session).await;
+                                        self.forget_harness(session);
+                                    }
                                 }
                                 Some(HarnessEvent::GoalChanged { goal }) => self.record_goal(goal),
                                 Some(HarnessEvent::SubagentUpdated { update }) => self.record_subagent(update),
                                 Some(HarnessEvent::ApprovalRequested { request_id, .. })
-                                | Some(HarnessEvent::QuestionAsked { request_id, .. }) => {
+                                | Some(HarnessEvent::QuestionAsked { request_id, .. })
+                                | Some(HarnessEvent::DelegationRequested { request_id, .. }) => {
                                     let withdrawn = respond(&self, &session.control, request_id, HarnessResponse::Cancelled);
                                     let _ = tokio::time::timeout(self.interrupt_grace(), withdrawn).await;
                                 }
@@ -680,35 +902,47 @@ impl ExternalAgent {
                 continue;
             };
             self.emit_status(AgentStatus::Running);
-            self.run_turn(&mut live, input, &abort).await;
+            self.run_turn(&mut live, input, &abort, &stop.requested)
+                .await;
             self.end_turn();
         }
-        if let Some(live) = live.take() {
-            self.terminate_harness(&live).await;
-        }
-        lock(&self.state).control = None;
+        self.release_provider(&mut live).await;
+        lock(&self.state).provider_stop.finished.cancel();
         self.emit_status(AgentStatus::Idle);
     }
 
-    /// Write the opening events of a turn; on failure, also how many of `turn/start` and
-    /// `step/start` were written.
+    async fn release_provider(&self, live: &mut Option<LiveSession>) {
+        if let Some(mut live) = live.take() {
+            self.terminate_harness(&mut live).await;
+            self.forget_harness(&mut live);
+        } else if let Some(control) = self.control() {
+            // A cancellation can arrive while a different launch is replacing the old one.
+            control.terminate(self.terminate_grace()).await;
+            self.shared.forget_launch(self.id.as_ref(), &control);
+            self.interrupt_subagents();
+        }
+        lock(&self.state).control = None;
+    }
+
+    /// Write the opening events of a turn and report how many were accepted on failure.
     fn open_turn(
         &self,
         turn: u64,
         step: u64,
         messages: &[UserMessage],
-    ) -> Result<(), (BoxError, u8)> {
+    ) -> Result<(), (BoxError, usize)> {
         self.session
             .append("turn/start", json!({"turn": turn}), None)
             .map_err(|error| (BoxError::from(error), 0))?;
         self.session
             .append("step/start", json!({"turn": turn, "step": step}), None)
             .map_err(|error| (BoxError::from(error), 1))?;
-        for message in messages {
-            let data = serde_json::to_value(message).map_err(|error| (error.into(), 2))?;
+        for (index, message) in messages.iter().enumerate() {
+            let written = 2 + index;
+            let data = serde_json::to_value(message).map_err(|error| (error.into(), written))?;
             self.session
                 .append("user/message", data, Some(SurfaceIntent::append()))
-                .map_err(|error| (BoxError::from(error), 2))?;
+                .map_err(|error| (BoxError::from(error), written))?;
         }
         Ok(())
     }
@@ -716,9 +950,21 @@ impl ExternalAgent {
     async fn run_turn(
         self: &Arc<Self>,
         live: &mut Option<LiveSession>,
-        input: TurnInput,
+        mut input: TurnInput,
         abort: &Arc<AbortController>,
+        force: &CancellationToken,
     ) {
+        if let Some(message) = input.primary_prompt().filter(|message| {
+            message.source.kind == hoh_agent::DELEGATED_COMPLETION_SOURCE
+                && !self.delegated_completion_matches_context(message)
+        }) {
+            if let Err(error) = self.record_cancelled_prompts(std::slice::from_ref(&message.id)) {
+                self.ctx.logger().warn(format_args!(
+                    "cannot discard expired delegated result: {error}"
+                ));
+            }
+            return;
+        }
         let signal = abort.signal();
         let turn = {
             let mut state = lock(&self.state);
@@ -726,13 +972,48 @@ impl ExternalAgent {
             state.last_turn
         };
         let step = 1;
-        if let Err((error, written)) = self.open_turn(turn, step, &input.messages) {
+        let fresh = input.primary_prompt().filter(|message| {
+            self.supports_fresh_context()
+                && message.source.kind == "user"
+                && message.source.data.get("freshContext") == Some(&Value::Bool(true))
+        });
+        // Pending next-step injections belong to the previous context. Later next-turn prompts
+        // stay in the inbox and continue from the new context in their original order.
+        let messages = fresh.map_or(input.messages.as_slice(), std::slice::from_ref);
+        let reset = match fresh {
+            Some(message) => self.reset_native_context(live, &message.id).await,
+            None => Ok(()),
+        };
+        let mut opened = reset
+            .map_err(|error| (error, 0))
+            .and_then(|_| self.open_turn(turn, step, messages));
+        if opened.is_ok()
+            && messages
+                .iter()
+                .any(crate::queued_prompts::is_durable_prompt)
+            && let Some(sessions) = self.ctx.get::<Sessions>()
+        {
+            opened = sessions
+                .flush(&self.session)
+                .await
+                .map(|_| ())
+                .map_err(|error| (error.into(), 2 + messages.len()));
+        }
+        if let Err((error, written)) = opened {
             let message = format!("cannot open turn {turn}: {error}");
             self.ctx.logger().error(format_args!("{message}"));
-            // The harness never saw this input: it waits in the inbox for the next wake.
-            self.inbox.give_back(input);
             let mut state = lock(&self.state);
-            state.held = true;
+            state.claimed_prompt = None;
+            // Only input without a user/message claim may return to the queue.
+            let claimed = written.saturating_sub(2);
+            if !state.discard_claimed_input && claimed < messages.len() {
+                if claimed > 0 {
+                    let retry_from = input.messages.len() - messages.len() + claimed;
+                    input.messages.drain(..retry_from);
+                }
+                self.inbox.give_back(input);
+                state.held = true;
+            }
             if written == 0 {
                 state.last_turn -= 1;
             }
@@ -774,9 +1055,16 @@ impl ExternalAgent {
                 "cannot record the model for turn {turn}: {error}"
             ));
         }
-        let messages = input.messages;
         let mut log = TurnLog::new(self.clone(), turn, step, signal.clone());
-        let outcome = self.native_turn(live, &mut log, &messages, &signal).await;
+        let outcome = tokio::select! {
+            biased;
+            () = force.cancelled() => {
+                abort.abort_with(CancelCauseError(AgentCancelCause::User));
+                log.withdraw_requests();
+                TurnOutcome::Aborted
+            }
+            outcome = self.native_turn(live, &mut log, messages, &signal) => outcome,
+        };
         log.finish(matches!(outcome, TurnOutcome::Completed)).await;
         // The harness's own words may carry a secret (a key in an upstream error): masked
         // before they reach the log, the window and the kernel log.
@@ -798,6 +1086,8 @@ impl ExternalAgent {
         if let Some(usage) = log.usage {
             end["usage"] = json!(usage);
         }
+        // A Stop arriving with the published terminal event must leave the following queue alone.
+        lock(&self.state).claimed_prompt = None;
         let closed = self
             .session
             .append("step/end", json!({"turn": turn, "step": step}), None)
@@ -822,10 +1112,16 @@ impl ExternalAgent {
         if signal.aborted() {
             return TurnOutcome::Aborted;
         }
+        let required_native_id = messages.iter().find_map(|message| {
+            if message.source.kind != hoh_agent::DELEGATED_COMPLETION_SOURCE {
+                return None;
+            }
+            message.source.data.get("parentNativeSessionId")?.as_str()
+        });
         let started = tokio::select! {
             biased;
             _ = signal.cancelled() => return TurnOutcome::Aborted,
-            started = self.ensure_live(live, signal) => started,
+            started = self.ensure_live(live, signal, required_native_id) => started,
         };
         let lost = match started {
             Ok(lost) => lost,
@@ -877,6 +1173,19 @@ impl ExternalAgent {
         // the turn before it answers, and a stop before the answer must not be lost.
         let text = prompt_text(&self.ctx, messages);
         let current_text_len = text.len();
+        let merge_context = messages.iter().find_map(|message| {
+            message
+                .source
+                .data
+                .get("mergeBack")?
+                .get("context")?
+                .as_str()
+        });
+        let text = if let Some(context) = merge_context {
+            format!("{context}\n{text}")
+        } else {
+            text
+        };
         let text = if session.needs_branch_context {
             branch_prompt(&self.session.snapshot_events(None, None), log.turn, text)
         } else {
@@ -1042,6 +1351,10 @@ impl ExternalAgent {
         &self,
         control: &Arc<dyn HarnessSession>,
     ) -> Option<BoxFuture<'static, Result<(), HarnessFailure>>> {
+        let state = lock(&self.state);
+        if state.queue_hold.held {
+            return None;
+        }
         let inbox = lock(&self.inbox.state);
         let mut batch = inbox.next_step.iter().chain(inbox.next_turn.first());
         let first = batch.next()?;
@@ -1119,6 +1432,7 @@ impl ExternalAgent {
         self: &Arc<Self>,
         live: &mut Option<LiveSession>,
         signal: &AbortSignal,
+        required_native_id: Option<&str>,
     ) -> Result<Option<NativeSessionId>, HarnessFailure> {
         if let Some(session) = live.as_ref() {
             lock(&self.state).goal_resume_pending = session.control.goal_resume_pending();
@@ -1172,7 +1486,10 @@ impl ExternalAgent {
                 match event {
                     HarnessEvent::SessionEnded { .. } => session.dead = true,
                     HarnessEvent::NativeSession { native_session_id } => {
-                        self.record_native(&native_session_id, None)
+                        if !self.record_native(&native_session_id, None) {
+                            session.dead = true;
+                            break;
+                        }
                     }
                     HarnessEvent::Telemetry { record } => self.record_telemetry(record),
                     HarnessEvent::SubagentUpdated { update } if !session.dead => {
@@ -1182,7 +1499,8 @@ impl ExternalAgent {
                     // Outside a turn nobody can be asked: the request is withdrawn, not left
                     // waiting.
                     HarnessEvent::ApprovalRequested { request_id, .. }
-                    | HarnessEvent::QuestionAsked { request_id, .. } => {
+                    | HarnessEvent::QuestionAsked { request_id, .. }
+                    | HarnessEvent::DelegationRequested { request_id, .. } => {
                         let control = session.control.clone();
                         let withdrawn =
                             respond(self, &control, request_id, HarnessResponse::Cancelled);
@@ -1215,8 +1533,8 @@ impl ExternalAgent {
                 || other_interaction
                 || self.model.restart.swap(false, Ordering::SeqCst)
             {
-                if let Some(old) = live.take() {
-                    self.terminate_harness(&old).await;
+                if let Some(mut old) = live.take() {
+                    self.terminate_harness(&mut old).await;
                 }
                 lock(&self.state).control = None;
             }
@@ -1236,14 +1554,16 @@ impl ExternalAgent {
                 .as_ref()
                 .is_some_and(|session| session.cwd == cwd && session.cwd_identity == identity)
             {
+                self.require_native_context(required_native_id)?;
                 return Ok(None);
             }
-            if let Some(old) = live.take() {
-                self.terminate_harness(&old).await;
+            if let Some(mut old) = live.take() {
+                self.terminate_harness(&mut old).await;
             }
             lock(&self.state).control = None;
         }
         self.model.restart.store(false, Ordering::SeqCst);
+        self.require_native_context(required_native_id)?;
         // Read at every start, from the user's choice in the window only.
         let access = lock(&self.state).access;
         let policy = self.policy_for(access)?;
@@ -1256,6 +1576,8 @@ impl ExternalAgent {
             false
         };
         let resume = lock(&self.state).native.clone();
+        let has_fresh_context = lock(&self.state).fresh_context_boundary.is_some();
+        let expects_fresh_context = has_fresh_context && resume.is_none();
         let checked_cwd = || -> Result<(String, [u64; 2]), HarnessFailure> {
             match self
                 .shared
@@ -1279,6 +1601,12 @@ impl ExternalAgent {
             service_tier: service_tier.clone(),
             interaction_mode,
             policy,
+            managed_delegation: self.shared.name == "codex"
+                && self
+                    .shared
+                    .ctx
+                    .get::<hoh_sdk_jsonrpc_server::HohRpcMethods>()
+                    .is_some_and(|registry| registry.supports_model_delegation()),
             resume: resume.clone(),
         };
         let harness = &self.shared.harness;
@@ -1309,7 +1637,11 @@ impl ExternalAgent {
             .start_with_folder_trust(params.clone(), access, trusted)
             .await
         {
-            Err(failure) if failure.code == code::SESSION_NOT_FOUND && params.resume.is_some() => {
+            Err(failure)
+                if failure.code == code::SESSION_NOT_FOUND
+                    && params.resume.is_some()
+                    && required_native_id.is_none() =>
+            {
                 self.ctx.logger().warn(format_args!(
                     "harness \"{}\" lost native session {:?}: starting a new one",
                     self.shared.name, params.resume
@@ -1357,6 +1689,21 @@ impl ExternalAgent {
                 (started, lost)
             }
         };
+        if required_native_id.is_some_and(|expected| {
+            !started.result.resumed || expected != started.result.native_session_id.as_ref()
+        }) {
+            started.session.terminate(self.terminate_grace()).await;
+            return Err(HarnessFailure::new(
+                code::SESSION_NOT_FOUND,
+                "The delegated result belongs to a different Codex conversation.",
+            ));
+        }
+        if (expects_fresh_context && started.result.resumed)
+            || self.is_retired_native(&started.result.native_session_id)
+        {
+            started.session.terminate(self.terminate_grace()).await;
+            return Err(HarnessFailure::new(code::PROTOCOL, FRESH_BINDING_REQUIRED));
+        }
         if started.result.resumed && lost.is_none() {
             let state = lock(&self.state);
             if state.goal_resume_pending
@@ -1382,7 +1729,14 @@ impl ExternalAgent {
         match append_plugin_record(
             &self.session,
             "plugin:external-harness/launch",
-            json!({ "runtimeMode": if interaction_mode == InteractionMode::Plan { json!("plan") } else { json!(effective_access) }, "interactionMode": interaction_mode }),
+            json!({
+                "runtimeMode": if self.shared.name == "claude" && interaction_mode == InteractionMode::Plan {
+                    json!("plan")
+                } else {
+                    json!(effective_access)
+                },
+                "interactionMode": interaction_mode,
+            }),
         ) {
             Ok(seq) => self.remember_title_route(seq, &started.session),
             Err(error) => self.ctx.logger().warn(format_args!(
@@ -1397,6 +1751,7 @@ impl ExternalAgent {
             escalated,
             dead: false,
             needs_branch_context: !started.result.resumed
+                && !has_fresh_context
                 && header["isSeeded"] == true
                 && header["parentSession"].is_string(),
             access,
@@ -1408,6 +1763,61 @@ impl ExternalAgent {
             cwd_identity: launch_identity,
         });
         Ok(lost)
+    }
+
+    fn require_native_context(&self, expected: Option<&str>) -> Result<(), HarnessFailure> {
+        if expected.is_some_and(|id| {
+            lock(&self.state)
+                .native
+                .as_ref()
+                .is_none_or(|current| current.as_ref() != id)
+        }) {
+            return Err(HarnessFailure::new(
+                code::SESSION_NOT_FOUND,
+                "The delegated result belongs to a different Codex conversation.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn delegated_completion_matches_context(&self, message: &UserMessage) -> bool {
+        let Some(expected) = message
+            .source
+            .data
+            .get("parentNativeSessionId")
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        let Some(origin) = message
+            .source
+            .data
+            .get("parentMessageSeq")
+            .and_then(Value::as_u64)
+        else {
+            return false;
+        };
+        self.require_native_context(Some(expected)).is_ok()
+            && self
+                .model
+                .model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|model| {
+                    message
+                        .source
+                        .data
+                        .get("parentModel")
+                        .and_then(Value::as_str)
+                        == Some(model.as_ref())
+                })
+            && !self.session.own_events().iter().any(|event| {
+                event.seq().get() > origin
+                    && event.event_type() == "turn/end"
+                    && event.data()["reason"]["kind"] == "aborted"
+                    && event.data()["reason"]["reason"]["kind"] == "user"
+            })
     }
 
     fn remember_title_route(&self, boundary: SessionSeq, native: &Arc<dyn HarnessSession>) {
@@ -1442,29 +1852,51 @@ impl ExternalAgent {
         });
     }
 
+    fn capture_prompt_choice(&self, prompt: &UserMessage) -> crate::queued_prompts::QueuedChoice {
+        let session = self.id.as_ref();
+        if prompt.source.kind == hoh_agent::DELEGATED_COMPLETION_SOURCE {
+            let access = self.shared.access_for(session);
+            let state = lock(&self.state);
+            return crate::queued_prompts::QueuedChoice {
+                executor: self.shared.name.clone(),
+                prompt: crate::PromptChoice {
+                    model: None,
+                    effort: state.effort.clone(),
+                    service_tier: state.service_tier.clone(),
+                    access: Some(access),
+                },
+                interaction: Some(state.interaction_mode),
+            };
+        }
+        let id = prompt.id.as_ref();
+        let choice = self
+            .shared
+            .choices
+            .take_prompt(session, id)
+            .unwrap_or_else(|| crate::PromptChoice {
+                model: None,
+                effort: None,
+                service_tier: None,
+                access: Some(self.shared.access_for(session)),
+            });
+        crate::queued_prompts::QueuedChoice {
+            executor: self.shared.name.clone(),
+            prompt: choice,
+            interaction: self.shared.choices.take_interaction(session, id),
+        }
+    }
+
     /// The effort level of this turn (HOH-40): the one its own prompt named in `session/prompt`
     /// (none: the harness's own), so a prompt queued behind it does not decide it. A level the
     /// harness does not have is not passed on, and said in the log. A turn whose prompt named
     /// nothing through `session/prompt` (a wake, another method) keeps the last level.
     fn take_prompt_choices(&self, input: &TurnInput) {
-        let Some(prompt) = input.messages.last().filter(|_| input.last_from_next_turn) else {
+        let Some(prompt) = input.primary_prompt() else {
             return;
         };
-        let choice = self
-            .shared
-            .choices
-            .take_prompt(self.id.as_ref(), prompt.id.as_ref())
-            .unwrap_or_else(|| {
-                // Internal/test inbox input has no session/prompt hook to snapshot it. Preserve
-                // the legacy global choice for that path; window prompts always take the exact
-                // per-message snapshot above.
-                crate::PromptChoice {
-                    model: None,
-                    effort: None,
-                    service_tier: None,
-                    access: Some(self.shared.access_for(self.id.as_ref())),
-                }
-            });
+        let selected = crate::queued_prompts::read_choice(prompt, &self.shared.name)
+            .unwrap_or_else(|| self.capture_prompt_choice(prompt));
+        let choice = selected.prompt;
         if self.shared.name == "kimi"
             && let Some(model) = choice.model
         {
@@ -1491,13 +1923,8 @@ impl ExternalAgent {
         state.service_tier = service_tier;
         // Unknown external bindings are never widened to a later global choice.
         state.access = choice.access.unwrap_or(AccessMode::Confirm);
-        drop(state);
-        if let Some(mode) = self
-            .shared
-            .choices
-            .take_interaction(self.id.as_ref(), prompt.id.as_ref())
-        {
-            lock(&self.state).interaction_mode = mode;
+        if let Some(mode) = selected.interaction {
+            state.interaction_mode = mode;
         }
     }
 
@@ -1709,6 +2136,8 @@ fn branch_prompt(events: &[Arc<SessionEvent>], turn: u64, prompt: String) -> Str
         let data = event.data();
         let (role, content) = match event.event_type() {
             "user/message" if data["source"]["kind"] == "user" => ("user", &data["content"]),
+            hoh_agent::WINDOW_QUEUE_STEER if event.ignorable() && data["status"] == "applied"
+                && data["message"]["source"]["kind"] == "user" => ("user", &data["message"]["content"]),
             "assistant/message" if data.get("parentCallId").is_none() => {
                 ("assistant", &data["message"]["content"])
             }
@@ -2065,6 +2494,41 @@ struct OpenItem {
     output: String,
 }
 
+/// Keep unfinished tokens private until enough output arrives to redact them together.
+#[derive(Default)]
+struct CommandOutputBuffer {
+    pending: String,
+    visible: hoh_agent::LiveCommandOutput,
+    discontinuity: bool,
+}
+
+impl CommandOutputBuffer {
+    fn push(&mut self, text: &str) {
+        if self.discontinuity {
+            return;
+        }
+        let remaining = MAX_OUTPUT_CHARS - self.pending.len();
+        let accepted = text.floor_char_boundary(remaining.min(text.len()));
+        self.pending.push_str(&text[..accepted]);
+        let ready = ready_to_show(&self.pending, 0);
+        self.visible.text.push_str(&redact(&self.pending[..ready]));
+        self.pending.drain(..ready);
+        if accepted < text.len() {
+            self.discontinuity = true;
+            self.visible.truncated = true;
+            self.pending.clear();
+        }
+        if self.visible.text.len() > MAX_OUTPUT_CHARS {
+            let skip = self
+                .visible
+                .text
+                .ceil_char_boundary(self.visible.text.len() - MAX_OUTPUT_CHARS);
+            self.visible.text.drain(..skip);
+            self.visible.truncated = true;
+        }
+    }
+}
+
 type OpenQuestions = Arc<Mutex<HashMap<String, (SessionSeq, Option<String>)>>>;
 
 /// Everything one turn writes to the log.
@@ -2212,11 +2676,26 @@ impl TurnLog {
     ) -> Option<TurnOutcome> {
         match event {
             HarnessEvent::NativeSession { native_session_id } => {
-                self.agent.record_native(&native_session_id, None);
+                if !self.agent.record_native(&native_session_id, None) {
+                    self.broken = true;
+                    return Some(TurnOutcome::Failed(HarnessFailure::new(
+                        code::PROTOCOL,
+                        FRESH_BINDING_REQUIRED,
+                    )));
+                }
             }
             HarnessEvent::TurnStarted { turn_id: id } => {
                 if id == turn_id {
                     self.opened = true;
+                    let target = {
+                        let state = lock(&self.agent.state);
+                        state.control.as_ref().filter(|control| control.can_steer(turn_id))
+                            .and(state.claimed_prompt.as_ref()).cloned()
+                    };
+                    if let Some(target) = target {
+                        let _ = append_plugin_record(&self.agent.session, "plugin:external-harness/steering-ready",
+                            json!({"sessionId": self.agent.id, "messageId": target, "turn": self.turn}));
+                    }
                 }
             }
             HarnessEvent::Status { .. } => {}
@@ -2254,6 +2733,7 @@ impl TurnLog {
             // withdrawn like one found before the prompt, never put to the user as this turn's.
             HarnessEvent::ApprovalRequested { request_id, .. }
             | HarnessEvent::QuestionAsked { request_id, .. }
+            | HarnessEvent::DelegationRequested { request_id, .. }
                 if !self.opened =>
             {
                 return self.refuse(session, request_id, "it came before the turn started");
@@ -2323,6 +2803,17 @@ impl TurnLog {
                 });
                 self.reasoning.push((message_id, text, parent_item_id));
             }
+            HarnessEvent::ProposedPlan { item_id, markdown } => {
+                if self.opened && self.settled.insert(format!("plan:{item_id}")) {
+                    if let Err(error) = append_plugin_record(
+                        &self.agent.session,
+                        "plugin:external-harness/proposed-plan",
+                        json!({"turn":self.turn,"itemId":item_id,"markdown":redact(&markdown)}),
+                    ) {
+                        self.warn("cannot record proposed plan", error);
+                    }
+                }
+            }
             HarnessEvent::ItemStarted {
                 item_id,
                 action,
@@ -2336,9 +2827,17 @@ impl TurnLog {
                 if let Some(item) = self.items.iter_mut().find(|item| item.item_id == item_id) {
                     item.output.push_str(&text);
                     keep_tail(&mut item.output);
+                    let is_command = item.command && item.parent_item_id.is_none();
                     let (guarded, started) = (item.guarded, item.action.clone());
                     if self.unasked(&item_id, guarded, started.as_ref()) {
                         return Some(self.bypassed(&item_id, None));
+                    }
+                    if is_command {
+                        lock(&self.agent.state)
+                            .command_outputs
+                            .entry(item_id)
+                            .or_default()
+                            .push(&text);
                     }
                 }
             }
@@ -2376,6 +2875,22 @@ impl TurnLog {
                 questions,
                 parent_item_id,
             } => return self.spawn_question(session, request_id, questions, parent_item_id),
+            HarnessEvent::DelegationRequested {
+                request_id,
+                call_id,
+                task,
+                title,
+                wait_timeout_ms,
+            } => {
+                return self.spawn_delegation(
+                    session,
+                    request_id,
+                    call_id,
+                    task,
+                    title,
+                    wait_timeout_ms,
+                );
+            }
             HarnessEvent::RequestResolved { request_id } => {
                 if let Some(controller) = self.requests.remove(&request_id) {
                     controller.abort();
@@ -2738,6 +3253,9 @@ impl TurnLog {
             code,
             item.parent_item_id.as_deref(),
         );
+        if item.command {
+            lock(&self.agent.state).command_outputs.remove(item_id);
+        }
     }
 
     fn write_result(
@@ -2871,6 +3389,121 @@ impl TurnLog {
                 None
             }
             Err(error) => Some(self.unserved(&request_id, error)),
+        }
+    }
+
+    fn spawn_delegation(
+        &mut self,
+        session: &LiveSession,
+        request_id: String,
+        call_id: String,
+        task: String,
+        title: Option<String>,
+        wait_timeout_ms: Option<u64>,
+    ) -> Option<TurnOutcome> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use hoh_sdk_jsonrpc_server::{HohRpcMethods, ModelDelegationRequest};
+        use sha2::{Digest, Sha256};
+
+        let agent = self.agent.clone();
+        let prompt_seq = agent
+            .session
+            .own_events()
+            .iter()
+            .rev()
+            .take_while(|event| event.event_type() != "turn/start")
+            .find_map(|event| {
+                (event.event_type() == "user/message" && event.data()["source"]["kind"] == "user")
+                    .then(|| event.seq().get())
+            });
+        let (Some(registry), Some(parent), Some(model), Some(parent_message_seq)) = (
+            agent.shared.ctx.get::<HohRpcMethods>(),
+            agent.as_dyn(),
+            agent.model.current(),
+            prompt_seq,
+        ) else {
+            return self.refuse(
+                session,
+                request_id,
+                "there is no active parent prompt or task launcher",
+            );
+        };
+        if agent.shared.name != "codex"
+            || model.provider != "codex"
+            || !registry.supports_model_delegation()
+        {
+            return self.refuse(
+                session,
+                request_id,
+                "this harness cannot launch a delegated chat",
+            );
+        }
+        let task = task.trim().to_owned();
+        if task.is_empty()
+            || task.len() > 32_000
+            || call_id.trim().is_empty()
+            || call_id.len() > 512
+        {
+            return self.refuse(
+                session,
+                request_id,
+                "the delegated task or call id is invalid",
+            );
+        }
+        let Some(signal) = self.open_request(&request_id) else {
+            return Some(self.repeated(&request_id));
+        };
+        let provided_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
+        let title = redact(
+            provided_title.unwrap_or_else(|| task.lines().next().unwrap_or("Delegated task")),
+        );
+        let identity = json!([agent.id.as_ref(), parent_message_seq, call_id]).to_string();
+        let request = ModelDelegationRequest {
+            parent,
+            parent_message_seq,
+            command_id: format!(
+                "codex-{}",
+                URL_SAFE_NO_PAD.encode(Sha256::digest(identity.as_bytes()))
+            ),
+            task_digest: URL_SAFE_NO_PAD.encode(Sha256::digest(task.as_bytes())),
+            display_task: truncate_chars(&redact(&task), MAX_DETAILS_CHARS),
+            title: title.chars().take(80).collect(),
+            task,
+            model: model.model,
+            cwd: session.cwd.clone(),
+            wait_timeout_ms,
+            signal: signal.clone(),
+        };
+        let control = session.control.clone();
+        let id = request_id.clone();
+        let spawned = agent.ctx.clone().spawn(
+            format!("externalHarness.delegate({request_id})"),
+            move |_| async move {
+                let response = match registry.launch_model_delegation(request).await {
+                    Ok(result) => HarnessResponse::Delegation {
+                        success: true,
+                        content: result.to_string(),
+                    },
+                    Err(error) => HarnessResponse::Delegation {
+                        success: false,
+                        content: redact(&error.to_string()),
+                    },
+                };
+                if !signal.aborted() {
+                    respond(&agent, &control, request_id, response).await;
+                }
+                Ok(())
+            },
+        );
+        match spawned {
+            Ok(task) => {
+                self.tasks.push(task);
+                None
+            }
+            Err(error) => Some(self.unserved(&id, error)),
         }
     }
 
@@ -3009,6 +3642,7 @@ async fn answer_approval(
     // the sandbox or the network answers nothing by itself.
     let by_itself =
         no_questions && danger.is_none() && agent.within_workspace(action.clone()).await;
+    let mut feedback = None;
     let decision = if by_itself {
         Some(ApprovalDecision::Allow)
     } else {
@@ -3024,6 +3658,19 @@ async fn answer_approval(
             (None, _) => plain_question(&agent.shared.name, &action, reason.as_deref()),
         };
         let question = flag_incomplete(question, &action);
+        // A standing file decision must show every source and destination path in the chat.
+        let scope_is_visible = match &action {
+            HarnessAction::FileChange { changes } => {
+                question.details.contains(&change_list(changes))
+                    && changes
+                        .iter()
+                        .flat_map(|change| {
+                            std::iter::once(change.path.as_str()).chain(change.move_path.as_deref())
+                        })
+                        .all(|path| hoh_protocol::approval::validate_human_text(path).is_ok())
+            }
+            _ => true,
+        };
         match agent.as_dyn() {
             // The agent is going away: the request is withdrawn, not left unanswered.
             None => None,
@@ -3040,12 +3687,30 @@ async fn answer_approval(
                 }
                 request.display_reason = Some(headline);
                 request.signal = Some(signal.clone());
-                match agent.shared.approval.request(request).await {
-                    Ok(ApprovalOutcome::AllowedOnce) => Some(ApprovalDecision::Allow),
-                    Ok(ApprovalOutcome::Rejected | ApprovalOutcome::Unavailable) => {
-                        Some(ApprovalDecision::Deny)
-                    }
-                    Ok(ApprovalOutcome::Cancelled) => None,
+                // This policy requires a separate allow for every guarded native item.
+                let can_allow_for_session = agent.shared.config.policy.approval
+                    != ApprovalMode::Never
+                    && scope_is_visible
+                    && control.can_allow_for_session(agent.session.id().as_str(), &request_id);
+                request.can_allow_for_session = can_allow_for_session;
+                let supports_rejection_feedback =
+                    control.supports_rejection_feedback(agent.session.id().as_str(), &request_id);
+                request.supports_rejection_feedback = supports_rejection_feedback;
+                match agent.shared.approval.request_answer(request).await {
+                    Ok(answer) => match answer.outcome {
+                        ApprovalOutcome::AllowedOnce => Some(ApprovalDecision::Allow),
+                        ApprovalOutcome::AllowedForSession if can_allow_for_session => {
+                            Some(ApprovalDecision::AllowForSession)
+                        }
+                        ApprovalOutcome::Rejected if supports_rejection_feedback => {
+                            feedback = answer.feedback;
+                            Some(ApprovalDecision::Deny)
+                        }
+                        ApprovalOutcome::Rejected
+                        | ApprovalOutcome::Unavailable
+                        | ApprovalOutcome::AllowedForSession => Some(ApprovalDecision::Deny),
+                        ApprovalOutcome::Cancelled => None,
+                    },
                     Err(error) => {
                         agent
                             .ctx
@@ -3061,14 +3726,19 @@ async fn answer_approval(
         // The harness withdrew the request, or the turn is stopping: nobody waits for it.
         return;
     }
-    if decision == Some(ApprovalDecision::Allow)
-        && let Some(item_id) = item_id
+    if matches!(
+        decision,
+        Some(ApprovalDecision::Allow | ApprovalDecision::AllowForSession)
+    ) && let Some(item_id) = item_id
     {
         lock(&allowed).insert(item_id, action);
     }
-    let response = match decision {
-        Some(decision) => HarnessResponse::Approval { decision },
-        None => HarnessResponse::Cancelled,
+    let response = match (decision, feedback) {
+        (Some(ApprovalDecision::Deny), Some(feedback)) => {
+            HarnessResponse::DeclineWithFeedback { feedback }
+        }
+        (Some(decision), _) => HarnessResponse::Approval { decision },
+        (None, _) => HarnessResponse::Cancelled,
     };
     respond(&agent, &control, request_id, response).await;
 }
@@ -3196,6 +3866,287 @@ async fn respond(
 
 // ---- the Agent face ------------------------------------------------------------------------
 
+impl ExternalAgent {
+    fn begin_queue_edit<'a>(&'a self, id: &MessageId) -> Option<QueueEdit<'a>> {
+        let mut state = lock(&self.state);
+        if state.closed || state.editing_queue || !self.inbox.contains_turn(id) {
+            return None;
+        }
+        state.editing_queue = true;
+        Some(QueueEdit(self))
+    }
+
+    async fn promote_queued_prompt(
+        &self,
+        id: &MessageId,
+        target: &MessageId,
+        command_id: &str,
+    ) -> Result<bool, BoxError> {
+        let _admission = self.deletion_gate.enter()?;
+        // A replay of an acknowledgement may arrive after the queue row and turn are gone.
+        if let Some(event) = self.session.own_events().iter().rev().find(|event| {
+            event.event_type() == hoh_agent::WINDOW_QUEUE_STEER
+                && event.ignorable()
+                && event.data()["sessionId"] == self.id.as_ref()
+                && event.data()["commandId"] == command_id
+        }) {
+            let data = event.data();
+            if data["messageId"] != id.as_ref() || data["targetMessageId"] != target.as_ref() {
+                return Err("This steer command belongs to another request.".into());
+            }
+            return match data["status"].as_str() {
+                Some("applied") => Ok(true),
+                Some("rejected") => Ok(false),
+                _ => Err("Delivery of this steer is unconfirmed. Check the conversation before sending it again.".into()),
+            };
+        }
+        let Some(_edit) = self.begin_queue_edit(id) else {
+            return Ok(false);
+        };
+        let Some(message) = self
+            .inbox
+            .next_turn()
+            .into_iter()
+            .find(|message| &message.id == id)
+        else {
+            return Ok(false);
+        };
+        if message.source.kind != "user"
+            || !crate::queued_prompts::is_durable_prompt(&message)
+            || message.source.data.get("freshContext") == Some(&Value::Bool(true))
+            || message.source.data.contains_key("mergeBack")
+        {
+            return Ok(false);
+        }
+        let queued_access = crate::queued_prompts::read_choice(&message, &self.shared.name)
+            .and_then(|choice| choice.prompt.access)
+            .unwrap_or(AccessMode::Confirm);
+        let (control, signal, turn, turn_id) = {
+            let state = lock(&self.state);
+            if state.closed
+                || state.cause.is_some()
+                || state.queue_hold.held
+                || state.claimed_prompt.as_ref() != Some(target)
+            {
+                return Ok(false);
+            }
+            if queued_access != state.access {
+                return Err(
+                    "This message has different permissions. Send it as a new turn.".into(),
+                );
+            }
+            let turn = state.last_turn;
+            let turn_id = format!("{}#{turn}", self.id);
+            let Some(control) = state
+                .control
+                .as_ref()
+                .filter(|control| control.can_steer(&turn_id))
+            else {
+                return Ok(false);
+            };
+            let Some(abort) = &state.abort else {
+                return Ok(false);
+            };
+            (control.clone(), abort.signal(), turn, turn_id)
+        };
+        let input = std::slice::from_ref(&message);
+        let images = prompt_images(&self.ctx, input, &signal).await?;
+        let text = prompt_text(&self.ctx, input);
+        if signal.aborted() || !control.can_steer(&turn_id) {
+            return Ok(false);
+        }
+        let record = |status| -> Result<(), BoxError> {
+            let mut receipt = json!({
+                "sessionId": self.id, "messageId": id, "targetMessageId": target,
+                "commandId": command_id, "turn": turn, "status": status,
+            });
+            if status == "applied" {
+                receipt["message"] = serde_json::to_value(&message)?;
+            }
+            append_plugin_record(&self.session, hoh_agent::WINDOW_QUEUE_STEER, receipt)?;
+            Ok(())
+        };
+        record("sending")?;
+        if let Some(sessions) = self.ctx.get::<Sessions>()
+            && let Err(failure) = sessions.flush(&self.session).await
+        {
+            record("rejected")?;
+            return Err(failure.into());
+        }
+        let result = if signal.aborted() {
+            Err(HarnessFailure::new(
+                code::STEER_REJECTED,
+                "The selected turn stopped before steering.",
+            ))
+        } else {
+            control
+                .steer(PromptParams {
+                    session_id: self.id.to_string(),
+                    turn_id,
+                    text,
+                    images,
+                })
+                .await
+        };
+        let status = match &result {
+            Ok(()) => "applied",
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    code::STEER_REJECTED | code::POLICY_UNAVAILABLE
+                ) =>
+            {
+                "rejected"
+            }
+            Err(_) => "unconfirmed",
+        };
+        let recorded = record(status);
+        // After dispatch, put the input back into circulation only on a definite rejection.
+        if status != "rejected" {
+            self.inbox.remove(id)?;
+        }
+        recorded?;
+        if let Some(sessions) = self.ctx.get::<Sessions>() {
+            sessions.flush(&self.session).await?;
+        }
+        match result {
+            Ok(()) => Ok(true),
+            Err(error) if status == "rejected" => Err(error.into()),
+            Err(_) => Err("Delivery of this steer is unconfirmed. Check the conversation before sending it again.".into()),
+        }
+    }
+
+    fn record_cancelled_prompts(&self, ids: &[MessageId]) -> Result<(), BoxError> {
+        let event_type = if self.shared.name == "kimi" {
+            "plugin:external-harness/kimi-inbox-cancelled"
+        } else {
+            "plugin:external-harness/inbox-cancelled"
+        };
+        append_plugin_record(&self.session, event_type, json!({"messageIds": ids}))?;
+        Ok(())
+    }
+
+    fn record_queue_hold(&self, change: Option<QueueHold>) {
+        if let Some(hold) = change
+            && let Err(error) = append_plugin_record(
+                &self.session,
+                QUEUE_HOLD_RECORD,
+                json!({"sessionId": self.id, "revision": hold.revision, "held": hold.held}),
+            )
+        {
+            self.ctx
+                .logger()
+                .warn(format_args!("cannot record queue state: {error}"));
+        }
+    }
+
+    fn cancel_input(
+        &self,
+        target: Option<&MessageId>,
+        cause: AgentCancelCause,
+        options: CancelOptions,
+        hold_queue: bool,
+    ) -> Result<(), BoxError> {
+        let mut cancelled_messages = Vec::new();
+        let mut queue_change = None;
+        let abort = {
+            let mut state = lock(&self.state);
+            if let Some(target) = target
+                && state.claimed_prompt.as_ref() != Some(target)
+            {
+                if hold_queue || !self.inbox.remove(target)? {
+                    return Ok(());
+                }
+                cancelled_messages.push(target.clone());
+                None
+            } else {
+                if target.is_some() && state.cause.is_some() {
+                    return Ok(());
+                }
+                if hold_queue {
+                    queue_change = state.queue_hold.set(self.inbox.has_next_turn());
+                } else if !options.keep_inbox {
+                    cancelled_messages = self.inbox.drain_ids();
+                    queue_change = state.queue_hold.set(false);
+                    state.wake_pending = false;
+                    state.discard_claimed_input = true;
+                }
+                state.goal_resume_pending = false;
+                if let Some(control) = &state.control {
+                    control.set_goal_resume_pending(false);
+                }
+                match (&state.abort, &state.cause) {
+                    (Some(abort), None) => {
+                        let abort = abort.clone();
+                        state.cause = Some(cause.clone());
+                        Some(abort)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        self.record_queue_hold(queue_change);
+        if let Some(abort) = abort {
+            abort.abort_with(CancelCauseError(cause));
+        }
+        self.wake.notify_one();
+        if !cancelled_messages.is_empty() {
+            self.record_cancelled_prompts(&cancelled_messages)?;
+        }
+        Ok(())
+    }
+
+    fn enqueue(
+        &self,
+        mut message: UserMessage,
+        target: InboxTarget,
+        wakeup: bool,
+    ) -> Result<(), BoxError> {
+        if target == InboxTarget::NextTurn && crate::queued_prompts::is_durable_prompt(&message) {
+            let choice = self.capture_prompt_choice(&message);
+            crate::queued_prompts::save_choice(&mut message, choice)?;
+            crate::queued_prompts::record(&self.session, &message, false)?;
+        }
+        let (runnable, queue_change) = {
+            let mut state = lock(&self.state);
+            // Removing the final queued prompt leaves no waiting turn for a previous Stop to hold.
+            let queue_change = if state.queue_hold.held && !self.inbox.has_next_turn() {
+                state.recovered_queue = false;
+                state.queue_hold.set(false)
+            } else {
+                None
+            };
+            self.inbox.append(target, message)?;
+            state.wake_pending |= wakeup;
+            (wakeup && !state.queue_hold.held, queue_change)
+        };
+        self.record_queue_hold(queue_change);
+        if runnable {
+            self.emit_status(AgentStatus::Running);
+            self.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    fn reserve_idle(&self, require_subagents_idle: bool) -> Result<(), BoxError> {
+        self.deletion_gate.reserve(|| {
+            let state = lock(&self.state);
+            !state.closed
+                && state.abort.is_none()
+                && !state.provider_stop.requested.is_cancelled()
+                && !state.wake_pending
+                && self.inbox.next_turn().is_empty()
+                && self.inbox.next_step().is_empty()
+                && (!require_subagents_idle
+                    || (state.active_subagents.is_empty()
+                        && state
+                            .control
+                            .as_ref()
+                            .is_none_or(|control| !control.has_running_subagents())))
+        })
+    }
+}
+
 impl Agent for ExternalAgent {
     fn id(&self) -> &SessionId {
         &self.id
@@ -3218,52 +4169,122 @@ impl Agent for ExternalAgent {
     fn status(&self) -> AgentStatus {
         *self.status.borrow()
     }
+    fn live_command_output(&self, turn: u64, call_id: &str) -> Option<hoh_agent::LiveCommandOutput> {
+        let state = lock(&self.state);
+        if state.last_turn != turn || state.closed {
+            return None;
+        }
+        state
+            .command_outputs
+            .get(call_id)
+            .map(|output| output.visible.clone())
+    }
     fn ctx(&self) -> &Context {
         &self.ctx
     }
 
     fn cancel(&self, cause: AgentCancelCause, options: CancelOptions) -> Result<(), BoxError> {
-        let mut cancelled_messages = Vec::new();
-        let abort = {
+        self.cancel_input(None, cause, options, false)
+    }
+
+    fn cancel_prompt(
+        &self,
+        id: &MessageId,
+        cause: AgentCancelCause,
+        options: CancelOptions,
+    ) -> Result<bool, BoxError> {
+        self.cancel_input(Some(id), cause, options, false)?;
+        Ok(true)
+    }
+
+    fn interrupt_and_hold_queue(&self, id: &MessageId) -> Result<bool, BoxError> {
+        self.cancel_input(
+            Some(id),
+            AgentCancelCause::User,
+            CancelOptions::default(),
+            true,
+        )?;
+        Ok(true)
+    }
+
+    fn resume_prompt_queue(
+        &self,
+        first: Option<&MessageId>,
+        explicit: bool,
+    ) -> Result<bool, BoxError> {
+        let _admission = self.deletion_gate.enter()?;
+        let change = {
             let mut state = lock(&self.state);
-            if !options.keep_inbox {
-                if self.shared.name == "kimi" {
-                    cancelled_messages = self.inbox.drain_ids();
-                } else {
-                    self.inbox.clear()?;
+            if state.closed || state.editing_queue || (!explicit && state.recovered_queue) {
+                return Ok(false);
+            }
+            if let Some(first) = first {
+                if state.abort.is_some()
+                    || state.provider_stop.requested.is_cancelled()
+                    || !self.inbox.move_turn_first(first)
+                {
+                    return Ok(false);
                 }
-                state.wake_pending = false;
+            } else if !state.queue_hold.held {
+                return Ok(false);
+            }
+            state.wake_pending |= self.inbox.has_next_turn();
+            state.recovered_queue = false;
+            state.queue_hold.set(false)
+        };
+        self.record_queue_hold(change);
+        self.wake.notify_one();
+        Ok(true)
+    }
+
+    fn replace_queued_prompt(
+        &self,
+        id: &MessageId,
+        message: UserMessage,
+    ) -> Result<bool, BoxError> {
+        let _admission = self.deletion_gate.enter()?;
+        let Some(_edit) = self.begin_queue_edit(id) else {
+            return Ok(false);
+        };
+        if crate::queued_prompts::is_durable_prompt(&message) {
+            crate::queued_prompts::record(&self.session, &message, true)?;
+        }
+        self.inbox.replace(id, message)
+    }
+
+    fn remove_queued_prompt(&self, id: &MessageId) -> Result<Option<bool>, BoxError> {
+        let _admission = self.deletion_gate.enter()?;
+        let Some(_edit) = self.begin_queue_edit(id) else {
+            return Ok(Some(false));
+        };
+        self.record_cancelled_prompts(std::slice::from_ref(id))?;
+        Ok(Some(self.inbox.remove(id)?))
+    }
+
+    fn steer_queued_prompt<'a>(
+        &'a self,
+        id: &'a MessageId,
+        target: &'a MessageId,
+        command_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async move { self.promote_queued_prompt(id, target, command_id).await })
+    }
+
+    fn force_stop_provider(&self, id: &MessageId) -> Option<BoxFuture<'static, ()>> {
+        let stop = {
+            let mut state = lock(&self.state);
+            if state.closed || state.last_started_prompt.as_ref() != Some(id) {
+                return None;
+            }
+            if state.abort.is_some() && state.claimed_prompt.as_ref() == Some(id) {
+                state.cause.get_or_insert(AgentCancelCause::User);
             }
             state.goal_resume_pending = false;
-            if let Some(control) = &state.control {
-                control.set_goal_resume_pending(false);
-            }
-            match (&state.abort, &state.cause) {
-                (Some(abort), None) => {
-                    let abort = abort.clone();
-                    state.cause = Some(cause.clone());
-                    Some(abort)
-                }
-                _ => None,
-            }
+            let stop = state.provider_stop.clone();
+            stop.requested.cancel();
+            stop
         };
-        if let Some(abort) = abort {
-            abort.abort_with(CancelCauseError(cause));
-        }
-        if !cancelled_messages.is_empty()
-            && let Err(error) = append_plugin_record(
-                &self.session,
-                "plugin:external-harness/kimi-inbox-cancelled",
-                json!({"messageIds": cancelled_messages}),
-            )
-        {
-            self.ctx.logger().warn(format_args!(
-                "cannot record cancelled Kimi prompts: {error}"
-            ));
-        }
-        // An idle driver re-reads the inbox and reports idle.
-        self.wake.notify_one();
-        Ok(())
+        Some(Box::pin(async move { stop.finished.cancelled().await }))
     }
 
     fn when_idle(&self) -> BoxFuture<'static, ()> {
@@ -3287,24 +4308,14 @@ impl Agent for ExternalAgent {
         wakeup: bool,
     ) -> Result<(), BoxError> {
         let _admission = self.deletion_gate.enter()?;
-        self.inbox.append(target, message)?;
-        if wakeup {
-            lock(&self.state).wake_pending = true;
-            self.emit_status(AgentStatus::Running);
-            self.wake.notify_one();
-        }
-        Ok(())
+        self.enqueue(message, target, wakeup)
     }
 
     fn reserve_deletion(&self) -> Result<(), BoxError> {
-        self.deletion_gate.reserve(|| {
-            let state = lock(&self.state);
-            !state.closed
-                && state.abort.is_none()
-                && !state.wake_pending
-                && self.inbox.next_turn().is_empty()
-                && self.inbox.next_step().is_empty()
-        })
+        self.reserve_idle(false)
+    }
+    fn reserve_provider_restart(&self) -> Result<(), BoxError> {
+        self.reserve_idle(true)
     }
     fn release_deletion(&self) {
         self.deletion_gate.release();
@@ -3312,6 +4323,34 @@ impl Agent for ExternalAgent {
 
     fn followup(&self, message: UserMessage) -> Result<(), BoxError> {
         self.send(message, InboxTarget::NextTurn, true)
+    }
+
+    fn offer_idle_delegated_completion(&self, message: UserMessage) -> Result<bool, BoxError> {
+        if message.source.kind != hoh_agent::DELEGATED_COMPLETION_SOURCE
+            || self.reserve_idle(true).is_err()
+        {
+            return Ok(false);
+        }
+        let held = {
+            let state = lock(&self.state);
+            state.queue_hold.held || state.recovered_queue
+        };
+        let offered = if held {
+            Ok(false)
+        } else {
+            self.enqueue(message, InboxTarget::NextTurn, true)
+                .map(|()| true)
+        };
+        self.deletion_gate.release();
+        offered
+    }
+
+    fn supports_fresh_context(&self) -> bool {
+        supports_fresh_context(&self.shared.name)
+    }
+
+    fn supports_question_attachments(&self) -> bool {
+        self.shared.name == "codex"
     }
 
     /// Steering a running native turn is not part of the first slice: the message becomes the
@@ -3382,7 +4421,34 @@ pub(crate) struct TurnInput {
     last_from_next_turn: bool,
 }
 
+impl TurnInput {
+    fn primary_prompt(&self) -> Option<&UserMessage> {
+        self.messages.last().filter(|_| self.last_from_next_turn)
+    }
+}
+
 impl ExternalInbox {
+    fn contains_turn(&self, id: &MessageId) -> bool {
+        lock(&self.state)
+            .next_turn
+            .iter()
+            .any(|message| &message.id == id)
+    }
+
+    fn has_next_turn(&self) -> bool {
+        !lock(&self.state).next_turn.is_empty()
+    }
+
+    fn move_turn_first(&self, id: &MessageId) -> bool {
+        let mut state = lock(&self.state);
+        let Some(index) = state.next_turn.iter().position(|message| &message.id == id) else {
+            return false;
+        };
+        let message = state.next_turn.remove(index);
+        state.next_turn.insert(0, message);
+        true
+    }
+
     fn drain_ids(&self) -> Vec<MessageId> {
         let mut state = lock(&self.state);
         let mut ids: Vec<_> = state
@@ -3513,6 +4579,27 @@ mod tests {
     use super::*;
     use crate::contract::DEFAULT_ACCESS;
     use hoh_llm::{MessageSource, NewUserMessage, create_user_message};
+
+    #[test]
+    fn child_transcript_masks_secrets_after_joining_fragments() {
+        let fragments = ["API_", "KEY=synthetic-", "fixture-value\n"];
+        let mut item = HarnessSubagentItem {
+            id: "child-tool".to_owned(),
+            kind: crate::contract::HarnessSubagentItemKind::Tool,
+            status: HarnessSubagentStatus::Completed,
+            text: fragments.concat() + &"λ".repeat(MAX_OUTPUT_CHARS),
+            title: Some("Authorization: Bearer synthetic-fixture-value".to_owned()),
+            input: Some("--password=synthetic-fixture-value".to_owned()),
+        };
+        assert!(scrub_subagent_item(&mut item));
+        assert!(item.text.starts_with("API_KEY=[redacted]\n"));
+        assert!(item.text.len() <= MAX_OUTPUT_CHARS);
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("synthetic-fixture-value")
+        );
+    }
 
     /// CEO 20.11: the words the window shows for Claude, exactly.
     #[test]

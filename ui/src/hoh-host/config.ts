@@ -7,7 +7,7 @@ import { MAX_FILE_BYTES } from './composer.ts';
 
 import { NEVER_CHECKED } from './provider-check-time.ts';
 import { englishError } from './errors.ts';
-import type { EditorId, ProviderInstanceId, ResolvedKeybindingsConfig } from '@t3tools/contracts';
+import type { EditorId, ProviderInstanceId, ResolvedKeybindingsConfig, ServerConfigIssue } from '@t3tools/contracts';
 import type { HohWindowPreferences } from '../t3-entry/local-settings.ts';
 
 export const HOH_ENVIRONMENT_ID = 'hoh-local';
@@ -34,7 +34,7 @@ export interface EnvironmentPlatform {
   readonly arch: 'arm64' | 'x64' | 'other';
 }
 
-export function environmentDescriptor(platform: EnvironmentPlatform = { os: 'unknown', arch: 'other' }) {
+export function environmentDescriptor(platform: EnvironmentPlatform = { os: 'unknown', arch: 'other' }, localWorktrees = false, localGitWrite = false, freshContext = false, localPullRequestLinks = false, localProjectIcons = false) {
   return {
     environmentId: HOH_ENVIRONMENT_ID,
     label: HOH_LABEL,
@@ -43,10 +43,17 @@ export function environmentDescriptor(platform: EnvironmentPlatform = { os: 'unk
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     capabilities: {
       fileAttachments: { maxUploadBytes: MAX_FILE_BYTES },
-      repositoryIdentity: false, connectionProbe: true, threadForceStop: false, inlineMessageContext: true,
+      repositoryIdentity: false, connectionProbe: true, threadForceStop: true, inlineMessageContext: true,
       providerWorkspaceSnapshotsOnDemand: true, projectOrganization: true, sideChats: true,
       threadVisitedTracking: true, threadSettlement: true, threadSnooze: true,
       threadPinning: true, threadPinReorder: true, threadActiveReorder: true,
+      usagePriceOverrides: true, usageModelAliases: true,
+      ...(localPullRequestLinks ? { localPullRequestLinks: true } : {}),
+      ...(localProjectIcons ? { localProjectIcons: true } : {}),
+      ...(localWorktrees ? { localWorktrees: true } : {}),
+      ...(localGitWrite ? { localGitWrite: true } : {}),
+      commandOutputStreaming: true,
+      ...(freshContext ? { freshContext: true } : {}),
     },
   };
 }
@@ -97,6 +104,8 @@ export interface HarnessDiscovery {
     readonly defaultEffort?: string;
   }>;
   readonly supportedRuntimeModes?: ReadonlyArray<HohAccessMode>;
+  readonly supportsPlanMode?: boolean;
+  readonly supportsFreshContext?: boolean;
   readonly detail?: string | null;
   readonly warning?: string | null;
   readonly modelsComplete?: boolean;
@@ -325,7 +334,8 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
     instanceId: CODEX_INSTANCE_ID,
     driver: CODEX_INSTANCE_ID,
     displayName: 'Codex',
-    showInteractionModeToggle: false,
+    showInteractionModeToggle: ready && discovery?.supportsPlanMode === true,
+    supportsFreshContext: ready && discovery?.supportsFreshContext === true,
     supportedRuntimeModes,
     supportsConversationRollback: false,
     supportsTextGeneration: false,
@@ -343,6 +353,10 @@ export function codexProvider(discovery: CodexDiscovery | null, now: string, req
       name: 'goal',
       description: 'View or manage this chat goal, separate from its first request',
       input: { hint: 'view | <objective> | edit <objective> | pause [reason] | resume | clear' },
+    }, {
+      name: 'feedback',
+      description: 'Send feedback and chat logs to OpenAI',
+      input: { hint: '[reason]' },
     }],
     skills: [],
   };
@@ -396,6 +410,7 @@ export function claudeProvider(discovery: ClaudeDiscovery | null, now: string, a
     supportsConversationRollback: false,
     supportsTextGeneration: false,
     reportsContextWindow: true,
+    supportsFreshContext: (ready || cloud) && discovery?.supportsFreshContext === true,
     enabled: true,
     installed: discovery?.installed ?? false,
     version: discovery?.version?.trim() || null,
@@ -449,6 +464,11 @@ export function serverSettings(
 
 export interface ConfigInput {
   readonly cwd: string;
+  readonly localWorktrees?: boolean;
+  readonly localGitWrite?: boolean;
+  readonly localPullRequestLinks?: boolean;
+  readonly localProjectIcons?: boolean;
+  readonly newProjectsRoot?: string;
   readonly platform?: EnvironmentPlatform;
   readonly availableEditors?: readonly EditorId[];
   readonly claudeDiscovery: ClaudeDiscovery | null;
@@ -463,6 +483,8 @@ export interface ConfigInput {
   readonly settingsOverrides?: Record<string, unknown>;
   readonly windowPreferences?: HohWindowPreferences;
   readonly keybindings?: ResolvedKeybindingsConfig;
+  readonly keybindingsConfigPath?: string | null;
+  readonly issues?: readonly ServerConfigIssue[];
   readonly sessionDiagnostics?: readonly {
     readonly id?: string;
     readonly state: string;
@@ -506,7 +528,9 @@ export function serverConfig(input: ConfigInput) {
     [KIMI_INSTANCE_ID]: () => fullAccessModel('kimi', input.fullAccessDiscovery?.kimi ?? null),
   })[instanceId]();
   return {
-    environment: environmentDescriptor(input.platform),
+    environment: environmentDescriptor(input.platform, input.localWorktrees, input.localGitWrite,
+      input.claudeDiscovery?.supportsFreshContext === true || input.codexDiscovery?.supportsFreshContext === true,
+      input.localPullRequestLinks, input.localProjectIcons),
     auth: {
       policy: 'desktop-managed-local',
       bootstrapMethods: ['desktop-bootstrap'],
@@ -516,15 +540,16 @@ export function serverConfig(input: ConfigInput) {
     cwd: input.cwd,
     // The folder HoH runs chats in is T3's "No project" (apps/server ManagedProjectFolders): no git there.
     scratchWorkspaceRoot: input.cwd,
+    ...(input.newProjectsRoot ? { newProjectsRoot: input.newProjectsRoot } : {}),
     threadSnapshotPagination: true,
     threadFind: true,
     threadFindProgressive: true,
     sessionDiagnostics: input.sessionDiagnostics ?? [],
     ...(input.sessionListFailure ? { sessionListFailure: input.sessionListFailure } : {}),
     managedPolicy: HOH_MANAGED_POLICY,
-    keybindingsConfigPath: KEYBINDINGS_LOCATION,
+    keybindingsConfigPath: input.keybindingsConfigPath ?? KEYBINDINGS_LOCATION,
     keybindings: input.keybindings ?? [],
-    issues: [],
+    issues: input.issues ?? [],
     providers: [
       claudeProvider(input.claudeDiscovery, checkedAt('claude'), input.accessKnown !== false, input.discoveryFailures?.claude),
       codexProvider(input.codexDiscovery, checkedAt('codex'), input.discoveryFailures?.codex),

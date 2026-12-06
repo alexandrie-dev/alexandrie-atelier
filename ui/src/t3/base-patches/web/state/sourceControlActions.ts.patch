@@ -1,8 +1,13 @@
 --- a/web/state/sourceControlActions.ts
 +++ b/web/state/sourceControlActions.ts
-@@ -342 +342 @@
+@@ -46,0 +47 @@
++  readonly threadId?: ThreadId;
+@@ -210 +211 @@
+-      input: { cwd: target.cwd },
++      input: { cwd: target.cwd, ...(scope.threadId ? { threadId: scope.threadId } : {}) },
+@@ -342 +343 @@
 -            message: m(msg("This connection cannot change threads.")),
 +            message: m(msg("This connection cannot change chats.")),
-@@ -359 +359 @@
+@@ -359 +360 @@
 -    label: msg("Preparing pull request thread"),
 +    label: msg("Preparing pull request chat"),

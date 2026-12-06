@@ -169,6 +169,7 @@
           "type": "string",
           "enum": [
             "allowed-once",
+            "allowed-for-session",
             "rejected",
             "cancelled",
             "unavailable"

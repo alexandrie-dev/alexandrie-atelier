@@ -774,7 +774,7 @@ fn protected_home_path(path: &Path, home: &Path) -> bool {
         || path.starts_with(canonical_home.join(".codex"))
 }
 
-fn system_pseudo_path(path: &Path) -> bool {
+pub(crate) fn system_pseudo_path(path: &Path) -> bool {
     ["/proc", "/sys", "/dev"]
         .iter()
         .any(|root| path.starts_with(root))
@@ -1192,6 +1192,22 @@ impl Raster {
             decode_profile: self.profile,
         }
     }
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+pub(crate) fn validate_project_icon(
+    bytes: Vec<u8>,
+    path: PathBuf,
+    metadata: std::fs::Metadata,
+) -> Result<ImageAsset, String> {
+    let kind = expected_kind(&path)?;
+    let icon = Raster::validate(bytes, kind, path, metadata)?;
+    if icon.profile.decoded_frame_pixels > 4_194_304 {
+        return Err(unavailable(
+            "the project icon exceeds the decoded image size limit",
+        ));
+    }
+    Ok(icon.into_asset())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1935,6 +1951,36 @@ mod tests {
         std::fs::write(project.join("shots/main.png"), &changed).unwrap();
         let changed_image = read_project_image(&project, "shots/main.png", &scratch.0).unwrap();
         assert_ne!(changed_image.file_revision, image.file_revision);
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+    #[test]
+    fn project_icons_bind_the_saved_file_to_the_registered_root() {
+        let scratch = Scratch::new("project-icon");
+        let root = scratch.0.join("project");
+        std::fs::create_dir_all(root.join("brand")).unwrap();
+        let bytes = png(2, 2);
+        std::fs::write(root.join("favicon.png"), &bytes).unwrap();
+        std::fs::write(root.join("brand/custom.png"), &bytes).unwrap();
+        std::fs::write(root.join("brand/fake.png"), "<svg />").unwrap();
+        std::fs::write(scratch.0.join("outside.png"), &bytes).unwrap();
+        std::os::unix::fs::symlink(&scratch.0, root.join("alias")).unwrap();
+        let private = crate::project_files::PrivateDirectory::default();
+        let read =
+            |path| crate::project_files::read_icon(&root, project_identity(&root), path, &private);
+        let automatic = read(None).unwrap().unwrap();
+        assert_eq!(
+            automatic.source_path,
+            root.join("favicon.png").to_str().unwrap()
+        );
+        let chosen = read(Some("brand/custom.png")).unwrap().unwrap();
+        assert_eq!(chosen.mime_type, "image/png");
+        assert_eq!(chosen.size_bytes, bytes.len() as u64);
+        for path in ["../outside.png", "alias/outside.png", "brand/fake.png"] {
+            assert!(read(Some(path)).is_err(), "{path}");
+        }
+        std::fs::remove_file(root.join("favicon.png")).unwrap();
+        assert!(read(None).unwrap().is_none());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -1,7 +1,8 @@
 // Durable window-owned thread metadata: the engine exposes no session mutation RPCs yet.
 import type { HohStorage } from './host.ts';
-import type { OrchestrationV2ThreadOpens } from '@t3tools/contracts';
+import type { OrchestrationV2ThreadOpens, ThreadPullRequestLink } from '@t3tools/contracts';
 import type { SessionListResult } from '../../../protocol/core.ts';
+import type { WorktreeCheckout } from './engine.ts';
 import { THREAD_METADATA_CORRUPT_BACKUP_KEY, STORAGE_WARNING_EVENT } from './local-transfer.ts';
 type SessionSideChat = NonNullable<SessionListResult['sessions'][number]['sideChat']>;
 
@@ -31,7 +32,32 @@ export interface ThreadMetadata extends Partial<ThreadOrganization> {
   promptTimes?: Record<string, number>;
   stopTimes?: Record<string, number>;
   appliedProjectTrust?: { cwd: string; executor: string } | null;
+  worktree?: ThreadWorktree;
+  pullRequests?: readonly ThreadPullRequestLink[];
   durabilityWarning?: { state: 'unsaved' | 'interrupted'; fromSeq: number; throughSeq: number } | null;
+}
+
+export interface ThreadWorktree extends WorktreeCheckout {
+  readonly projectId: string;
+  readonly projectRoot: string;
+  readonly baseRef?: string;
+  readonly removed?: true;
+  readonly ownerThreadId?: string;
+}
+
+export function readThreadWorktree(value: unknown): ThreadWorktree | null {
+  if (!value || typeof value !== 'object') return null;
+  const entry = value as Partial<ThreadWorktree>;
+  const absolute = (field: unknown) => typeof field === 'string' && field.startsWith('/') && field.length <= 4096;
+  const identity = (field: unknown) => typeof field === 'string' && /^\d+:\d+$/.test(field);
+  return typeof entry.projectId === 'string' && entry.projectId.length > 0
+    && absolute(entry.path) && absolute(entry.projectRoot) && entry.path !== entry.projectRoot
+    && identity(entry.repositoryId) && identity(entry.checkoutId)
+    && (entry.branch === null || typeof entry.branch === 'string')
+    && (entry.baseRef === undefined || typeof entry.baseRef === 'string')
+    && (entry.removed === undefined || entry.removed === true)
+    && (entry.ownerThreadId === undefined || (typeof entry.ownerThreadId === 'string' && entry.ownerThreadId.length > 0))
+    ? entry as ThreadWorktree : null;
 }
 
 export function readDurabilityWarning(value: unknown): ThreadMetadata['durabilityWarning'] {
@@ -106,6 +132,13 @@ export class ThreadMetadataStore {
   }
   get(id: string): ThreadMetadata {
     try { return { ...this.read()[id] }; } catch { return {}; }
+  }
+  hasOtherWorktree(path: string, ownerId: string): boolean {
+    const matches = ([id, metadata]: [string, ThreadMetadata]) => {
+      const worktree = readThreadWorktree(metadata.worktree);
+      return id !== ownerId && worktree?.path === path && !worktree.removed;
+    };
+    return Object.entries(this.read()).some(matches) || [...this.pending].some(matches);
   }
   update(id: string, patch: ThreadMetadata): ThreadMetadata {
     this.pending.set(id, { ...this.pending.get(id), ...patch });

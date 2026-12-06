@@ -291,10 +291,106 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "session/question/attachments/prepare"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionQuestionAttachmentsPrepareParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/question/attachments/status"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionQuestionAttachmentsStatusParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "session/fork-side-chat"
         },
         "params": {
           "$ref": "#/$defs/SessionForkSideChatParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/fork-at-turn"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionForkAtTurnParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/delegate-task"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionDelegateTaskParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/delegated-completion/wake"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionDelegatedCompletionWakeParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/merge-back"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionMergeBackParams"
         }
       },
       "required": [
@@ -327,6 +423,70 @@
         },
         "params": {
           "$ref": "#/$defs/SessionIdParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/force-stop"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionForceStopParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/queue/edit"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionQueueEditParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/queue/resume"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionQueueResumeParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/queue/steer"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionQueueSteerParams"
         }
       },
       "required": [
@@ -1155,6 +1315,54 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "hoh/executor/session/restart"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionIdParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/executor/feedback/upload"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorFeedbackUploadParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/executor/prompt-suggestion"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorPromptSuggestionParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "hoh/executor/trust/get"
         },
         "params": {
@@ -1191,6 +1399,38 @@
         },
         "params": {
           "$ref": "#/$defs/ExecutorCommandsParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/executor/command-output"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorCommandOutputParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "hoh/executor/skill/read"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorSkillReadParams"
         }
       },
       "required": [
@@ -1396,6 +1636,33 @@
           "enum": [
             "default",
             "plan"
+          ]
+        },
+        "freshContext": {
+          "description": "Begin a new native conversation for this message in the same Atelier chat.",
+          "type": "boolean"
+        },
+        "promptPresentation": {
+          "description": "Local text and reference chips for the timeline. Model input is carried in contentBlocks.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "minItems": 1,
+              "maxItems": 200
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "records"
           ]
         }
       },
@@ -1931,6 +2198,56 @@
         "offset"
       ]
     },
+    "SessionQuestionAttachmentsPrepareParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "attachmentsByQuestionId": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/SdkQuestionAttachmentUpload"
+            }
+          }
+        }
+      },
+      "required": [
+        "sessionId",
+        "requestId",
+        "attachmentsByQuestionId"
+      ]
+    },
+    "SdkQuestionAttachmentUpload": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SdkEncodedImageBlock"
+        },
+        {
+          "$ref": "#/$defs/SdkEncodedFileBlock"
+        }
+      ]
+    },
+    "SessionQuestionAttachmentsStatusParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "requestId"
+      ]
+    },
     "SessionForkSideChatParams": {
       "type": "object",
       "properties": {
@@ -1939,11 +2256,126 @@
         },
         "targetSessionId": {
           "type": "string"
+        },
+        "includeActivePrompt": {
+          "type": "boolean"
         }
       },
       "required": [
         "sessionId",
         "targetSessionId"
+      ]
+    },
+    "SessionForkAtTurnParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "targetSessionId": {
+          "type": "string"
+        },
+        "turnEndSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "targetSessionId",
+        "turnEndSeq",
+        "title"
+      ]
+    },
+    "SessionDelegateTaskParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "targetSessionId": {
+          "type": "string"
+        },
+        "parentMessageSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "commandId": {
+          "type": "string"
+        },
+        "executor": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "targetSessionId",
+        "parentMessageSeq",
+        "commandId",
+        "executor",
+        "model",
+        "title",
+        "cwd"
+      ]
+    },
+    "SessionDelegatedCompletionWakeParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "childSessionId": {
+          "type": "string"
+        },
+        "childTurnEndSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "childSessionId",
+        "childTurnEndSeq"
+      ]
+    },
+    "SessionMergeBackParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "sourceSessionId": {
+          "type": "string"
+        },
+        "sourceTurnEndSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "commandId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "sourceSessionId",
+        "sourceTurnEndSeq",
+        "commandId"
       ]
     },
     "SessionChatTitleSetParams": {
@@ -1990,6 +2422,110 @@
         "pending",
         "automatic",
         "manual"
+      ]
+    },
+    "SessionForceStopParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "messageId"
+      ]
+    },
+    "SessionQueueEditParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "commandId": {
+          "type": "string"
+        },
+        "displayedText": {
+          "type": "string"
+        },
+        "contentBlocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SdkPromptContentBlock"
+          }
+        },
+        "promptPresentation": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "minItems": 1,
+              "maxItems": 200
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "records"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "messageId",
+        "commandId",
+        "displayedText",
+        "contentBlocks"
+      ]
+    },
+    "SessionQueueResumeParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "SessionQueueSteerParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "targetMessageId": {
+          "type": "string"
+        },
+        "commandId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "messageId",
+        "targetMessageId",
+        "commandId"
       ]
     },
     "IdParams": {
@@ -3245,6 +3781,42 @@
         "full"
       ]
     },
+    "ExecutorFeedbackUploadParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "nativeSessionId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "nativeSessionId"
+      ]
+    },
+    "ExecutorPromptSuggestionParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turnEndSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "turnEndSeq"
+      ]
+    },
     "ExecutorTrustGetParams": {
       "type": "object",
       "properties": {
@@ -3294,6 +3866,48 @@
       },
       "required": [
         "executor"
+      ]
+    },
+    "ExecutorCommandOutputParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "turn",
+        "callId"
+      ]
+    },
+    "ExecutorSkillReadParams": {
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "skillId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "executor",
+        "cwd",
+        "skillId"
       ]
     },
     "WorkspaceEntriesParams": {

@@ -16,6 +16,7 @@
 //[^]
 //localhost:${i}
 //localhost:${t.port}${s}
+atelier://threads
 grokbot://app/v1/prompt?text=${NJ(e
 http://127.0.0.1:4096
 http://127.0.0.1:8080/v1

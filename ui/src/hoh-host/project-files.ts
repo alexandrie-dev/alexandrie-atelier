@@ -1,4 +1,5 @@
-import type { LaunchEditorInput, ProjectListEntriesInput, ProjectReadFileInput } from '@t3tools/contracts';
+import type { LaunchEditorInput, ProjectListEntriesInput, ProjectReadFileInput, ProjectSearchContentsInput, ProjectWriteFileInput } from '@t3tools/contracts';
+import type { EnvironmentPlatform } from './config.ts';
 import type { HohEngine } from './engine.ts';
 import { englishError } from './errors.ts';
 import { RpcFailure } from './wire.ts';
@@ -12,15 +13,43 @@ function projectRootForPath(known: readonly string[], path: string, preferred?: 
   return known.filter(candidate => contains(candidate, path)).sort((left, right) => right.length - left.length)[0];
 }
 
+export function supportsWorkspacePlanSave(engine: HohEngine, platform?: EnvironmentPlatform): boolean {
+  return typeof engine.saveProjectPlan === 'function' && (platform?.os === 'linux' || platform?.os === 'darwin');
+}
+
+export function supportsWorkspaceTextEditing(engine: HohEngine, platform?: EnvironmentPlatform): boolean {
+  return typeof engine.writeProjectFile === 'function' && (platform?.os === 'linux' || platform?.os === 'darwin');
+}
+
+type FileIdentity = NonNullable<Parameters<NonNullable<HohEngine['writeProjectFile']>>[0]['identity']>;
+
 export function projectFileHandlers(
   engine: HohEngine,
   start: () => Promise<void>,
   roots: () => readonly string[],
+  platform?: EnvironmentPlatform,
+  openKeybindings?: (input: LaunchEditorInput) => Promise<boolean>,
+  writeIdentity?: (cwd: string) => FileIdentity | undefined,
 ) {
+  const savePlan = supportsWorkspacePlanSave(engine, platform) ? engine.saveProjectPlan?.bind(engine) : undefined;
+  const writeText = supportsWorkspaceTextEditing(engine, platform) ? engine.writeProjectFile?.bind(engine) : undefined;
   const checkRoot = (cwd: string) => {
     if (!roots().includes(cwd)) throw new Error('Open the folder as a HoH project first.');
   };
   return {
+    'projects.searchContents': async (input: ProjectSearchContentsInput) => {
+      try {
+        await start();
+        checkRoot(input.cwd);
+        if (!engine.searchProjectContents) throw new Error('Project content search is unavailable in this window.');
+        return await engine.searchProjectContents(input);
+      } catch (error) {
+        throw new RpcFailure({
+          _tag: 'ProjectSearchContentsError', cwd: input.cwd, queryLength: input.query.length,
+          limit: input.limit, message: englishError(error),
+        });
+      }
+    },
     'projects.listEntries': async ({ cwd, directoryPath = '' }: ProjectListEntriesInput) => {
       try {
         await start();
@@ -61,10 +90,32 @@ export function projectFileHandlers(
         throw new RpcFailure({ _tag: 'ProjectReadFileError', cwd, relativePath, failure, message: englishError(error) });
       }
     },
+    ...(savePlan || writeText ? {
+      'projects.writeFile': async ({ cwd, relativePath, contents, expectedFileRevision }: ProjectWriteFileInput) => {
+        try {
+          await start();
+          checkRoot(cwd);
+          if (expectedFileRevision !== undefined) {
+            if (!writeText || !writeIdentity) throw new Error('Editing files is unavailable in this window.');
+            const identity = writeIdentity(cwd);
+            return await writeText({ cwd, path: relativePath, contents, expectedFileRevision,
+              ...(identity ? { identity } : {}) });
+          }
+          if (!savePlan) throw new Error('Reload the file before editing it.');
+          return await savePlan({ cwd, path: relativePath, contents });
+        } catch (error) {
+          const native = error as { failure?: unknown } | null;
+          const failure = ['file_changed', 'workspace_path_outside_root', 'resolved_path_outside_root', 'binary_file']
+            .find(value => value === native?.failure) ?? 'operation_failed';
+          throw new RpcFailure({ _tag: 'ProjectWriteFileError', cwd, relativePath, failure, message: englishError(error) });
+        }
+      },
+    } : {}),
     'shell.openInEditor': async (input: LaunchEditorInput) => {
       const path = input.cwd;
       try {
         await start();
+        if (await openKeybindings?.(input)) return;
         const root = projectRootForPath(roots(), path, input.projectRoot);
         if (!root) throw new Error('Open the folder as a HoH project first.');
         if (!engine.openProjectEditor) throw new Error('Editor actions are unavailable in this window.');

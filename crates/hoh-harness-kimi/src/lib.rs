@@ -187,6 +187,7 @@ impl KimiHarness {
             models: Vec::new(),
             detail: None,
             supported_access_modes: Some(vec![AccessMode::Full]),
+            supports_plan_mode: None,
             failure: None,
         };
         let mut status = VersionStatus::Unknown;

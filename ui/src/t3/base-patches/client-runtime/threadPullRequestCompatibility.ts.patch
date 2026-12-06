@@ -1,0 +1,8 @@
+--- a/client-runtime/threadPullRequestCompatibility.ts
++++ b/client-runtime/threadPullRequestCompatibility.ts
+@@ -9 +9 @@
+-/** "unsupported" until the environment's server config has loaded. */
++/** An explicit capability refusal also covers windows without native Git. */
+@@ -13 +13 @@
+-  return capabilities ? ("multiple" as const) : ("unsupported" as const);
++  return capabilities && capabilities.localPullRequestLinks !== false ? ("multiple" as const) : ("unsupported" as const);

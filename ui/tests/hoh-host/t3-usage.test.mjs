@@ -7,23 +7,23 @@ import { buildHost } from './build.mjs';
 import { FakeEngine } from './fake-engine.mjs';
 import { WireClient } from './wire-client.mjs';
 
-let build, HohHost, HohWebSocket, WireServer;
+let build, HohHost, HohWebSocket, WireServer, createHohLocalSettings;
 
 before(async () => {
-  build = await buildHost();
+  build = await buildHost({ 'local-settings': 'src/t3-entry/local-settings.ts' });
   ({ HohHost } = await build.load('host'));
   ({ HohWebSocket } = await build.load('socket'));
   ({ WireServer } = await build.load('wire'));
+  ({ createHohLocalSettings } = await build.load('local-settings'));
 });
 
 after(async () => {
   if (build) await rm(build.dir, { recursive: true, force: true });
 });
 
-function connect(t, engine) {
-  const values = new Map();
+function connect(t, engine, values = new Map()) {
   const host = new HohHost({
-    engine, throttleMs: 0,
+    engine, throttleMs: 0, createLocalSettings: createHohLocalSettings,
     storage: {
       getItem: key => values.get(key) ?? null,
       setItem: (key, value) => values.set(key, value),
@@ -168,6 +168,76 @@ test('usage combines same-model records across chats with distinct session count
   assert.equal(claude.distinctSessions, 2);
   assert.equal(claude.scannedFiles, 3);
   assert.equal(claude.skippedFiles, 0);
+});
+
+test('model prices and aliases persist across hosts and apply to journal usage', async t => {
+  const engine = new FakeEngine();
+  const at = '2026-08-02T12:15:00.000Z';
+  const preview = seedUsage(engine, 'preview-chat', 'preview', [{ at }, { at }]);
+  const stable = seedUsage(engine, 'stable-chat', 'stable', [{ at }]);
+  const values = new Map();
+  const first = connect(t, engine, values);
+  const price = {
+    inputCostPerMillionTokens: 1_000_000,
+    outputCostPerMillionTokens: 2_000_000,
+    cacheReadCostPerMillionTokens: 500_000,
+    cacheWriteCostPerMillionTokens: 1_500_000,
+  };
+  const settings = await first.call('server.updateSettings', {
+    patch: {
+      usagePriceOverrides: { stable: price, unrelated: price },
+      usageModelAliases: { preview: 'release-candidate', 'release-candidate': 'stable' },
+    },
+  });
+  assert.deepEqual(settings.usagePriceOverrides.stable, price);
+  assert.equal((await first.call('server.getConfig', {})).environment.capabilities.usageModelAliases, true);
+  first.close();
+
+  const second = connect(t, engine, values);
+  await loadJournals(second, preview, stable);
+  const recorded = await second.call('server.getSettings', {});
+  assert.deepEqual(recorded.usageModelAliases, { preview: 'release-candidate', 'release-candidate': 'stable' });
+  assert.deepEqual(recorded.usagePriceOverrides.stable, price);
+  const result = await summary(second);
+  assert.equal(result.buckets.length, 1);
+  const [bucket] = result.buckets;
+  assert.equal(bucket.model, 'stable');
+  assert.equal(bucket.sessions, 2);
+  assert.equal(bucket.records, 3);
+  assert.equal(bucket.costUsd, 67.5);
+  assert.equal(bucket.cacheSavingsUsd, 4.5);
+  assert.equal(bucket.costSource, 'modelPriced');
+  assert.equal(bucket.unpricedRecords, 0);
+  assert.deepEqual(bucket.categoryCostUsd, { input: 30, cacheRead: 4.5, cacheWrite: 9, output: 24 });
+  const filtered = await summary(second, { modelFilter: { include: [{ model: 'preview' }] } });
+  assert.deepEqual(filtered.buckets.map(({ model, records, sessions }) => [model, records, sessions]), [['stable', 2, 1]]);
+
+  const cleared = await second.call('server.updateSettings', {
+    patch: { usagePriceOverrides: { stable: null }, usageModelAliases: { 'release-candidate': 'preview' } },
+  });
+  assert.deepEqual(cleared.usagePriceOverrides, { unrelated: price });
+  assert.deepEqual((await summary(second)).buckets.map(({ model, costSource }) => [model, costSource]).sort(),
+    [['preview', 'unpriced'], ['stable', 'unpriced']]);
+});
+
+test('a custom price overflow preserves its token counts and other models’ costs', async t => {
+  const engine = new FakeEngine();
+  const at = '2026-08-02T12:15:00.000Z';
+  const oversized = seedUsage(engine, 'oversized', 'oversized', [{ at, reports: [{ ...tokens, inputTokens: 2_000_000 }] }]);
+  const stable = seedUsage(engine, 'stable', 'stable', [{ at }]);
+  const client = connect(t, engine);
+  await loadJournals(client, oversized, stable);
+  await client.call('server.updateSettings', {
+    patch: { usagePriceOverrides: {
+      oversized: { inputCostPerMillionTokens: Number.MAX_VALUE, outputCostPerMillionTokens: 0 },
+      stable: { inputCostPerMillionTokens: 1_000_000, outputCostPerMillionTokens: 1_000_000 },
+    } },
+  });
+  const { buckets } = await summary(client);
+  const large = buckets.find(bucket => bucket.model === 'oversized');
+  assert.equal(large.totals.uncachedInputTokens, 2_000_000);
+  assert.equal(large.unpricedRecords, 1);
+  assert.equal(buckets.find(bucket => bucket.model === 'stable').costUsd, 19);
 });
 
 for (const [caseName, filter, expected] of [

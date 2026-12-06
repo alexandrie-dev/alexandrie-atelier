@@ -14,6 +14,7 @@ pub use hoh_brand::ids::ApprovalRequestId;
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalOutcome {
     AllowedOnce,
+    AllowedForSession,
     Rejected,
     Cancelled,
     Unavailable,
@@ -22,6 +23,7 @@ impl ApprovalOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AllowedOnce => "allowed-once",
+            Self::AllowedForSession => "allowed-for-session",
             Self::Rejected => "rejected",
             Self::Cancelled => "cancelled",
             Self::Unavailable => "unavailable",
@@ -42,6 +44,20 @@ impl From<ApprovalOutcome> for Value {
     }
 }
 
+pub struct ApprovalAnswer {
+    pub outcome: ApprovalOutcome,
+    pub feedback: Option<hoh_protocol::SecretString>,
+}
+
+impl From<ApprovalOutcome> for ApprovalAnswer {
+    fn from(outcome: ApprovalOutcome) -> Self {
+        Self {
+            outcome,
+            feedback: None,
+        }
+    }
+}
+
 /// Same-process readonly request. Arc preserves exact request and agent identities.
 pub struct ApprovalRequestEvent {
     pub agent: Arc<dyn Agent>,
@@ -52,6 +68,8 @@ pub struct ApprovalRequestEvent {
     /// bash approval). Sent to the host only; not journaled and not shown to answerers' `reason`.
     pub details: Option<String>,
     pub display_reason: Option<DisplayReason>,
+    pub can_allow_for_session: bool,
+    pub supports_rejection_feedback: bool,
     pub signal: Option<AbortSignal>,
 }
 impl ApprovalRequestEvent {
@@ -63,6 +81,8 @@ impl ApprovalRequestEvent {
             reason: None,
             details: None,
             display_reason: None,
+            can_allow_for_session: false,
+            supports_rejection_feedback: false,
             signal: None,
         }
     }

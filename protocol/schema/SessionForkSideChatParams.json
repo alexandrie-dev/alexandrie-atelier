@@ -8,6 +8,9 @@
     },
     "targetSessionId": {
       "type": "string"
+    },
+    "includeActivePrompt": {
+      "type": "boolean"
     }
   },
   "required": [
