@@ -1,11 +1,11 @@
 //! Open project entries relative to the authorized directory's descriptor on macOS.
 
+use super::entry_stat;
 use crate::image_asset::ProjectRootIdentity;
 use std::{
     ffi::{CStr, CString, OsStr, OsString},
     fs::{File, OpenOptions},
     io,
-    mem::MaybeUninit,
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd},
         unix::{
@@ -46,24 +46,6 @@ pub(crate) fn open_project_directory(
         Ok(directory)
     };
     open().map_err(|error| format!("The project folder cannot be opened safely: {error}."))
-}
-
-fn entry_stat(parent: &File, name: &CStr) -> io::Result<libc::stat> {
-    let mut metadata = MaybeUninit::uninit();
-    // SAFETY: the parent descriptor and filename are live. fstatat initializes metadata on success.
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            metadata.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fstatat returned success.
-    Ok(unsafe { metadata.assume_init() })
 }
 
 pub(crate) fn open_project_entry(root: &File, relative: &Path) -> io::Result<File> {

@@ -302,6 +302,10 @@ pub struct SubprocessTerminalActivity {
 
 pub trait SubprocessTerminalControl: Send + Sync {
     fn write<'a>(&'a self, data: &'a str) -> SubprocessFuture<'a, ()>;
+    /// Send literal input bytes. Providers with text-only input accept valid UTF-8 by default.
+    fn write_bytes<'a>(&'a self, data: &'a [u8]) -> SubprocessFuture<'a, ()> {
+        Box::pin(async move { self.write(std::str::from_utf8(data)?).await })
+    }
     fn resize(&self, cols: u64, rows: u64) -> SubprocessFuture<'_, ()>;
     fn inspect_foreground(&self) -> SubprocessFuture<'_, Option<SubprocessTerminalForeground>>;
     fn inspect_activity(&self) -> SubprocessFuture<'_, SubprocessTerminalActivity>;
@@ -318,6 +322,9 @@ pub struct SubprocessTerminalHandle {
 impl SubprocessTerminalHandle {
     pub fn write<'a>(&'a self, data: &'a str) -> SubprocessFuture<'a, ()> {
         self.lifecycle.write(data)
+    }
+    pub fn write_bytes<'a>(&'a self, data: &'a [u8]) -> SubprocessFuture<'a, ()> {
+        self.lifecycle.write_bytes(data)
     }
     pub fn resize(&self, cols: u64, rows: u64) -> SubprocessFuture<'_, ()> {
         self.lifecycle.resize(cols, rows)

@@ -14,9 +14,9 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentOptions, AgentStatus, AgentStatusChanged,
-    AssistantStreamFrame, AssistantStreamOutcome, CancelCauseError, CancelOptions, Inbox,
-    InboxState, InboxTarget, MaintenanceFuture, MaintenanceTask, Model, ModelSelection,
-    emit_agent_event,
+    AssistantStreamFrame, AssistantStreamOutcome, CancelCauseError, CancelOptions,
+    DELEGATED_COMPLETION_STEER, DelegatedCompletionSteer, Inbox, InboxState, InboxTarget,
+    MaintenanceFuture, MaintenanceTask, Model, ModelSelection, emit_agent_event,
 };
 use hoh_destructive_classifier::Question;
 #[cfg(not(windows))]
@@ -369,6 +369,48 @@ struct ProviderStop {
 }
 
 struct QueueEdit<'a>(&'a ExternalAgent);
+
+struct ActiveSteeringTurn {
+    control: Arc<dyn HarnessSession>,
+    signal: AbortSignal,
+    turn: u64,
+    turn_id: String,
+}
+
+impl ActiveSteeringTurn {
+    fn ready(&self) -> bool {
+        !self.signal.aborted() && self.control.can_steer(&self.turn_id)
+    }
+
+    async fn send(
+        self,
+        session_id: String,
+        text: String,
+        images: Vec<PromptImage>,
+    ) -> Result<(), HarnessFailure> {
+        if self.signal.aborted() {
+            return Err(HarnessFailure::new(
+                code::STEER_REJECTED,
+                "The selected turn stopped before steering.",
+            ));
+        }
+        self.control
+            .steer(PromptParams {
+                session_id,
+                turn_id: self.turn_id,
+                text,
+                images,
+            })
+            .await
+    }
+}
+
+fn definite_steer_rejection(error: &HarnessFailure) -> bool {
+    matches!(
+        error.code.as_str(),
+        code::STEER_REJECTED | code::POLICY_UNAVAILABLE
+    )
+}
 
 impl Drop for QueueEdit<'_> {
     fn drop(&mut self) {
@@ -3867,13 +3909,50 @@ async fn respond(
 // ---- the Agent face ------------------------------------------------------------------------
 
 impl ExternalAgent {
-    fn begin_queue_edit<'a>(&'a self, id: &MessageId) -> Option<QueueEdit<'a>> {
+    fn begin_queue_edit(&self, id: Option<&MessageId>) -> Option<QueueEdit<'_>> {
         let mut state = lock(&self.state);
-        if state.closed || state.editing_queue || !self.inbox.contains_turn(id) {
+        if state.closed || state.editing_queue || id.is_some_and(|id| !self.inbox.contains_turn(id))
+        {
             return None;
         }
         state.editing_queue = true;
         Some(QueueEdit(self))
+    }
+
+    fn active_steering_turn(
+        &self,
+        target: &MessageId,
+        queued_access: Option<AccessMode>,
+    ) -> Result<Option<ActiveSteeringTurn>, BoxError> {
+        let state = lock(&self.state);
+        if state.closed
+            || state.cause.is_some()
+            || state.queue_hold.held
+            || state.claimed_prompt.as_ref() != Some(target)
+        {
+            return Ok(None);
+        }
+        if queued_access.is_some_and(|access| access != state.access) {
+            return Err("This message has different permissions. Send it as a new turn.".into());
+        }
+        let turn = state.last_turn;
+        let turn_id = format!("{}#{turn}", self.id);
+        let Some(control) = state
+            .control
+            .as_ref()
+            .filter(|control| control.can_steer(&turn_id))
+        else {
+            return Ok(None);
+        };
+        let Some(abort) = &state.abort else {
+            return Ok(None);
+        };
+        Ok(Some(ActiveSteeringTurn {
+            control: control.clone(),
+            signal: abort.signal(),
+            turn,
+            turn_id,
+        }))
     }
 
     async fn promote_queued_prompt(
@@ -3900,7 +3979,7 @@ impl ExternalAgent {
                 _ => Err("Delivery of this steer is unconfirmed. Check the conversation before sending it again.".into()),
             };
         }
-        let Some(_edit) = self.begin_queue_edit(id) else {
+        let Some(_edit) = self.begin_queue_edit(Some(id)) else {
             return Ok(false);
         };
         let Some(message) = self
@@ -3921,40 +4000,16 @@ impl ExternalAgent {
         let queued_access = crate::queued_prompts::read_choice(&message, &self.shared.name)
             .and_then(|choice| choice.prompt.access)
             .unwrap_or(AccessMode::Confirm);
-        let (control, signal, turn, turn_id) = {
-            let state = lock(&self.state);
-            if state.closed
-                || state.cause.is_some()
-                || state.queue_hold.held
-                || state.claimed_prompt.as_ref() != Some(target)
-            {
-                return Ok(false);
-            }
-            if queued_access != state.access {
-                return Err(
-                    "This message has different permissions. Send it as a new turn.".into(),
-                );
-            }
-            let turn = state.last_turn;
-            let turn_id = format!("{}#{turn}", self.id);
-            let Some(control) = state
-                .control
-                .as_ref()
-                .filter(|control| control.can_steer(&turn_id))
-            else {
-                return Ok(false);
-            };
-            let Some(abort) = &state.abort else {
-                return Ok(false);
-            };
-            (control.clone(), abort.signal(), turn, turn_id)
+        let Some(active) = self.active_steering_turn(target, Some(queued_access))? else {
+            return Ok(false);
         };
         let input = std::slice::from_ref(&message);
-        let images = prompt_images(&self.ctx, input, &signal).await?;
+        let images = prompt_images(&self.ctx, input, &active.signal).await?;
         let text = prompt_text(&self.ctx, input);
-        if signal.aborted() || !control.can_steer(&turn_id) {
+        if !active.ready() {
             return Ok(false);
         }
+        let turn = active.turn;
         let record = |status| -> Result<(), BoxError> {
             let mut receipt = json!({
                 "sessionId": self.id, "messageId": id, "targetMessageId": target,
@@ -3973,31 +4028,10 @@ impl ExternalAgent {
             record("rejected")?;
             return Err(failure.into());
         }
-        let result = if signal.aborted() {
-            Err(HarnessFailure::new(
-                code::STEER_REJECTED,
-                "The selected turn stopped before steering.",
-            ))
-        } else {
-            control
-                .steer(PromptParams {
-                    session_id: self.id.to_string(),
-                    turn_id,
-                    text,
-                    images,
-                })
-                .await
-        };
+        let result = active.send(self.id.to_string(), text, images).await;
         let status = match &result {
             Ok(()) => "applied",
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    code::STEER_REJECTED | code::POLICY_UNAVAILABLE
-                ) =>
-            {
-                "rejected"
-            }
+            Err(error) if definite_steer_rejection(error) => "rejected",
             Err(_) => "unconfirmed",
         };
         let recorded = record(status);
@@ -4014,6 +4048,73 @@ impl ExternalAgent {
             Err(error) if status == "rejected" => Err(error.into()),
             Err(_) => Err("Delivery of this steer is unconfirmed. Check the conversation before sending it again.".into()),
         }
+    }
+
+    async fn deliver_active_delegated_completion(
+        &self,
+        message: UserMessage,
+        target: &MessageId,
+    ) -> Result<DelegatedCompletionSteer, BoxError> {
+        use DelegatedCompletionSteer::{Applied, Deferred, Rejected, Unconfirmed};
+        if self.shared.name != "codex"
+            || message.source.kind != hoh_agent::DELEGATED_COMPLETION_SOURCE
+        {
+            return Ok(Deferred);
+        }
+        let _admission = self.deletion_gate.enter()?;
+        let Some(_edit) = self.begin_queue_edit(None) else {
+            return Ok(Deferred);
+        };
+        let Some(active) = self.active_steering_turn(target, None)? else {
+            return Ok(Deferred);
+        };
+        if !self.delegated_completion_matches_context(&message) {
+            return Ok(Deferred);
+        }
+        let Some(sessions) = self.ctx.get::<Sessions>() else {
+            return Ok(Deferred);
+        };
+        let turn = active.turn;
+        let record = |status| -> Result<(), BoxError> {
+            append_plugin_record(
+                &self.session,
+                DELEGATED_COMPLETION_STEER,
+                json!({
+                    "sessionId": self.id, "messageId": message.id, "targetMessageId": target, "turn": turn, "status": status,
+                    "childSessionId": message.source.data.get("childSessionId"),
+                    "childTurnEndSeq": message.source.data.get("childTurnEndSeq"),
+                }),
+            )?;
+            Ok(())
+        };
+        // A crash or transport loss after this record cannot prove the provider did not accept
+        // the report. Keep this identity out of automatic delivery unless a rejection is known.
+        record("sending")?;
+        let persisted = sessions.flush(&self.session).await;
+        let same_folder = self
+            .ctx
+            .get::<hoh_working_directory::WorkingDirectoryKey>()
+            .and_then(|directory| directory.verify_for_read(&self.session).ok())
+            .is_some_and(|(cwd, _)| {
+                message.source.data.get("parentCwd").and_then(Value::as_str) == Some(cwd.as_str())
+            });
+        let (status, outcome) = if persisted.as_ref().is_ok_and(|participated| *participated)
+            && same_folder
+            && self.delegated_completion_matches_context(&message)
+        {
+            let text = prompt_text(&self.ctx, std::slice::from_ref(&message));
+            match active.send(self.id.to_string(), text, Vec::new()).await {
+                Ok(()) => ("applied", Applied),
+                Err(error) if definite_steer_rejection(&error) => ("rejected", Rejected),
+                Err(_) => ("unconfirmed", Unconfirmed),
+            }
+        } else {
+            ("rejected", Rejected)
+        };
+        record(status)?;
+        persisted?;
+        sessions.flush(&self.session).await?;
+        Ok(outcome)
     }
 
     fn record_cancelled_prompts(&self, ids: &[MessageId]) -> Result<(), BoxError> {
@@ -4243,7 +4344,7 @@ impl Agent for ExternalAgent {
         message: UserMessage,
     ) -> Result<bool, BoxError> {
         let _admission = self.deletion_gate.enter()?;
-        let Some(_edit) = self.begin_queue_edit(id) else {
+        let Some(_edit) = self.begin_queue_edit(Some(id)) else {
             return Ok(false);
         };
         if crate::queued_prompts::is_durable_prompt(&message) {
@@ -4254,7 +4355,7 @@ impl Agent for ExternalAgent {
 
     fn remove_queued_prompt(&self, id: &MessageId) -> Result<Option<bool>, BoxError> {
         let _admission = self.deletion_gate.enter()?;
-        let Some(_edit) = self.begin_queue_edit(id) else {
+        let Some(_edit) = self.begin_queue_edit(Some(id)) else {
             return Ok(Some(false));
         };
         self.record_cancelled_prompts(std::slice::from_ref(id))?;
@@ -4343,6 +4444,17 @@ impl Agent for ExternalAgent {
         };
         self.deletion_gate.release();
         offered
+    }
+
+    fn steer_delegated_completion<'a>(
+        &'a self,
+        message: UserMessage,
+        target: &'a MessageId,
+    ) -> BoxFuture<'a, Result<DelegatedCompletionSteer, BoxError>> {
+        Box::pin(async move {
+            self.deliver_active_delegated_completion(message, target)
+                .await
+        })
     }
 
     fn supports_fresh_context(&self) -> bool {

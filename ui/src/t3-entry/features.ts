@@ -108,7 +108,6 @@ export const HIDDEN_AREAS: readonly HiddenArea[] = [
   { id: 'issues', title: 'issues и трекеры', how: ['host', 'route', 'css'] },
   { id: 'review', title: 'review', how: ['host'] },
   { id: 'worktrees', title: 'worktree, клон проекта', how: ['host', 'route', 'nav'] },
-  { id: 'terminal', title: 'терминал', how: ['host'] },
   { id: 'preview', title: 'превью и встроенный браузер', how: ['host', 'route', 'nav'] },
   { id: 'cloud', title: 'облачный вход Clerk, устройства и пары, peer links, guest share, tailscale/ssh', how: ['host', 'route', 'nav'] },
   { id: 'mcp-apps', title: 'MCP Apps', how: ['host'] },

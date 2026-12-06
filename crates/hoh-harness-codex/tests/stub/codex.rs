@@ -33,7 +33,8 @@ fn log(value: &Value) {
         .append(true)
         .open(path)
         .unwrap();
-    writeln!(file, "{value}").unwrap();
+    // Managed parent and child processes can write to the same trace.
+    file.write_all(format!("{value}\n").as_bytes()).unwrap();
 }
 
 fn finish_turn(status: &str) {
@@ -203,6 +204,7 @@ fn main() {
     let delayed_turn_active = Arc::new(AtomicBool::new(false));
     let mut turn_count = 0_u8;
     let mut isolated_thread = String::new();
+    let mut active_delegate_mode = None::<String>;
     let mut deferred_suggestion = None;
     let persisted_pause = Path::new(&std::env::var("CODEX_STUB_LOG").unwrap_or_default())
         .with_extension("goal-paused");
@@ -858,6 +860,70 @@ fn main() {
                 send(json!({"id":id,"result":{"turn":turn}}));
                 send(json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}));
                 send(json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"completed","items":[]}}}));
+            }
+            Some("turn/start") if scenario == "delegated-steering" => {
+                turn_count += 1;
+                let text = message["params"]["input"][0]["text"].as_str().unwrap();
+                let mode = text.strip_prefix("Start active delegated report ");
+                let turn_id = mode.map_or_else(
+                    || format!("delegate-result-{turn_count}"),
+                    |mode| format!("active-delegate-{mode}"),
+                );
+                let turn = json!({"id":turn_id,"status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}),
+                );
+                if let Some(mode) = mode {
+                    active_delegate_mode = Some(mode.to_owned());
+                    send(
+                        json!({"id":"active-delegate","method":"item/tool/call","params":{
+                            "threadId":"thread-stub","turnId":turn_id,"callId":"task-call-active","tool":"delegate_task",
+                            "arguments":{"task":"Provide the scoped report","title":"Scoped active report","mode":"async"},
+                        }}),
+                    );
+                } else {
+                    let result = if text == "Provide the scoped report" {
+                        "Only this delegated report"
+                    } else {
+                        text
+                    };
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":turn_id,
+                        "item":{"id":"delegate-report","type":"agentMessage","text":result,"phase":"final_answer"}}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":turn_id,"status":"completed"}}}),
+                    );
+                }
+            }
+            Some("turn/steer") if scenario == "delegated-steering" => {
+                let mode = active_delegate_mode
+                    .as_deref()
+                    .expect("an addressed parent turn");
+                let target = format!("active-delegate-{mode}");
+                assert_eq!(message["params"]["threadId"], "thread-stub");
+                assert_eq!(message["params"]["expectedTurnId"], target);
+                let text = message["params"]["input"][0]["text"].as_str().unwrap();
+                if text == "Finish the active delegate turn" {
+                    send(json!({"id":id,"result":{"turnId":target}}));
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":target,"status":"completed"}}}),
+                    );
+                    active_delegate_mode = None;
+                } else {
+                    assert!(text.contains("Only this delegated report"));
+                    match mode {
+                        "accept" => send(json!({"id":id,"result":{"turnId":target}})),
+                        "reject" => send(
+                            json!({"id":id,"error":{"code":-32600,"message":"Turn declined the report"}}),
+                        ),
+                        "uncertain" => send(
+                            json!({"id":id,"error":{"code":-32603,"message":"Receipt unavailable"}}),
+                        ),
+                        _ => panic!("Unknown fixture mode {mode}"),
+                    }
+                }
             }
             Some("turn/start") if scenario == "steering" => {
                 let turn = json!({"id":"turn-stub","status":"inProgress"});

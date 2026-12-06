@@ -14,12 +14,13 @@ const TITLE_SOURCE = 'chat-title.ts';
 const CONTEXT_SOURCE = 'prompt-context.ts';
 const PULL_REQUEST_SOURCE = 'pull-request-links.ts';
 const PROJECT_ICON_SOURCE = 'project-icon.ts';
+const TERMINAL_SOURCE = 'workspace-terminals.ts';
 
 export async function buildHost(extraEntries = {}) {
   const out = await mkdtemp(join(process.env.TMPDIR || '/dev/shm/hoh', 'hoh-host-'));
   await writeFile(join(out, 'package.json'), '{"type":"module"}');
   for (const name of await readdir(SOURCE)) {
-    if (!name.endsWith('.ts') || ['tauri.ts', SEARCH_SOURCE, TITLE_SOURCE, CONTEXT_SOURCE, PULL_REQUEST_SOURCE, PROJECT_ICON_SOURCE].includes(name)) continue;
+    if (!name.endsWith('.ts') || ['tauri.ts', SEARCH_SOURCE, TITLE_SOURCE, CONTEXT_SOURCE, PULL_REQUEST_SOURCE, PROJECT_ICON_SOURCE, TERMINAL_SOURCE].includes(name)) continue;
     const source = await readFile(join(SOURCE, name), 'utf8');
     const { outputText, diagnostics } = ts.transpileModule(source, {
       fileName: name,
@@ -37,19 +38,23 @@ export async function buildHost(extraEntries = {}) {
     ...Object.keys(aliases).filter(name => name.startsWith('@t3tools/shared/') || name.startsWith('@t3tools/source-control-')),
   ];
   await symlink(join(UI, 'node_modules'), join(out, 'node_modules'), 'dir');
+  const wire = join(out, 'wire.js');
   await build({
     root: UI, configFile: false, envFile: false, publicDir: false, logLevel: 'error',
-    resolve: { alias: Object.fromEntries(buildAliases.map(name => [name, resolve(UI, aliases[name])])) },
+    // Keep typed RpcFailure instances shared with the transpiled in-process wire server.
+    resolve: { alias: { ...Object.fromEntries(buildAliases.map(name => [name, resolve(UI, aliases[name])])), './wire.ts': wire } },
     build: {
       ssr: true,
       outDir: out, emptyOutDir: false, minify: false,
       rolldownOptions: {
+        external: [wire],
         input: {
           'thread-search': join(SOURCE, SEARCH_SOURCE),
           'chat-title': join(SOURCE, TITLE_SOURCE),
           'prompt-context': join(SOURCE, CONTEXT_SOURCE),
           'pull-request-links': join(SOURCE, PULL_REQUEST_SOURCE),
           'project-icon': join(SOURCE, PROJECT_ICON_SOURCE),
+          'workspace-terminals': join(SOURCE, TERMINAL_SOURCE),
           ...Object.fromEntries(Object.entries(extraEntries).map(([key, path]) => [key, resolve(UI, path)])),
         },
         output: { entryFileNames: '[name].js' },

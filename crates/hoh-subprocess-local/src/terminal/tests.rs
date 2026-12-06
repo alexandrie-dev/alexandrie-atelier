@@ -122,7 +122,7 @@ struct Fixture {
     handle: Arc<LocalTerminalHandle>,
     inspector: Arc<Inspector>,
     exit: ExitCell,
-    _input: std::sync::mpsc::Receiver<Vec<u8>>,
+    _input: mpsc::Receiver<TerminalInput>,
     _directory: tempfile::TempDir,
 }
 impl Fixture {
@@ -131,7 +131,7 @@ impl Fixture {
         let (send, receive) = tokio::sync::oneshot::channel();
         let exit = Arc::new(Mutex::new(Some(send)));
         let done = subprocess_done(async move { receive.await.map_err(SharedError::new)? });
-        let (input, receiver) = std::sync::mpsc::channel();
+        let (input, receiver) = mpsc::channel(TERMINAL_INPUT_PACKETS);
         let directory = tempfile::tempdir().unwrap();
         let activity = Arc::new(ShellActivity::new(
             directory.path().into(),
@@ -152,6 +152,7 @@ impl Fixture {
             done,
             master,
             input,
+            input_budget: Arc::new(Semaphore::new(TERMINAL_INPUT_BYTES as usize)),
             output: OutputQueue::new(),
             inspector: inspector.clone(),
             root_identity,
@@ -231,11 +232,14 @@ impl Fixture {
 async fn bridges_terminal_bytes_foreground_control_and_signalled_exit_facts() {
     let inspector = Inspector::new();
     lock(&inspector.0).waiting = true;
-    let fixture = Fixture::new(inspector, None);
+    let mut fixture = Fixture::new(inspector, None);
     let control = fixture.control();
     fixture.handle.output.push("hello €".as_bytes().to_vec());
     control.write("input\r").await.unwrap();
-    assert_eq!(fixture._input.try_recv().unwrap(), b"input\r");
+    assert_eq!(
+        fixture._input.try_recv().unwrap().bytes.as_ref(),
+        b"input\r"
+    );
     control.resize(100, 30).await.unwrap();
     assert_eq!(fixture.handle.master.dimensions(), (100, 30));
     let foreground = control.inspect_foreground().await.unwrap().unwrap();
@@ -499,6 +503,40 @@ async fn reports_a_top_level_process_that_ignores_escalation() {
     });
     fixture.handle.terminate_shared().await.unwrap();
 }
+
+#[tokio::test]
+async fn waits_for_the_child_reaper_after_an_accepted_kill() {
+    let fixture = Fixture::new(Inspector::new(), None);
+    let mut handle = Arc::try_unwrap(fixture.handle).ok().unwrap();
+    let kill = Arc::new(tokio::sync::Notify::new());
+    let signal_received = kill.clone();
+    handle.shell_signal = Arc::new(move |signal| {
+        if signal == rustix::process::Signal::KILL {
+            signal_received.notify_one();
+        }
+        true
+    });
+    let reap = async {
+        kill.notified().await;
+        tokio::time::sleep(handle.grace * 5).await;
+        handle.exited.store(true, Ordering::Release);
+        lock(&fixture.exit)
+            .take()
+            .unwrap()
+            .send(Ok(SubprocessOutcome {
+                exit_code: None,
+                signal: Some("SIGKILL".into()),
+            }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(handle.stop_shell(), reap)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+}
+
 #[test]
 fn terminal_utf8_decode_preserves_split_codepoints_and_replaces_incomplete_tail() {
     let mut pending = vec![];
@@ -840,6 +878,30 @@ async fn pauses_native_output_until_the_consumer_drains_and_resumes_before_termi
     fixture.handle.terminate_shared().await.unwrap();
     assert!(writer.await.unwrap());
 }
+
+#[tokio::test]
+async fn keeps_a_bounded_contiguous_output_prefix_during_cleanup() {
+    let queue = OutputQueue::new();
+    let mut stream = TerminalOutput(queue.clone());
+    assert!(queue.push(vec![b'x'; TERMINAL_OUTPUT_BYTES]));
+    queue.resume_for_cleanup();
+    assert!(queue.push(vec![
+        b'\n';
+        TERMINAL_CLEANUP_OUTPUT_BYTES - TERMINAL_OUTPUT_BYTES
+    ]));
+    for _ in 0..10 {
+        assert!(queue.push(vec![b'z'; 8192]));
+    }
+
+    let mut output = vec![0; TERMINAL_CLEANUP_OUTPUT_BYTES];
+    stream.read_exact(&mut output).await.unwrap();
+    assert!(queue.push(b"tail after the dropped output".to_vec()));
+    queue.end();
+    assert!(output[..TERMINAL_OUTPUT_BYTES].iter().all(|&b| b == b'x'));
+    assert!(output[TERMINAL_OUTPUT_BYTES..].iter().all(|&b| b == b'\n'));
+    assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn runs_owner_cleanup_once_after_repeated_failed_managed_termination_attempts() {
     let first = SharedError::new(error("first"));

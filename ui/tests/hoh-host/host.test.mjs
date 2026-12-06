@@ -4836,6 +4836,73 @@ test('Codex suggestions select the latest own terminal, skip delegates and disca
   assert.equal(side.values.at(-1), null);
 });
 
+for (const outcome of ['steered', 'idle-only', 'unconfirmed']) {
+  test(`active delegated report ${outcome} keeps the claimed native address`, async t => {
+    const engine = new FakeEngine();
+    const threadId = 'running-delegated-report';
+    const childSessionId = 'hoh-task-codex-' + 'd'.repeat(43);
+    const childTurnEndSeq = 9;
+    const messageId = 'delegated-result-' + childSessionId;
+    const parentPrompt = { id: 'shell-a', turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Start independent work' }] };
+    Object.assign(engine.seed(threadId, 'Parent', [
+      ['working-directory/change', { cwd: DEFAULT_FOLDER }], ['turn/start', { turn: 1 }], ['user/message', parentPrompt],
+    ]), { executor: 'codex', model: 'gpt-6-sol', cwd: DEFAULT_FOLDER });
+    const release = Promise.withResolvers();
+    const wake = { sessionId: threadId, childSessionId, childTurnEndSeq };
+    const receipt = { ...wake, messageId, targetMessageId: 'shell-a', turn: 1 };
+    const recorded = (type, data) => engine.emitEvent(threadId, 'plugin:external-harness/' + type, data);
+    const calls = [];
+    const request = engine.request.bind(engine);
+    engine.request = async (method, params) => {
+      if (method !== 'session/delegated-completion/wake') return request(method, params);
+      calls.push(params);
+      if (!params.targetMessageId) return { status: 'queued' };
+      recorded('delegated-completion-steer', { ...receipt, status: 'sending' });
+      if (outcome === 'idle-only') {
+        await release.promise;
+        recorded('delegated-completion-steer', { ...receipt, status: 'rejected' });
+      } else if (outcome === 'steered') {
+        recorded('delegated-completion-steer', { ...receipt, status: 'applied' });
+      } else {
+        throw new Error('The active delivery acknowledgement was lost');
+      }
+      return { status: outcome };
+    };
+    const { host, client } = connect(engine, { throttleMs: 600_000 });
+    t.after(() => { release.resolve(); host.stop(); client.close(); });
+    await client.call('orchestration.getThreadProjection', { threadId });
+    engine.emitStatus(threadId, 'running');
+    recorded('steering-ready', { sessionId: threadId, messageId: 'shell-a', turn: 1 });
+    recorded('queued-user', { sessionId: threadId, message: {
+      id: 'shell-b', source: { kind: 'user', atelierQueuedUser: true }, content: [{ type: 'text', text: 'Follow-up in the queue' }],
+    } });
+    engine.emitEvent(threadId, 'plugin:hoh-window/delegated-completion', {
+      ...wake, parentMessageSeq: 2, title: 'Review the task', report: { status: 'completed', childThreadId: childSessionId, result: 'The exact report' },
+    });
+    host.flush();
+    await tick();
+    assert.deepEqual(calls, [{ ...wake, targetMessageId: 'shell-a' }]);
+
+    recorded('inbox-cancelled', { messageIds: ['shell-b'] });
+    engine.emitEvent(threadId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    engine.emitStatus(threadId, 'idle');
+    release.resolve();
+    await tick();
+    host.flush();
+    await tick();
+    assert.deepEqual(calls, [{ ...wake, targetMessageId: 'shell-a' }, ...(outcome === 'idle-only' ? [wake] : [])]);
+
+    const replayEngine = new FakeEngine({ store: engine.store });
+    const cold = connect(replayEngine);
+    t.after(() => { cold.host.stop(); cold.client.close(); });
+    const restored = await cold.client.call('orchestration.getThreadProjection', { threadId });
+    assert.deepEqual(restored.messages.map(message => message.role), ['user']);
+    assert.equal(restored.subagents.find(agent => agent.childThreadId === childSessionId)?.result, 'The exact report');
+    assert.equal(restored.turnItems.some(item => item.type === 'system_notice' && /Codex did not confirm delivery/.test(item.message)), outcome === 'unconfirmed');
+    assert.equal(replayEngine.requests.some(request => request.method === 'session/delegated-completion/wake'), false);
+  });
+}
+
 test('Lineage Stop uses the saved direct parent and the child run shown in its row', async t => {
   const engine = new FakeEngine();
   const parentId = 'running-parent';

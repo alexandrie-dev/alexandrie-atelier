@@ -68,6 +68,10 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<WorkspaceResolveResult>(value).unwrap())
                 .unwrap()
         }
+        "hoh/terminal" => {
+            serde_json::to_value(serde_json::from_value::<WindowTerminalResult>(value).unwrap())
+                .unwrap()
+        }
         "hoh/executor/title/generate" => serde_json::to_value(
             serde_json::from_value::<ExecutorTitleGenerateResult>(value).unwrap(),
         )

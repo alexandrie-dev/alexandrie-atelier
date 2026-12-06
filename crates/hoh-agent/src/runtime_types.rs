@@ -271,9 +271,18 @@ pub struct LiveCommandOutput {
 
 pub const WINDOW_QUEUED_PROMPT: &str = "atelierQueuedUser";
 pub const DELEGATED_COMPLETION_SOURCE: &str = "delegated-completion";
+pub const DELEGATED_COMPLETION_STEER: &str = "plugin:external-harness/delegated-completion-steer";
 pub const WINDOW_QUEUE_ADMITTED: &str = "plugin:external-harness/queued-user";
 pub const WINDOW_QUEUE_EDITED: &str = "plugin:external-harness/queued-user-edit";
 pub const WINDOW_QUEUE_STEER: &str = "plugin:external-harness/queued-user-steer";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelegatedCompletionSteer {
+    Deferred,
+    Applied,
+    Rejected,
+    Unconfirmed,
+}
 
 /// The live-agent handle. `Agent` of `@deepseek-ai/dsh-agent` with the runtime face merged in.
 pub trait Agent: Send + Sync + 'static {
@@ -370,6 +379,14 @@ pub trait Agent: Send + Sync + 'static {
     /// Admit a delegated completion only in an idle chat with an unheld queue.
     fn offer_idle_delegated_completion(&self, _message: UserMessage) -> Result<bool, BoxError> {
         Ok(false)
+    }
+    /// Deliver an authorized result to the addressed active native turn without starting a turn.
+    fn steer_delegated_completion<'a>(
+        &'a self,
+        _message: UserMessage,
+        _target: &'a MessageId,
+    ) -> BoxFuture<'a, Result<DelegatedCompletionSteer, BoxError>> {
+        Box::pin(std::future::ready(Ok(DelegatedCompletionSteer::Deferred)))
     }
     /// Whether a follow-up marked `source.freshContext` can start its own model context.
     fn supports_fresh_context(&self) -> bool {

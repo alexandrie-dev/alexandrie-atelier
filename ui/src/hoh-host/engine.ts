@@ -4,6 +4,7 @@ import type { EnvironmentPlatform } from './config.ts';
 
 import type { AgentSessionProjectCandidate, EditorId, ProjectListEntriesResult, ProjectReadFileResult, ProjectSearchContentsInput, ProjectSearchContentsResult, ProjectWriteFileResult } from '@t3tools/contracts';
 import type { WorkspaceGitMutation, WorkspaceGitQuery } from './workspace-git.ts';
+import type { WindowTerminalParams, WindowTerminalResult } from '../protocol.ts';
 
 export interface EngineNotification { readonly method: string; readonly params: any }
 export type EngineStatus = {
@@ -55,6 +56,7 @@ export interface KeybindingsDisk {
 
 export interface HohEngine {
   readonly keybindingsDisk?: KeybindingsDisk;
+  windowTerminal?(input: WindowTerminalParams): Promise<WindowTerminalResult>;
   projectGit?(input: { cwd: string; query: WorkspaceGitQuery }): Promise<unknown>;
   projectGitWrite?(input: {
     cwd: string;

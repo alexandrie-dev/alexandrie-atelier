@@ -30,6 +30,96 @@ const create = (projectId, workspaceRoot, title = workspaceRoot.split('/').at(-1
 });
 const failureOf = exit => exit.cause[0].error;
 
+test('a project terminal restores its view without opening a shell, and reuses an explicitly opened lease', { timeout: 15000 }, async t => {
+  const cwd = '/home/person/Projects/site';
+  const threadId = 'terminal-project-chat';
+  const terminalId = 'term-1';
+  const address = { threadId, terminalId };
+  const launch = { ...address, cwd };
+  const engine = new FakeEngine();
+  Object.assign(engine.seed(threadId, 'Terminal project', [['working-directory/change', { cwd }]]), { cwd });
+  const operations = [];
+  const openStarted = Promise.withResolvers();
+  const openAccepted = Promise.withResolvers();
+  let bytes = Buffer.from('✓ ready');
+  let shellExit;
+  engine.windowTerminal = async ({ sessionId, terminalId: id, request }) => {
+    assert.equal(sessionId, threadId);
+    assert.equal(id, terminalId);
+    operations.push(request);
+    if (request.operation === 'open') {
+      openStarted.resolve();
+      await openAccepted.promise;
+      return { type: 'opened', cwd, lease: 'project-terminal-lease' };
+    }
+    assert.equal(request.lease, 'project-terminal-lease');
+    if (request.operation === 'read') {
+      // The first page stops inside the UTF-8 checkmark, as the native byte buffer can.
+      const { after } = request;
+      const nextByte = after === 0 ? 1 : bytes.length;
+      return {
+        type: 'output', fromByte: after, nextByte,
+        outputBase64: bytes.subarray(after, nextByte).toString('base64'),
+        ...(shellExit ? { exit: shellExit } : {}),
+      };
+    }
+    return { type: 'applied' };
+  };
+  const { host, client } = connect(engine, new MemoryStorage(), { os: 'linux', arch: 'x64' });
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('terminal-project', cwd));
+  const metadata = await client.stream('subscribeTerminalMetadata');
+  assert.deepEqual((await metadata.until(event => event.type === 'snapshot')).terminals, []);
+  const stale = await client.request('terminal.open', { ...launch, cwd: '/home/person/Projects/tools' });
+  assert.equal(failureOf(stale)._tag, 'TerminalCwdStatError');
+  assert.deepEqual(operations, []);
+
+  const assertNoAttachment = async input => {
+    const stream = await client.stream('terminal.attach', input);
+    while (stream.exit === undefined && stream.values.length === 0 && operations.length === 0) {
+      await Promise.race([openStarted.promise, new Promise(resolve => stream.waiters.push(resolve))]);
+    }
+    assert.deepEqual(operations, []);
+    assert.equal(failureOf(stream.exit)._tag, 'TerminalSessionLookupError');
+  };
+  await assertNoAttachment({ ...launch, resume: true, restartIfNotRunning: true });
+
+  const explicit = client.call('terminal.open', launch);
+  await openStarted.promise;
+  const first = await client.stream('terminal.attach', launch);
+  openAccepted.resolve();
+  assert.equal((await explicit).cwd, cwd);
+  assert.equal((await first.until(event => event.type === 'snapshot')).snapshot.cwd, cwd);
+  await first.until(event => event.type === 'output' && event.data === '✓ ready');
+  const wrongCheckout = await client.stream('terminal.attach', { ...launch, worktreePath: '/work/other-checkout' });
+  while (wrongCheckout.exit === undefined && wrongCheckout.values.length === 0) {
+    await new Promise(resolve => wrongCheckout.waiters.push(resolve));
+  }
+  assert.equal(wrongCheckout.exit?._tag, 'Failure');
+  assert.equal(failureOf(wrongCheckout.exit)._tag, 'TerminalSessionLookupError');
+  assert.deepEqual(operations[0], { operation: 'open', cols: 80, rows: 24, expectedCwd: cwd });
+  client.interrupt(first);
+  bytes = Buffer.concat([bytes, Buffer.from('\r\nstill running')]);
+  const second = await client.stream('terminal.attach', { ...launch, resume: true });
+  assert.equal((await second.until(event => event.type === 'snapshot')).snapshot.history, '✓ ready');
+  await second.until(event => event.type === 'output' && event.data === '\r\nstill running');
+  await client.call('terminal.write', { ...address, data: '\u0000\u00ff', binary: true });
+  assert.deepEqual(operations.find(operation => operation.operation === 'write'), {
+    operation: 'write', lease: 'project-terminal-lease', inputBase64: 'AP8=',
+  });
+  shellExit = { code: 0 };
+  await second.until(event => event.type === 'exited');
+  const restored = await client.stream('terminal.attach', { ...launch, restartIfNotRunning: true });
+  assert.equal((await restored.until(event => event.type === 'snapshot')).snapshot.status, 'exited');
+  assert.equal(operations.filter(operation => operation.operation === 'open').length, 1);
+  assert.equal(operations.filter(operation => operation.operation === 'close').length, 0);
+  await client.call('terminal.close', address);
+  await restored.until(event => event.type === 'closed');
+  await metadata.until(event => event.type === 'remove' && event.threadId === threadId);
+  await client.call('terminal.close', address);
+  assert.equal(operations.filter(operation => operation.operation === 'close').length, 1);
+});
+
 test('absolute previews follow the file’s registered project after the chat changes folders', async () => {
   const first = '/work/first';
   const second = '/work/second';
@@ -241,6 +331,9 @@ test('workspace edits require a live checkout and revision without replacing the
   engine.writeProjectFile = async input => {
     calls.push(['edit', input]);
     if (input.expectedFileRevision !== 'disk') throw { failure: 'file_changed', message: 'File changed.' };
+    if (input.contents === 'racing edit') {
+      throw { failure: 'file_changed', message: 'Previous disk version saved.', recoveryPath: 'вложенная/.atelier-file-123' };
+    }
     return { relativePath: input.path, fileRevision: 'saved' };
   };
   engine.saveProjectPlan = async input => {
@@ -263,9 +356,12 @@ test('workspace edits require a live checkout and revision without replacing the
     cwd: exampleWorktree, path: 'notes.txt', contents: 'new', expectedFileRevision: 'disk',
     identity: { repositoryId: '1:2', checkoutId: '1:3' },
   }]);
-  assert.equal(failureOf(await client.request('projects.writeFile', {
-    ...request, expectedFileRevision: 'stale',
-  })).failure, 'file_changed');
+  const stale = failureOf(await client.request('projects.writeFile', { ...request, expectedFileRevision: 'stale' }));
+  assert.equal(stale.failure, 'file_changed');
+  assert.equal(stale.recoveryPath, undefined);
+  const raced = failureOf(await client.request('projects.writeFile', { ...request, contents: 'racing edit' }));
+  assert.equal(raced.failure, 'file_changed');
+  assert.equal(raced.recoveryPath, 'вложенная/.atelier-file-123');
   assert.equal(failureOf(await client.request('projects.writeFile', {
     ...request, cwd: `${exampleWorktree}/nested`,
   }))._tag, 'ProjectWriteFileError');
@@ -273,7 +369,7 @@ test('workspace edits require a live checkout and revision without replacing the
     cwd: exampleWorktree, relativePath: 'plan.md', contents: '# Plan',
   }), { relativePath: 'plan.md' });
   assert.deepEqual(calls.at(-1), ['plan', { cwd: exampleWorktree, path: 'plan.md', contents: '# Plan' }]);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
 });
 
 test('worktree launch binds the real folder before prompting and restores the branch and project', async t => {

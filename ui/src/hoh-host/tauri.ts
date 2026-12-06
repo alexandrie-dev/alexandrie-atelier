@@ -21,6 +21,7 @@ export function tauriEngine(): HohEngine {
   );
   return {
     request: (method, params) => invoke('engine_request', { method, params }),
+    windowTerminal: params => invoke('engine_request', { method: 'hoh/terminal', params }),
     async environmentPlatform() {
       const { os, arch } = await invoke<{ os: string; arch: string }>('environment_platform');
       return {

@@ -15,7 +15,10 @@
       "type": "string",
       "enum": [
         "queued",
+        "steered",
         "deferred",
+        "idle-only",
+        "unconfirmed",
         "disposed"
       ]
     }

@@ -105,6 +105,44 @@ test('local chat references deliver journal excerpts and survive reopening as ch
   assert.match(branchPrompt.contentBlocks.at(-1).text, /Compare the excerpts/);
 });
 
+test('a selected diff comment reaches the provider and reopens as a chat chip', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'diff-comment-chat';
+  const comment = {
+    version: 1, kind: 'review-comment', contextId: 'review-comment-selected',
+    label: 'src/summary.ts:42–43', sectionId: 'branch', sectionTitle: 'Working tree',
+    filePath: 'src/summary.ts', startIndex: 41, endIndex: 42, rangeLabel: 'L42–43',
+    text: 'Keep the fallback for older records.', diff: '-return fallback;\n+return current;',
+  };
+  const unrelated = { ...comment, contextId: 'review-comment-other', text: 'Unattached comment.' };
+  const display = `Please address ${mod.context.formatComposerContextReference(comment)}.`;
+  const first = connect(engine);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  await newThread(first.client, threadId);
+  await first.client.call('orchestration.dispatchCommand', {
+    ...dispatch(threadId, 'review-message', display),
+    context: { version: 1, records: [unrelated, comment] },
+  });
+  const { contentBlocks, promptPresentation } = sent(engine, 'session/prompt').at(-1).params;
+  const body = contentBlocks.at(-1).text;
+  assert.match(body, /\[Attached diff comment\]/);
+  assert.doesNotMatch(body, /t3-context:|Unattached comment/);
+  assert.deepEqual(JSON.parse(body.split('\n').at(-1)), [{
+    kind: comment.kind, filePath: comment.filePath, rangeLabel: comment.rangeLabel,
+    sectionTitle: comment.sectionTitle, comment: comment.text, diff: comment.diff,
+  }]);
+  assert.deepEqual(promptPresentation, { text: display, records: [comment] });
+
+  await tick(8);
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const snapshot = await reopened.client.call('orchestration.getThreadProjection', { threadId });
+  assert.equal(snapshot.messages.find(message => message.role === 'user').text, display);
+  assert.deepEqual(snapshot.turnItems.find(item => item.type === 'user_message').context, {
+    version: 1, records: [comment],
+  });
+});
+
 test('Codex offers /goal before a workspace command lookup succeeds', async () => {
   const engine = new FakeEngine();
   const request = engine.request.bind(engine);

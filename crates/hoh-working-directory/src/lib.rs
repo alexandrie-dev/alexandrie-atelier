@@ -23,6 +23,7 @@ use hoh_system_prompt::{
 };
 use hoh_timeout::{AbortController, AbortSignal};
 use hoh_util_values::js_json_stringify;
+use hoh_util_workspace_path::identity::DirectoryIdentity;
 #[cfg(not(windows))]
 use hoh_util_workspace_path::node_path::is_absolute;
 use schemars::JsonSchema;
@@ -481,6 +482,21 @@ impl WorkingDirectoryService {
         recorded_identity(session)
             .and_then(|identity| directory_identity_match(&identity, canonical))
             == Some(true)
+    }
+
+    /// Return the committed identity for a caller that will verify its own opened directory.
+    pub fn binding_identity(&self, session: &Session, canonical: &Path) -> Option<DirectoryIdentity> {
+        let recorded = recorded_identity(session);
+        let identity = if recorded.is_some() || self.recorded(session).is_some() {
+            recorded.as_ref()?
+        } else {
+            self.inner.initialized_default_directory.get()?.identity.as_ref()?
+        };
+        if Path::new(identity["path"].as_str()?) != canonical {
+            return None;
+        }
+        let [device, inode] = identity_numbers(identity)?;
+        Some(DirectoryIdentity { device, inode })
     }
 
     /// Read the committed directory without filesystem I/O.

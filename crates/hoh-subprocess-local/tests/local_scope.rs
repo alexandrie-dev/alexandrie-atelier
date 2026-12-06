@@ -162,6 +162,52 @@ async fn wraps_linux_terminals_in_the_selected_scope_and_binds_owner_liveness() 
     assert_eq!(probes.load(Ordering::Acquire), 1);
     shutdown(kernel).await;
 }
+
+#[tokio::test]
+async fn keeps_the_open_directory_when_a_scope_starts_after_its_path_is_replaced() {
+    let (directory, internals) = fixture("");
+    let root = directory.path();
+    let cwd = root.join("requested");
+    let moved = root.join("moved");
+    let start = root.join("start");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(
+        root.join("systemd-run"),
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+            start.display(),
+        ),
+    )
+    .unwrap();
+    let (kernel, ctx, _) = setup();
+    let mut request = terminal_spec();
+    request.argv = vec!["/bin/pwd".into(), "-P".into()];
+    request.cwd = cwd.to_string_lossy().into_owned();
+    request.shell_activity = None;
+    let (mut handle, _) = hoh_subprocess_local::terminal::spawn_terminal(
+        &ctx,
+        request,
+        hoh_subprocess_local::process_inspector::create_process_inspector(),
+        Some((internals, vec![])),
+    )
+    .await
+    .unwrap();
+    std::fs::rename(&cwd, &moved).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(start, "").unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        use tokio::io::AsyncReadExt;
+        let mut output = String::new();
+        handle.output.read_to_string(&mut output).await?;
+        assert_eq!(handle.done.clone().await?.exit_code, Some(0));
+        assert_eq!(output, format!("{}\r\n", moved.canonicalize()?.display()));
+        handle.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn probes_linux_again_after_a_terminal_scope_never_starts_its_target() {
     let (directory, internals) = fixture("exit 127");

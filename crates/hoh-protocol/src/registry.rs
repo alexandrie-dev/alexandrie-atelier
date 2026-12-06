@@ -262,6 +262,8 @@ pub enum Request {
     WorkspaceAdd(WorkspaceAddParams),
     #[serde(rename = "hoh/workspace/resolve")]
     WorkspaceResolve(WorkspaceResolveParams),
+    #[serde(rename = "hoh/terminal")]
+    WindowTerminal(WindowTerminalParams),
     #[serde(rename = "hoh/executor/title/generate")]
     ExecutorTitleGenerate(ExecutorTitleGenerateParams),
     #[serde(rename = "hoh/executor/title/cancel")]
@@ -368,6 +370,7 @@ impl Request {
             Self::WorkspaceEntries(_) => "hoh/workspace/entries",
             Self::WorkspaceAdd(_) => "hoh/workspace/add",
             Self::WorkspaceResolve(_) => "hoh/workspace/resolve",
+            Self::WindowTerminal(_) => "hoh/terminal",
             Self::ExecutorTitleGenerate(_) => "hoh/executor/title/generate",
             Self::ExecutorTitleCancel(_) => "hoh/executor/title/cancel",
             Self::ApprovalRequest(_) => "approval/request",
@@ -508,6 +511,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     "hoh/workspace/entries",
     "hoh/workspace/add",
     "hoh/workspace/resolve",
+    "hoh/terminal",
     "hoh/executor/title/generate",
     "hoh/executor/title/cancel",
     "approval/request",
@@ -635,6 +639,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "hoh/workspace/entries" => admit::<WorkspaceEntriesParams>(value),
         "hoh/workspace/add" => admit::<WorkspaceAddParams>(value),
         "hoh/workspace/resolve" => admit::<WorkspaceResolveParams>(value),
+        "hoh/terminal" => admit::<WindowTerminalParams>(value),
         "hoh/executor/title/generate" => admit::<ExecutorTitleGenerateParams>(value),
         "hoh/executor/title/cancel" => admit::<ExecutorTitleCancelParams>(value),
         "approval/request" => admit::<ApprovalRequestParams>(value),
@@ -772,6 +777,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "hoh/workspace/entries" => admit::<WorkspaceEntriesResult>(value),
         "hoh/workspace/add" => admit::<WorkspaceAddResult>(value),
         "hoh/workspace/resolve" => admit::<WorkspaceResolveResult>(value),
+        "hoh/terminal" => admit::<WindowTerminalResult>(value),
         "hoh/executor/title/generate" => admit::<ExecutorTitleGenerateResult>(value),
         "hoh/executor/title/cancel" => admit::<ExecutorTitleCancelResult>(value),
         "approval/request" => admit::<ApprovalRequestResult>(value),
@@ -1844,6 +1850,12 @@ pub fn schemas() -> Vec<(String, Value)> {
             schema_for!(WorkspaceResolveResult),
         ),
         (
+            "WindowTerminal",
+            "hoh/terminal",
+            schema_for!(WindowTerminalParams),
+            schema_for!(WindowTerminalResult),
+        ),
+        (
             "ExecutorTitleGenerate",
             "hoh/executor/title/generate",
             schema_for!(ExecutorTitleGenerateParams),
@@ -2062,6 +2074,8 @@ enum RequestDecode {
     WorkspaceAdd(WorkspaceAddParams),
     #[serde(rename = "hoh/workspace/resolve")]
     WorkspaceResolve(WorkspaceResolveParams),
+    #[serde(rename = "hoh/terminal")]
+    WindowTerminal(WindowTerminalParams),
     #[serde(rename = "hoh/executor/title/generate")]
     ExecutorTitleGenerate(ExecutorTitleGenerateParams),
     #[serde(rename = "hoh/executor/title/cancel")]
@@ -2126,6 +2140,7 @@ privileged_methods! {
     "hoh/executor/access/set" => |_:&Value| true,
     "hoh/executor/select" => |_:&Value| true,
     "hoh/workspace/add" => |_:&Value| true,
+    "hoh/terminal" => |p:&Value| p["request"]["operation"] == "open",
 }
 pub fn validate_params_host(method: &str, value: &Value) -> Result<(), String> {
     if method == "approval/request" {

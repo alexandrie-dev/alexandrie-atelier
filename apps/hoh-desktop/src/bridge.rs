@@ -98,6 +98,7 @@ pub const WINDOW_METHODS: &[&str] = &[
     "hoh/workspace/entries",
     // The person's "Add project": privileged, confirmed by that action in the main window.
     "hoh/workspace/add",
+    "hoh/terminal",
     "hoh/executor/title/generate",
     "hoh/executor/title/cancel",
 ];

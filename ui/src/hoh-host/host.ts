@@ -19,6 +19,7 @@
 import { NEVER_CHECKED } from './provider-check-time.ts';
 import { addressedTurnEnd } from './history-window-range.ts';
 import { WorkspaceGit, type GitOwner, type WorkspaceGitMutation } from './workspace-git.ts';
+import { WorkspaceTerminals } from './workspace-terminals.ts';
 import {
   accessModeOf, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, EXECUTOR_INSTANCES, FULL_ACCESS_EXECUTORS, FULL_ACCESS_LABELS, HOH_ENVIRONMENT_ID, HOH_EXECUTORS,
   claudeProvider, codexAccessMode, codexEffortOf, codexProvider, codexServiceTierOf, defaultClaudeModel, defaultCodexModel, effortOf,
@@ -30,7 +31,7 @@ import {
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
 import { ChatTitleContextUnavailable, generatedTitleCandidate, isPhotoOnlyTitleContext, openingChatTitle, photoChatFallbackTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset, WorktreeRequest } from './engine.ts';
-import type { AssetResource, LaunchEditorInput, OrchestrationV2ThreadLaunchWorkspaceStrategy, ThreadPullRequestKey, VcsRemoveWorktreeInput } from '@t3tools/contracts';
+import type { AssetResource, LaunchEditorInput, OrchestrationV2ThreadLaunchWorkspaceStrategy, TerminalOpenInput, ThreadPullRequestKey, VcsRemoveWorktreeInput } from '@t3tools/contracts';
 import {
   pullRequestRepository, readPullRequestLinks, readRepositoryRemotes, samePullRequest, verifyPullRequest,
 } from './pull-request-links.ts';
@@ -42,7 +43,7 @@ import {
 } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
 import { projectFileHandlers } from './project-files.ts';
-import { expandLocalPromptContext, type LocalContextRecord } from './prompt-context.ts';
+import { expandLocalPromptContext, type ChatContextReference } from './prompt-context.ts';
 import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type NativeSubagentTimeline, type ShownAttachment } from './threads.ts';
 import { readProjectFaviconPath, readProjectIcon } from './project-icon.ts';
 import { isNativeSubagentThreadId, nativeSubagentRoute } from './native-subagents.ts';
@@ -455,6 +456,7 @@ export class HohHost {
   private sessionsKnown = false;
   private readonly homeListeners = new Set<() => void>();
   private readonly git: WorkspaceGit;
+  private readonly terminals?: WorkspaceTerminals;
   private readonly discoveries: Record<HohExecutor, HarnessDiscovery | null> = { claude: null, codex: null, pi: null, kimi: null };
   private readonly discoveryFailures: Partial<Record<HohExecutor, string>> = {};
   private readonly checkedAt: Partial<Record<HohExecutor, string>> = {};
@@ -573,7 +575,7 @@ export class HohHost {
   private readonly threadStopGenerations = new WeakMap<ThreadModel, number>();
   private readonly stopRequestTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly cancelInFlight = new Map<string, Promise<void>>();
-  private readonly delegatedWakesInFlight = new WeakSet<ThreadModel>();
+  private readonly delegatedWakesInFlight = new WeakMap<ThreadModel, { idleAnnounced: boolean }>();
   private stopGeneration = 0;
   private readonly kimiPromptSource = globalThis.crypto?.randomUUID?.() ?? `hoh-${Date.now()}-${Math.random()}`;
   private readonly modeGenerations = new Map<string, number>();
@@ -590,6 +592,9 @@ export class HohHost {
       return this.engine.projectGit({ cwd, query });
     }, (cwd, mutation, owner) => this.mutateGit(cwd, mutation, owner));
     this.now = options.now ?? Date.now;
+    if (this.platform?.os === 'linux' && this.engine.windowTerminal) {
+      this.terminals = new WorkspaceTerminals(this.engine.windowTerminal.bind(this.engine), input => this.workspaceTerminalFolder(input), this.now);
+    }
     this.throttleMs = options.throttleMs ?? 40;
     this.loadRetryMs = options.loadRetryMs ?? 500;
     this.loadRetries = options.loadRetries ?? 60;
@@ -1428,6 +1433,7 @@ export class HohHost {
     void this.cancelAutomaticTitleRequests().catch(() => {});
     for (const id of this.titleRequests.keys()) this.discardTitleRequest(id);
     this.git.stop();
+    this.terminals?.stop();
     this.releaseEngineSubscriptions();
     this.cancelDurabilityChecks();
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -2318,6 +2324,7 @@ export class HohHost {
           || this.creatingThreads.has(id) || this.creatingEditBranches.has(id) || thread.running
           || thread.activeRunId() || thread.loaded && thread.userMessageCount() === 0) continue;
         this.threads.delete(id);
+        this.terminals?.forgetThread(id);
         this.resumedSessions.delete(id);
         this.sessionAccessKnown.delete(id);
         this.sequence++;
@@ -2553,6 +2560,7 @@ export class HohHost {
     try {
       await this.engine.request('session/quarantine', { sessionId: threadId });
       this.threads.delete(threadId);
+      this.terminals?.forgetThread(threadId);
       this.deletedThreads.add(threadId);
       this.deletingThreads.delete(threadId);
       this.save();
@@ -3166,7 +3174,7 @@ export class HohHost {
         }
         if (!replaying && thread && params.status === 'idle') {
           this.checkSessionDurability(thread);
-          this.offerDelegatedWake(thread);
+          this.offerDelegatedWake(thread, true);
         }
         if (thread && !replaying) void this.refreshThreadMode(thread);
         return;
@@ -3271,6 +3279,7 @@ export class HohHost {
   /** The engine process ended: no turn of it is still running. */
   private onEngineLost() {
     this.engineReconnecting = true;
+    this.terminals?.reset();
     for (const id of this.promptSuggestionWatches.keys()) this.refreshPromptSuggestion(id);
     this.resetSessionInventory();
     for (const executor of HOH_EXECUTORS) {
@@ -3372,36 +3381,49 @@ export class HohHost {
     return this.threads.has(threadId);
   }
 
-  private offerDelegatedWake(thread: ThreadModel) {
-    if (this.delegatedWakesInFlight.has(thread)) return;
+  private offerDelegatedWake(thread: ThreadModel, idleAnnounced = false) {
+    const inFlight = this.delegatedWakesInFlight.get(thread);
+    if (inFlight) { inFlight.idleAnnounced ||= idleAnnounced; return; }
     const ready = () => !this.stopped && !this.engineReconnecting && this.threads.get(thread.id) === thread
       && !this.deletingThreads.has(thread.id) && thread.archivedAt === null && thread.bindingKnown
       && !thread.builtin && thread.executor === 'codex' && !!thread.cwd && this.resumedSessions.has(thread.id)
-      && !thread.engineRunning && !thread.running && !thread.activeRunId()
       && !thread.hasPendingStopRequest() && !this.cancelInFlight.has(thread.id);
-    if (!ready()) return;
-    const wake = thread.pendingDelegatedWake();
+    const availableWake = () => {
+      if (!ready()) return undefined;
+      const active = thread.activeNativeSteeringTarget();
+      const idle = !thread.engineRunning && !thread.running && !thread.activeRunId();
+      return active || idle ? thread.pendingDelegatedWake(active) : undefined;
+    };
+    const wake = availableWake();
     if (!wake) return;
     const generation = this.accessProcessGeneration;
-    this.delegatedWakesInFlight.add(thread);
+    const state = { idleAnnounced: false };
+    this.delegatedWakesInFlight.set(thread, state);
+    const isSameWake = (next: ReturnType<typeof availableWake>) => next?.childSessionId === wake.childSessionId
+      && next.childTurnEndSeq === wake.childTurnEndSeq && next.targetMessageId === wake.targetMessageId;
     void Promise.resolve().then(async () => {
-      if (!ready() || generation !== this.accessProcessGeneration
-        || thread.pendingDelegatedWake()?.childSessionId !== wake.childSessionId) return;
+      if (generation !== this.accessProcessGeneration || !isSameWake(availableWake())) return;
       try {
         const result: SessionDelegatedCompletionWakeResult = await this.engine.request('session/delegated-completion/wake', {
           sessionId: thread.id, ...wake,
         });
         if (generation !== this.accessProcessGeneration) return;
-        if (result.status === 'queued' || result.status === 'disposed') {
+        if (['queued', 'steered', 'disposed', 'unconfirmed'].includes(result.status)) {
           thread.finishDelegatedWake(wake.childSessionId, wake.childTurnEndSeq);
-          this.changed(thread.id);
+        } else if (result.status === 'idle-only') {
+          thread.deferDelegatedWakeToIdle(wake.childSessionId, wake.childTurnEndSeq);
         }
         // A busy native agent defers the same key until its next state change.
       } catch {
         // The journal can still confirm a lost receipt. A later idle event offers
         // the same child and terminal sequence if the admission was never visible.
       }
-    }).finally(() => this.delegatedWakesInFlight.delete(thread));
+    }).finally(() => {
+      this.delegatedWakesInFlight.delete(thread);
+      if (generation !== this.accessProcessGeneration) return;
+      const next = availableWake();
+      if (next && (state.idleAnnounced || !isSameWake(next))) this.changed(thread.id);
+    });
   }
 
   private promptSuggestionTarget(thread: ThreadModel) {
@@ -3904,6 +3926,36 @@ export class HohHost {
       throw new Error('The chat changed its Git checkout while checking the pull request.');
     }
     return readRepositoryRemotes(remotes);
+  }
+
+  supportsWorkspaceTerminals() { return this.terminals !== undefined; }
+
+  private async workspaceTerminalFolder(input: TerminalOpenInput) {
+    await this.start();
+    const { threadId } = input;
+    const thread = this.threads.get(threadId);
+    const available = () => !this.stopped && !this.engineReconnecting && this.threads.get(threadId) === thread
+      && !this.deletingThreads.has(threadId);
+    if (!thread || thread.builtin || isNativeSubagentThreadId(threadId) || !available()) {
+      throw new Error('Open a saved project chat before opening its terminal.');
+    }
+    if (await this.loaded(threadId, true) !== thread) throw new Error('This chat is unavailable.');
+    const project = this.folders.get(thread.projectId);
+    const worktree = thread.worktree;
+    this.requireWorktreeAvailable(worktree);
+    const displayed = folderPath(input.worktreePath ?? input.cwd);
+    if (!project || !available() || (displayed !== (worktree?.path ?? project.workspaceRoot) && displayed !== thread.cwd)) {
+      throw new Error('Open the terminal from the chat’s current project.');
+    }
+    await this.ensureSessionResumed(threadId, true);
+    const cwd = folderPath((await this.engine.request('session/working-directory/get', { sessionId: threadId }))?.cwd);
+    this.requireWorktreeAvailable(thread.worktree);
+    if (!available() || thread.worktree?.checkoutId !== worktree?.checkoutId
+      || this.folders.get(thread.projectId)?.workspaceRoot !== project.workspaceRoot
+      || cwd !== (worktree?.path ?? thread.cwd ?? project.workspaceRoot)) {
+      throw new Error('The chat’s terminal folder changed. Reopen the terminal from the current project.');
+    }
+    return { cwd, worktreePath: worktree?.path ?? null };
   }
 
   private async changePullRequestLink(thread: ThreadModel, command: Record<string, unknown>) {
@@ -4772,7 +4824,7 @@ export class HohHost {
     return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext);
   }
 
-  private async promptContext(reference: LocalContextRecord, limit: number) {
+  private async promptContext(reference: ChatContextReference, limit: number) {
     const ref = reference.kind === 'thread' ? reference : reference.citation;
     if (ref.environmentId !== HOH_ENVIRONMENT_ID) throw new Error('Choose a chat on this Atelier instance to attach it.');
     const source = this.threads.get(ref.threadId);
@@ -6391,6 +6443,7 @@ export class HohHost {
           if (durabilityCheck?.timer) clearTimeout(durabilityCheck.timer);
           this.durabilityChecks.delete(target.id);
           this.threads.delete(target.id);
+          this.terminals?.forgetThread(target.id);
           this.secretaryContexts.delete(target.id);
           this.discardTitleRequest(target.id);
           this.wakeLocalImageReaders();
@@ -6612,8 +6665,10 @@ export class HohHost {
   }
 
   handlers(): Handlers {
+    const terminals = this.terminals?.handlers();
     return {
       unary: {
+        ...terminals?.unary,
         ...projectFileHandlers(this.engine, () => this.start(), () => this.projectFileRoots(), this.platform,
           input => this.openKeybindingsInEditor(input), cwd => this.projectFileWriteIdentity(cwd)),
         'server.probe': () => ({}),
@@ -6905,6 +6960,7 @@ export class HohHost {
         },
       },
       stream: {
+        ...terminals?.stream,
         'orchestration.subscribeCommandOutput': (input, sink) => this.streamCommandOutput(input, sink),
         'orchestration.searchThreadStream': (input: FindInput & { threadId: string }, sink) => {
           const controller = new AbortController();

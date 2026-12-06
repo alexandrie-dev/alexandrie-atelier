@@ -3534,6 +3534,174 @@ async fn window_reads_only_the_selected_commands_redacted_live_output() {
     window.close().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn window_terminal_scopes_a_real_pty_to_the_chat_and_lease() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    async fn terminal(window: &Window, chat: &str, request: Value) -> Result<Value, String> {
+        window
+            .call(
+                "hoh/terminal",
+                json!({"sessionId": chat, "terminalId": "term-1", "request": request}),
+            )
+            .await
+    }
+
+    async fn read_until(window: &Window, chat: &str, lease: &Value, want: &str) -> String {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut chunks = Vec::new();
+            let mut after = 0;
+            loop {
+                let part = terminal(
+                    window,
+                    chat,
+                    json!({"operation":"read", "lease":lease, "after":after}),
+                )
+                .await
+                .unwrap();
+                let bytes = STANDARD
+                    .decode(part["outputBase64"].as_str().unwrap())
+                    .unwrap();
+                assert!(bytes.len() <= 32 * 1024);
+                assert_eq!(part["fromByte"], after);
+                chunks.extend(bytes);
+                if String::from_utf8_lossy(&chunks).contains(want) {
+                    break String::from_utf8(chunks).unwrap();
+                }
+                assert!(part["exit"].is_null(), "{part}");
+                after = part["nextByte"].as_u64().unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let ctx = &window.base.ctx;
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext":false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory":dirs.work}))
+        .await;
+    let runtime = hoh_subprocess_local::LocalSubprocessRuntime::new(ctx.clone()).unwrap();
+    hoh_subprocess::provide_subprocess(ctx, Arc::new(runtime))
+        .await
+        .unwrap();
+
+    let left = dirs.work.join("left project");
+    let right = dirs.work.join("right project");
+    let working = ctx
+        .get::<hoh_working_directory::WorkingDirectoryKey>()
+        .unwrap();
+    for (chat, path) in [("terminal-left", &left), ("terminal-right", &right)] {
+        std::fs::create_dir(path).unwrap();
+        let agent = window.base.create(chat).await;
+        working
+            .set(&agent, path.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    }
+    drop(working);
+
+    let open = json!({"operation":"open", "cols":80, "rows":24});
+    assert!(
+        terminal(&window, "missing-chat", open.clone())
+            .await
+            .is_err()
+    );
+    let mut stale = open.clone();
+    stale["expectedCwd"] = json!(right.canonicalize().unwrap());
+    assert!(terminal(&window, "terminal-left", stale).await.is_err());
+    let mut exact = open.clone();
+    exact["expectedCwd"] = json!(left.canonicalize().unwrap());
+    let first = terminal(&window, "terminal-left", exact)
+        .await
+        .unwrap();
+    let second = terminal(&window, "terminal-right", open.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["cwd"], json!(left.canonicalize().unwrap()));
+    assert_eq!(second["cwd"], json!(right.canonicalize().unwrap()));
+    assert_ne!(first["lease"], second["lease"]);
+    assert_eq!(
+        terminal(&window, "terminal-left", open.clone()).await.unwrap(),
+        first
+    );
+    let first_lease = &first["lease"];
+    let second_lease = &second["lease"];
+    let close_first = json!({"operation":"close", "lease":first_lease});
+    assert!(
+        terminal(&window, "terminal-right", close_first.clone())
+            .await
+            .is_err()
+    );
+
+    assert!(
+        terminal(
+            &window,
+            "terminal-left",
+            json!({"operation":"resize", "lease":first_lease, "cols":1001, "rows":24})
+        )
+        .await
+        .is_err()
+    );
+    terminal(
+        &window,
+        "terminal-left",
+        json!({"operation":"resize", "lease":first_lease, "cols":96, "rows":37}),
+    )
+    .await
+    .unwrap();
+    let command = STANDARD.encode("printf 'cwd=%s\n' \"$(pwd -P)\"; stty size\r");
+    terminal(
+        &window,
+        "terminal-left",
+        json!({"operation":"write", "lease":first_lease, "inputBase64":command}),
+    )
+    .await
+    .unwrap();
+    let text = read_until(&window, "terminal-left", first_lease, "37 96\r\n").await;
+    assert!(text.contains(&format!("cwd={}", left.canonicalize().unwrap().display())));
+    terminal(&window, "terminal-left", close_first.clone())
+        .await
+        .unwrap();
+    terminal(&window, "terminal-left", close_first)
+        .await
+        .unwrap();
+    assert!(
+        terminal(
+            &window,
+            "terminal-left",
+            json!({"operation":"read", "lease":first_lease, "after":0})
+        )
+        .await
+        .is_err()
+    );
+    std::fs::rename(&left, dirs.work.join("previous left project")).unwrap();
+    std::fs::create_dir(&left).unwrap();
+    assert!(terminal(&window, "terminal-left", open).await.is_err());
+
+    let command = STANDARD.encode("printf 'alive:%s\n' beta\r");
+    terminal(
+        &window,
+        "terminal-right",
+        json!({"operation":"write", "lease":second_lease, "inputBase64":command}),
+    )
+    .await
+    .unwrap();
+    read_until(&window, "terminal-right", second_lease, "alive:beta").await;
+    terminal(
+        &window,
+        "terminal-right",
+        json!({"operation":"close", "lease":second_lease}),
+    )
+    .await
+    .unwrap();
+    window.close().await;
+}
+
 #[tokio::test]
 async fn window_stop_holds_followups_and_can_start_a_selected_message_first() {
     let dirs = dirs();

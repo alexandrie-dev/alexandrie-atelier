@@ -3,10 +3,11 @@ use super::{
 };
 use hoh_agent::{
     Agent, AgentOptions, AgentSessionMeta, AgentStatus, Agents, CreateAgentOptions,
-    DELEGATED_COMPLETION_SOURCE, Live, WINDOW_QUEUE_ADMITTED, WINDOW_QUEUED_PROMPT,
+    DELEGATED_COMPLETION_SOURCE, DELEGATED_COMPLETION_STEER, DelegatedCompletionSteer, Live,
+    WINDOW_QUEUE_ADMITTED, WINDOW_QUEUED_PROMPT,
 };
 use hoh_error::BoxError;
-use hoh_llm::{ContentBlock, MessageSource, UserMessage};
+use hoh_llm::{ContentBlock, MessageId, MessageSource, UserMessage};
 use hoh_protocol::{
     DelegatedCompletionWakeStatus, SessionChatTitleKind, SessionDelegateTaskParams,
     SessionDelegatedCompletionWakeParams, SessionDelegatedCompletionWakeResult, SessionDelegation,
@@ -55,6 +56,14 @@ struct DelegatedCompletion {
 enum DelegatedWaitOutcome {
     Returned { child_turn_end_seq: u64 },
     TimedOut,
+}
+
+enum DelegatedWake {
+    Outcome(DelegatedCompletionWakeStatus),
+    Active {
+        message: UserMessage,
+        target: MessageId,
+    },
 }
 
 /// The external harness supplies the live parent and turn signal. The provider passes only task text and title.
@@ -204,6 +213,11 @@ impl HarnessSdkJsonRpcServer {
         self.assert_initialized()?;
         let input: SessionDelegatedCompletionWakeParams =
             session_rpc::params_of("session/delegated-completion/wake", params)?;
+        if input.target_message_id.as_ref().is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+        }) {
+            return Err(type_error("Invalid active delegated completion target."));
+        }
         let through = SessionSeq::new(input.child_turn_end_seq)?;
         let parent = SessionId::from(input.session_id.as_str());
         let _write = self.session_write_lock(&parent).lock_owned().await;
@@ -215,7 +229,32 @@ impl HarnessSdkJsonRpcServer {
             )?);
         };
         self.assert_live_agent(&target, &parent)?;
-        let status = self.offer_delegated_completion(&target, &input.child_session_id, through)?;
+        let status = match self.offer_delegated_completion(
+            &target,
+            &input.child_session_id,
+            through,
+            input.target_message_id.as_deref(),
+        )? {
+            DelegatedWake::Outcome(status) => status,
+            DelegatedWake::Active {
+                message,
+                target: active,
+            } => {
+                match target
+                    .handle
+                    .agent
+                    .steer_delegated_completion(message, &active)
+                    .await?
+                {
+                    DelegatedCompletionSteer::Deferred => DelegatedCompletionWakeStatus::Deferred,
+                    DelegatedCompletionSteer::Applied => DelegatedCompletionWakeStatus::Steered,
+                    DelegatedCompletionSteer::Rejected => DelegatedCompletionWakeStatus::IdleOnly,
+                    DelegatedCompletionSteer::Unconfirmed => {
+                        DelegatedCompletionWakeStatus::Unconfirmed
+                    }
+                }
+            }
+        };
         if status == DelegatedCompletionWakeStatus::Queued
             && let Some(sessions) = self.inner.ctx.get::<Sessions>()
         {
@@ -231,8 +270,12 @@ impl HarnessSdkJsonRpcServer {
         target: &Arc<SessionRecord>,
         child_id: &str,
         through: SessionSeq,
-    ) -> Result<DelegatedCompletionWakeStatus, BoxError> {
-        use DelegatedCompletionWakeStatus::{Deferred, Disposed, Queued};
+        active: Option<&str>,
+    ) -> Result<DelegatedWake, BoxError> {
+        use DelegatedCompletionWakeStatus::{
+            Deferred, Disposed, IdleOnly, Queued, Steered, Unconfirmed,
+        };
+        use DelegatedWake::Outcome;
         let _admission = lock(&target.prompt_cancellation);
         let agent = &target.handle.agent;
         let session = agent.session();
@@ -244,7 +287,7 @@ impl HarnessSdkJsonRpcServer {
                 && event.data()["childSessionId"] == child_id
                 && event.data()["childTurnEndSeq"] == through.get()
         }) else {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
         };
         let completion: DelegatedCompletion = serde_json::from_value(receipt.data().clone())?;
         let message_id = format!("delegated-result-{}", completion.child_session_id);
@@ -252,7 +295,26 @@ impl HarnessSdkJsonRpcServer {
             .iter()
             .any(|event| super::merge_back::cancelled(event, &message_id))
         {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
+        }
+        let prior_steer = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.event_type() == DELEGATED_COMPLETION_STEER
+                    && event.ignorable()
+                    && event.data()["sessionId"] == session.id().as_ref()
+                    && event.data()["childSessionId"] == child_id
+                    && event.data()["childTurnEndSeq"] == through.get()
+                    && event.data()["messageId"] == message_id
+            })
+            .map(|event| &event.data()["status"]);
+        if let Some(status) = prior_steer {
+            match status.as_str() {
+                Some("applied") => return Ok(Outcome(Steered)),
+                Some("rejected") => {}
+                _ => return Ok(Outcome(Unconfirmed)),
+            }
         }
         if let Some(sent) = events.iter().find_map(|event| {
             let message = match event.event_type() {
@@ -266,7 +328,7 @@ impl HarnessSdkJsonRpcServer {
             };
             (message["id"] == message_id).then_some(message)
         }) {
-            return Ok(
+            return Ok(Outcome(
                 if sent["source"]["kind"] == DELEGATED_COMPLETION_SOURCE
                     && sent["source"]["childSessionId"] == child_id
                     && sent["source"]["childTurnEndSeq"] == through.get()
@@ -275,13 +337,16 @@ impl HarnessSdkJsonRpcServer {
                 } else {
                     Disposed
                 },
-            );
+            ));
+        }
+        if active.is_some() && prior_steer.is_some_and(|status| status == "rejected") {
+            return Ok(Outcome(IdleOnly));
         }
         {
             let child = SessionId::from(child_id);
             let state = lock(&self.inner.state);
             if state.deleted.contains(&child) || state.deleting.contains(&child) {
-                return Ok(Disposed);
+                return Ok(Outcome(Disposed));
             }
         }
         let Some(spawn) = events.iter().position(|event| {
@@ -289,20 +354,20 @@ impl HarnessSdkJsonRpcServer {
                 && event.event_type() == "user/message"
                 && event.data()["source"]["kind"] == "user"
         }) else {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
         };
-        let Some(spawning_end) = events[spawn + 1..]
+        let spawning_end = events[spawn + 1..]
             .iter()
-            .find(|event| matches!(event.event_type(), "turn/start" | "turn/end"))
-        else {
-            return Ok(Deferred);
-        };
+            .find(|event| matches!(event.event_type(), "turn/start" | "turn/end"));
+        if spawning_end.is_none() && active.is_none() {
+            return Ok(Outcome(Deferred));
+        }
         let Some((context_seq, native_session_id)) = native_context(&events) else {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
         };
-        if spawning_end.event_type() != "turn/end"
-            || spawning_end.data()["reason"]["kind"] != "completed"
-            || Some(context_seq) != completion.parent_context_seq
+        if spawning_end.is_some_and(|end| {
+            end.event_type() != "turn/end" || end.data()["reason"]["kind"] != "completed"
+        }) || Some(context_seq) != completion.parent_context_seq
             || events[spawn + 1..].iter().any(|event| {
                 event.event_type() == "turn/end"
                     && event.data()["reason"]["kind"] == "aborted"
@@ -313,7 +378,7 @@ impl HarnessSdkJsonRpcServer {
                 .current()
                 .is_some_and(|model| model.provider == "codex" && model.model == completion.model)
         {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
         }
         let directory = self
             .inner
@@ -321,7 +386,7 @@ impl HarnessSdkJsonRpcServer {
             .get::<WorkingDirectoryKey>()
             .ok_or_else(|| error("The parent working folder is unavailable."))?;
         if directory.verify_for_read(session)?.0 != completion.cwd {
-            return Ok(Disposed);
+            return Ok(Outcome(Disposed));
         }
         let mut source = MessageSource::new(DELEGATED_COMPLETION_SOURCE);
         source
@@ -344,18 +409,28 @@ impl HarnessSdkJsonRpcServer {
         source
             .data
             .insert("parentModel".into(), json!(completion.model));
+        source
+            .data
+            .insert("parentCwd".into(), json!(completion.cwd));
         let status = completion.report["status"].as_str().unwrap_or("unknown");
         let detail = completion.report["result"].as_str().unwrap_or_default();
         let text = format!(
             "Delegated task “{}” [{status}]\n\n{detail}",
             completion.title
         );
-        let queued = agent.offer_idle_delegated_completion(UserMessage {
+        let message = UserMessage {
             id: message_id.as_str().into(),
             source,
             content: vec![ContentBlock::text(text)],
-        })?;
-        Ok(if queued { Queued } else { Deferred })
+        };
+        if let Some(active) = active {
+            return Ok(DelegatedWake::Active {
+                message,
+                target: MessageId::from(active),
+            });
+        }
+        let queued = agent.offer_idle_delegated_completion(message)?;
+        Ok(Outcome(if queued { Queued } else { Deferred }))
     }
 
     pub(super) fn record_delegated_completion(

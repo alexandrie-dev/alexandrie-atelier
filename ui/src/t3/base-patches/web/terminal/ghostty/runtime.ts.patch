@@ -1,0 +1,32 @@
+--- a/web/terminal/ghostty/runtime.ts
++++ b/web/terminal/ghostty/runtime.ts
+@@ -1,2 +1 @@
+-import ghosttyWasmUrl from "./vendor/ghostty-vt.wasm?url";
+-import ghosttyWritePtyWasmUrl from "./vendor/ghostty-write-pty.wasm?url&no-inline";
++import ghosttyWritePtyWasm from "./vendor/ghostty-write-pty.wasm?inline";
+@@ -20,0 +20,8 @@
++
++function bundledWasmBytes(asset: string): ArrayBuffer {
++  const prefix = "data:application/wasm;base64,";
++  if (!asset.startsWith(prefix)) {
++    throw new Error("Unable to load a bundled terminal module");
++  }
++  return Uint8Array.from(atob(asset.slice(prefix.length)), (byte) => byte.charCodeAt(0)).buffer;
++}
+@@ -49,4 +56,2 @@
+-    const response = await fetch(ghosttyWasmUrl);
+-    if (!response.ok) {
+-      throw new Error(`Unable to load libghostty-vt (${response.status})`);
+-    }
++    // Load the bytes with the same-origin script bundle under Atelier's desktop CSP.
++    const { default: ghosttyWasm } = await import("./vendor/ghostty-vt.wasm?inline");
+@@ -65 +70 @@
+-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
++    const result = await WebAssembly.instantiate(bundledWasmBytes(ghosttyWasm), imports);
+@@ -212,5 +217 @@
+-    const response = await fetch(ghosttyWritePtyWasmUrl);
+-    if (!response.ok) {
+-      throw new Error(`Unable to load the libghostty-vt PTY trampoline (${response.status})`);
+-    }
+-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), {
++    const result = await WebAssembly.instantiate(bundledWasmBytes(ghosttyWritePtyWasm), {

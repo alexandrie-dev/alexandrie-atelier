@@ -47,6 +47,7 @@ export function installHohHost(options: InstallOptions) {
       canSaveWorkspacePlan: supportsWorkspacePlanSave(options.engine, options.platform),
       canEditWorkspaceText: supportsWorkspaceTextEditing(options.engine, options.platform),
       localGitWrite: host.supportsGitWrite(),
+      localTerminal: host.supportsWorkspaceTerminals(),
     },
   );
   // T3 uploads a picture's bytes with XMLHttpRequest to the address it was given; the host keeps them.

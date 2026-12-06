@@ -65,6 +65,9 @@ use crate::{
     TitleWorkspace, code,
 };
 
+#[cfg(target_os = "linux")]
+mod terminal;
+
 /// The file in the engine's profile folder that keeps the window's choices.
 pub const CHOICES_FILE: &str = "external-harness.json";
 /// Exact per-conversation modes. Kept separate so older HoH versions ignore it instead of
@@ -99,6 +102,8 @@ const TRUST_SET: &str = "hoh/executor/trust/set";
 const ENTRIES: &str = "hoh/workspace/entries";
 const ADD: &str = "hoh/workspace/add";
 const RESOLVE: &str = "hoh/workspace/resolve";
+#[cfg(target_os = "linux")]
+const TERMINAL: &str = "hoh/terminal";
 const FOLDER_CACHE_TTL: Duration = Duration::from_secs(30);
 const TITLE_GENERATE: &str = "hoh/executor/title/generate";
 const TITLE_ROUTE_UNAVAILABLE: &str =
@@ -126,7 +131,7 @@ impl Drop for IdleReservations {
         }
     }
 }
-const METHODS: [&str; 19] = [
+const METHODS: &[&str] = &[
     DISCOVER,
     LIMITS,
     LIMITS_RESET,
@@ -142,6 +147,8 @@ const METHODS: [&str; 19] = [
     ENTRIES,
     ADD,
     RESOLVE,
+    #[cfg(target_os = "linux")]
+    TERMINAL,
     TRUST_GET,
     TRUST_SET,
     TITLE_GENERATE,
@@ -255,8 +262,10 @@ impl Plugin for ExternalHarnessWindowPlugin {
             default_folder,
             saving: tokio::sync::Mutex::new(()),
             folder_calls: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(target_os = "linux")]
+            terminals: terminal::TerminalRegistry::start(&ctx)?,
         });
-        for method in METHODS {
+        for &method in METHODS {
             let window = window.clone();
             deps.methods.register(&ctx, method, move |params| {
                 let window = window.clone();
@@ -358,6 +367,8 @@ struct Window {
     saving: tokio::sync::Mutex<()>,
     /// Expensive composer calls, serialized and briefly cached by canonical folder.
     folder_calls: std::sync::Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<FolderCalls>>>>,
+    #[cfg(target_os = "linux")]
+    terminals: terminal::TerminalRegistry,
 }
 
 #[derive(Default)]
@@ -682,6 +693,10 @@ impl Window {
             RESOLVE => Ok(serde_json::to_value(
                 self.resolve_folder(parse(method, params)?).await?,
             )?),
+            #[cfg(target_os = "linux")]
+            TERMINAL => Ok(serde_json::to_value(
+                self.terminal(parse(method, params)?).await?,
+            )?),
             TITLE_GENERATE => {
                 let params: ExecutorTitleGenerateParams = parse(method, params)?;
                 let token = params
@@ -940,6 +955,55 @@ impl Window {
                 inode: before.inode.to_string(),
             },
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn terminal(
+        &self,
+        params: hoh_protocol::WindowTerminalParams,
+    ) -> Result<hoh_protocol::WindowTerminalResult, BoxError> {
+        use hoh_protocol::WindowTerminalRequest;
+
+        if params.session_id.is_empty()
+            || params.session_id.len() > 256
+            || params.terminal_id.is_empty()
+            || params.terminal_id.len() > 128
+            || params.terminal_id.chars().any(char::is_control)
+        {
+            return Err("invalid terminal address".into());
+        }
+        let session_id = SessionId::from(params.session_id.as_str());
+        let owner = self.agents.get(&session_id);
+        let folder = if let WindowTerminalRequest::Open { expected_cwd, .. } = &params.request {
+            let agent = owner.as_ref().ok_or("terminal chat is unavailable")?;
+            let directories = self
+                .ctx
+                .get::<WorkingDirectoryKey>()
+                .ok_or("working directory service is unavailable")?;
+            let session = agent.session();
+            let requested = directories.get(session);
+            let folder = self.known_folder(&requested).await?;
+            let identity = directories
+                .binding_identity(session, &folder)
+                .ok_or("terminal chat folder has no recorded identity")?;
+            if expected_cwd.as_ref().is_some_and(|cwd| Path::new(cwd) != folder)
+                || directories.get(session) != requested
+                || !self
+                    .agents
+                    .get(&session_id)
+                    .is_some_and(|live| Arc::ptr_eq(&live, agent))
+            {
+                return Err("terminal chat folder changed or has no recorded identity".into());
+            }
+            Some(terminal::WorkingFolder {
+                cwd: folder.into_os_string().into_string()
+                    .map_err(|_| "terminal working directory is not UTF-8")?,
+                identity,
+            })
+        } else {
+            None
+        };
+        self.terminals.call(params, owner, folder).await
     }
 
     /// `/` and `$` of the window: what the executor itself declares for a known folder, asked

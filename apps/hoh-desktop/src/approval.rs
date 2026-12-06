@@ -318,6 +318,7 @@ pub fn main_window_confirms(method: &str, params: &Value, session_executor: Opti
         "session/working-directory/set" => is_main_window_executor(session_executor),
         // The person picks the folder in the main window's "Add project" (HOH-41 package 1).
         "hoh/workspace/add" => true,
+        "hoh/terminal" => params["request"]["operation"] == "open",
         _ => false,
     }
 }
@@ -1366,6 +1367,14 @@ fn preflight_text(method: &str, params: &Value) -> Result<String, String> {
                 serde_json::from_value(params.clone()).map_err(|_| "Invalid project folder")?;
             Ok(format!("Add folder {} as a project?", quoted(&request.cwd)))
         }
+        "hoh/terminal" => {
+            let request: hoh_protocol::WindowTerminalParams =
+                serde_json::from_value(params.clone()).map_err(|_| "Invalid terminal request")?;
+            Ok(format!(
+                "Open an interactive terminal for chat {}?",
+                quoted(&request.session_id)
+            ))
+        }
         "hoh/settings/set" => {
             let request: hoh_protocol::SettingsSetParams =
                 serde_json::from_value(params.clone()).map_err(|_| "Invalid settings")?;
@@ -2062,6 +2071,11 @@ mod tests {
                 "hoh/workspace/add",
                 json!({"cwd":"/home/user/project"}),
                 "Add folder «/home/user/project» as a project?",
+            ),
+            (
+                "hoh/terminal",
+                json!({"sessionId":"chat-7","terminalId":"term-1","request":{"operation":"open","cols":80,"rows":24}}),
+                "Open an interactive terminal for chat «chat-7»?",
             ),
         ];
         assert_eq!(samples.len(), hoh_protocol::PRIVILEGED_METHODS.len());

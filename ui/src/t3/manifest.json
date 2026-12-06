@@ -192,7 +192,7 @@
       "contracts/environment.ts": "окружение объявляет поддержку локальных Git worktree и операций записи Git",
       "contracts/git.ts": "смена ветки и Pull получают идентификатор чата, статус сообщает о наличии remote для Push и передаёт исходный путь переименованного файла",
       "client-runtime/operations/commands.ts": "режим композера сопровождает каждое отправленное и поставленное в очередь сообщение. Остановка нативного дочернего агента использует идентификатор хода из его строки.",
-      "web/components/ChatView.tsx": "текущий режим хода показан отдельно; ошибка истории ленты объяснена и повторяется вручную; отдельное адресное окно истории; закрытая панель инструментов загружается при открытии",
+      "web/components/ChatView.tsx": "текущий режим хода показан отдельно; ошибка истории ленты объяснена и повторяется вручную; отдельное адресное окно истории; закрытая панель инструментов загружается при открытии; доступ к терминалу проверяется для текущего чата",
       "web/components/onboarding/FirstRunGate.tsx": "экран ожидания Atelier до первой готовой истории",
       "web/components/chat/ChatHeader.tsx": "состояние доверия к настройкам папки и действие подтверждения окна",
       "contracts/assets.ts": "превью изображений: локальные Blob URL разрешены контрактом assets.createUrl без сетевого источника в CSP; отказ нативной политики несёт ограниченную безопасную причину",
@@ -211,8 +211,9 @@
       "web/speech/browserVoiceInput.ts": "проверка отмены после чтения PCM перед передачей на распознавание",
       "web/speech/pcmWorklet.ts": "остановка до первого аудиоблока не создаёт запись из хвоста фильтра",
       "web/components/sidebar/SidebarChrome.tsx": "имя продукта в шапке боковой колонки — HoH вместо «Code» при знаке T3",
-      "web/terminalUiStateStore.ts": "выключатель: терминал — ящик терминала не открывается (normalizeThreadTerminalUiState держит terminalOpen: false), клавиши и действия ничего не открывают",
-      "web/components/chat/PanelLayoutControls.tsx": "выключатель: терминал — кнопки ящика терминала нет (showTerminalControl по умолчанию false)",
+      "web/components/chat/PanelLayoutControls.tsx": "кнопку терминала включает чат с разрешением; панель называется Chat details",
+      "web/components/chat/useChatTerminalActions.ts": "клавиши терминала работают в чате, который может открыть терминал",
+      "web/terminal/ghostty/runtime.ts": "Ghostty загружает встроенные модули WASM по правилам CSP окна",
       "web/components/settings/ThemeSettings.tsx": "выключатель: импорт тем VS Code / Open VSX — кнопки «Add theme» нет, диалог импорта не открывается",
       "gt.config.json": "языки интерфейса: английский и русский (остальные переводы не переносятся); gt.config.json T3 читает web/i18n/locales.ts",
       "web/branding.ts": "имя продукта: Atelier вместо «T3 Code» (заголовок окна, о программе); у T3 его меняет только desktopBridge, которого у окна нет",
@@ -448,8 +449,8 @@
       ],
       [
         "терминал",
-        "ящик терминала не открывается (правка terminalUiStateStore.ts: terminalOpen всегда false), кнопки ящика нет (правка PanelLayoutControls.tsx); пункт «Terminal» в меню правой панели — по области AuthTerminalOperateScope от хоста (как Browser, Diff, Device): хост её не даёт; terminal.* хост отвечает «не поддерживается»",
-        "правка + хост (э3)"
+        "ящик терминала доступен в сохранённом проектном чате с областями AuthTerminalReadScope или AuthTerminalOperateScope; запуск вкладки требует AuthTerminalOperateScope, а скрытие ящика сохраняет сессию",
+        "правка + хост"
       ],
       [
         "превью и встроенный браузер",

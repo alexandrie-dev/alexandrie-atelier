@@ -173,11 +173,13 @@ function attachmentProjection(attachments: readonly ShownAttachment[], context: 
 interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[]; context?: readonly LocalContextRecord[] }
 interface DelegatedReport {
   parentMessageSeq: number;
+  childTurnEndSeq: number;
   title: string;
   status: 'completed' | 'failed' | 'interrupted';
   model: string | null;
   result: string | null;
   at: number;
+  steer?: 'sending' | 'idle-only' | 'applied' | 'unconfirmed';
 }
 interface MergeBack {
   commandId: string;
@@ -1558,6 +1560,25 @@ export class ThreadModel {
       this.steeringTarget = { messageId, turn: data.turn };
       return true;
     }
+    if (event.type === 'plugin:external-harness/delegated-completion-steer') {
+      const childId = text(data.childSessionId);
+      const report = this.delegatedReports.get(childId);
+      if (data.sessionId !== this.id || !report || report.childTurnEndSeq !== data.childTurnEndSeq
+        || data.messageId !== delegatedCompletionMessageId(childId) || !text(data.targetMessageId)) return false;
+      const status = data.status === 'sending' && !liveEvent ? 'unconfirmed'
+        : data.status === 'rejected' ? 'idle-only' : data.status;
+      if (status !== 'sending' && status !== 'idle-only' && status !== 'applied' && status !== 'unconfirmed') return false;
+      report.steer = status;
+      const noticeId = 'item-delegated-completion-unconfirmed-' + childId;
+      const notice = this.item(noticeId);
+      if (status === 'applied' || status === 'unconfirmed') this.finishDelegatedWake(childId, report.childTurnEndSeq);
+      if (status === 'unconfirmed' && !notice) this.addItem({
+        ...this.base(noticeId, 'system_notice', 'completed', at, null),
+        message: 'Codex did not confirm delivery of the report from “' + report.title + '”.', level: 'warning',
+      });
+      if (status !== 'unconfirmed' && notice) this.removeItem(notice);
+      return true;
+    }
     if (event.type === 'plugin:external-harness/queued-user-steer') {
       if (data.sessionId !== this.id) return false;
       const id = text(data.messageId);
@@ -1678,7 +1699,7 @@ export class ThreadModel {
       // host can begin a new wake. A recovered admission remains in its held queue.
       if (liveEvent && this.archivedAt === null) this.liveDelegatedWakes.set(childId, end);
       const result = typeof report.result === 'string' ? report.result.slice(0, 16_000) : null;
-      this.delegatedReports.set(childId, { parentMessageSeq: data.parentMessageSeq, title, status, model: text(data.model) || null, result, at });
+      this.delegatedReports.set(childId, { parentMessageSeq: data.parentMessageSeq, childTurnEndSeq: end, title, status, model: text(data.model) || null, result, at });
       this.addItem({
         ...this.base(id, 'notification', 'completed', at, null),
         source: { kind: 'delegated_task', childThreadId: childId, taskIds: [childId] },
@@ -2045,20 +2066,26 @@ export class ThreadModel {
   queuedMessageIds() { return this.runs.filter(run => run.status === 'queued').map(run => run.userMessageId); }
   hasJournalQueuedMessage(messageId: string) { return this.journalQueue.has(messageId); }
 
-  pendingDelegatedWake() {
-    if (!this.liveDelegatedWakes.size || this.queueHeld || this.runs.some(run => run.status === 'queued')) return undefined;
+  pendingDelegatedWake(targetMessageId?: string) {
+    if (!this.liveDelegatedWakes.size || this.queueHeld || (!targetMessageId && this.runs.some(run => run.status === 'queued'))) return undefined;
     for (const [childSessionId, childTurnEndSeq] of this.liveDelegatedWakes) {
       const messageId = delegatedCompletionMessageId(childSessionId);
-      if (this.hasJournalMessage(messageId) || this.hasJournalQueuedMessage(messageId)) {
+      const steer = this.delegatedReports.get(childSessionId)?.steer;
+      if (steer === 'applied' || steer === 'unconfirmed' || this.hasJournalMessage(messageId) || this.hasJournalQueuedMessage(messageId)) {
         this.liveDelegatedWakes.delete(childSessionId);
-      } else {
-        return { childSessionId, childTurnEndSeq };
+      } else if (steer !== 'sending' && !(targetMessageId && steer === 'idle-only')) {
+        return { childSessionId, childTurnEndSeq, ...(targetMessageId ? { targetMessageId } : {}) };
       }
     }
   }
 
   finishDelegatedWake(childSessionId: string, childTurnEndSeq: number) {
     if (this.liveDelegatedWakes.get(childSessionId) === childTurnEndSeq) this.liveDelegatedWakes.delete(childSessionId);
+  }
+
+  deferDelegatedWakeToIdle(childSessionId: string, childTurnEndSeq: number) {
+    const report = this.delegatedReports.get(childSessionId);
+    if (report?.childTurnEndSeq === childTurnEndSeq && report.steer !== 'applied' && report.steer !== 'unconfirmed') report.steer = 'idle-only';
   }
 
   clearDelegatedWakes() { this.liveDelegatedWakes.clear(); }
@@ -2100,13 +2127,19 @@ export class ThreadModel {
 
   queuedSteeringTarget(runId: string, targetRunId: string) {
     const queued = this.runsById.get(runId);
-    const target = this.runsById.get(targetRunId);
-    const ready = this.steeringTarget;
-    if (!queued || queued.freshContext || !target || target.status !== 'running' || this.queueHeld
-      || this.executor !== 'codex' || !this.engineRunning || !ready || this.journalTurn?.id !== ready.turn
-      || this.activeRunId() !== targetRunId || this.engineMessageId(target) !== ready.messageId) return undefined;
+    const targetMessageId = this.activeNativeSteeringTarget(targetRunId);
+    if (!queued || queued.freshContext || !targetMessageId) return undefined;
     const message = this.queuedNativeMessageId(runId);
-    return message && this.journalQueue.has(message) ? { messageId: message, targetMessageId: ready.messageId } : undefined;
+    return message && this.journalQueue.has(message) ? { messageId: message, targetMessageId } : undefined;
+  }
+
+  activeNativeSteeringTarget(runId: string | null = this.activeRunId()) {
+    const target = runId === null ? undefined : this.runsById.get(runId);
+    const ready = this.steeringTarget;
+    if (!target || target.status !== 'running' || this.queueHeld
+      || this.executor !== 'codex' || !this.engineRunning || !ready || this.journalTurn?.id !== ready.turn
+      || this.activeRunId() !== runId || this.engineMessageId(target) !== ready.messageId) return undefined;
+    return ready.messageId;
   }
 
   confirmedQueuedSteer(commandId: string, runId: string, targetRunId: string) {

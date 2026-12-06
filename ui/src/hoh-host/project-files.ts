@@ -104,10 +104,14 @@ export function projectFileHandlers(
           if (!savePlan) throw new Error('Reload the file before editing it.');
           return await savePlan({ cwd, path: relativePath, contents });
         } catch (error) {
-          const native = error as { failure?: unknown } | null;
+          const native = error as { failure?: unknown; recoveryPath?: unknown } | null;
           const failure = ['file_changed', 'workspace_path_outside_root', 'resolved_path_outside_root', 'binary_file']
             .find(value => value === native?.failure) ?? 'operation_failed';
-          throw new RpcFailure({ _tag: 'ProjectWriteFileError', cwd, relativePath, failure, message: englishError(error) });
+          const recoveryPath = native?.recoveryPath;
+          throw new RpcFailure({
+            _tag: 'ProjectWriteFileError', cwd, relativePath, failure, message: englishError(error),
+            ...(failure === 'file_changed' && typeof recoveryPath === 'string' && recoveryPath ? { recoveryPath } : {}),
+          });
         }
       },
     } : {}),

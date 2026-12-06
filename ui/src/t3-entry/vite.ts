@@ -23,6 +23,7 @@ const COMPOSER_STOP_IMPORT = `import { composerSendGeneration } from ${JSON.stri
   + `import { HOH_ENVIRONMENT_ID, KIMI_INSTANCE_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`;
 const HOST_STUB = resolve(import.meta.dirname, 'host-stub.ts');
 const PROJECT_GROUPING_SETTING = resolve(UI, 'src/t3-entry/hoh-screens/ProjectGroupingSetting.tsx');
+const WHISPER_SPEECH_HOOK = resolve(import.meta.dirname, 'hoh-screens/whisper/useComposerSpeechInput.ts');
 const HOST_MODULE = '\0hoh-host';
 // This address is answered by the in-page HoH adapter. No socket is opened.
 const HOH_HTTP_URL = 'http://hoh.local';
@@ -959,10 +960,9 @@ import { APP_VERSION } from "~/branding";
 }
 
 function composerWhisper(code: string): string {
-  const hook = resolve(import.meta.dirname, 'hoh-screens/whisper/useComposerSpeechInput.ts');
   return anchorPatch('ChatComposer.tsx', code, [[
     'import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";',
-    `import { useHohComposerSpeechInput as useEnvironmentSpeechInput } from ${JSON.stringify(hook)};`,
+    `import { useHohComposerSpeechInput as useEnvironmentSpeechInput } from ${JSON.stringify(WHISPER_SPEECH_HOOK)};`,
   ], [
     '            {speechInput.preview ? (',
     `            {speechInput.whisperError && (
@@ -970,6 +970,21 @@ function composerWhisper(code: string): string {
             )}
 
             {speechInput.preview ? (`,
+  ]]);
+}
+
+function textFieldWhisper(code: string): string {
+  return anchorPatch('useTextFieldSpeech.tsx', code, [[
+    'import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";',
+    `import { useHohComposerSpeechInput as useEnvironmentSpeechInput } from ${JSON.stringify(WHISPER_SPEECH_HOOK)};`,
+  ], [
+    '      {speech.preview ? (',
+    `      {speech.whisperError && speech.state.phase !== "error" ? (
+        <p role="status" className="order-first w-full text-xs text-muted-foreground">
+          {speech.whisperError}
+        </p>
+      ) : null}
+      {speech.preview ? (`,
   ]]);
 }
 
@@ -1157,10 +1172,75 @@ function gitActionsClearStaleStatus(code: string): string {
   ]]);
 }
 
+function localTerminalViews(code: string): string {
+  return anchorPatch('PersistentThreadTerminals.tsx', code, [
+    [
+      '          terminalIds={canOperateTerminal ? terminalUiState.terminalIds : serverOrderedTerminalIds}',
+      `          terminalIds={canOperateTerminal
+            ? threadRef.environmentId === "hoh-local"
+              ? terminalUiState.terminalIds.filter((id) => terminalLabelsById.has(id))
+              : terminalUiState.terminalIds
+            : serverOrderedTerminalIds}`,
+    ], [
+      '    const worktreePathForLaunch =\n      launchContext !== null ? launchContext.worktreePath : summary.worktreePath;',
+      `    const terminalLaunchContext = threadRef.environmentId === "hoh-local" ? null : launchContext;
+    const worktreePathForLaunch = terminalLaunchContext !== null ? terminalLaunchContext.worktreePath : summary.worktreePath;`,
+    ], [
+      '      cwd: launchContext?.cwd ?? summary.cwd,',
+      '      cwd: terminalLaunchContext?.cwd ?? summary.cwd,',
+    ], [
+      '  for (const terminalId of surface.terminalIds) {',
+      `  const terminalIds = threadRef.environmentId === "hoh-local"
+    ? surface.terminalIds.filter((id) => knownTerminalSessions?.some((session) => session.target.terminalId === id))
+    : surface.terminalIds;
+  for (const terminalId of terminalIds) {`,
+    ], [
+      '    const terminalWorktreePath = resolveTerminalWorktreePath({\n      launchContext,',
+      `    const terminalLaunchContext = threadRef.environmentId === "hoh-local" && summary ? null : launchContext;
+    const terminalWorktreePath = resolveTerminalWorktreePath({
+      launchContext: terminalLaunchContext,`,
+    ], [
+      '        launchContext?.cwd ??\n        summary?.cwd ??',
+      '        terminalLaunchContext?.cwd ??\n        summary?.cwd ??',
+    ], [
+      '      terminalIds={surface.terminalIds}',
+      '      terminalIds={terminalIds}',
+    ], [
+      '          terminalIds: surface.terminalIds,',
+      '          terminalIds,',
+    ],
+  ]);
+}
+
 function projectActionTerminal(code: string): string {
   const adapter = resolve(UI, 'src/t3-entry/project-actions.ts');
   return anchorPatch('useChatTerminalActions.ts', code, [
     [
+      '  const hasReachedSplitLimit =',
+      `  const hasTerminalSession = (id: string) => environmentId !== "hoh-local" || activeServerOrderedTerminalIds.includes(id);
+  const hasReachedSplitLimit =`,
+    ], [
+      '    if (nextOpen && hasTerminalWriteAccess() && terminalUiState.terminalIds.length === 0) {',
+      '    if (nextOpen && hasTerminalWriteAccess() && !terminalUiState.terminalIds.some(hasTerminalSession)) {',
+    ], [
+      '    if (!activeThreadRef || hasReachedSplitLimit) return;',
+      `    if (!activeThreadRef) return;
+    // Start the first shell in an empty restored drawer with the usual New action.
+    if (environmentId === "hoh-local" && !activeTerminalGroup?.terminalIds.some(hasTerminalSession)) {
+      createNewTerminal();
+      return;
+    }
+    if (hasReachedSplitLimit) return;`,
+    ], [
+      '      activeRightPanelSurface.terminalIds.length >= MAX_TERMINALS_PER_GROUP',
+      '      activeRightPanelSurface.terminalIds.filter(hasTerminalSession).length >= MAX_TERMINALS_PER_GROUP',
+    ], [
+      '        requestClosePanelTerminal(activeRightPanelSurface.activeTerminalId);',
+      '        if (hasTerminalSession(activeRightPanelSurface.activeTerminalId)) requestClosePanelTerminal(activeRightPanelSurface.activeTerminalId);',
+    ], [
+      '      if (terminalUiState.terminalOpen) requestCloseTerminal(terminalUiState.activeTerminalId);',
+      '      if (terminalUiState.terminalOpen && hasTerminalSession(terminalUiState.activeTerminalId)) requestCloseTerminal(terminalUiState.activeTerminalId);',
+    ], [
       '    if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;',
       `    const localActions = options === undefined ? readProjectActions(environmentId) : undefined;
     if ((!localActions && !hasTerminalWriteAccess()) || !activeThreadId || !activeProject || !activeThread) return;`,
@@ -1937,7 +2017,8 @@ function hohT3(): Plugin {
       const resolved = await this.resolve(source, importer, { skipSelf: true });
       const file = resolved?.id.startsWith(T3_WEB + '/') ? resolved.id.slice(T3_WEB.length + 1) : null;
       if (file === 'components/chat/ComposerSpeechButton.tsx' &&
-          importer === resolve(T3_WEB, 'components/chat/ChatComposer.tsx')) {
+          (importer === resolve(T3_WEB, 'components/chat/ChatComposer.tsx') ||
+            importer === resolve(T3_WEB, 'speech/useTextFieldSpeech.tsx'))) {
         return resolved?.id;
       }
       return file && file in HIDDEN_COMPONENTS ? COMPONENT_PREFIX + file : null;
@@ -2182,6 +2263,13 @@ function hohT3(): Plugin {
       if (id === resolve(T3_BASE, 'contracts/assets.ts')) return { code: atelierQuestionAttachmentContract(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/providerClients.ts')) return { code: kimiProviderClient(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/operations/commands.ts')) return { code: kimiThreadCommands(code), map: null };
+      if (id === resolve(T3_BASE, 'client-runtime/state/terminal.ts')) return {
+        code: anchorPatch('state/terminal.ts', code, [[
+          '    if (step.command !== "reopen") return;',
+          '    if (step.command !== "reopen" || environmentId === "hoh-local") return;',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_BASE, 'client-runtime/state/threadCommands.ts')) return {
         code: anchorPatch('state/threadCommands.ts', code, [[
           '      execute: interruptTurn,\n      scheduler,\n      concurrency,',
@@ -2199,6 +2287,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/UsageLimitRecoveryBanner.tsx')) return { code: kimiUsageBanner(code), map: null };
       if (id === resolve(T3_WEB, 'components/DiffPanel.tsx')) return { code: diffPanelGitReadRecovery(code), map: null };
       if (id === resolve(T3_WEB, 'components/GitActionsControl.tsx')) return { code: gitActionsClearStaleStatus(code), map: null };
+      if (id === resolve(T3_WEB, 'components/PersistentThreadTerminals.tsx')) return { code: localTerminalViews(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/useChatTerminalActions.ts')) return { code: projectActionTerminal(code), map: null };
       if (id === resolve(T3_WEB, 'components/projectScriptEditor.tsx')) return { code: manualProjectActionEditor(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ProjectSettingsPanel.tsx')) return { code: projectFolderChange(code), map: null };
@@ -2206,6 +2295,7 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/useComposerMenuItems.ts')) return { code: composerSearchErrors(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/ComposerCommandMenu.tsx')) return { code: composerSearchErrorsInMenu(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/ChatComposer.tsx')) return { code: composerSearchErrorsInComposer(claudeSkillsStatus(composerSecret(composerWhisper(composerPaste(providerAttachmentPreflight(fullAccessComposer(firstChatSetupAction(code)))))))), map: null };
+      if (id === resolve(T3_WEB, 'speech/useTextFieldSpeech.tsx')) return { code: textFieldWhisper(code), map: null };
       if (id === resolve(T3_WEB, 'components/ComposerPromptEditorTiptap.tsx')) return { code: editorPaste(code), map: null };
       if (id === resolve(T3_WEB, 'components/ChatMarkdown.tsx')) {
         return { code: localVideoLifetime(markdownMacExternalLinks(markdownVisualizeReferences(markdownRemoteImage(markdownHtml(code))))), map: null };

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WindowTerminalResult",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "opened"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "lease": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "cwd",
+        "lease"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "output"
+        },
+        "outputBase64": {
+          "type": "string"
+        },
+        "fromByte": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nextByte": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowTerminalExit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "outputBase64",
+        "fromByte",
+        "nextByte"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "applied"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "WindowTerminalExit": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "x-method": "hoh/terminal"
+}

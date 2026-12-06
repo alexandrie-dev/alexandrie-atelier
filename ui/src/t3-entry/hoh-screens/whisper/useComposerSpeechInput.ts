@@ -20,7 +20,7 @@ import { readWhisperResume, writeWhisperResume } from '../../whisper/resume';
 
 type SpeechInputOptions = Parameters<typeof useEnvironmentSpeechInput>[0];
 
-type WhisperDraft = Pick<SpeechInputOptions, 'ownerKey' | 'disabled' | 'presented' | 'commitDraft'> & {
+type WhisperDraft = Pick<SpeechInputOptions, 'ownerKey' | 'disabled' | 'presented' | 'offerSetup' | 'commitDraft'> & {
   readDraft: () => { text: string; selection?: { start: number; end: number } } | null;
 };
 const idle: VoiceInputState = { phase: 'idle', error: null, errorAction: null };
@@ -30,6 +30,7 @@ export function useWhisperDictation(input: WhisperDraft) {
   const href = useRouterState({ select: state => state.location.href });
   const whisperSettings = useWhisperSettings();
   const serverUrl = whisperSettings.serverUrl;
+  const offerSetup = input.offerSetup !== false;
   const russian = useLocale() === 'ru';
   const active = !input.disabled && input.presented !== false;
   const [state, setState] = useState(idle);
@@ -146,7 +147,7 @@ export function useWhisperDictation(input: WhisperDraft) {
   }, [active, controller, input.ownerKey, serverUrl]);
   const start = useStableCallback(async () => {
     const options = settings();
-    if (!options.active) return;
+    if (!options.active || (!options.serverUrl && !offerSetup)) return;
     setNotice(null);
     requestStarted.current = false;
     if (options.serverUrl === null || (options.serverUrl === undefined && whisperSettings.status !== 'unavailable')) {
@@ -157,7 +158,13 @@ export function useWhisperDictation(input: WhisperDraft) {
     }
   });
   const stop = useStableCallback(() => controller.stop());
+  const busy = voiceInputBlocksSubmission(state);
   const submitAfterDictation = useStableCallback((submit: (text: string) => void) => {
+    if (!busy) {
+      const draft = readDraft();
+      if (draft) submit(draft.text);
+      return;
+    }
     pendingSubmit.current ??= submit;
     if (state.phase === 'preparing') pendingStopAfterStart.current = true;
     else void controller.stop();
@@ -173,7 +180,6 @@ export function useWhisperDictation(input: WhisperDraft) {
     requestStarted.current = false;
     controller.cancel();
   });
-  const busy = voiceInputBlocksSubmission(state);
   const wouldDiscardRecording = busy || (state.phase === 'error' && state.errorCode === 'transcription-failed');
   const shouldBlockNavigation = useStableCallback(() => {
     if (!wouldDiscardRecording) return false;
@@ -183,14 +189,14 @@ export function useWhisperDictation(input: WhisperDraft) {
   });
   useBlocker({ shouldBlockFn: shouldBlockNavigation, enableBeforeUnload: wouldDiscardRecording });
   useEffect(() => {
-    if (!active || !serverUrl) return;
+    if (!active || !serverUrl || !offerSetup) return;
     const resume = readWhisperResume();
     if (resume?.phase !== 'start' || resume.owner !== input.ownerKey || resume.href !== href) return;
     writeWhisperResume(null);
     void start();
-  }, [active, href, input.ownerKey, serverUrl, start]);
+  }, [active, href, input.ownerKey, offerSetup, serverUrl, start]);
   return {
-    available: whisperSettings.status !== 'unavailable',
+    available: whisperSettings.status !== 'unavailable' && (Boolean(serverUrl) || offerSetup),
     configured: Boolean(serverUrl),
     settingsStatus: whisperSettings.status,
     state,

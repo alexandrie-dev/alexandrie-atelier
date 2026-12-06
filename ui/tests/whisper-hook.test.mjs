@@ -5,7 +5,7 @@ import { componentHarness, deferred } from './screens-a/component-harness.mjs';
 
 const harnessFile = resolve(import.meta.dirname, './whisper-hook-harness.tsx');
 
-function makeHarness({ transcribe, send = () => {}, prepareGate = null, sessionStorage = {}, draft: initialDraft = { text: '' }, serverUrl: configuredServerUrl, settingsStatus = 'ready', ownerKey = 'chat:fake' }) {
+function makeHarness({ transcribe, send = () => {}, prepareGate = null, sessionStorage = {}, draft: initialDraft = { text: '' }, serverUrl: configuredServerUrl, settingsStatus = 'ready', ownerKey = 'chat:fake', offerSetup }) {
   const serverUrl = configuredServerUrl === undefined && settingsStatus === 'ready' ? 'http://fake.invalid' : configuredServerUrl;
   let blocker;
   let controller;
@@ -89,6 +89,7 @@ function makeHarness({ transcribe, send = () => {}, prepareGate = null, sessionS
     draft,
     onSend: send,
     ownerKey,
+    offerSetup,
     __sessionStorage: sessionStorage,
     __globals: {
       navigator: { mediaDevices: { getUserMedia: async () => { throw new Error('microphone must not be used'); } } },
@@ -150,6 +151,38 @@ test('ordinary chat and Plugin Creator return to voice setup when no server is c
     assert.equal(h.sessionStorage.getItem('hoh.whisper.resume'), resume);
     h.unmount();
   }
+});
+
+test('a comment draft keeps its typed text and submits locally when Whisper needs setup', async () => {
+  const sent = [];
+  const { h, routes } = makeHarness({
+    transcribe: async () => assert.fail('an unconfigured editor cannot transcribe'),
+    send: text => sent.push(text),
+    serverUrl: null,
+    offerSetup: false,
+    draft: { text: 'Keep this typed comment' },
+  });
+  assert.equal(h.button('Start').disabled, true);
+  await h.button('Start').props.onClick();
+  assert.deepEqual(routes, []);
+  assert.equal(h.sessionStorage.getItem('hoh.whisper.resume'), null);
+  await h.click('Send');
+  assert.deepEqual(sent, ['Keep this typed comment']);
+  h.unmount();
+});
+
+test('a configured comment editor also submits its typed draft without recording', async () => {
+  const sent = [];
+  const { h } = makeHarness({
+    transcribe: async () => assert.fail('a typed comment cannot send audio'),
+    send: text => sent.push(text),
+    offerSetup: false,
+    draft: { text: 'Typed with voice enabled' },
+  });
+  assert.equal(h.button('Start').disabled, false);
+  await h.click('Send');
+  assert.deepEqual(sent, ['Typed with voice enabled']);
+  h.unmount();
 });
 
 test('slow engine startup keeps a visible next step and routes dictation into setup', async () => {

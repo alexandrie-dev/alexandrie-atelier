@@ -3709,6 +3709,182 @@ async fn queued_codex_steer_keeps_rejected_input_and_promotes_it_into_the_exact_
 
 #[tokio::test]
 #[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
+async fn delegated_codex_report_steers_the_claimed_turn_and_holds_an_unconfirmed_delivery() {
+    const PROFILE: &str = "window-external";
+    const WAKE: &str = "session/delegated-completion/wake";
+    let workspace = Workspace::new();
+    configure_codex_stub(&workspace, PROFILE, "delegated-steering");
+    let mut host = Host::start_profile(&workspace, PROFILE, &[]);
+    host.initialize(&workspace).await;
+    host.privileged(
+        "hoh/executor/select",
+        json!({"executor":"codex","model":"gpt-stub"}),
+        "allowed-once",
+    )
+    .await;
+
+    let mut uncertain = Value::Null;
+    for (mode, active_status, receipt_status, idle_status) in [
+        ("accept", "steered", "applied", "steered"),
+        ("reject", "idle-only", "rejected", "queued"),
+        ("uncertain", "unconfirmed", "unconfirmed", "unconfirmed"),
+    ] {
+        let chat = format!("delegated-report-{mode}");
+        let prompt = |id: &str, text: &str| {
+            json!({
+                "sessionId": chat, "messageId": id,
+                "hohStopGeneration":{"source":"window-a","generation":0,"runId":format!("run-{id}")},
+                "contentBlocks":[{"type":"text","text":text}],
+            })
+        };
+        let from = host.frames.len();
+        let start = host
+            .send(
+                "session/prompt",
+                prompt("claimed", &format!("Start active delegated report {mode}")),
+            )
+            .await;
+        let (ack, mut asked) = host.response(&start, Some("allowed-once")).await;
+        assert_eq!(ack["result"]["messageId"], "claimed");
+        let completion = loop {
+            if let Some(frame) = host.frames[from..].iter().find(|frame| {
+                frame["params"]["sessionId"] == chat
+                    && frame["params"]["event"]["type"] == "plugin:hoh-window/delegated-completion"
+            }) {
+                break frame["params"]["event"]["data"].clone();
+            }
+            let frame = host.next().await;
+            if frame["method"] == "approval/request" {
+                host.answer_approval(&frame, Some("allowed-once")).await;
+                asked += 1;
+            }
+        };
+        assert_eq!(asked, 1);
+        assert_eq!(completion["report"]["result"], "Only this delegated report");
+        let child = completion["childSessionId"].as_str().unwrap();
+        let id = format!("delegated-result-{child}");
+        let idle = json!({"sessionId":chat,"childSessionId":child,"childTurnEndSeq":completion["childTurnEndSeq"]});
+
+        host.ok(
+            "session/prompt",
+            prompt("queued", "Finish the active delegate turn"),
+        )
+        .await;
+        let mut active = idle.clone();
+        active["targetMessageId"] = json!("queued");
+        assert_eq!(
+            host.ok(WAKE, active.clone()).await,
+            json!({"status":"deferred"})
+        );
+        active["targetMessageId"] = json!("claimed");
+        for _ in 0..2 {
+            assert_eq!(
+                host.ok(WAKE, active.clone()).await,
+                json!({"status":active_status})
+            );
+        }
+        let page = json!({"sessionId":chat,"limit":1000});
+        let history = host.ok("session/events", page.clone()).await;
+        let events = history["events"].as_array().unwrap();
+        let receipts: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "plugin:external-harness/delegated-completion-steer")
+            .collect();
+        assert_eq!(
+            receipts
+                .iter()
+                .map(|event| event["data"]["status"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["sending", receipt_status]
+        );
+        assert!(
+            receipts
+                .iter()
+                .all(|event| event["data"]["targetMessageId"] == "claimed"
+                    && event["data"]["messageId"] == id)
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "user/message")
+                .count(),
+            1
+        );
+
+        assert_eq!(host.ok("session/queue/steer", json!({"sessionId":chat,"messageId":"queued","targetMessageId":"claimed","commandId":"finish-claimed"})).await, json!({"steered":true}));
+        host.ok("session/wait", json!({"sessionId":chat})).await;
+        for _ in 0..2 {
+            assert_eq!(
+                host.ok(WAKE, idle.clone()).await,
+                json!({"status":idle_status})
+            );
+        }
+        host.ok("session/wait", json!({"sessionId":chat})).await;
+        let history = host.ok("session/events", page).await;
+        let internal: Vec<_> = history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                event["type"] == "user/message"
+                    && event["data"]["source"]["kind"] == "delegated-completion"
+            })
+            .collect();
+        assert_eq!(internal.len(), usize::from(mode == "reject"));
+        if let Some(claim) = internal.first() {
+            assert_eq!(claim["data"]["id"], id);
+        }
+        if mode == "uncertain" {
+            uncertain = idle;
+        }
+    }
+    host.shutdown().await;
+    let mut reopened = Host::start_profile(&workspace, PROFILE, &[]);
+    reopened.initialize(&workspace).await;
+    reopened
+        .ok(
+            "session/resume",
+            json!({"sessionId":uncertain["sessionId"],"preserveModel":true}),
+        )
+        .await;
+    assert_eq!(
+        reopened.ok(WAKE, uncertain).await,
+        json!({"status":"unconfirmed"})
+    );
+    reopened.shutdown().await;
+
+    let log = std::fs::read_to_string(workspace.root.path().join("codex-rpc.jsonl")).unwrap();
+    let frames: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let delivered = |method: &'static str| {
+        frames.iter().filter(move |frame| {
+            frame["method"] == method
+                && frame["params"]["input"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| {
+                        text.starts_with("Delegated task")
+                            && text.contains("Only this delegated report")
+                    })
+        })
+    };
+    let steered: Vec<_> = delivered("turn/steer")
+        .map(|frame| frame["params"]["expectedTurnId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steered,
+        [
+            "active-delegate-accept",
+            "active-delegate-reject",
+            "active-delegate-uncertain"
+        ]
+    );
+    assert_eq!(delivered("turn/start").count(), 1);
+}
+
+#[tokio::test]
+#[ignore = "set HOH_CODEX_STUB to the codex-stub binary built with --features stub"]
 async fn codex_question_receives_the_saved_file_and_image_for_the_exact_answer() {
     const PROFILE: &str = "window-external";
     const CHAT: &str = "codex-question-attachment-chat";

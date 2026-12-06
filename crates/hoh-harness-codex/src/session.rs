@@ -169,6 +169,7 @@ fn context_is_current(state: &State, context: &RequestContext) -> bool {
 struct HostReply {
     sender: oneshot::Sender<Result<Value, HarnessFailure>>,
     goal: Option<PendingGoalObservation>,
+    steer: bool,
 }
 
 #[derive(Clone)]
@@ -1009,6 +1010,7 @@ async fn request_with_timeout(
             HostReply {
                 sender: reply,
                 goal,
+                steer: method == "turn/steer",
             },
         );
     }
@@ -1352,7 +1354,7 @@ impl HarnessSession for CodexSession {
             let receipt = session.request("turn/steer", json!({
                 "threadId": context.thread_id, "expectedTurnId": context.native_turn, "input": prompt_input(&params),
             })).await.map_err(|mut failure| {
-                if matches!(failure.code.as_str(), code::HARNESS | METHOD_NOT_FOUND) {
+                if failure.code == METHOD_NOT_FOUND {
                     failure.code = code::STEER_REJECTED.into();
                 }
                 failure
@@ -1819,10 +1821,11 @@ async fn handle_message(inner: &Arc<Inner>, message: Value) {
                         "This Codex CLI does not support goals. Update Codex to use /goal.",
                     ))
                 } else {
-                    let code = if error["code"].as_i64() == Some(-32601) {
-                        METHOD_NOT_FOUND
-                    } else {
-                        code::HARNESS
+                    // Internal errors do not establish whether the steer reached the turn.
+                    let code = match (reply.steer, error["code"].as_i64()) {
+                        (_, Some(-32601)) => METHOD_NOT_FOUND,
+                        (true, Some(-32600 | -32602)) => code::STEER_REJECTED,
+                        _ => code::HARNESS,
                     };
                     Err(HarnessFailure::new(
                         code,

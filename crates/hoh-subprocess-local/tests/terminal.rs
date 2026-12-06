@@ -124,6 +124,34 @@ fn shell_terminal(command: &str) -> SubprocessTerminalSpawnSpec {
 }
 
 #[tokio::test]
+async fn refuses_a_missing_or_nondirectory_terminal_cwd_and_can_retry() {
+    let (kernel, _, runtime) = setup();
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("terminal worktree");
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut spec = shell_terminal("pwd -P");
+        spec.cwd = cwd.to_str().unwrap().into();
+        for create_file in [false, true] {
+            if create_file {
+                std::fs::write(&cwd, "")?;
+            }
+            let error = runtime.spawn_terminal(spec.clone()).await.err().unwrap();
+            assert!(error.to_string().contains("terminal working directory"));
+        }
+        std::fs::remove_file(&cwd)?;
+        std::fs::create_dir(&cwd)?;
+        let mut terminal = runtime.spawn_terminal(spec).await?;
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(output, format!("{}\r\n", cwd.canonicalize()?.display()));
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn parallel_terminal_workspaces_keep_explicit_environment_separate() {
     let (kernel, _, runtime) = setup();
     let workspace = tempfile::tempdir().unwrap();
@@ -657,6 +685,54 @@ async fn t3_pty_preserves_split_input_in_order_in_raw_mode() {
         let (exit, output) = output_at_exit(&mut terminal).await?;
         assert_eq!(exit.exit_code, Some(0));
         assert_eq!(output, expected);
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn writes_literal_bytes_without_utf8_encoding_them() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "stty raw -echo; printf ready; od -An -v -tu1 -N 6",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        terminal.write_bytes(b"\x00\x80\xff\x1b").await?;
+        terminal.write("\r\n").await?;
+        let (exit, output) = output_at_exit(&mut terminal).await?;
+        assert_eq!(exit.exit_code, Some(0));
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["0", "128", "255", "27", "13", "10"]
+        );
+        terminal.terminate().await
+    })
+    .await;
+    shutdown(kernel).await;
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn bounds_pending_input_and_still_closes_a_terminal_that_does_not_read() {
+    let (kernel, _, runtime) = setup();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut terminal = runtime
+            .spawn_terminal(shell_terminal(
+                "stty raw -echo; printf ready; exec /bin/sleep 60",
+            ))
+            .await?;
+        read_prefix(&mut terminal, "ready").await?;
+        let data = vec![b'x'; 256 * 1024 + 1];
+        let oversized = terminal.write_bytes(&data).await.unwrap_err();
+        assert!(oversized.to_string().contains("maximum write size"));
+        terminal.write_bytes(&data[..data.len() - 1]).await?;
+        let full = terminal.write("next").await.unwrap_err();
+        assert!(full.to_string().contains("queue is full"));
         terminal.terminate().await
     })
     .await;

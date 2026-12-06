@@ -328,12 +328,18 @@ object!(SessionDelegateTaskParams {
     title: String,
     cwd: String
 });
-object!(SessionDelegatedCompletionWakeParams {
+optional!(SessionDelegatedCompletionWakeParams {
     session_id: String,
     child_session_id: String,
-    child_turn_end_seq: u64
+    child_turn_end_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(with = "String")]
+    target_message_id: Option<String>,
 });
-choices!(DelegatedCompletionWakeStatus { Queued => "queued", Deferred => "deferred", Disposed => "disposed" });
+choices!(DelegatedCompletionWakeStatus {
+    Queued => "queued", Steered => "steered", Deferred => "deferred", IdleOnly => "idle-only",
+    Unconfirmed => "unconfirmed", Disposed => "disposed"
+});
 object!(SessionDelegatedCompletionWakeResult { status: DelegatedCompletionWakeStatus });
 object!(SessionMergeBackParams {
     session_id: String,
@@ -1273,6 +1279,72 @@ object!(WorkspaceResolveResult {
     cwd: String,
     root_identity: WorkingDirectoryRootIdentity
 });
+
+object!(WindowTerminalParams {
+    session_id: String,
+    terminal_id: String,
+    request: WindowTerminalRequest
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WindowTerminalRequest {
+    Open {
+        cols: u16,
+        rows: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_cwd: Option<String>,
+    },
+    Read {
+        lease: SecretString,
+        after: u64,
+    },
+    Write {
+        lease: SecretString,
+        input_base64: SecretString,
+    },
+    Resize {
+        lease: SecretString,
+        cols: u16,
+        rows: u16,
+    },
+    Close {
+        lease: SecretString,
+    },
+}
+
+object!(WindowTerminalExit {
+    code: Option<i64>,
+    signal: Option<String>,
+    error: Option<String>
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WindowTerminalResult {
+    Opened {
+        cwd: String,
+        lease: SecretString,
+    },
+    Output {
+        output_base64: SecretString,
+        from_byte: u64,
+        next_byte: u64,
+        exit: Option<WindowTerminalExit>,
+    },
+    Applied,
+}
+
 // `hoh/workspace/entries` (HOH-41): files and folders of a folder the engine knows whose relative
 // path matches `query` (the window's `@`), at most `limit` (1..=200) of them. Names and relative
 // paths only, never contents.

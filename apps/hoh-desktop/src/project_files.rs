@@ -90,13 +90,20 @@ struct ContentRange {
 pub struct FileError {
     pub(crate) failure: &'static str,
     pub(crate) message: String,
+    #[serde(rename = "recoveryPath", skip_serializing_if = "Option::is_none")]
+    recovery_path: Option<String>,
 }
 
 impl FileError {
     pub(crate) fn operation(message: impl Into<String>) -> Self {
+        Self::new("operation_failed", message)
+    }
+
+    fn new(failure: &'static str, message: impl Into<String>) -> Self {
         Self {
-            failure: "operation_failed",
+            failure,
             message: message.into(),
+            recovery_path: None,
         }
     }
 }
@@ -122,8 +129,31 @@ pub(crate) use unix::{
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "desktop")))]
+fn entry_stat(parent: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<libc::stat> {
+    use std::{io, mem::MaybeUninit, os::fd::AsRawFd};
+
+    let mut metadata = MaybeUninit::uninit();
+    // SAFETY: the parent descriptor and filename are live. fstatat initializes metadata on success.
+    if unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            metadata.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatat returned success.
+    Ok(unsafe { metadata.assume_init() })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
+    #[cfg(feature = "desktop")]
+    use super::entry_stat;
     #[cfg(target_os = "macos")]
     use super::macos::{descriptor_path, visit_directory};
     #[cfg(target_os = "macos")]
@@ -263,9 +293,11 @@ mod unix {
         path: &str,
         private: &PrivateDirectory,
     ) -> Result<PathBuf, FileError> {
-        let refused = || FileError {
-            failure: "workspace_path_outside_root",
-            message: "The path must refer to a file or folder inside the project.".into(),
+        let refused = || {
+            FileError::new(
+                "workspace_path_outside_root",
+                "The path must refer to a file or folder inside the project.",
+            )
         };
         if path.len() > MAX_PATH_BYTES || path.contains(['\0', '\\']) {
             return Err(refused());
@@ -306,10 +338,10 @@ mod unix {
 
     fn entry_error(error: io::Error) -> FileError {
         if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EXDEV)) {
-            return FileError {
-                failure: "resolved_path_outside_root",
-                message: "The path crosses a symbolic link or filesystem boundary.".into(),
-            };
+            return FileError::new(
+                "resolved_path_outside_root",
+                "The path crosses a symbolic link or filesystem boundary.",
+            );
         }
         FileError::operation(format!("The project entry could not be opened: {error}"))
     }
@@ -351,7 +383,7 @@ mod unix {
                 libc::openat(
                     directory.as_raw_fd(),
                     name.as_ptr(),
-                    libc::O_WRONLY
+                    libc::O_RDWR
                         | libc::O_CREAT
                         | libc::O_EXCL
                         | libc::O_NOFOLLOW
@@ -413,8 +445,51 @@ mod unix {
         Ok(())
     }
 
-    /// Save a new Markdown plan using the same authorized root and non-following directory
-    /// traversal as the project previews. Publishing does not overwrite an existing entry.
+    #[cfg(feature = "desktop")]
+    fn open_plan_parent(
+        root_handle: &File,
+        root: &Path,
+        relative: &Path,
+    ) -> Result<File, FileError> {
+        let mut directory = open_entry(root_handle, Path::new(""), root).map_err(entry_error)?;
+        let mut directory_path = root.to_path_buf();
+        for component in relative.components() {
+            let child = Path::new(component.as_os_str());
+            let next = match open_entry(&directory, child, &directory_path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let name = std::ffi::CString::new(child.as_os_str().as_encoded_bytes())
+                        .map_err(|_| FileError::operation("The plan folder name is invalid."))?;
+                    matches_path(root_handle, root)?;
+                    matches_path(&directory, &directory_path)?;
+                    // SAFETY: this is a live directory descriptor and a single literal name.
+                    let created =
+                        unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o777) };
+                    if created != 0 {
+                        let error = io::Error::last_os_error();
+                        if error.kind() != io::ErrorKind::AlreadyExists {
+                            return Err(FileError::operation(format!(
+                                "Could not create the plan folder ({error})."
+                            )));
+                        }
+                    }
+                    // A concurrent creator may have used this name. Reopen through the same
+                    // confined lookup before traversing it.
+                    open_entry(&directory, child, &directory_path)
+                }
+                result => result,
+            }
+            .map_err(entry_error)?;
+            if !next.metadata().map_err(entry_error)?.is_dir() {
+                return Err(FileError::operation("An existing file blocks the plan folder."));
+            }
+            directory = next;
+            directory_path.push(child);
+        }
+        Ok(directory)
+    }
+
+    /// Save a new Markdown plan, creating missing parent folders beneath the authorized root.
+    /// Publishing does not overwrite an existing entry.
     #[cfg(feature = "desktop")]
     pub(crate) fn save_plan(
         root: &Path,
@@ -447,7 +522,7 @@ mod unix {
                 .map_err(|_| FileError::operation("The plan filename is invalid."))?;
         let root_handle = open_project_directory(root, identity).map_err(FileError::operation)?;
         let parent_path = relative.parent().unwrap_or(Path::new(""));
-        let directory = open_entry(&root_handle, parent_path, root).map_err(entry_error)?;
+        let directory = open_plan_parent(&root_handle, root, parent_path)?;
         let staged = StagedFile::create(&directory, ".atelier-plan-", contents.as_bytes())?;
         staged.file.sync_all().map_err(entry_error)?;
         matches_path(&root_handle, root)?;
@@ -480,6 +555,71 @@ mod unix {
         root_identity: ProjectRootIdentity,
         input: super::ProjectWriteText,
         private: &PrivateDirectory,
+    ) -> Result<super::ProjectWriteResult, FileError> {
+        write_text_before_publish(root, root_identity, input, private, || {})
+    }
+
+    #[cfg(feature = "desktop")]
+    fn exchange_names(
+        directory: &File,
+        first: &std::ffi::CStr,
+        second: &std::ffi::CStr,
+    ) -> io::Result<()> {
+        let fd = directory.as_raw_fd();
+        // SAFETY: both names are literal components in a live, pinned directory.
+        #[cfg(target_os = "linux")]
+        let exchanged = unsafe {
+            libc::renameat2(
+                fd,
+                first.as_ptr(),
+                fd,
+                second.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let exchanged = unsafe {
+            libc::renameatx_np(fd, first.as_ptr(), fd, second.as_ptr(), libc::RENAME_SWAP)
+        };
+        if exchanged == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    fn same_replacement_contents(
+        file: &File,
+        before: &Metadata,
+        observed: &Metadata,
+        contents: &[u8],
+    ) -> io::Result<bool> {
+        use std::os::unix::fs::FileExt;
+
+        // The exchange can update ctime. Check the inode, effective metadata and bytes,
+        // then use ctime to detect changes during this read.
+        if !unchanged_except_ctime(before, observed)
+            || before.mode() != observed.mode()
+            || before.uid() != observed.uid()
+            || before.gid() != observed.gid()
+        {
+            return Ok(false);
+        }
+        let mut bytes = vec![0; contents.len()];
+        file.read_exact_at(&mut bytes, 0)?;
+        Ok(bytes == contents
+            && check_replacement_attributes(file).is_ok()
+            && unchanged(observed, &file.metadata()?))
+    }
+
+    #[cfg(feature = "desktop")]
+    fn write_text_before_publish(
+        root: &Path,
+        root_identity: ProjectRootIdentity,
+        input: super::ProjectWriteText,
+        private: &PrivateDirectory,
+        before_publish: impl FnOnce(),
     ) -> Result<super::ProjectWriteResult, FileError> {
         use std::{ffi::CString, os::unix::fs::PermissionsExt};
 
@@ -522,9 +662,11 @@ mod unix {
         let parent = File::open(fd_path(&parent)).map_err(entry_error)?;
         parent.lock().map_err(entry_error)?;
 
-        let conflict = || FileError {
-            failure: "file_changed",
-            message: "The file changed on disk. Reload it to edit the latest version.".into(),
+        let conflict = || {
+            FileError::new(
+                "file_changed",
+                "The file changed on disk. Reload it to edit the latest version.",
+            )
         };
         let open_current = || {
             open_entry(&parent, Path::new(name), &parent_path).map_err(|error| {
@@ -555,10 +697,10 @@ mod unix {
             return Err(conflict());
         }
         if original.contains(&0) || std::str::from_utf8(&original).is_err() {
-            return Err(FileError {
-                failure: "binary_file",
-                message: "This file is not UTF-8 text.".into(),
-            });
+            return Err(FileError::new(
+                "binary_file",
+                "This file is not UTF-8 text.",
+            ));
         }
         let fd = parent.as_raw_fd();
         // SAFETY: fd is an open directory and filename is a single NUL-terminated name.
@@ -601,22 +743,91 @@ mod unix {
             .map_err(entry_error)?;
         check_replacement_attributes(&staged.file)?;
         staged.file.sync_all().map_err(entry_error)?;
+        let prepared = staged.file.metadata().map_err(entry_error)?;
         matches_path(&root_handle, root)?;
         matches_path(&parent, &parent_path)?;
         staged.check_path(&parent_path)?;
         if !unchanged(&before, &open_current()?.metadata().map_err(entry_error)?) {
             return Err(conflict());
         }
-        // SAFETY: both names are single components in the same pinned parent. renameat
-        // never traverses the final component of the destination.
-        if unsafe { libc::renameat(fd, staged.name.as_ptr(), fd, filename.as_ptr()) } != 0 {
-            return Err(entry_error(io::Error::last_os_error()));
+        before_publish();
+        // Exchange keeps the entry present at publication under the staging name.
+        if let Err(error) = exchange_names(&parent, &staged.name, &filename) {
+            return Err(match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EISDIR) => conflict(),
+                Some(libc::ENOSYS | libc::ENOTSUP | libc::EINVAL) => FileError::operation(
+                    "This filesystem does not support safe replacement. Open the file in an external editor.",
+                ),
+                _ => entry_error(error),
+            });
         }
+        // The temporary name now belongs to the displaced entry. Keep it on any uncertainty.
         staged.published = true;
+        let recovery_name = Path::new(staged.name.to_str().expect("ASCII filename"));
+        let recovery_error = || FileError {
+            failure: "file_changed",
+            message:
+                "Atelier saved its version and kept the previous disk version in a recovery file."
+                    .into(),
+            recovery_path: Some(
+                parent_relative
+                    .join(recovery_name)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        };
+
+        let destination = parent_path.join(name);
+        let displaced_entry = entry_stat(&parent, &staged.name).map_err(|_| recovery_error())?;
+        if displaced_entry.st_mode & libc::S_IFMT != libc::S_IFREG || displaced_entry.st_nlink != 1
+        {
+            let names_displaced_entry = |name: &std::ffi::CStr| {
+                entry_stat(&parent, name).is_ok_and(|entry| {
+                    entry.st_dev == displaced_entry.st_dev && entry.st_ino == displaced_entry.st_ino
+                })
+            };
+            // The exchange can move a directory or link. Restore it while both names
+            // still match. If another operation intervenes, keep the entries for recovery.
+            if names_displaced_entry(&staged.name)
+                && matches_path(&staged.file, &destination).is_ok()
+                && exchange_names(&parent, &staged.name, &filename).is_ok()
+                && names_displaced_entry(&filename)
+            {
+                let draft_matches = staged.file.metadata().and_then(|observed| {
+                    same_replacement_contents(&staged.file, &prepared, &observed, &bytes)
+                });
+                if matches!(draft_matches, Ok(true)) && staged.check_path(&parent_path).is_ok() {
+                    staged.published = false;
+                    return Err(conflict());
+                }
+            }
+            return Err(FileError::operation(format!(
+                "The entry at this path changed during the save. Check the workspace for the original and {}. Your draft is still here.",
+                recovery_name.display(),
+            )));
+        }
+
+        let displaced_matches = || -> io::Result<bool> {
+            let displaced = open_entry(&parent, recovery_name, &parent_path)?;
+            let metadata = displaced.metadata()?;
+            Ok(
+                same_replacement_contents(&file, &before, &metadata, &original)?
+                    && matches_path(&displaced, &parent_path.join(recovery_name)).is_ok(),
+            )
+        };
+        matches_path(&staged.file, &destination).map_err(|_| recovery_error())?;
+        let published = staged.file.metadata().map_err(|_| recovery_error())?;
+        if !matches!(displaced_matches(), Ok(true)) {
+            return Err(recovery_error());
+        }
+        // SAFETY: the live directory and NUL-terminated name identify the verified original.
+        if unsafe { libc::unlinkat(fd, staged.name.as_ptr(), 0) } != 0 {
+            return Err(recovery_error());
+        }
 
         Ok(super::ProjectWriteResult {
             relative_path: relative.to_string_lossy().into_owned(),
-            file_revision: text_revision(&staged.file.metadata().map_err(entry_error)?, &bytes),
+            file_revision: text_revision(&published, &bytes),
         })
     }
 
@@ -814,13 +1025,17 @@ mod unix {
         Ok(result)
     }
 
-    fn unchanged(before: &Metadata, after: &Metadata) -> bool {
+    fn unchanged_except_ctime(before: &Metadata, after: &Metadata) -> bool {
         before.dev() == after.dev()
             && before.ino() == after.ino()
             && before.nlink() == after.nlink()
             && before.len() == after.len()
             && before.mtime() == after.mtime()
             && before.mtime_nsec() == after.mtime_nsec()
+    }
+
+    fn unchanged(before: &Metadata, after: &Metadata) -> bool {
+        unchanged_except_ctime(before, after)
             && before.ctime() == after.ctime()
             && before.ctime_nsec() == after.ctime_nsec()
     }
@@ -904,10 +1119,10 @@ mod unix {
         };
         let before = handle.metadata().map_err(entry_error)?;
         if !before.is_file() {
-            return Err(FileError {
-                failure: "path_not_file",
-                message: "The project entry is not a regular file.".into(),
-            });
+            return Err(FileError::new(
+                "path_not_file",
+                "The project entry is not a regular file.",
+            ));
         }
         if before.nlink() != 1 {
             return Err(FileError::operation(
@@ -929,9 +1144,11 @@ mod unix {
         }
         matches_path(&directory, root)?;
         matches_path(&handle, &root.join(relative))?;
-        let binary = || FileError {
-            failure: "binary_file",
-            message: "This file cannot be previewed as UTF-8 text.".into(),
+        let binary = || {
+            FileError::new(
+                "binary_file",
+                "This file cannot be previewed as UTF-8 text.",
+            )
         };
         if bytes.contains(&0) {
             return Err(binary());
@@ -1338,7 +1555,47 @@ mod unix {
             let stale = fixture.0.join("stale");
             fs::rename(&workspace, &stale).unwrap();
             fs::create_dir(&workspace).unwrap();
-            assert!(save_plan(&workspace, identity, "new.md", markdown, &private).is_err());
+            assert!(
+                save_plan(&workspace, identity, "untrusted/new.md", markdown, &private).is_err()
+            );
+            assert!(!workspace.join("untrusted").exists());
+        }
+
+        #[test]
+        #[cfg(feature = "desktop")]
+        fn save_plan_creates_missing_parents_and_refuses_a_replaced_directory() {
+            let fixture = Fixture::new();
+            let workspace = fixture.0.join("workspace");
+            let outside = fixture.0.join("outside");
+            fs::create_dir_all(workspace.join("docs")).unwrap();
+            fs::create_dir(&outside).unwrap();
+            let identity = Fixture::identity(&workspace);
+            let private = PrivateDirectory::default();
+            let path = "docs/plans/feature/draft.md";
+            let markdown = "# Plan";
+
+            let saved = save_plan(&workspace, identity, path, markdown, &private).unwrap();
+            assert_eq!(saved.relative_path, path);
+            assert!(save_plan(&workspace, identity, path, "replacement", &private).is_err());
+            assert_eq!(fs::read_to_string(workspace.join(path)).unwrap(), markdown);
+
+            let retained = workspace.join("retained");
+            fs::rename(workspace.join("docs/plans"), &retained).unwrap();
+            symlink(&outside, workspace.join("docs/plans")).unwrap();
+            let error = save_plan(
+                &workspace,
+                identity,
+                "docs/plans/missing/other.md",
+                markdown,
+                &private,
+            )
+            .expect_err("a replacement symlink must not redirect directory creation");
+            assert_eq!(error.failure, "resolved_path_outside_root");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+            assert_eq!(
+                fs::read_to_string(retained.join("feature/draft.md")).unwrap(),
+                markdown
+            );
         }
 
         #[test]
@@ -1430,6 +1687,127 @@ mod unix {
                 fs::read_to_string(root.join("new.md")).unwrap(),
                 "first plan"
             );
+        }
+
+        #[test]
+        #[cfg(feature = "desktop")]
+        fn editor_preserves_external_text_changed_during_publish() {
+            for replace in [false, true] {
+                let fixture = Fixture::new();
+                let root = fixture.0.join("workspace");
+                fs::create_dir_all(root.join("nested")).unwrap();
+                let path = root.join("nested/notes.txt");
+                fs::write(&path, "original").unwrap();
+                let original_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                let identity = Fixture::identity(&root);
+                let private = PrivateDirectory::default();
+                let revision = read_text(&root, identity, "nested/notes.txt", false, &private)
+                    .unwrap()
+                    .file_revision
+                    .unwrap();
+
+                let error = write_text_before_publish(
+                    &root,
+                    identity,
+                    super::super::ProjectWriteText {
+                        cwd: root.to_string_lossy().into_owned(),
+                        path: "nested/notes.txt".into(),
+                        contents: "Atelier draft".into(),
+                        expected_file_revision: revision,
+                        identity: None,
+                    },
+                    &private,
+                    || {
+                        if replace {
+                            let external = root.join("nested/editor.tmp");
+                            fs::write(&external, "external").unwrap();
+                            fs::rename(external, &path).unwrap();
+                        } else {
+                            fs::write(&path, "external").unwrap();
+                            File::open(&path)
+                                .unwrap()
+                                .set_times(std::fs::FileTimes::new().set_modified(original_mtime))
+                                .unwrap();
+                        }
+                    },
+                )
+                .expect_err("a late external edit must produce a conflict");
+
+                assert_eq!(error.failure, "file_changed");
+                assert_eq!(fs::read_to_string(&path).unwrap(), "Atelier draft");
+                let json = serde_json::to_value(error).unwrap();
+                let recovery = json["recoveryPath"]
+                    .as_str()
+                    .expect("recovery path in the error");
+                assert!(recovery.starts_with("nested/.atelier-file-"));
+                assert_eq!(fs::read_to_string(root.join(recovery)).unwrap(), "external");
+            }
+        }
+
+        #[test]
+        #[cfg(feature = "desktop")]
+        fn editor_keeps_late_directory_and_links_at_original_path() {
+            for kind in ["directory", "symlink", "hard link"] {
+                let fixture = Fixture::new();
+                let root = fixture.0.join("workspace");
+                fs::create_dir(&root).unwrap();
+                let path = root.join("notes.txt");
+                fs::write(&path, "original").unwrap();
+                let outside = fixture.0.join("outside.txt");
+                fs::write(&outside, "external").unwrap();
+                let replacement = root.join("replacement");
+                match kind {
+                    "directory" => {
+                        fs::create_dir(&replacement).unwrap();
+                        fs::write(replacement.join("child"), "nested data").unwrap();
+                    }
+                    "symlink" => symlink(&outside, &replacement).unwrap(),
+                    "hard link" => fs::hard_link(&outside, &replacement).unwrap(),
+                    _ => unreachable!(),
+                }
+                let expected = fs::symlink_metadata(&replacement).unwrap();
+                let identity = Fixture::identity(&root);
+                let private = PrivateDirectory::default();
+                let revision = read_text(&root, identity, "notes.txt", false, &private)
+                    .unwrap()
+                    .file_revision
+                    .unwrap();
+
+                let error = write_text_before_publish(
+                    &root,
+                    identity,
+                    super::super::ProjectWriteText {
+                        cwd: root.to_string_lossy().into_owned(),
+                        path: "notes.txt".into(),
+                        contents: "Atelier draft".into(),
+                        expected_file_revision: revision,
+                        identity: None,
+                    },
+                    &private,
+                    || {
+                        fs::remove_file(&path).unwrap();
+                        fs::rename(&replacement, &path).unwrap();
+                    },
+                )
+                .expect_err("a late entry of an unsupported type must cause a conflict");
+
+                let actual = fs::symlink_metadata(&path).unwrap();
+                assert_eq!(
+                    (actual.ino(), actual.file_type(), actual.nlink()),
+                    (expected.ino(), expected.file_type(), expected.nlink()),
+                    "{kind} must stay at the edited path"
+                );
+                if kind == "directory" {
+                    assert_eq!(
+                        fs::read_to_string(path.join("child")).unwrap(),
+                        "nested data"
+                    );
+                }
+                assert_eq!(fs::read_to_string(&outside).unwrap(), "external");
+                assert_eq!(error.failure, "file_changed");
+                assert!(error.recovery_path.is_none());
+                assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            }
         }
 
         #[test]

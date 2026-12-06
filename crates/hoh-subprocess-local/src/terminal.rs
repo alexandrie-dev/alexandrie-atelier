@@ -17,11 +17,14 @@ use futures_util::{FutureExt, task::AtomicWaker};
 use hoh_error::{BoxError, SharedError};
 use hoh_kernel::{Context, Undo};
 use hoh_subprocess::*;
+use hoh_util_workspace_path::identity::DirectoryIdentity;
 use indexmap::IndexSet;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::{
     collections::VecDeque,
-    io::{Read, Write},
+    io::ErrorKind,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
+    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, Condvar, Mutex,
@@ -30,7 +33,18 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, Interest, ReadBuf, unix::AsyncFd};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+
+const TERMINAL_INPUT_BYTES: u32 = 256 * 1024;
+const TERMINAL_INPUT_PACKETS: usize = 128;
+const TERMINAL_OUTPUT_BYTES: usize = 64 * 1024;
+const TERMINAL_CLEANUP_OUTPUT_BYTES: usize = 128 * 1024;
+
+struct TerminalInput {
+    bytes: Box<[u8]>,
+    _permit: OwnedSemaphorePermit,
+}
 
 struct QueueState {
     chunks: VecDeque<Vec<u8>>,
@@ -38,11 +52,13 @@ struct QueueState {
     bytes: usize,
     ended: bool,
     consumer_gone: bool,
+    truncated: bool,
 }
 struct OutputQueue {
     state: Mutex<QueueState>,
     waker: AtomicWaker,
     space: Condvar,
+    stop_writer: Notify,
     terminating: AtomicBool,
     #[cfg(test)]
     waiting: AtomicBool,
@@ -56,9 +72,11 @@ impl OutputQueue {
                 bytes: 0,
                 ended: false,
                 consumer_gone: false,
+                truncated: false,
             }),
             waker: AtomicWaker::new(),
             space: Condvar::new(),
+            stop_writer: Notify::new(),
             terminating: AtomicBool::new(false),
             #[cfg(test)]
             waiting: AtomicBool::new(false),
@@ -69,7 +87,7 @@ impl OutputQueue {
             return true;
         }
         let mut state = lock(&self.state);
-        while state.bytes >= 65536
+        while state.bytes >= TERMINAL_OUTPUT_BYTES
             && !state.consumer_gone
             && !self.terminating.load(Ordering::Acquire)
         {
@@ -85,6 +103,12 @@ impl OutputQueue {
         if state.consumer_gone {
             return false;
         }
+        // The reader must drain the PTY during teardown even if no UI is reading. Keep a
+        // contiguous prefix, with room for the remaining kernel buffer after an ordinary exit.
+        if state.truncated || state.bytes + bytes.len() > TERMINAL_CLEANUP_OUTPUT_BYTES {
+            state.truncated = true;
+            return true;
+        }
         state.bytes += bytes.len();
         state.chunks.push_back(bytes);
         drop(state);
@@ -97,7 +121,9 @@ impl OutputQueue {
         self.space.notify_all();
     }
     fn resume_for_cleanup(&self) {
+        let _state = lock(&self.state);
         self.terminating.store(true, Ordering::Release);
+        self.stop_writer.notify_one();
         self.space.notify_all();
     }
 }
@@ -179,6 +205,50 @@ trait TerminalMaster: Send + Sync {
     fn dimensions(&self) -> (u16, u16);
 }
 struct PortableMaster(Mutex<Box<dyn MasterPty + Send>>);
+
+struct PtyReadiness {
+    master: Arc<PortableMaster>,
+    fd: RawFd,
+}
+
+impl AsRawFd for PtyReadiness {
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd
+    }
+}
+
+impl AsFd for PtyReadiness {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        // SAFETY: the owned master keeps this descriptor valid for the lifetime
+        // of the borrow, and read, write and resize never replace it.
+        #[allow(unsafe_code)]
+        unsafe {
+            BorrowedFd::borrow_raw(self.fd)
+        }
+    }
+}
+
+impl PtyReadiness {
+    fn register(pty: Box<dyn MasterPty + Send>) -> Result<Arc<AsyncFd<Self>>, BoxError> {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
+        let fd = pty
+            .as_raw_fd()
+            .ok_or_else(|| error("terminal master has no file descriptor"))?;
+        let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
+        fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+        let readiness = Self {
+            master: Arc::new(PortableMaster(Mutex::new(pty))),
+            fd,
+        };
+        // SAFETY: readiness owns the master with this open fd. Resizing does not
+        // replace it, and AsyncFd retains ownership until deregistration.
+        #[allow(unsafe_code)]
+        let registered = unsafe { AsyncFd::register(readiness) }.map_err(std::io::Error::from)?;
+        Ok(Arc::new(registered))
+    }
+}
+
 impl TerminalMaster for PortableMaster {
     fn resize(&self, cols: u16, rows: u16) -> Result<(), BoxError> {
         lock(&self.0)
@@ -200,7 +270,8 @@ pub struct LocalTerminalHandle {
     pub pid: u32,
     pub done: SubprocessDone,
     master: Arc<dyn TerminalMaster>,
-    input: std::sync::mpsc::Sender<Vec<u8>>,
+    input: mpsc::Sender<TerminalInput>,
+    input_budget: Arc<Semaphore>,
     output: Arc<OutputQueue>,
     inspector: Arc<dyn ProcessInspector>,
     root_identity: Option<ProcessIdentity>,
@@ -426,8 +497,14 @@ impl LocalTerminalHandle {
             if !self.running() {
                 return Ok(());
             }
-            (self.shell_signal)(signal);
-            tokio::select! {_=self.done.clone()=>{},_=tokio::time::sleep(self.grace)=>{}}
+            let signaled = (self.shell_signal)(signal);
+            // After SIGKILL, allow the child reaper to report exit even when the graceful timeout is short.
+            let wait = if signaled && signal == rustix::process::Signal::KILL {
+                self.grace.max(Duration::from_secs(1))
+            } else {
+                self.grace
+            };
+            tokio::select! {_=self.done.clone()=>{},_=tokio::time::sleep(wait)=>{}}
         }
         if self.running() {
             Err(error(format!(
@@ -580,18 +657,40 @@ impl LocalTerminalHandle {
 struct TerminalControl(Arc<LocalTerminalHandle>);
 impl SubprocessTerminalControl for TerminalControl {
     fn write<'a>(&'a self, data: &'a str) -> SubprocessFuture<'a, ()> {
-        let handle = self.0.clone();
-        let data = data.to_owned();
+        self.write_bytes(data.as_bytes())
+    }
+    fn write_bytes<'a>(&'a self, data: &'a [u8]) -> SubprocessFuture<'a, ()> {
         async move {
+            use mpsc::error::TrySendError;
+
+            let handle = &self.0;
             let _permit = handle.operations.clone().read_owned().await;
             if !handle.running() {
                 return Err(error("terminal process has exited"));
             }
+            if data.is_empty() {
+                return Ok(());
+            }
+            if data.len() > TERMINAL_INPUT_BYTES as usize {
+                return Err(error("terminal input exceeds the maximum write size"));
+            }
+            let permit = handle
+                .input_budget
+                .clone()
+                .try_acquire_many_owned(data.len() as u32)
+                .map_err(|_| error("terminal input queue is full"))?;
             handle.invalidate();
             handle
                 .input
-                .send(data.into_bytes())
-                .map_err(|_| error("terminal process has exited"))
+                .try_send(TerminalInput {
+                    bytes: data.into(),
+                    _permit: permit,
+                })
+                .map_err(|err| match err {
+                    TrySendError::Full(_) => error("terminal input queue is full"),
+                    TrySendError::Closed(_) => error("terminal process has exited"),
+                })?;
+            Ok(())
         }
         .boxed()
     }
@@ -647,16 +746,74 @@ impl SubprocessTerminalControl for TerminalControl {
     }
 }
 
-type PreparedTerminal = (
-    Box<std::process::Child>,
-    Box<dyn MasterPty + Send>,
-    Box<dyn Read + Send>,
-    Box<dyn Write + Send>,
-    Option<Arc<ShellActivity>>,
-    Option<crate::linux_scope::LinuxScopeStartup>,
-    Option<(LinuxScopeInternals, Vec<String>)>,
-    Option<String>,
-);
+struct TerminalDirectory {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    _directory: std::os::fd::OwnedFd,
+}
+
+impl TerminalDirectory {
+    fn open(cwd: &str, identity: Option<DirectoryIdentity>) -> Result<Self, BoxError> {
+        let invalid = |cause: &dyn std::fmt::Display| {
+            error(format!(
+                "cannot open terminal working directory {cwd:?}: {cause}"
+            ))
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{Mode, OFlags, fstat, open};
+
+            let mut flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+            if identity.is_some() {
+                flags |= OFlags::NOFOLLOW;
+            }
+            let directory = open(cwd, flags, Mode::empty()).map_err(|e| invalid(&e))?;
+            if let Some(expected) = identity {
+                let opened = fstat(&directory).map_err(|e| invalid(&e))?;
+                if (opened.st_dev, opened.st_ino) != (expected.device, expected.inode) {
+                    return Err(invalid(&"the directory changed after authorization"));
+                }
+            }
+            // portable-pty substitutes $HOME for a missing cwd. Use the still-open directory
+            // through spawn, including for executables resolved relative to this directory.
+            let path = PathBuf::from(format!(
+                "/proc/{}/fd/{}",
+                std::process::id(),
+                directory.as_raw_fd()
+            ));
+            if !path.is_dir() {
+                return Err(invalid(&"cannot access the directory descriptor"));
+            }
+            Ok(Self {
+                path,
+                _directory: directory,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if identity.is_some() {
+                return Err(invalid(&"bound terminal directories are unavailable"));
+            }
+            let path = std::path::Path::new(cwd)
+                .canonicalize()
+                .map_err(|e| invalid(&e))?;
+            if !path.is_dir() {
+                return Err(invalid(&"expected a directory"));
+            }
+            Ok(Self { path })
+        }
+    }
+}
+
+struct PreparedTerminal {
+    child: Box<std::process::Child>,
+    ready: Arc<AsyncFd<PtyReadiness>>,
+    activity: Option<Arc<ShellActivity>>,
+    startup: Option<crate::linux_scope::LinuxScopeStartup>,
+    scope: Option<(LinuxScopeInternals, Vec<String>)>,
+    unit: Option<String>,
+    directory: TerminalDirectory,
+}
 #[derive(Default)]
 struct AllocationState {
     cancelled: bool,
@@ -702,13 +859,13 @@ impl Drop for PreparingTerminal {
     }
 }
 fn dispose_unbound(prepared: PreparedTerminal) {
-    let (child, _master, _reader, _writer, activity, startup, scope, unit) = prepared;
     drop(PreparingTerminal {
-        child: Some(child),
-        activity,
-        startup,
-        native: scope
-            .zip(unit)
+        child: Some(prepared.child),
+        activity: prepared.activity,
+        startup: prepared.startup,
+        native: prepared
+            .scope
+            .zip(prepared.unit)
             .map(|((internals, _), unit)| (internals, unit)),
         armed: true,
     });
@@ -719,6 +876,16 @@ pub async fn spawn_terminal(
     spec: SubprocessTerminalSpawnSpec,
     inspector: Arc<dyn ProcessInspector>,
     scope: Option<(LinuxScopeInternals, Vec<String>)>,
+) -> Result<(SubprocessTerminalHandle, Arc<LocalTerminalHandle>), BoxError> {
+    spawn_terminal_in_directory(ctx, spec, inspector, scope, None).await
+}
+
+pub(crate) async fn spawn_terminal_in_directory(
+    ctx: &Context,
+    spec: SubprocessTerminalSpawnSpec,
+    inspector: Arc<dyn ProcessInspector>,
+    scope: Option<(LinuxScopeInternals, Vec<String>)>,
+    identity: Option<DirectoryIdentity>,
 ) -> Result<(SubprocessTerminalHandle, Arc<LocalTerminalHandle>), BoxError> {
     if spec.argv.first().is_none_or(String::is_empty) {
         return Err(SubprocessError::new(
@@ -769,6 +936,7 @@ pub async fn spawn_terminal(
     let published = allocation.clone();
     tokio::task::spawn_blocking(move || {
         let result = (|| -> Result<PreparedTerminal, BoxError> {
+            let directory = TerminalDirectory::open(&capture.cwd, identity)?;
             let activity = prepare_shell_activity(&capture, env, "linux")?.map(Arc::new);
             let mut preparing = PreparingTerminal {
                 child: None,
@@ -790,18 +958,28 @@ pub async fn spawn_terminal(
                 env.insert("PWD".into(), capture.cwd.clone());
                 let mut target = capture.clone();
                 target.argv = argv;
+                target.cwd = directory
+                    .path
+                    .to_str()
+                    .ok_or("terminal working directory is not UTF-8")?
+                    .to_owned();
                 let launch =
                     prepare_linux_terminal_scope(&target, env, literal, internals.clone())?;
                 startup = Some(launch.startup);
                 unit = Some(launch.unit);
                 preparing.startup = startup.clone();
                 preparing.native = unit.clone().map(|unit| (internals.clone(), unit));
-                (launch.command, launch.args, launch.cwd, launch.env)
+                (
+                    launch.command,
+                    launch.args,
+                    PathBuf::from(launch.cwd),
+                    launch.env,
+                )
             } else {
                 (
                     argv[0].clone(),
                     argv[1..].to_vec(),
-                    capture.cwd.clone(),
+                    directory.path.clone(),
                     env,
                 )
             };
@@ -838,28 +1016,20 @@ pub async fn spawn_terminal(
                 .map_err(|_| error("portable-pty returned an unsupported Linux child handle"))?;
             preparing.child = Some(child);
             drop(pair.slave);
-            let reader = pair
-                .master
-                .try_clone_reader()
-                .map_err(|e| error(e.to_string()))?;
-            let writer = pair
-                .master
-                .take_writer()
-                .map_err(|e| error(e.to_string()))?;
+            let ready = PtyReadiness::register(pair.master)?;
             preparing.armed = false;
-            Ok((
-                preparing
+            Ok(PreparedTerminal {
+                child: preparing
                     .child
                     .take()
                     .ok_or_else(|| error("terminal child is absent"))?,
-                pair.master,
-                reader,
-                writer,
+                ready,
                 activity,
                 startup,
                 scope,
                 unit,
-            ))
+                directory,
+            })
         })();
         lock(&published).prepared = Some(result);
         let _ = prepared_send.send(());
@@ -875,7 +1045,15 @@ pub async fn spawn_terminal(
             .take()
             .ok_or_else(|| error("terminal allocation is absent"))??
     };
-    let (child, master, mut reader, mut writer, activity, startup, scope, unit) = prepared;
+    let PreparedTerminal {
+        child,
+        ready,
+        activity,
+        startup,
+        scope,
+        unit,
+        directory,
+    } = prepared;
     let pid = child.id();
     let root_identity = inspector
         .snapshot()
@@ -917,27 +1095,35 @@ pub async fn spawn_terminal(
     .boxed()
     .shared();
     let queue = output.clone();
+    let reader_ready = ready.clone();
     let reader_task = tokio::task::spawn_blocking(move || {
-        let mut pending = vec![];
-        let mut buffer = [0; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) | Err(_) => {
-                    let final_bytes = decode_utf8(&mut pending, &[], true);
-                    queue.push(final_bytes);
-                    break;
-                }
-                Ok(count) => {
-                    if !queue.push(decode_utf8(&mut pending, &buffer[..count], false)) {
+        tokio::runtime::Handle::current().block_on(async {
+            let mut pending = vec![];
+            let mut buffer = [0; 8192];
+            loop {
+                match reader_ready
+                    .async_io(Interest::READABLE, |master| {
+                        rustix::io::read(master, &mut buffer).map_err(std::io::Error::from)
+                    })
+                    .await
+                {
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => {
+                        queue.push(decode_utf8(&mut pending, &[], true));
                         break;
+                    }
+                    Ok(count) => {
+                        if !queue.push(decode_utf8(&mut pending, &buffer[..count], false)) {
+                            break;
+                        }
                     }
                 }
             }
-        }
+        });
         queue.end();
         let _ = reader_send.send(());
     });
-    let (input, input_receive) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (input, mut input_receive) = mpsc::channel::<TerminalInput>(TERMINAL_INPUT_PACKETS);
     let (writer_send, writer_receive) = tokio::sync::oneshot::channel();
     let writer_done = async move {
         writer_receive.await.map_err(SharedError::new)?;
@@ -946,32 +1132,39 @@ pub async fn spawn_terminal(
     .boxed()
     .shared();
     let writer_queue = output.clone();
-    let writer_task = tokio::task::spawn_blocking(move || {
-        loop {
-            match input_receive.recv_timeout(Duration::from_millis(15)) {
-                Ok(data) => {
-                    if writer_queue.terminating.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if writer.write_all(&data).is_err() {
-                        break;
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if writer_queue.terminating.load(Ordering::Acquire) {
-                        break;
+    let writer_ready = ready.clone();
+    let writer_task = tokio::spawn(async move {
+        let drain_input = async {
+            while let Some(data) = input_receive.recv().await {
+                let mut remaining = data.bytes.as_ref();
+                while !remaining.is_empty() {
+                    match writer_ready
+                        .async_io(Interest::WRITABLE, |master| {
+                            rustix::io::write(master, remaining).map_err(std::io::Error::from)
+                        })
+                        .await
+                    {
+                        Ok(0) => return,
+                        Ok(count) => remaining = &remaining[count..],
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => return,
                     }
                 }
             }
+        };
+        tokio::select! {
+            biased;
+            _ = writer_queue.stop_writer.notified() => {}
+            _ = drain_input => {}
         }
         let _ = writer_send.send(());
     });
     let handle = Arc::new(LocalTerminalHandle {
         pid,
         done: done.clone(),
-        master: Arc::new(PortableMaster(Mutex::new(master))),
+        master: ready.get_ref().master.clone(),
         input,
+        input_budget: Arc::new(Semaphore::new(TERMINAL_INPUT_BYTES as usize)),
         output: output.clone(),
         inspector,
         root_identity,
@@ -1000,6 +1193,9 @@ pub async fn spawn_terminal(
     let waiting_child = child.clone();
     let direct_registered = ctx.spawn("terminal direct exit", move |_cancel| async move {
         let result = tokio::task::spawn_blocking(move || {
+            // The Linux scope launcher may still need the descriptor to enter the
+            // selected directory even though its own spawn call has returned.
+            let _directory = directory;
             let mut child = lock(&waiting_child)
                 .take()
                 .ok_or_else(|| std::io::Error::other("terminal child is absent"))?;

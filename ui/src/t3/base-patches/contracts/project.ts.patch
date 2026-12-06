@@ -56,3 +56,8 @@
 @@ -559 +563 @@
 -    cwd: Schema.optional(TrimmedNonEmptyString),
 +    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -565,0 +570 @@
++    recoveryPath: Schema.optional(Schema.NonEmptyString),
+@@ -571 +576 @@
+-  constructor(props: ProjectFileFailureContext) {
++  constructor(props: ProjectFileFailureContext & { readonly recoveryPath?: string }) {

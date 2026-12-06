@@ -1275,7 +1275,9 @@ export default function FilePreviewPanel({
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
-  const [saveFailures, setSaveFailures] = useState<Record<string, { conflict: boolean; message?: string }>>({});
+  const [saveFailures, setSaveFailures] = useState<
+    Record<string, { conflict: boolean; message?: string; recoveryPath?: string }>
+  >({});
   const [retryingSave, setRetryingSave] = useState(false);
   const handleFileSavePendingChange = useStableCallback(
     (path: string, pending: boolean, saveError?: unknown) => {
@@ -1285,14 +1287,23 @@ export default function FilePreviewPanel({
         ? Cause.squash(saveError.cause)
         : saveError;
       setSaveFailures((current) => {
-        if (cause !== undefined) return {
-          ...current,
-          [path]: {
-            conflict: isProjectWriteFileError(cause) && cause.failure === "file_changed",
-            ...(environmentId === "hoh-local" && cause instanceof Error ? { message: cause.message } : {}),
-          },
-        };
-        if (!Object.hasOwn(current, path)) return current;
+        const previous = Object.hasOwn(current, path) ? current[path] : undefined;
+        if (cause !== undefined) {
+          const writeError = isProjectWriteFileError(cause) ? cause : undefined;
+          const conflict = writeError?.failure === "file_changed";
+          const recoveryPath =
+            environmentId === "hoh-local" && conflict ? writeError.recoveryPath : undefined;
+          if (previous?.recoveryPath && !recoveryPath) return current;
+          return {
+            ...current,
+            [path]: {
+              conflict,
+              ...(recoveryPath ? { recoveryPath } : {}),
+              ...(environmentId === "hoh-local" && cause instanceof Error ? { message: cause.message } : {}),
+            },
+          };
+        }
+        if (!previous || (pending && previous.recoveryPath)) return current;
         const next = { ...current };
         delete next[path];
         return next;
@@ -1732,10 +1743,15 @@ export default function FilePreviewPanel({
       ) : null}
       {saveFailure && relativePath && attachment === undefined ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-2 text-xs text-warning-foreground" role="alert">
-          <span className="min-w-0 flex-1">
-            {saveFailure.conflict
-              ? gt("The file changed on disk. Your unsaved edits are still here.")
-              : saveFailure.message || gt("Your draft is still here, but it could not be saved.")}
+          <span className="min-w-0 flex-1 select-text [overflow-wrap:anywhere]">
+            {saveFailure.recoveryPath
+              ? gt(
+                  "Atelier saved its version to this file. The previous disk version is at {path}. Your draft is still here.",
+                  { path: saveFailure.recoveryPath },
+                )
+              : saveFailure.conflict
+                ? gt("The file changed on disk. Your unsaved edits are still here.")
+                : saveFailure.message || gt("Your draft is still here, but it could not be saved.")}
           </span>
           {saveFailure.conflict ? (
             <Button type="button" size="sm" variant="outline" onClick={async () => {

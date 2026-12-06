@@ -1,5 +1,4 @@
-import ghosttyWasmUrl from "./vendor/ghostty-vt.wasm?url";
-import ghosttyWritePtyWasmUrl from "./vendor/ghostty-write-pty.wasm?url&no-inline";
+import ghosttyWritePtyWasm from "./vendor/ghostty-write-pty.wasm?inline";
 
 type WasmFunction = (...args: Array<number | bigint>) => number;
 
@@ -18,6 +17,14 @@ interface TypeLayout {
 type TypeLayouts = Readonly<Record<string, TypeLayout>>;
 
 const textDecoder = new TextDecoder();
+
+function bundledWasmBytes(asset: string): ArrayBuffer {
+  const prefix = "data:application/wasm;base64,";
+  if (!asset.startsWith(prefix)) {
+    throw new Error("Unable to load a bundled terminal module");
+  }
+  return Uint8Array.from(atob(asset.slice(prefix.length)), (byte) => byte.charCodeAt(0)).buffer;
+}
 
 export class GhosttyRuntime {
   readonly memory: WebAssembly.Memory;
@@ -46,10 +53,8 @@ export class GhosttyRuntime {
   }
 
   static async load(): Promise<GhosttyRuntime> {
-    const response = await fetch(ghosttyWasmUrl);
-    if (!response.ok) {
-      throw new Error(`Unable to load libghostty-vt (${response.status})`);
-    }
+    // Load the bytes with the same-origin script bundle under Atelier's desktop CSP.
+    const { default: ghosttyWasm } = await import("./vendor/ghostty-vt.wasm?inline");
     let instance: WebAssembly.Instance | undefined;
     const imports = {
       env: {
@@ -62,7 +67,7 @@ export class GhosttyRuntime {
         },
       },
     };
-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+    const result = await WebAssembly.instantiate(bundledWasmBytes(ghosttyWasm), imports);
     instance = result.instance;
     const runtime = new GhosttyRuntime(result.instance);
     await runtime.installWritePtyTrampoline();
@@ -209,11 +214,7 @@ export class GhosttyRuntime {
   }
 
   private async installWritePtyTrampoline(): Promise<void> {
-    const response = await fetch(ghosttyWritePtyWasmUrl);
-    if (!response.ok) {
-      throw new Error(`Unable to load the libghostty-vt PTY trampoline (${response.status})`);
-    }
-    const result = await WebAssembly.instantiate(await response.arrayBuffer(), {
+    const result = await WebAssembly.instantiate(bundledWasmBytes(ghosttyWritePtyWasm), {
       env: {
         t3_write_pty: (_terminal: number, userdata: number, pointer: number, length: number) => {
           const writer = this.ptyWriters.get(userdata);
