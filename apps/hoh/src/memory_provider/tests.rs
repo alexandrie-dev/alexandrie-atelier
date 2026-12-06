@@ -1,4 +1,4 @@
-use super::MemoryProviderPlugin;
+use super::{MemoryProviderInfoKey, MemoryProviderPlugin};
 use hoh_agent::conversation_memory::{ConversationMemoryKey, recall_context};
 use hoh_credentials::{Credentials, credential_ref};
 use hoh_credentials_local::LocalCredentialProvider;
@@ -203,15 +203,12 @@ async fn the_installed_provider_receives_only_matching_scoped_turns_and_stops_wh
     profile(&ctx, &home).await;
     let server = tokio::spawn(provider_stub(listen(&home)));
 
-    let disabled = ctx.plugin::<MemoryProviderPlugin>(json!({})).unwrap();
-    disabled.settled().await.unwrap();
-    assert!(ctx.get::<ConversationMemoryKey>().is_none());
-    disabled.dispose().await;
+    let plugin = ctx.plugin::<MemoryProviderPlugin>(json!({})).unwrap();
+    plugin.settled().await.unwrap();
+    let inventory = ctx.get::<MemoryProviderInfoKey>().unwrap();
+    assert!(inventory.installed().await.is_none());
     std::fs::write(home.join("atelier-memory-provider.json"), "{bad settings").unwrap();
-    let malformed = ctx.plugin::<MemoryProviderPlugin>(json!({})).unwrap();
-    assert!(malformed.settled().await.is_err());
-    assert!(ctx.get::<ConversationMemoryKey>().is_none());
-    malformed.dispose().await;
+    assert!(inventory.installed().await.is_none());
     let settings = json!({
         "protocolVersion":1, "id":"mem0", "name":"Mem0", "version":"0.1.0",
         "token": "1".repeat(64), "credentialRef":"ATELIER_MEM0_API_KEY", "autoCaptureProjects":["atelier"],
@@ -219,8 +216,8 @@ async fn the_installed_provider_receives_only_matching_scoped_turns_and_stops_wh
     }).to_string();
     std::fs::write(home.join("atelier-memory-provider.json"), &settings).unwrap();
 
-    let plugin = ctx.plugin::<MemoryProviderPlugin>(json!({})).unwrap();
-    plugin.settled().await.unwrap();
+    // Refresh attaches the newly installed provider within the original engine composition.
+    assert_eq!(inventory.installed().await.unwrap().id, "mem0");
     let (sender, mut received) = mpsc::unbounded_channel();
     ctx.on_contained::<SessionEventEmitted>(move |event| {
         if event.event.event_type() == "plugin:mem0/capture" {
