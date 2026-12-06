@@ -418,6 +418,27 @@ pub async fn list_marketplace_plugins(
 }
 
 #[tauri::command]
+pub async fn read_marketplace_cover(
+    window: WebviewWindow,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            marketplace::cover(&id).map(tauri::ipc::Response::new)
+        })
+        .await
+        .map_err(|_| "The Marketplace cover download was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+    }
+}
+
+#[tauri::command]
 pub async fn install_marketplace_plugin(
     window: WebviewWindow,
     release: MarketplaceRelease,

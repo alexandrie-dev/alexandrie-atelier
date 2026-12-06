@@ -399,6 +399,12 @@
           "markdownDescription": "Enables the read_image_asset command without any pre-configured scope."
         },
         {
+          "description": "Enables the read_marketplace_cover command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-marketplace-cover",
+          "markdownDescription": "Enables the read_marketplace_cover command without any pre-configured scope."
+        },
+        {
           "description": "Enables the read_pasted_image command without any pre-configured scope.",
           "type": "string",
           "const": "allow-read-pasted-image",
@@ -643,6 +649,12 @@
           "type": "string",
           "const": "deny-read-image-asset",
           "markdownDescription": "Denies the read_image_asset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_marketplace_cover command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-marketplace-cover",
+          "markdownDescription": "Denies the read_marketplace_cover command without any pre-configured scope."
         },
         {
           "description": "Denies the read_pasted_image command without any pre-configured scope.",

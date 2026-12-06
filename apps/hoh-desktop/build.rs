@@ -52,6 +52,7 @@ fn main() {
             "confirm_external_ui_replacement",
             "rollback_external_ui_plugin",
             "list_marketplace_plugins",
+            "read_marketplace_cover",
             "install_marketplace_plugin",
             "remove_external_ui_plugin",
             "remove_rejected_external_ui_plugin",
