@@ -84,11 +84,14 @@ describe("standard painted theme colors", () => {
       });
 
       root.classList.add("dark");
-      root.style.setProperty("--card", "#181d2e");
-      root.style.setProperty("--hoh-surface-raised", "#27324d");
+      surface.style.color = "#181d2e";
+      root.style.setProperty("--background", "currentColor");
+      root.style.setProperty("--card", "currentColor");
+      root.style.setProperty("--hoh-surface-raised", "light-dark(#ffeddd, #27324d)");
       root.style.setProperty("--primary", "rgb(120 160 255)");
       root.style.setProperty("--primary-foreground", "#081125");
-      const { theme: dark } = readWorkspaceBackdrop(surface, true);
+      const { color, theme: dark } = readWorkspaceBackdrop(surface, true);
+      expect(color).toBe("#181d2eff");
       expect(dark).toMatchObject({
         mode: "dark",
         reduceTransparency: true,

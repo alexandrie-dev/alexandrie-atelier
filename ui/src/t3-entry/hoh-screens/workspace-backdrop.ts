@@ -55,20 +55,17 @@ function colorValue(value: string, fallback: string): string {
   return '#' + Array.from(channels, channel => channel.toString(16).padStart(2, '0')).join('');
 }
 
-function canvasColor(styles: CSSStyleDeclaration): string {
+type ReadThemeColor = (fallback: string, ...roles: string[]) => string;
+
+function canvasColor(readColor: ReadThemeColor): string {
   for (const role of ['--background', '--app-theme-canvas', 'background-color']) {
-    const color = colorValue(styles.getPropertyValue(role).trim(), transparent);
+    const color = readColor(transparent, role);
     if (!color.endsWith('00')) return color;
   }
   return '#111111ff';
 }
 
-function readWorkspaceTheme(styles: CSSStyleDeclaration, dark: boolean, reduceTransparency: boolean): WorkspaceTheme {
-  const color = (fallback: string, ...roles: string[]) => {
-    const value = roles.map(role => styles.getPropertyValue(role).trim())
-      .find(candidate => CSS.supports('color', candidate));
-    return value ? colorValue(value, fallback) : fallback;
-  };
+function readWorkspaceTheme(color: ReadThemeColor, dark: boolean, reduceTransparency: boolean): WorkspaceTheme {
   const surface = color(dark ? '#242428ff' : '#ffffffff', '--card');
   const foreground = color(dark ? '#f2f1eeff' : '#17171aff', '--contrast-card-foreground', '--card-foreground', '--foreground');
   const border = color(dark ? '#79798180' : '#ccccd2ff', '--hoh-surface-edge', '--contrast-border', '--border');
@@ -116,12 +113,34 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
   const shell = inset?.closest('[data-hoh-shell]');
   const page = getComputedStyle(surface);
   const base = shell ? colorValue(getComputedStyle(shell).backgroundColor, transparent) : transparent;
-  const backdrop: WorkspaceBackdrop = {
-    color: base.endsWith('00') ? canvasColor(styles) : base,
-    tint: inset ? colorValue(getComputedStyle(inset).backgroundColor, transparent) : transparent,
-    foreground: colorValue(page.color, '#f2f1eeff'),
-    theme: readWorkspaceTheme(styles, dark, reduceTransparency),
-  };
+  const tint = inset ? colorValue(getComputedStyle(inset).backgroundColor, transparent) : transparent;
+  const foreground = page.color;
+  const probe = document.createElement('span');
+  probe.style.setProperty('display', 'none', 'important');
+  probe.style.setProperty('color', foreground, 'important');
+  probe.style.setProperty('color-scheme', page.colorScheme, 'important');
+  root.append(probe);
+  let backdrop: WorkspaceBackdrop;
+  try {
+    const probeStyles = getComputedStyle(probe);
+    const color: ReadThemeColor = (fallback, ...roles) => {
+      for (const role of roles) {
+        const value = styles.getPropertyValue(role).trim();
+        if (!CSS.supports('color', value)) continue;
+        probe.style.setProperty('background-color', value, 'important');
+        return colorValue(probeStyles.backgroundColor, fallback);
+      }
+      return fallback;
+    };
+    backdrop = {
+      color: base.endsWith('00') ? canvasColor(color) : base,
+      tint,
+      foreground: colorValue(foreground, '#f2f1eeff'),
+      theme: readWorkspaceTheme(color, dark, reduceTransparency),
+    };
+  } finally {
+    probe.remove();
+  }
   if (!shell || reduceTransparency || !dark) return backdrop;
 
   const { x, y, width, height } = shell.getBoundingClientRect();
