@@ -13,7 +13,10 @@ assert.equal(transforms.length, 2);
 const javascript = ts.transpileModule(transforms.map(node => node.getText(ast)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
-const patch = new Function('UI', 'resolve', javascript + '\nreturn commandPalettePicker;')('', resolve);
+const ui = resolve(import.meta.dirname, '..');
+const patch = new Function('UI', 'HOST', 'resolve', javascript + '\nreturn commandPalettePicker;')(
+  ui, resolve(ui, 'src/hoh-host'), resolve,
+);
 const component = patch(palette);
 const submit = component.match(/  const submitTypedProject = async \(\) => \{\n[\s\S]+?\n  \};/)?.[0];
 assert.ok(submit, 'the active Atelier palette contains the typed path handler');

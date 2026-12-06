@@ -2571,7 +2571,7 @@ import { ProjectActionOutput } from ${JSON.stringify(resolve(UI, 'src/t3-entry/h
           `        ? gt("Available after a finished reply.")
         : parentRef.environmentId === HOH_ENVIRONMENT_ID &&
             home?.canMergeBack(threadId, parentRef.threadId, mergeRun.id) !== true
-          ? gt("Available after a finished reply and when the main thread has no queued work or other context to bring back.")
+          ? gt("Available after a finished reply and when the main chat has no queued work or other context to bring back.")
           : null;`,
         ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
           + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`),

@@ -2,7 +2,7 @@ import { T } from 'gt-react';
 import { Suspense, use } from 'react';
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from '~/components/ui/dialog';
 
-import { SKILL_PREVIEW_PREFIX } from '../hoh-host/composer';
+import { skillPreviewRequest } from '../hoh-host/composer';
 import { HOH_ENVIRONMENT_ID } from '../hoh-host/config';
 import type { HohHost } from '../hoh-host/host';
 
@@ -15,7 +15,7 @@ export function skillViewAction(
 ): (() => void | Promise<string>) | undefined {
   if (!environmentId || !path) return undefined;
   if (environmentId !== HOH_ENVIRONMENT_ID) return () => openFile(path);
-  if (!path.startsWith(SKILL_PREVIEW_PREFIX)) return undefined;
+  if (!skillPreviewRequest(path)) return undefined;
   return async () => {
     const host = (globalThis as { __HOH_HOME__?: HohHost['home'] }).__HOH_HOME__;
     if (!host) throw new Error('Atelier could not load the skill instructions.');
