@@ -1,0 +1,48 @@
+--- a/web/themePalette.ts
++++ b/web/themePalette.ts
+@@ -1533,6 +1533,22 @@ function parseThemeSeedColor(name: string, value: unknown): string {
+   return value;
+ }
+ 
++function importedThemeFallback(
++  appearance: ThemeAppearance,
++  overrides: ThemeColorOverrides,
++): ThemeColors {
++  // A complete export already specifies every role. For a minimal palette,
++  // use its own canvas and accent to fill the missing surfaces and controls.
++  if (
++    overrides.canvas &&
++    overrides.accent &&
++    Object.keys(overrides).length < THEME_COLOR_ROLES.length
++  ) {
++    return createVividThemeColors(appearance, overrides.canvas, overrides.accent);
++  }
++  return getDefaultThemeColors(appearance);
++}
++
+ export function parseThemeFile(value: unknown): ThemeDefinition {
+   if (!isRecord(value)) {
+     throw new Error(m(msg("Theme files must contain a JSON object.")));
+@@ -1584,7 +1600,7 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
+           parseThemeSeedColor("canvas", value.canvas),
+           parseThemeSeedColor("accent", value.accent),
+         )
+-      : getDefaultThemeColors(appearance);
++      : importedThemeFallback(appearance, overrides);
+   const variants: Partial<Record<ThemeAppearance, ThemeColors>> = {};
+   if (value.variants !== undefined) {
+     if (!isRecord(value.variants)) throw new Error(m(msg("Theme variants must be an object.")));
+@@ -1601,10 +1617,10 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
+           ),
+         );
+       }
+-      const variantFallback = getDefaultThemeColors(variantAppearance);
++      const variantOverrides = parseThemeColorOverrides(variantColors);
+       variants[variantAppearance] = {
+-        ...variantFallback,
+-        ...parseThemeColorOverrides(variantColors),
++        ...importedThemeFallback(variantAppearance, variantOverrides),
++        ...variantOverrides,
+       };
+     }
+   }

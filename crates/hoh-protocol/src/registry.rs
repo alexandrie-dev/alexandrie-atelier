@@ -108,6 +108,8 @@ pub enum Request {
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
+    #[serde(rename = "session/attachment/read")]
+    SessionAttachmentRead(SessionAttachmentReadParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
     #[serde(rename = "session/chat-title/set")]
@@ -210,6 +212,8 @@ pub enum Request {
     ExecutorDiscover(ExecutorParams),
     #[serde(rename = "hoh/executor/limits")]
     ExecutorLimits(ExecutorParams),
+    #[serde(rename = "hoh/executor/limits/reset")]
+    ExecutorLimitsReset(ExecutorLimitsResetParams),
     #[serde(rename = "hoh/executor/select")]
     ExecutorSelect(ExecutorSelectParams),
     #[serde(rename = "hoh/executor/access/get")]
@@ -257,6 +261,7 @@ impl Request {
             Self::SessionRecoveryRestore(_) => "session/recovery/restore",
             Self::SessionEvents(_) => "session/events",
             Self::SessionForkForEdit(_) => "session/fork-for-edit",
+            Self::SessionAttachmentRead(_) => "session/attachment/read",
             Self::SessionForkSideChat(_) => "session/fork-side-chat",
             Self::SessionChatTitleSet(_) => "session/chat-title/set",
             Self::SessionCancel(_) => "session/cancel",
@@ -308,6 +313,7 @@ impl Request {
             Self::SecuritySummary(_) => "hoh/security/summary",
             Self::ExecutorDiscover(_) => "hoh/executor/discover",
             Self::ExecutorLimits(_) => "hoh/executor/limits",
+            Self::ExecutorLimitsReset(_) => "hoh/executor/limits/reset",
             Self::ExecutorSelect(_) => "hoh/executor/select",
             Self::ExecutorAccessGet(_) => "hoh/executor/access/get",
             Self::ExecutorAccessSet(_) => "hoh/executor/access/set",
@@ -380,6 +386,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     "session/recovery/restore",
     "session/events",
     "session/fork-for-edit",
+    "session/attachment/read",
     "session/fork-side-chat",
     "session/chat-title/set",
     "session/cancel",
@@ -431,6 +438,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     "hoh/security/summary",
     "hoh/executor/discover",
     "hoh/executor/limits",
+    "hoh/executor/limits/reset",
     "hoh/executor/select",
     "hoh/executor/access/get",
     "hoh/executor/access/set",
@@ -488,6 +496,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "session/recovery/restore" => admit::<SessionRecoveryRestoreParams>(value),
         "session/events" => admit::<SessionEventsParams>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditParams>(value),
+        "session/attachment/read" => admit::<SessionAttachmentReadParams>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatParams>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetParams>(value),
         "session/cancel" | "session/delete" => admit::<SessionIdParams>(value),
@@ -537,6 +546,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "hoh/settings/set" => admit::<SettingsSetParams>(value),
         "hoh/security/summary" => admit::<Empty>(value),
         "hoh/executor/discover" | "hoh/executor/limits" => admit::<ExecutorParams>(value),
+        "hoh/executor/limits/reset" => admit::<ExecutorLimitsResetParams>(value),
         "hoh/executor/select" => admit::<ExecutorSelectParams>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetParams>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetParams>(value),
@@ -594,6 +604,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "session/recovery/restore" => admit::<SessionRecoveryRestoreResult>(value),
         "session/events" => admit::<SessionEventsResult>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditResult>(value),
+        "session/attachment/read" => admit::<SessionAttachmentReadResult>(value),
         "session/fork-side-chat" => admit::<SessionForkSideChatResult>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetResult>(value),
         "session/cancel" | "session/delete" => admit::<Empty>(value),
@@ -654,6 +665,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "hoh/security/summary" => admit::<SecuritySummary>(value),
         "hoh/executor/discover" => admit::<ExecutorDiscoverResult>(value),
         "hoh/executor/limits" => admit::<ExecutorLimitsResult>(value),
+        "hoh/executor/limits/reset" => admit::<ExecutorLimitsResetResult>(value),
         "hoh/executor/select" => admit::<ExecutorSelection>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetResult>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetResult>(value),
@@ -913,6 +925,18 @@ pub fn schemas() -> Vec<(String, Value)> {
             .unwrap()
             .insert("x-method".into(), Value::String("session/events".into()));
         schemas.push(("SessionEventsResult".into(), schema));
+    }
+    schemas.push((
+        "SessionAttachmentReadParams".into(),
+        serde_json::to_value(schema_for!(SessionAttachmentReadParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionAttachmentReadResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/attachment/read".into()),
+        );
+        schemas.push(("SessionAttachmentReadResult".into(), schema));
     }
     schemas.push((
         "SessionForkForEditParams".into(),
@@ -1525,6 +1549,12 @@ pub fn schemas() -> Vec<(String, Value)> {
             schema_for!(ExecutorLimitsResult),
         ),
         (
+            "ExecutorLimitsReset",
+            "hoh/executor/limits/reset",
+            schema_for!(ExecutorLimitsResetParams),
+            schema_for!(ExecutorLimitsResetResult),
+        ),
+        (
             "ExecutorSelect",
             "hoh/executor/select",
             schema_for!(ExecutorSelectParams),
@@ -1643,6 +1673,8 @@ enum RequestDecode {
     SessionEvents(SessionEventsParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
+    #[serde(rename = "session/attachment/read")]
+    SessionAttachmentRead(SessionAttachmentReadParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
     #[serde(rename = "session/chat-title/set")]
@@ -1745,6 +1777,8 @@ enum RequestDecode {
     ExecutorDiscover(ExecutorParams),
     #[serde(rename = "hoh/executor/limits")]
     ExecutorLimits(ExecutorParams),
+    #[serde(rename = "hoh/executor/limits/reset")]
+    ExecutorLimitsReset(ExecutorLimitsResetParams),
     #[serde(rename = "hoh/executor/select")]
     ExecutorSelect(ExecutorSelectParams),
     #[serde(rename = "hoh/executor/access/get")]

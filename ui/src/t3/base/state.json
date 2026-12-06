@@ -26,7 +26,6 @@
     "web/components/ProjectFavicon.tsx",
     "web/components/chat/ChatComposer.tsx",
     "web/components/chat/ChatMarkdownMedia.tsx",
-    "web/components/chat/ComposerAttachmentStrip.tsx",
     "web/components/chat/ComposerControlsBar.tsx",
     "web/components/chat/ComposerFooterControls.tsx",
     "web/components/chat/DraftHeroHeadline.tsx",
@@ -53,7 +52,8 @@
     "web/speech/browserPcmCapture.ts",
     "web/speech/browserVoiceInput.ts",
     "web/speech/pcmWorklet.ts",
-    "web/terminalUiStateStore.ts"
+    "web/terminalUiStateStore.ts",
+    "web/themePalette.ts"
   ],
   "stubs": [
     "@betteroffice/docx/editor",

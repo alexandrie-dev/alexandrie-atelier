@@ -157,7 +157,16 @@ pub enum ContentBlock {
         offloaded: Option<True>,
     },
     #[serde(rename = "file")]
-    File { attachment: FileAttachmentRef },
+    File {
+        attachment: FileAttachmentRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::present"
+        )]
+        #[schemars(required)]
+        display: Option<FileAttachmentDisplay>,
+    },
     #[serde(rename = "tool-call")]
     ToolCall {
         id: String,
@@ -180,6 +189,7 @@ pub enum ContentBlock {
 pub enum SdkPromptContentBlock {
     Durable(ContentBlock),
     Encoded(SdkEncodedImageBlock),
+    EncodedFile(SdkEncodedFileBlock),
 }
 choices!(ImageTag { Image => "image" });
 optional!(SdkEncodedImageBlock {
@@ -191,6 +201,33 @@ optional!(SdkEncodedImageBlock {
     #[schemars(required)]
     name: Option<String>,
 });
+// The desktop uses this identity to restore the chip from the session journal.
+optional!(FileAttachmentDisplay {
+    id: String,
+    mime_type: String,
+    pasted_text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    context_id: Option<String>,
+});
+choices!(FileTag { File => "file" });
+optional!(SdkEncodedFileBlock {
+    #[serde(rename = "type")]
+    r#type: FileTag,
+    data: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    display: Option<FileAttachmentDisplay>,
+});
+pub const MAX_CHAT_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const CHAT_FILE_CHUNK_BYTES: u64 = 1024 * 1024;
+object!(SessionAttachmentReadParams {
+    attachment: FileAttachmentRef,
+    offset: u64
+});
+object!(SessionAttachmentReadResult { data: String });
+
 /// Literal true, rather than a bool that would admit false.
 #[derive(Clone, Debug, PartialEq, JsonSchema)]
 #[schemars(with = "bool", extend("const" = true))]

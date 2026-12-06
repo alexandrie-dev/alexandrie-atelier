@@ -34,13 +34,13 @@ use hoh_loader::ProfileContextKey;
 use hoh_protocol::{
     ExecutorAccessGetParams, ExecutorAccessGetResult, ExecutorAccessMode, ExecutorAccessSetParams,
     ExecutorAccessSetResult, ExecutorCommand, ExecutorCommandsParams, ExecutorCommandsResult,
-    ExecutorEffectiveAccess, ExecutorLimitsResult, ExecutorLimitsState, ExecutorParams,
-    ExecutorRuntimeMode, ExecutorSelectParams, ExecutorSessionAccess, ExecutorTitleCancelParams,
-    ExecutorTitleCancelResult, ExecutorTitleGenerateParams, ExecutorTitleGenerateResult,
-    ExecutorTrustGetParams, ExecutorTrustResult, ExecutorTrustSetParams, SessionInteractionMode,
-    SubagentStopParams, SubagentStopResult, WorkingDirectoryRootIdentity, WorkspaceAddParams,
-    WorkspaceAddResult, WorkspaceEntriesParams, WorkspaceEntriesResult, WorkspaceResolveParams,
-    WorkspaceResolveResult,
+    ExecutorEffectiveAccess, ExecutorLimitsResetParams, ExecutorLimitsResult, ExecutorLimitsState,
+    ExecutorParams, ExecutorRuntimeMode, ExecutorSelectParams, ExecutorSessionAccess,
+    ExecutorTitleCancelParams, ExecutorTitleCancelResult, ExecutorTitleGenerateParams,
+    ExecutorTitleGenerateResult, ExecutorTrustGetParams, ExecutorTrustResult,
+    ExecutorTrustSetParams, SessionInteractionMode, SubagentStopParams, SubagentStopResult,
+    WorkingDirectoryRootIdentity, WorkspaceAddParams, WorkspaceAddResult, WorkspaceEntriesParams,
+    WorkspaceEntriesResult, WorkspaceResolveParams, WorkspaceResolveResult,
 };
 use hoh_sdk_jsonrpc_server::HohRpcMethods;
 use hoh_session::{Session, SessionEvent, SessionId};
@@ -78,6 +78,7 @@ pub const FOLDERS_FILE: &str = "workspace-folders.json";
 
 const DISCOVER: &str = "hoh/executor/discover";
 const LIMITS: &str = "hoh/executor/limits";
+const LIMITS_RESET: &str = "hoh/executor/limits/reset";
 const SELECT: &str = "hoh/executor/select";
 const ACCESS_GET: &str = "hoh/executor/access/get";
 const ACCESS_SET: &str = "hoh/executor/access/set";
@@ -114,9 +115,10 @@ impl Drop for TrustReservations {
         }
     }
 }
-const METHODS: [&str; 13] = [
+const METHODS: [&str; 14] = [
     DISCOVER,
     LIMITS,
+    LIMITS_RESET,
     SELECT,
     ACCESS_GET,
     ACCESS_SET,
@@ -460,15 +462,40 @@ impl Window {
                     .service()
                     .get(&params.executor)
                     .ok_or_else(|| format!("no external harness named \"{}\"", params.executor))?;
-                let (state, windows) = match harness.rate_limits().await {
-                    Ok(Some(windows)) => (ExecutorLimitsState::Available, windows),
-                    Ok(None) => (ExecutorLimitsState::Unavailable, Vec::new()),
-                    Err(_) => (ExecutorLimitsState::Failed, Vec::new()),
+                let (state, windows, reset_credits) = match harness.account_limits().await {
+                    Ok(Some(limits)) => (
+                        ExecutorLimitsState::Available,
+                        limits.windows,
+                        limits.reset_credits,
+                    ),
+                    Ok(None) => (ExecutorLimitsState::Unavailable, Vec::new(), None),
+                    Err(_) => (ExecutorLimitsState::Failed, Vec::new(), None),
                 };
                 Ok(serde_json::to_value(ExecutorLimitsResult {
                     state,
                     windows,
+                    reset_credits,
                 })?)
+            }
+            LIMITS_RESET => {
+                let params: ExecutorLimitsResetParams = parse(method, params)?;
+                if params.idempotency_key.trim().is_empty()
+                    || params
+                        .credit_id
+                        .as_deref()
+                        .is_some_and(|id| id.trim().is_empty())
+                {
+                    return Err("Invalid quota reset request.".into());
+                }
+                let harness = self
+                    .service()
+                    .get(&params.executor)
+                    .ok_or("Unknown executor.")?;
+                let result = harness
+                    .consume_reset_credit(params)
+                    .await
+                    .map_err(|error| redact(&error.message))?;
+                Ok(serde_json::to_value(result)?)
             }
             SELECT => self.select(parse(method, params)?).await,
             ACCESS_GET => {

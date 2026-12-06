@@ -30,7 +30,12 @@ import {
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
 import { ChatTitleContextUnavailable, generatedTitleCandidate, isPhotoOnlyTitleContext, openingChatTitle, photoChatFallbackTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
-import { base64Of, readUploads, searchAnswer, skillsAsCommands, stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot, type KeptImage, type UploadSlot } from './composer.ts';
+import {
+  attachmentIdPattern, base64Of, bytesOfBase64, FILE_CHUNK_BYTES, journalFiles, MAX_ATTACHMENTS,
+  MAX_TOTAL_FILE_BYTES, MAX_TOTAL_IMAGE_BYTES, readUploads, searchAnswer, skillsAsCommands,
+  stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot,
+  type FileAttachmentReference, type KeptAttachment, type KeptImage, type ShownFile, type UploadSlot,
+} from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
 import { projectFileHandlers } from './project-files.ts';
 import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type ShownAttachment } from './threads.ts';
@@ -467,10 +472,13 @@ export class HohHost {
   private readonly folders = new Map<string, FolderProject>();
   /** The project of each chat the host placed (thread id → project id). */
   private readonly homes = new Map<string, string>();
-  /** Pictures the window gave (uploaded, or `assets.persistChatAttachments`), by id, until their message goes to the engine. */
-  private readonly uploads = new Map<string, KeptImage>();
-  /** Pictures T3 announced (`attachments.createUploadUrl`) whose bytes have not come yet. */
+  private readonly uploads = new Map<string, KeptAttachment>();
   private readonly slots = new Map<string, UploadSlot>();
+  private uploadSequence = 0;
+  private readonly fileReferences = new Map<string, { file: ShownFile; reference: FileAttachmentReference }>();
+  private readonly filePreviews = new Map<string, { url: string; size: number }>();
+  private readonly filePreviewReads = new Map<string, Promise<string>>();
+  private filePreviewBytes = 0;
   /** Process-local image addresses for the native <img> loader; sent previews outlive T3 deleting their upload slot. */
   private readonly previewUrls = new Map<string, string>();
   /** Upload ids already adopted by a local message: their preview is kept until this window closes. */
@@ -1280,6 +1288,10 @@ export class HohHost {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     for (const url of this.previewUrls.values()) URL.revokeObjectURL(url);
     this.previewUrls.clear();
+    for (const id of this.filePreviews.keys()) this.dropFilePreview(id);
+    this.fileReferences.clear();
+    this.uploads.clear();
+    this.slots.clear();
     for (const image of this.localImageUrls.values()) URL.revokeObjectURL(image.url);
     this.localImageUrls.clear();
     this.localImageFailures.clear();
@@ -1306,12 +1318,73 @@ export class HohHost {
   private previewUrl(image: KeptImage): string {
     const existing = this.previewUrls.get(image.id);
     if (existing) return existing;
-    const binary = atob(image.data);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-    const url = URL.createObjectURL(new Blob([bytes], { type: image.mimeType }));
+    const url = URL.createObjectURL(new Blob([bytesOfBase64(image.data)], { type: image.mimeType }));
     this.previewUrls.set(image.id, url);
     return url;
+  }
+
+  private dropFilePreview(id: string) {
+    const preview = this.filePreviews.get(id);
+    if (!preview) return;
+    URL.revokeObjectURL(preview.url);
+    this.filePreviews.delete(id);
+    this.filePreviewBytes -= preview.size;
+  }
+
+  private cacheFilePreview(id: string, blob: Blob, mimeType: string) {
+    const activeDocument = /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(mimeType);
+    const type = activeDocument ? 'application/octet-stream' : mimeType;
+    const url = URL.createObjectURL(blob.slice(0, blob.size, type));
+    while (this.filePreviews.size >= MAX_ATTACHMENTS || this.filePreviewBytes + blob.size > MAX_TOTAL_FILE_BYTES) {
+      this.dropFilePreview(this.filePreviews.keys().next().value!);
+    }
+    this.filePreviews.set(id, { url, size: blob.size });
+    this.filePreviewBytes += blob.size;
+    return url;
+  }
+
+  private async filePreview(id: string, upload: KeptAttachment | undefined) {
+    const existing = this.filePreviews.get(id);
+    if (existing) {
+      this.filePreviews.delete(id);
+      this.filePreviews.set(id, existing);
+      return existing.url;
+    }
+    if (upload?.type === 'file') return this.cacheFilePreview(id, upload.blob, upload.mimeType);
+    const stored = this.fileReferences.get(id);
+    if (!stored) return undefined;
+    const pending = this.filePreviewReads.get(id);
+    if (pending) return pending;
+    const read = this.readFilePreview(stored.reference).then(blob => {
+      if (this.stopped) throw new Error('The chat window is closed.');
+      return this.cacheFilePreview(id, blob, stored.file.mimeType);
+    }).finally(() => this.filePreviewReads.delete(id));
+    this.filePreviewReads.set(id, read);
+    return read;
+  }
+
+  private async readFilePreview(attachment: FileAttachmentReference) {
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    for (let offset = 0; offset < attachment.bytes; offset += FILE_CHUNK_BYTES) {
+      if (this.stopped) throw new Error('The chat window is closed.');
+      const result = await this.engine.request('session/attachment/read', { attachment, offset });
+      const chunk = bytesOfBase64(result.data);
+      if (chunk.length !== Math.min(FILE_CHUNK_BYTES, attachment.bytes - offset)) throw new Error('The file attachment is incomplete.');
+      chunks.push(chunk);
+    }
+    return new Blob(chunks);
+  }
+
+  private applyThreadEvent(thread: ThreadModel, event: any, acceptTitle: boolean, live = false) {
+    if (event?.type === 'user/message' && event.data?.source?.kind === 'user') {
+      for (const entry of journalFiles(event.data.content)) this.fileReferences.set(entry.file.id, entry);
+    } else if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted)) {
+      for (const message of event.data.inserted) {
+        if (message?.source?.kind !== 'user') continue;
+        for (const entry of journalFiles(message.content)) this.fileReferences.set(entry.file.id, entry);
+      }
+    }
+    return thread.applyEvent(event, acceptTitle, live);
   }
 
   private settleLocalImageContext(threadId: string, thread: ThreadModel | undefined) {
@@ -2543,7 +2616,7 @@ export class HohHost {
           }
           const acceptEngineTitle = event.type === 'session/title' && this.autoTitlesEnabled && thread.builtin
             && this.canApplyEngineTitle(thread);
-          thread.applyEvent(event, acceptEngineTitle);
+          this.applyThreadEvent(thread, event, acceptEngineTitle);
         }
         if (latestChatTitle) this.applyChatTitleEvent(thread, latestChatTitle);
         journal.afterSeq = nextSeq;
@@ -2827,7 +2900,7 @@ export class HohHost {
         const previousTitleRoute = thread?.latestCodexTitleRouteSeq;
         const acceptEngineTitle = eventType === 'session/title' && this.autoTitlesEnabled && thread?.builtin
           && this.canApplyEngineTitle(thread);
-        if (thread?.applyEvent(params.event, acceptEngineTitle, true)) {
+        if (thread && this.applyThreadEvent(thread, params.event, acceptEngineTitle === true, true)) {
           if (params.event?.type === 'user/message' && typeof params.event.data?.id === 'string') {
             const id = params.event.data.id;
             if (this.sendAttempts.get(id)?.threadId === thread.id && thread.hasJournalMessage(id)) this.forgetSendAttempt(id);
@@ -3156,7 +3229,7 @@ export class HohHost {
         for (const event of page.events) {
           if (!Number.isSafeInteger(event?.seq) || event.seq <= previous) throw new Error('Conversation history did not advance.');
           previous = event.seq;
-          preview.applyEvent(event, false);
+          this.applyThreadEvent(preview, event, false);
         }
         preview.loaded = true;
         return preview;
@@ -3922,8 +3995,8 @@ export class HohHost {
   }
 
   /**
-   * One message to the engine: its pictures first (the bytes kept from T3's upload or `assets.persistChatAttachments`; the engine's
-   * attachment store checks and copies them), then the text in the syntax supported by the selected harness.
+   * Send the staged attachments and prompt. The engine admits the bytes to its attachment store
+   * before giving the prompt to the selected harness.
    */
   private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: { blocks: unknown[]; shown: ShownAttachment[]; authoringPrefix?: string }, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }) {
     if (!thread.builtin) await this.requireAccess();
@@ -3938,14 +4011,33 @@ export class HohHost {
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
     requirePromptBinding(thread);
-    const images = this.keptImages(attachments);
-    // T3 releases the completed upload immediately after send. Promote its process-local preview
-    // first, so the timeline can keep rendering it without retaining upload bytes or opening CSP.
-    for (const image of images) {
-      this.previewUrl(image);
-      this.sentPreviewIds.add(image.id);
+    const uploads = this.keptAttachments(attachments);
+    const imageIds = uploads.flatMap(({ kept }) => kept.type === 'image' ? [kept.id] : []);
+    const records = Array.isArray(context?.records) ? context.records : [];
+    const shown: ShownAttachment[] = [];
+    const encoded = [];
+    for (const { kept, pastedText } of uploads) {
+      const { id, name, mimeType, sizeBytes, type } = kept;
+      const metadata = { id, name, mimeType, sizeBytes };
+      if (kept.type === 'image') {
+        this.previewUrl(kept);
+        this.sentPreviewIds.add(id);
+        shown.push({ type: 'image', ...metadata });
+        encoded.push({ type, name, mimeType, data: kept.data });
+      } else {
+        const record = records.find(record => record?.kind === 'file' && record.attachmentId === id);
+        const contextId = typeof record?.contextId === 'string' && attachmentIdPattern.test(record.contextId) ? record.contextId : undefined;
+        shown.push({ type: 'file', ...metadata, contextId, ...(pastedText ? { source: { _tag: 'pasted-text' } } : {}) });
+        encoded.push({
+          type, name, data: base64Of(new Uint8Array(await kept.blob.arrayBuffer())),
+          display: { id, mimeType, pastedText, ...(contextId ? { contextId } : {}) },
+        });
+        if (!this.filePreviews.has(id)) this.cacheFilePreview(id, kept.blob, mimeType);
+      }
     }
-    const userText = stripAttachedImageReferences(text, images.map(image => image.id), context);
+    if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
+      throw new Error('This chat is being deleted or was deleted.');
+    const userText = stripAttachedImageReferences(text, imageIds, context);
     const titleInput = !edit && thread.automaticTitlePending && this.canApplyEngineTitle(thread)
       ? titleSource(userText) : '';
     const firstPrompt = !thread.hasAcceptedPrompt();
@@ -3979,14 +4071,14 @@ export class HohHost {
       thread.applyOrganization(wake);
     }
     this.homePrompts.add(thread.id);
-    thread.sendLocal(messageId, text, sentAt, edit?.shown ?? images.map(({ data: _data, ...shown }) => ({ type: 'image' as const, ...shown })), prompt);
+    thread.sendLocal(messageId, text, sentAt, edit?.shown ?? shown, prompt);
     const kimi = thread.executor === 'kimi';
     if (kimi) thread.markKimiPromptPending(messageId, sentAt);
     this.changed(thread.id);
     const contentBlocks = [
       ...(edit?.blocks ?? []),
-      ...images.map(image => ({ type: 'image', data: image.data, mimeType: image.mimeType, name: image.name })),
-      ...(prompt || !images.length ? [{ type: 'text', text: prompt }] : []),
+      ...encoded,
+      ...(prompt || !(edit?.blocks.length || uploads.length) ? [{ type: 'text', text: prompt }] : []),
     ];
     const processGeneration = this.accessProcessGeneration;
     // session/prompt deduplicates a supplied messageId against the durable journal and rejects
@@ -4010,7 +4102,7 @@ export class HohHost {
       };
       if (retryable) {
         this.sendAttempts.set(messageId, { threadId: thread.id, messageId, text, request, executor: thread.executor,
-          hasAttachments: images.length > 0, pending: true, visible: false });
+          hasAttachments: uploads.length > 0, pending: true, visible: false });
         this.saveSendAttempts();
       }
       const result = await this.engine.request('session/prompt', request);
@@ -4020,7 +4112,10 @@ export class HohHost {
       }
       this.homePrompts.delete(thread.id);
       this.failedHomePrompts.delete(thread.id);
-      for (const image of images) this.uploads.delete(image.id);
+      for (const { kept } of uploads) {
+        this.sentPreviewIds.add(kept.id);
+        this.uploads.delete(kept.id);
+      }
       if (kimi && typeof result?.messageId === 'string' && !thread.receipt(result.messageId, messageId)) {
         this.changed(thread.id);
         return;
@@ -4153,16 +4248,25 @@ export class HohHost {
     }
   }
 
-  /** The kept pictures a message names; a picture this host does not hold (a file, or one given before a restart) is refused. */
-  private keptImages(attachments: unknown): KeptImage[] {
-    return (Array.isArray(attachments) ? attachments : []).map((attachment: any) => {
+  private keptAttachments(attachments: unknown) {
+    const list = Array.isArray(attachments) ? attachments : [];
+    if (list.length > MAX_ATTACHMENTS) throw new Error(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
+    const used = new Set<string>();
+    let imageBytes = 0;
+    let fileBytes = 0;
+    return list.map((attachment: any) => {
       const kept = typeof attachment?.id === 'string' ? this.uploads.get(attachment.id) : undefined;
-      if (kept) return kept;
-      throw new Error(attachment?.type === 'image' ? `The picture ${String(attachment?.name ?? '')} is no longer here. Attach it again.` : 'This server does not support file attachments.');
+      if (!kept || kept.type !== attachment?.type) throw new Error(`The attachment ${String(attachment?.name ?? '')} is no longer here. Attach it again.`);
+      if (used.has(kept.id)) throw new Error('An attachment may appear only once in a message.');
+      used.add(kept.id);
+      if (kept.type === 'image') imageBytes += kept.sizeBytes;
+      else fileBytes += kept.sizeBytes;
+      if (imageBytes > MAX_TOTAL_IMAGE_BYTES) throw new Error('Images can total up to 80 MiB per message.');
+      if (fileBytes > MAX_TOTAL_FILE_BYTES) throw new Error('File attachments can total up to 80 MiB per message.');
+      return { kept, pastedText: kept.type === 'file' && attachment.source?._tag === 'pasted-text' };
     });
   }
 
-  /** The pictures kept here and not yet sent (announced or with their bytes): their count and bytes. */
   private keptSize() {
     let bytes = 0;
     for (const image of this.uploads.values()) bytes += image.sizeBytes;
@@ -4170,32 +4274,42 @@ export class HohHost {
     return { count: this.uploads.size + this.slots.size, bytes };
   }
 
-  /** T3's `attachments.createUploadUrl`: an address for one picture's bytes, checked as T3's server checks it. */
+  /** Issue a one-use upload address for the declared type and size. */
   private createUploadUrl(payload: Record<string, any>) {
     const now = this.now();
     for (const [id, slot] of this.slots) if (slot.expiresAt <= now) this.slots.delete(id);
     const minted = uploadSlot(payload, this.keptSize(), now + UPLOAD_TTL_MS);
     if ('error' in minted) throw new RpcFailure({ _tag: 'EnvironmentAuthorizationError', message: minted.error, requiredScope: 'orchestration:operate' });
-    const attachmentId = 'img-' + (globalThis.crypto?.randomUUID?.() ?? `${now.toString(36)}-${this.slots.size}`);
+    const prefix = minted.slot.type === 'file' ? 'file-' : 'img-';
+    const attachmentId = prefix + (globalThis.crypto?.randomUUID?.() ?? `${now.toString(36)}-${++this.uploadSequence}`);
     this.slots.set(attachmentId, minted.slot);
     return { attachmentId, relativeUrl: `/api/attachments/upload/${attachmentId}`, expiresAt: minted.slot.expiresAt };
   }
 
-  /**
-   * The bytes T3 sends to an upload address (its XMLHttpRequest, answered in the window, `installHohXhr`): kept until
-   * the message goes when they are the picture announced there — its type and its size; an address is used once.
-   */
+  /** Hold T3's local XMLHttpRequest upload until the message is sent. */
   async receiveUpload(pathname: string, contentType: string, body: unknown): Promise<{ status: number }> {
     const id = UPLOAD_PATH.exec(pathname)?.[1];
     const slot = id ? this.slots.get(id) : undefined;
-    if (!id || !slot || slot.expiresAt <= this.now()) return { status: 404 };
-    this.slots.delete(id);
-    if (contentType.split(';')[0].trim().toLowerCase() !== slot.mimeType) return { status: 415 };
+    if (!id || !slot || slot.receiving || slot.expiresAt <= this.now()) return { status: 404 };
+    const mime = (value: string) => value.split(';', 1)[0].trim().toLowerCase();
+    if (mime(contentType) !== mime(slot.mimeType)) { this.slots.delete(id); return { status: 415 }; }
     const blob = body instanceof Blob ? body : null;
-    if (!blob || blob.size !== slot.sizeBytes) return { status: 400 };
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (bytes.length !== slot.sizeBytes) return { status: 400 };
-    this.uploads.set(id, { id, name: slot.name, mimeType: slot.mimeType, sizeBytes: slot.sizeBytes, data: base64Of(bytes) });
+    if (!blob || blob.size !== slot.sizeBytes) { this.slots.delete(id); return { status: 400 }; }
+    const { name, mimeType, sizeBytes } = slot;
+    if (slot.type === 'file') {
+      this.uploads.set(id, { type: 'file', id, name, mimeType, sizeBytes, blob });
+    } else {
+      slot.receiving = true;
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (this.slots.get(id) !== slot) return { status: 404 };
+        if (bytes.length !== sizeBytes) return { status: 400 };
+        this.uploads.set(id, { type: 'image', id, name, mimeType, sizeBytes, data: base64Of(bytes) });
+      } finally {
+        if (this.slots.get(id) === slot) this.slots.delete(id);
+      }
+    }
+    this.slots.delete(id);
     return { status: 204 };
   }
 
@@ -4204,7 +4318,7 @@ export class HohHost {
     const read = readUploads(payload.attachments, () => 'img-' + (globalThis.crypto?.randomUUID?.() ?? `${this.now().toString(36)}-${this.uploads.size}`));
     if ('error' in read) throw new RpcFailure({ _tag: 'PersistChatAttachmentsError', message: read.error });
     for (const image of read.images) this.uploads.set(image.id, image);
-    return { attachments: read.images.map(({ data: _data, ...shown }) => ({ type: 'image', ...shown })) };
+    return { attachments: read.images.map(({ data: _data, ...shown }) => shown) };
   }
 
   /**
@@ -4756,7 +4870,7 @@ export class HohHost {
       const attachments = command.attachmentsByQuestionId;
       if (attachments && typeof attachments === 'object' && Object.values(attachments).some(value =>
         Array.isArray(value) && value.length > 0)) {
-        throw dispatchError(command, 'Pictures cannot be sent with this answer. Remove them to answer; the text and pictures will stay in the draft.');
+        throw dispatchError(command, 'Remove the attachments to submit this answer.');
       }
       const answers = command.answers && typeof command.answers === 'object' ? command.answers as Record<string, unknown> : {};
       if (!this.engine.answerQuestion) throw dispatchError(command, 'Questions cannot be answered here.');
@@ -4807,7 +4921,7 @@ export class HohHost {
       const attachments = command.attachmentsByQuestionId;
       if (attachments && typeof attachments === 'object' && Object.values(attachments).some(value =>
         Array.isArray(value) && value.length > 0)) {
-        throw dispatchError(command, 'Pictures cannot be sent with this answer. Remove them to answer; the text and pictures will stay in the draft.');
+        throw dispatchError(command, 'Remove the attachments to submit this answer.');
       }
       if (!this.engine.answerQuestion) throw dispatchError(command, 'Questions cannot be answered here.');
       await this.engine.answerQuestion(requestId, questionAnswer(question, command.answers), question.generation);
@@ -5276,14 +5390,16 @@ export class HohHost {
         'assets.persistChatAttachments': (payload: any) => this.persistAttachments(payload ?? {}),
         'secrets.answerRequest': (payload: any) => this.respondToSecret(payload ?? {}),
         'attachments.createUploadUrl': (payload: any) => this.createUploadUrl(payload ?? {}),
-        // T3 checks a picture it uploaded before it sends it: held here — an address; gone — T3 uploads it again.
+        // The composer verifies staged uploads here. The timeline resolves saved attachments here too.
         'assets.createUrl': async (payload: any) => {
           const resource = payload?.resource;
           if (resource?._tag === 'attachment') {
             const id = String(resource.attachmentId ?? '');
-            const image = this.uploads.get(id);
-            const relativeUrl = this.previewUrls.get(id) ?? (image ? this.previewUrl(image) : undefined);
-            if (!relativeUrl || !UPLOAD_PATH.test(`/api/attachments/upload/${id}`)) throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
+            if (!attachmentIdPattern.test(id)) throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
+            const upload = this.uploads.get(id);
+            const relativeUrl = this.previewUrls.get(id)
+              ?? (upload?.type === 'image' ? this.previewUrl(upload) : await this.filePreview(id, upload).catch(() => undefined));
+            if (!relativeUrl) throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
             return { relativeUrl, expiresAt: this.now() + UPLOAD_TTL_MS };
           }
           if (resource?._tag !== 'media-file') throw new RpcFailure({ _tag: 'EnvironmentAuthorizationError', message: 'Not available in HoH.', requiredScope: 'orchestration:read' });
@@ -5341,6 +5457,7 @@ export class HohHost {
         'attachments.delete': (payload: any) => {
           const id = String(payload?.attachmentId ?? '');
           this.slots.delete(id); this.uploads.delete(id);
+          if (!this.sentPreviewIds.has(id) && !this.fileReferences.has(id)) this.dropFilePreview(id);
           // Removing an unsent draft frees its URL. A sent message owns its preview independently:
           // this same RPC is T3's normal post-send upload cleanup.
           if (!this.sentPreviewIds.has(id)) {

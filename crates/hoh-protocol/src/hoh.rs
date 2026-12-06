@@ -1075,9 +1075,31 @@ object!(ExecutorLimitWindow {
     window_minutes: Option<u32>,
     resets_at: Option<u64>,
 });
-object!(ExecutorLimitsResult {
+object!(ExecutorResetCredits {
+    available_count: u32,
+    next_credit_id: Option<String>,
+    next_expires_at: Option<u64>,
+});
+optional!(ExecutorLimitsResult {
     state: ExecutorLimitsState,
     windows: Vec<ExecutorLimitWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    reset_credits: Option<ExecutorResetCredits>,
+});
+optional!(ExecutorLimitsResetParams {
+    executor: String,
+    idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    credit_id: Option<String>,
+});
+choices!(ExecutorLimitsResetOutcome {
+    Reset => "reset",
+    AlreadyRedeemed => "alreadyRedeemed",
+    NothingToReset => "nothingToReset",
+    NoCredit => "noCredit",
+});
+object!(ExecutorLimitsResetResult {
+    outcome: ExecutorLimitsResetOutcome,
 });
 // `hoh/executor/commands` (HOH-41): the slash commands and skills the executor itself declares
 // for a folder the engine knows (its default one when `cwd` is absent, a project added with

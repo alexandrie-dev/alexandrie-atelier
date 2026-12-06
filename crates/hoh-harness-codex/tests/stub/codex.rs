@@ -358,6 +358,14 @@ fn main() {
                 });
                 send(json!({"id": id, "result": {
                     "rateLimits": main,
+                    "rateLimitResetCredits": {
+                        "availableCount": 3,
+                        "credits": [
+                            {"id": "used", "status": "redeemed", "expiresAt": 1796500000},
+                            {"id": "later-credit", "status": "available", "expiresAt": 1798000000},
+                            {"id": "next-credit", "status": "available", "expiresAt": 1797000000}
+                        ]
+                    },
                     "rateLimitsByLimitId": {
                         "codex": main,
                         "review": {
@@ -368,6 +376,14 @@ fn main() {
                         },
                     },
                 }}));
+            }
+            Some("account/rateLimitResetCredit/consume") => {
+                let outcome = if message["params"]["creditId"].is_null() {
+                    "reset"
+                } else {
+                    "alreadyRedeemed"
+                };
+                send(json!({"id": id, "result": {"outcome": outcome}}));
             }
             Some("skills/list") if scenario == "workspace-catalogs" => {
                 let cwd = message["params"]["cwds"][0].as_str().unwrap();

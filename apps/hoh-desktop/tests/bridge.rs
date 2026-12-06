@@ -821,7 +821,7 @@ fn real_stub_child_accepts_host_handshake_serves_settings_and_stops() {
 }
 
 #[test]
-fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
+fn window_may_call_only_the_allowlisted_executor_methods() {
     let mut executor: Vec<&str> = bridge::WINDOW_METHODS
         .iter()
         .copied()
@@ -836,6 +836,7 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
             "hoh/executor/commands",
             "hoh/executor/discover",
             "hoh/executor/limits",
+            "hoh/executor/limits/reset",
             "hoh/executor/select",
             "hoh/executor/title/cancel",
             "hoh/executor/title/generate",
@@ -843,7 +844,12 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
             "hoh/executor/trust/set"
         ]
     );
-    assert_eq!(bridge::WINDOW_METHODS.len(), 75);
+    assert_eq!(bridge::WINDOW_METHODS.len(), 77);
+    let reset = "hoh/executor/limits/reset";
+    let params = json!({"executor":"codex","idempotencyKey":"reset-attempt"});
+    assert!(bridge::check_main("main", reset, &params).is_ok());
+    assert!(bridge::check_main("approval-1", reset, &params).is_err());
+    assert!(bridge::check_main("main", reset, &json!({"executor":"codex"})).is_err());
     let title_method = "session/chat-title/set";
     let title = json!({"sessionId":"chat","chatTitle":{"kind":"manual","title":"Notes"}});
     assert!(bridge::check_main("main", title_method, &title).is_ok());

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import "~/index.css";
 import { getThemeSnapshot, refreshTheme, setAppearanceMode, setTheme } from "~/hooks/useTheme";
 import {
+  createVividThemeColors,
   getStandardPaintedThemeColors,
   getThemeColorVariable,
   installCustomTheme,
@@ -63,6 +64,28 @@ describe("standard painted theme colors", () => {
 });
 
 describe("stored custom theme painting", () => {
+  it("fills partial palettes from their own seeds and preserves explicit surfaces in both appearances", () => {
+    const theme = parseThemeFile({
+      version: THEME_FILE_VERSION,
+      name: "Seeded surfaces",
+      appearance: "dark",
+      colors: { canvas: "#122641", accent: "#56bdde", surfaceOverlay: "#19394a" },
+      variants: {
+        light: { canvas: "#f6eddc", accent: "#a73835", surfaceOverlay: "#fff8e9" },
+      },
+    });
+    for (const [appearance, colors, overlay] of [
+      ["dark", theme.colors, "#19394a"],
+      ["light", theme.variants!.light!, "#fff8e9"],
+    ] as const) {
+      const expected = createVividThemeColors(appearance, colors.canvas, colors.accent);
+      expect(colors.surface).toBe(expected.surface);
+      expect(colors.surfaceRaised).toBe(expected.surfaceRaised);
+      expect(colors.messageAction).toBe(expected.messageAction);
+      expect(themeColorToHex(colors.surfaceOverlay)).toBe(overlay);
+    }
+  });
+
   it.each(["light", "dark"] as const)(
     "clears a removed %s theme from the DOM and repaints when its palette becomes available",
     (appearance) => {

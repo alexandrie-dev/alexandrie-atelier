@@ -4,6 +4,7 @@ use std::time::Duration;
 use std::{path::PathBuf, sync::Arc};
 
 use futures_util::future::BoxFuture;
+use hoh_protocol::{ExecutorLimitsResetParams, ExecutorLimitsResetResult};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -15,6 +16,11 @@ use crate::contract::{
 use crate::{ProcessSpec, Supervisor, SupervisorLimits};
 
 pub type HarnessResult<T> = Result<T, HarnessFailure>;
+
+pub struct AccountLimits {
+    pub windows: Vec<crate::ExecutorLimitWindow>,
+    pub reset_credits: Option<crate::ExecutorResetCredits>,
+}
 
 #[derive(Default)]
 pub struct TitleRequest {
@@ -103,6 +109,27 @@ pub trait ExternalHarness: Send + Sync + 'static {
         &self,
     ) -> BoxFuture<'static, HarnessResult<Option<Vec<crate::ExecutorLimitWindow>>>> {
         Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// Read quota windows and any earned resets.
+    fn account_limits(&self) -> BoxFuture<'static, HarnessResult<Option<AccountLimits>>> {
+        let windows = self.rate_limits();
+        Box::pin(async move {
+            Ok(windows.await?.map(|windows| AccountLimits {
+                windows,
+                reset_credits: None,
+            }))
+        })
+    }
+
+    fn consume_reset_credit(
+        &self,
+        _params: ExecutorLimitsResetParams,
+    ) -> BoxFuture<'static, HarnessResult<ExecutorLimitsResetResult>> {
+        Box::pin(std::future::ready(Err(HarnessFailure::new(
+            code::POLICY_UNAVAILABLE,
+            "This provider does not support earned quota resets.",
+        ))))
     }
 
     /// Start a native session for one HoH session, or continue `params.resume`. A `resume` the

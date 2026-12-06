@@ -275,6 +275,22 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "session/attachment/read"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionAttachmentReadParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "session/fork-side-chat"
         },
         "params": {
@@ -1091,6 +1107,22 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "hoh/executor/limits/reset"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorLimitsResetParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "hoh/executor/select"
         },
         "params": {
@@ -1396,6 +1428,9 @@
         },
         {
           "$ref": "#/$defs/SdkEncodedImageBlock"
+        },
+        {
+          "$ref": "#/$defs/SdkEncodedFileBlock"
         }
       ]
     },
@@ -1463,6 +1498,28 @@
             },
             "attachment": {
               "$ref": "#/$defs/FileAttachmentRef"
+            },
+            "display": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "pastedText": {
+                  "type": "boolean"
+                },
+                "contextId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "mimeType",
+                "pastedText"
+              ]
             }
           },
           "required": [
@@ -1639,6 +1696,53 @@
       "type": "string",
       "enum": [
         "image"
+      ]
+    },
+    "SdkEncodedFileBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/FileTag"
+        },
+        "data": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "display": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "mimeType": {
+              "type": "string"
+            },
+            "pastedText": {
+              "type": "boolean"
+            },
+            "contextId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "mimeType",
+            "pastedText"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "name"
+      ]
+    },
+    "FileTag": {
+      "type": "string",
+      "enum": [
+        "file"
       ]
     },
     "SessionQueryParams": {
@@ -1824,6 +1928,23 @@
         "sessionId",
         "messageId",
         "targetSessionId"
+      ]
+    },
+    "SessionAttachmentReadParams": {
+      "type": "object",
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/FileAttachmentRef"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attachment",
+        "offset"
       ]
     },
     "SessionForkSideChatParams": {
@@ -3057,6 +3178,27 @@
       },
       "required": [
         "executor"
+      ]
+    },
+    "ExecutorLimitsResetParams": {
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        },
+        "creditId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "executor",
+        "idempotencyKey"
       ]
     },
     "ExecutorSelectParams": {

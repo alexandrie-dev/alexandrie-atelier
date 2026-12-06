@@ -95,7 +95,7 @@
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--plugin-line));
   border-radius: 8px;
-  color: var(--destructive);
+  color: var(--destructive-foreground);
 }
 
 .hoh-marketplace__catalog-error button {
@@ -188,7 +188,7 @@
 }
 
 .hoh-marketplace-card__install:enabled:hover {
-  background: color-mix(in srgb, var(--primary) 88%, var(--primary-foreground));
+  background: var(--message-action-hover);
 }
 
 .hoh-marketplace-card__install:disabled {
@@ -204,7 +204,7 @@
 }
 
 .hoh-marketplace-card__body .hoh-marketplace-card__error {
-  color: var(--destructive);
+  color: var(--destructive-foreground);
   overflow-wrap: anywhere;
 }
 

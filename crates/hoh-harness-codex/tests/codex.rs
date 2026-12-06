@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hoh_external_harness::{
-    AccessMode, ApprovalDecision, AuthState, ExternalHarness, HarnessEvent, HarnessGoalStatus,
-    HarnessPolicy, HarnessResponse, HarnessSession, HarnessSubagentStatus, InteractionMode,
-    PromptImage, PromptParams, QuestionAnswer, RespondParams, StartParams, Started, TitleRequest,
-    TitleRouteBinding, TitleWorkspace, VersionStatus, code,
+    AccessMode, ApprovalDecision, AuthState, ExecutorLimitsResetParams, ExternalHarness,
+    HarnessEvent, HarnessGoalStatus, HarnessPolicy, HarnessResponse, HarnessSession,
+    HarnessSubagentStatus, InteractionMode, PromptImage, PromptParams, QuestionAnswer,
+    RespondParams, StartParams, Started, TitleRequest, TitleRouteBinding, TitleWorkspace,
+    VersionStatus, code,
 };
 use hoh_harness_codex::{CodexConfig, CodexHarness};
 use serde_json::Value;
@@ -330,7 +331,8 @@ async fn account_limits_read_real_windows_without_starting_a_thread() {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "account-limits");
 
-    let windows = harness.rate_limits().await.unwrap().unwrap();
+    let limits = harness.account_limits().await.unwrap().unwrap();
+    let windows = limits.windows;
     assert_eq!(windows.len(), 3);
     assert_eq!(windows[0].remaining_percent, 84);
     assert_eq!(windows[0].window_minutes, Some(300));
@@ -340,6 +342,10 @@ async fn account_limits_read_real_windows_without_starting_a_thread() {
     assert_eq!(windows[2].name.as_deref(), Some("Code review"));
     assert_eq!(windows[2].remaining_percent, 0);
     assert_eq!(windows[2].resets_at, None);
+    let credits = limits.reset_credits.unwrap();
+    assert_eq!(credits.available_count, 3);
+    assert_eq!(credits.next_credit_id.as_deref(), Some("next-credit"));
+    assert_eq!(credits.next_expires_at, Some(1797000000));
 
     let requests = lines(&log);
     let methods: Vec<_> = requests
@@ -349,6 +355,64 @@ async fn account_limits_read_real_windows_without_starting_a_thread() {
     assert_eq!(
         methods,
         ["initialize", "initialized", "account/rateLimits/read"]
+    );
+}
+
+#[tokio::test]
+async fn account_limits_accept_a_reset_count_without_credit_details() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "account-limits");
+    write_account_limits_response(
+        &temp,
+        &serde_json::json!({"result":{
+            "rateLimitResetCredits":{"availableCount":2,"credits":null}
+        }}),
+    );
+    let limits = harness.account_limits().await.unwrap().unwrap();
+    let credits = limits.reset_credits.unwrap();
+    assert_eq!(credits.available_count, 2);
+    assert_eq!(credits.next_credit_id, None);
+    assert_eq!(credits.next_expires_at, None);
+}
+
+#[tokio::test]
+async fn earned_reset_forwards_the_attempt_key_and_optional_credit_id() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "account-limits");
+    let pinned_key = "a41b9e8e-c4d2-48c4-b591-f494b9ff40c4";
+    let automatic_key = "bf941653-61a9-4bab-9e9d-16a64652a4f5";
+    for (idempotency_key, credit_id, outcome) in [
+        (pinned_key, Some("next-credit"), "alreadyRedeemed"),
+        (automatic_key, None, "reset"),
+    ] {
+        let result = harness
+            .consume_reset_credit(ExecutorLimitsResetParams {
+                executor: "codex".into(),
+                idempotency_key: idempotency_key.into(),
+                credit_id: credit_id.map(str::to_owned),
+            })
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap()["outcome"], outcome);
+    }
+
+    let requests = lines(&log);
+    let consumes: Vec<_> = requests
+        .iter()
+        .filter(|entry| entry["method"] == "account/rateLimitResetCredit/consume")
+        .map(|entry| entry["params"].clone())
+        .collect();
+    assert_eq!(
+        consumes,
+        [
+            serde_json::json!({"idempotencyKey": pinned_key, "creditId": "next-credit"}),
+            serde_json::json!({"idempotencyKey": automatic_key}),
+        ]
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|entry| entry["method"] != "thread/start")
     );
 }
 

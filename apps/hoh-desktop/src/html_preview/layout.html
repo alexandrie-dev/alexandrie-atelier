@@ -1,0 +1,71 @@
+<script>
+  (() => {
+    const host = window.parent;
+    if (host === window) return;
+
+    const root = document.documentElement;
+    const palette = document.createElement('style');
+    const defaults = `
+  :where(html) {
+    background: var(--background, Canvas);
+    color: var(--foreground, CanvasText);
+    font-family: var(--font-sans, system-ui);
+  }
+  :where(code, kbd, pre, samp) {
+    font-family: var(--font-mono, monospace);
+  }
+    `;
+    palette.textContent = defaults;
+    document.head.prepend(palette);
+    document.currentScript.remove();
+    window.addEventListener('message', ({ source, data }) => {
+      if (source !== host || data?.method !== 'ui/notifications/host-context-changed') return;
+      const { theme, styles } = data.params ?? {};
+      if (!styles?.variables || (theme !== 'light' && theme !== 'dark')) return;
+      const variables = Object.entries(styles.variables)
+        .filter(([name, value]) => /^--[a-z0-9-]+$/.test(name) && typeof value === 'string')
+        .map(([name, value]) => name + ':' + value.replace(/[;{}<>]/g, ''));
+      palette.textContent = ':where(:root){color-scheme:' + theme + ';' + variables.join(';') + '}' + defaults;
+    });
+
+    let previousMeasurement;
+    let reportedHeight;
+    let fitGrowth = 0;
+    const reportHeight = () => {
+      // scrollHeight has a viewport-height floor, so use the layout box when
+      // the page fits. This lets a collapsed section shrink the frame again.
+      const height = Math.ceil(root.scrollHeight > root.clientHeight
+        ? root.scrollHeight
+        : root.getBoundingClientRect().height);
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const previous = previousMeasurement;
+      previousMeasurement = { viewport, height };
+      if (height === previous?.height || height <= 0) return;
+
+      // A height driven by vh can grow again when the host applies the last fit.
+      // Let layout settle, then keep the viewport stable and allow in-frame scrolling.
+      const growsAfterFit = previous && viewport.width === previous.viewport.width &&
+        viewport.height !== previous.viewport.height && viewport.height === reportedHeight &&
+        height > reportedHeight;
+      fitGrowth = growsAfterFit ? fitGrowth + 1 : 0;
+      if (fitGrowth > 2) return;
+      reportedHeight = height;
+      host.postMessage({
+        jsonrpc: '2.0',
+        method: 'ui/notifications/size-changed',
+        params: { height },
+      }, '*');
+    };
+    const observer = new ResizeObserver(reportHeight);
+    observer.observe(root);
+    if (document.body) observer.observe(document.body);
+    window.addEventListener('load', reportHeight);
+    window.addEventListener('resize', reportHeight);
+    window.addEventListener('keydown', (event) => {
+      if (event.isTrusted && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        host.postMessage('hoh-preview-escape', '*');
+      }
+    });
+    reportHeight();
+  })();
+</script>

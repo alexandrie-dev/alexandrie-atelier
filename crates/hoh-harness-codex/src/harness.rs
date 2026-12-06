@@ -9,12 +9,13 @@ use futures_util::future::BoxFuture;
 #[cfg(unix)]
 use hoh_external_harness::TitleRequest;
 use hoh_external_harness::{
-    AccessMode, AuthState, Discovery, ExecutorLimitWindow, ExternalHarness, HarnessCommand,
-    HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy, HarnessResult,
-    ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits, VersionStatus,
-    code,
+    AccessMode, AccountLimits, AuthState, Discovery, ExecutorLimitWindow,
+    ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorResetCredits, ExternalHarness,
+    HarnessCommand, HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy,
+    HarnessResult, ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits,
+    VersionStatus, code,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::permissions::mode_settings;
 use crate::session::{CodexSession, StartSettings};
@@ -419,6 +420,36 @@ fn skills_from(answer: &Value, cwd: &str) -> HarnessResult<Vec<HarnessCommand>> 
         .collect())
 }
 
+fn reset_credits(response: &Value) -> Option<ExecutorResetCredits> {
+    let bank = response.get("rateLimitResetCredits")?;
+    let count = u32::try_from(bank.get("availableCount")?.as_u64()?).ok()?;
+    let next = bank
+        .get("credits")
+        .and_then(Value::as_array)
+        .and_then(|credits| {
+            credits
+                .iter()
+                .filter(|credit| credit.get("status").and_then(Value::as_str) == Some("available"))
+                .filter_map(|credit| {
+                    let id = credit
+                        .get("id")?
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())?;
+                    let expires_at = credit
+                        .get("expiresAt")
+                        .and_then(Value::as_u64)
+                        .filter(|seconds| *seconds > 0 && *seconds <= 8_640_000_000_000);
+                    Some((id, expires_at))
+                })
+                .min_by_key(|(_, expires_at)| expires_at.unwrap_or(u64::MAX))
+        });
+    Some(ExecutorResetCredits {
+        available_count: count,
+        next_credit_id: next.map(|(id, _)| id.to_owned()),
+        next_expires_at: next.and_then(|(_, expires_at)| expires_at),
+    })
+}
+
 impl ExternalHarness for CodexHarness {
     #[cfg(unix)]
     fn generate_title(&self, request: TitleRequest) -> BoxFuture<'static, HarnessResult<String>> {
@@ -460,18 +491,58 @@ impl ExternalHarness for CodexHarness {
     }
 
     fn rate_limits(&self) -> BoxFuture<'static, HarnessResult<Option<Vec<ExecutorLimitWindow>>>> {
+        let limits = self.account_limits();
+        Box::pin(async move { Ok(limits.await?.map(|limits| limits.windows)) })
+    }
+
+    fn account_limits(&self) -> BoxFuture<'static, HarnessResult<Option<AccountLimits>>> {
         let config = self.config.clone();
         Box::pin(async move {
             let config = config.with_installation().await?;
             let cwd = std::env::temp_dir();
             let supervisor = spawn(&config, &cwd)?;
-            let response = CodexSession::read_rate_limits(
+            let response = CodexSession::account_request(
                 supervisor,
                 config.request_timeout,
                 cwd.to_string_lossy().into_owned(),
+                "account/rateLimits/read",
+                Value::Null,
             )
             .await?;
-            Ok(Some(rate_limit_windows(&response)))
+            Ok(Some(AccountLimits {
+                windows: rate_limit_windows(&response),
+                reset_credits: reset_credits(&response),
+            }))
+        })
+    }
+
+    fn consume_reset_credit(
+        &self,
+        params: ExecutorLimitsResetParams,
+    ) -> BoxFuture<'static, HarnessResult<ExecutorLimitsResetResult>> {
+        let config = self.config.clone();
+        Box::pin(async move {
+            let config = config.with_installation().await?;
+            let cwd = std::env::temp_dir();
+            let supervisor = spawn(&config, &cwd)?;
+            let mut request = json!({"idempotencyKey": params.idempotency_key});
+            if let Some(id) = params.credit_id {
+                request["creditId"] = Value::String(id);
+            }
+            let response = CodexSession::account_request(
+                supervisor,
+                config.request_timeout,
+                cwd.to_string_lossy().into_owned(),
+                "account/rateLimitResetCredit/consume",
+                request,
+            )
+            .await?;
+            serde_json::from_value(response).map_err(|_| {
+                HarnessFailure::new(
+                    code::PROTOCOL,
+                    "Codex returned an invalid quota reset result.",
+                )
+            })
         })
     }
 
