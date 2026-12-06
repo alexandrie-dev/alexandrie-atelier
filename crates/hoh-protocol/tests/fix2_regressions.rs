@@ -160,6 +160,7 @@ fn dialog_text_and_expiry_admission_prevent_spoofing_and_unbounded_grants() {
     let decision = HostApprovalDecision {
         approval_id: req.approval_id.clone(),
         outcome: ApprovalOutcome::AllowedOnce,
+        feedback: None,
         mac: mac(&key, &req, "allowed-once"),
     };
     assert!(verify_decision(&key, &req, &decision, now).is_err());

@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQuestionAttachmentsPrepareParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "requestId": {
+      "type": "string"
+    },
+    "attachmentsByQuestionId": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/SdkQuestionAttachmentUpload"
+        }
+      }
+    }
+  },
+  "required": [
+    "sessionId",
+    "requestId",
+    "attachmentsByQuestionId"
+  ],
+  "$defs": {
+    "SdkQuestionAttachmentUpload": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SdkEncodedImageBlock"
+        },
+        {
+          "$ref": "#/$defs/SdkEncodedFileBlock"
+        }
+      ]
+    },
+    "SdkEncodedImageBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ImageTag"
+        },
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMediaType"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "mimeType"
+      ]
+    },
+    "ImageTag": {
+      "type": "string",
+      "enum": [
+        "image"
+      ]
+    },
+    "ImageMediaType": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+      ]
+    },
+    "SdkEncodedFileBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/FileTag"
+        },
+        "data": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "display": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "mimeType": {
+              "type": "string"
+            },
+            "pastedText": {
+              "type": "boolean"
+            },
+            "contextId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "mimeType",
+            "pastedText"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "name"
+      ]
+    },
+    "FileTag": {
+      "type": "string",
+      "enum": [
+        "file"
+      ]
+    }
+  }
+}

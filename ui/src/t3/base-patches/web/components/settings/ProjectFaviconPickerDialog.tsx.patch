@@ -1,0 +1,7 @@
+--- a/web/components/settings/ProjectFaviconPickerDialog.tsx
++++ b/web/components/settings/ProjectFaviconPickerDialog.tsx
+@@ -45,0 +46 @@
++  readonly acceptsPath?: (path: string) => boolean;
+@@ -76 +77 @@
+-  ).map((match) => ({
++  ).filter((match) => props.acceptsPath?.(match.path) ?? true).map((match) => ({

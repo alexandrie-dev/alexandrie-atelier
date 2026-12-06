@@ -1,0 +1,8 @@
+--- a/contracts/environment.ts
++++ b/contracts/environment.ts
+@@ -164,0 +165,5 @@
++  localWorktrees: Schema.optionalKey(Schema.Boolean),
++  localGitWrite: Schema.optionalKey(Schema.Boolean),
++  localProjectIcons: Schema.optionalKey(Schema.Boolean),
++  /** The window verifies local PR attachments against the chat's Git remotes. */
++  localPullRequestLinks: Schema.optionalKey(Schema.Boolean),

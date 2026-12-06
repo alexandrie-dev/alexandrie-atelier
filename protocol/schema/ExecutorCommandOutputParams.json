@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorCommandOutputParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "turn": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "callId": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "sessionId",
+    "turn",
+    "callId"
+  ]
+}

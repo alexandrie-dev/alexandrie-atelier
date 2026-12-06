@@ -140,6 +140,16 @@
             }
           ]
         },
+        "runningInteractionMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionInteractionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "builtin": {
           "type": [
             "boolean",
@@ -170,6 +180,13 @@
         "auto-accept-edits",
         "auto",
         "full",
+        "plan"
+      ]
+    },
+    "SessionInteractionMode": {
+      "type": "string",
+      "enum": [
+        "default",
         "plan"
       ]
     }

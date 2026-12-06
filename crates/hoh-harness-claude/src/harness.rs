@@ -454,7 +454,15 @@ fn probe_args(sources: SettingSources) -> Vec<String> {
 /// each with a name, trimmed; empty parts dropped; one per name regardless of case, the first,
 /// filled with a later one's description and hint (T3 `parseClaudeInitializationCommands`,
 /// `dedupeSlashCommands`). Nothing is added.
-pub(crate) fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
+fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
+    catalog_from(list, false)
+}
+
+fn skills_from(list: Option<&Value>) -> Vec<HarnessCommand> {
+    catalog_from(list, true)
+}
+
+fn catalog_from(list: Option<&Value>, is_skill: bool) -> Vec<HarnessCommand> {
     let field = |command: &Value, key: &str| {
         command
             .get(key)
@@ -486,6 +494,13 @@ pub(crate) fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
                 name,
                 description,
                 argument_hint,
+                // Claude 2.1.332 reports no path. Preserve an explicit one from the skill
+                // catalog when supplied by the CLI; descriptions cannot identify a file.
+                source_file: if is_skill {
+                    command["path"].as_str().map(PathBuf::from)
+                } else {
+                    None
+                },
             }),
         }
     }
@@ -494,7 +509,7 @@ pub(crate) fn commands_from(list: Option<&Value>) -> Vec<HarnessCommand> {
 
 /// What Claude Code declares for `cwd`, from [`probe_args`]: the commands of its answer
 /// to `initialize`, the skills of its answer to `reload_skills` (a CLI without that request gives
-/// none). HoH reads none of Claude Code's files.
+/// none). The catalog probe reads only the CLI response.
 async fn commands_of(config: &ClaudeConfig, cwd: PathBuf) -> HarnessResult<HarnessCommands> {
     let version = match check_version(config).await {
         VersionCheck::Supported(version) => version::format_version(version),
@@ -517,7 +532,7 @@ async fn commands_of(config: &ClaudeConfig, cwd: PathBuf) -> HarnessResult<Harne
     session.terminate_now().await;
     Ok(commands_with_skills(
         commands_from(init.response.get("commands")),
-        skills.map(|answer| commands_from(answer.get("skills"))),
+        skills.map(|answer| skills_from(answer.get("skills"))),
     ))
 }
 
@@ -870,6 +885,7 @@ async fn generate_title(config: ClaudeConfig, prompt: String) -> HarnessResult<S
 
 fn settings_of(config: &ClaudeConfig, bypass: bool) -> SessionSettings {
     SessionSettings {
+        hoh_session_id: None,
         event_queue: config.event_queue,
         init_timeout: config.init_timeout,
         interrupt_timeout: config.interrupt_timeout,
@@ -1175,6 +1191,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 models: Vec::new(),
                 detail: Some(error.message),
                 supported_access_modes: None,
+                supports_plan_mode: None,
                 failure: None,
             };
             return (discovery, status);
@@ -1193,6 +1210,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 models: Vec::new(),
                 detail: Some(hoh_external_harness::redact::redact(&message)),
                 supported_access_modes: None,
+                supports_plan_mode: None,
                 failure,
             };
             return (discovery, status);
@@ -1235,6 +1253,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
                 models: Vec::new(),
                 detail: Some(hoh_external_harness::redact::redact(&failure.message)),
                 supported_access_modes: Some(modes),
+                supports_plan_mode: None,
                 failure: (failure.code == code::TIMEOUT).then_some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Initialize,
                     timeout_seconds: config.init_timeout.as_secs().max(1),
@@ -1264,6 +1283,7 @@ async fn discover_claude(config: &ClaudeConfig) -> (Discovery, VersionStatus) {
             AuthState::Authenticated | AuthState::Unknown => None,
         },
         supported_access_modes: Some(modes),
+        supports_plan_mode: None,
         failure: None,
     };
     (discovery, status)
@@ -1417,13 +1437,16 @@ impl ExternalHarness for ClaudeHarness {
                 native.clone(),
                 cwd.clone(),
                 &version,
-                settings_of(&config, launch.bypass),
+                SessionSettings {
+                    hoh_session_id: Some(params.session_id),
+                    ..settings_of(&config, launch.bypass)
+                },
             )
             .await?;
             let skills = session
                 .control("reload_skills", config.init_timeout)
                 .await
-                .map(|answer| commands_from(answer.get("skills")));
+                .map(|answer| skills_from(answer.get("skills")));
             let skills = commands_with_skills(commands_from(init.response.get("commands")), skills);
             session.set_skills(
                 skills
@@ -1505,6 +1528,7 @@ mod tests {
             name: "review".into(),
             description: Some("Review the change".into()),
             argument_hint: None,
+            source_file: None,
         }];
         let result = commands_with_skills(
             commands.clone(),
@@ -1978,6 +2002,7 @@ mod tests {
             service_tier: None,
             interaction_mode: InteractionMode::Default,
             policy: HarnessPolicy::default(),
+            managed_delegation: false,
             resume: None,
         };
         let failure = match harness.start_with_access(params, AccessMode::Confirm).await {

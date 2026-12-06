@@ -392,6 +392,7 @@ fn params(cwd: &Path) -> StartParams {
             network: NetworkAccess::Allowed,
             ..Default::default()
         },
+        managed_delegation: false,
         resume: None,
     }
 }

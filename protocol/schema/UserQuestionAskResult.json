@@ -26,6 +26,9 @@
           "items": {
             "$ref": "#/$defs/AskUserQuestionAnswerItem"
           }
+        },
+        "attachmentReceipt": {
+          "type": "string"
         }
       },
       "required": [

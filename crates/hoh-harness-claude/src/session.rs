@@ -16,7 +16,8 @@ use hoh_external_harness::{
     ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction,
     HarnessBackgroundTask, HarnessBackgroundTaskPatch, HarnessBackgroundTaskUpdate, HarnessEvent,
     HarnessFailure, HarnessMcpServer, HarnessModelUsage, HarnessQuestion, HarnessResponse,
-    HarnessSession, HarnessTelemetry, HarnessTelemetryProvenance, HarnessTelemetryRecord,
+    HarnessSession, HarnessSubagentItem, HarnessSubagentItemKind, HarnessSubagentStatus,
+    HarnessSubagentUpdate, HarnessTelemetry, HarnessTelemetryProvenance, HarnessTelemetryRecord,
     HarnessTokenUsage, HarnessWorkflowProgress, ItemOutcome, PromptParams, QuestionAnswer,
     QuestionOption, RespondParams, Supervisor, code,
 };
@@ -183,6 +184,7 @@ enum Pending {
         /// The `toolUseID` of the answer: always a string, as in T3 (the request id if the CLI
         /// sent none).
         native_id: String,
+        feedback_turn: Option<String>,
     },
     Question {
         input: Value,
@@ -205,6 +207,7 @@ struct State {
     host: HashMap<String, HostReply>,
     /// Requests the CLI sent here and still waits for, by the CLI's request id.
     pending: HashMap<String, Pending>,
+    feedback_approval_ids: HashSet<String>,
     started: HashSet<String>,
     /// Currently live, provider-native agent tasks in this CLI process. A task is stoppable only
     /// after a `task_started` frame identifies it as a local agent and ties it to a Claude tool
@@ -212,6 +215,9 @@ struct State {
     native_tasks: HashMap<String, NativeTask>,
     /// A subagent tool call id to the Agent/Task call that owns it.
     item_parents: HashMap<String, String>,
+    child_tool_ids: HashMap<(String, String), String>,
+    child_actions: HashMap<String, HarnessAction>,
+    task_calls: HashSet<String>,
     /// Provider tool ids keep the HoH turn where they originated. This outlives visible item
     /// settlement because background/subagent assistant frames may arrive in a later prompt.
     item_turns: HashMap<String, String>,
@@ -281,6 +287,7 @@ struct Inner {
     /// One identity per spawned CLI process; a resume keeps the native session id but gets a new
     /// launch id, so the later fold can reset its cumulative model ledger without guessing.
     launch_id: String,
+    hoh_session_id: Option<String>,
     cwd: PathBuf,
     next_request: AtomicU64,
     terminated: AtomicBool,
@@ -317,6 +324,7 @@ impl Drop for ClaudeSession {
 
 /// What a session needs besides the process.
 pub(crate) struct SessionSettings {
+    pub hoh_session_id: Option<String>,
     pub event_queue: usize,
     pub init_timeout: Duration,
     pub interrupt_timeout: Duration,
@@ -346,6 +354,7 @@ impl ClaudeSession {
             .take_frames()
             .ok_or_else(|| HarnessFailure::new(code::CLOSED, "process frames are taken"))?;
         let SessionSettings {
+            hoh_session_id,
             event_queue,
             init_timeout,
             interrupt_timeout,
@@ -361,6 +370,7 @@ impl ClaudeSession {
                 ..State::default()
             }),
             launch_id: launch_id(),
+            hoh_session_id,
             cwd,
             next_request: AtomicU64::new(1),
             terminated: AtomicBool::new(false),
@@ -572,6 +582,21 @@ impl ClaudeSession {
 }
 
 impl Inner {
+    fn can_receive_rejection_feedback(
+        &self,
+        state: &State,
+        session_id: &str,
+        request_id: &str,
+    ) -> bool {
+        self.hoh_session_id.as_deref() == Some(session_id)
+            && !state.released
+            && !state.interrupting
+            && matches!(
+                state.pending.get(request_id),
+                Some(Pending::Approval { feedback_turn: Some(turn), .. }) if state.turn.as_ref() == Some(turn)
+            )
+    }
+
     fn request_id(&self) -> String {
         format!("hoh-{}", self.next_request.fetch_add(1, Ordering::SeqCst))
     }
@@ -686,19 +711,33 @@ async fn end_of_stream(inner: &Inner, truncated: bool) {
 /// The events are not allowed to hold the stop back: what a full queue does not take at once is
 /// delivered by a task that gives up when the reader is gone or after a while.
 async fn release_requests(inner: &Inner) {
-    let open: Vec<String> = {
+    let open: Vec<HarnessEvent> = {
         let mut state = lock(&inner.state);
         state.released = true;
-        state.pending.drain().map(|(id, _)| id).collect()
+        let mut open: Vec<_> = state
+            .pending
+            .drain()
+            .map(|(request_id, _)| HarnessEvent::RequestResolved { request_id })
+            .collect();
+        let child_tools: Vec<_> = state
+            .item_parents
+            .iter()
+            .filter(|(_, parent)| late_child(&state, Some(parent)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        open.extend(
+            child_tools
+                .into_iter()
+                .map(|id| interrupt_tool(&mut state, id)),
+        );
+        open
     };
     let Some(sender) = lock(&inner.events).clone() else {
         return;
     };
     let mut late = Vec::new();
-    for request_id in open {
-        if let Err(mpsc::error::TrySendError::Full(event)) =
-            sender.try_send(HarnessEvent::RequestResolved { request_id })
-        {
+    for event in open {
+        if let Err(mpsc::error::TrySendError::Full(event)) = sender.try_send(event) {
             late.push(event);
         }
     }
@@ -992,6 +1031,103 @@ fn native_task_matches(state: &State, task_id: &str, tool_use_id: &str) -> bool 
         .is_some_and(|task| task.tool_use_id == tool_use_id)
 }
 
+fn scoped_child_id(id: &str, parent: Option<&str>) -> String {
+    parent.map_or_else(
+        || id.to_owned(),
+        |parent| format!("child:{}:{parent}:{id}", parent.len()),
+    )
+}
+
+fn late_child(state: &State, parent: Option<&str>) -> bool {
+    parent.is_some_and(|parent| {
+        state.task_calls.contains(parent) && state.item_turns.get(parent) != state.turn.as_ref()
+    })
+}
+
+fn infer_child_tool_parent<'a>(state: &'a State, native_id: &str) -> Result<Option<&'a str>, ()> {
+    let mut owners = state
+        .child_tool_ids
+        .iter()
+        .filter_map(|((parent, id), key)| {
+            (id == native_id && state.started.contains(key)).then_some(parent.as_str())
+        });
+    let owner = owners.next();
+    if owners.next().is_some() {
+        Err(())
+    } else {
+        Ok(owner)
+    }
+}
+
+fn interrupt_tool(state: &mut State, item_id: String) -> HarnessEvent {
+    state.started.remove(&item_id);
+    state.declined.remove(&item_id);
+    let parent_item_id = state.item_parents.remove(&item_id);
+    let action = state.child_actions.remove(&item_id);
+    if let Some(parent) = parent_item_id
+        .as_ref()
+        .filter(|_| late_child(state, parent_item_id.as_deref()))
+    {
+        let (title, input) = child_tool_fields(action.as_ref());
+        return HarnessEvent::SubagentUpdated {
+            update: HarnessSubagentUpdate {
+                id: parent.clone(),
+                item: Some(HarnessSubagentItem {
+                    id: item_id,
+                    kind: HarnessSubagentItemKind::Tool,
+                    status: HarnessSubagentStatus::Interrupted,
+                    text: String::new(),
+                    title,
+                    input,
+                }),
+                ..Default::default()
+            },
+        };
+    }
+    HarnessEvent::ItemCompleted {
+        item_id,
+        outcome: ItemOutcome::Interrupted,
+        output: None,
+        exit_code: None,
+        parent_item_id,
+    }
+}
+
+fn child_tool_fields(action: Option<&HarnessAction>) -> (Option<String>, Option<String>) {
+    match action {
+        Some(HarnessAction::Command { command, .. }) => {
+            (Some("Command".to_owned()), Some(command.clone()))
+        }
+        Some(HarnessAction::FileChange { changes }) => (
+            Some("File change".to_owned()),
+            Some(
+                changes
+                    .iter()
+                    .map(|change| change.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        ),
+        Some(HarnessAction::Tool { name, input }) => (Some(name.clone()), Some(input.to_string())),
+        Some(HarnessAction::Permission { description }) => {
+            (Some("Permission".to_owned()), Some(description.clone()))
+        }
+        None => (None, None),
+    }
+}
+
+async fn emit_child_item(inner: &Inner, parent: String, item: HarnessSubagentItem) {
+    inner
+        .emit(HarnessEvent::SubagentUpdated {
+            update: HarnessSubagentUpdate {
+                id: parent,
+                item: Some(item),
+                ..Default::default()
+            },
+        })
+        .await;
+}
+
 async fn handle_stream_event(inner: &Inner, message: &Value) {
     let parent_item_id = text(message, "parent_tool_use_id").map(str::to_owned);
     let Some(event) = message.get("event") else {
@@ -1117,7 +1253,8 @@ fn block_id(
     let parent = parent_item_id.map(str::to_owned);
     let current = lock(&inner.state).message_ids.get(&parent).cloned();
     let id = message_id.map(str::to_owned).or(current);
-    format!("{}:{index}", id.as_deref().unwrap_or("message"))
+    let id = scoped_child_id(id.as_deref().unwrap_or("message"), parent_item_id);
+    format!("{id}:{index}")
 }
 
 async fn handle_assistant(inner: &Inner, message: &Value) {
@@ -1137,15 +1274,17 @@ async fn handle_assistant(inner: &Inner, message: &Value) {
     let telemetry_source_id = text(body, "id").map(str::to_owned);
     // The visible stream still needs an internal key for id-less provider frames. That fallback
     // is deliberately separate from telemetry provenance: it is not a provider identity.
-    let message_id = telemetry_source_id
-        .clone()
-        .unwrap_or_else(|| "message".to_owned());
-    let origin_turn = {
+    let message_id = scoped_child_id(
+        telemetry_source_id.as_deref().unwrap_or("message"),
+        parent_item_id.as_deref(),
+    );
+    let (origin_turn, late) = {
         let state = lock(&inner.state);
-        match parent_item_id.as_deref() {
+        let origin = match parent_item_id.as_deref() {
             Some(parent) => state.item_turns.get(parent).cloned(),
             None => state.turn.clone(),
-        }
+        };
+        (origin, late_child(&state, parent_item_id.as_deref()))
     };
     if let Some(usage) = body.get("usage").and_then(token_usage) {
         emit_telemetry(
@@ -1170,6 +1309,33 @@ async fn handle_assistant(inner: &Inner, message: &Value) {
             ordinal
         };
         let id = format!("{message_id}:{ordinal}");
+        if let Some(parent) = parent_item_id.as_ref().filter(|_| late) {
+            let content = match text(block, "type") {
+                Some("text") => {
+                    text(block, "text").map(|value| (HarnessSubagentItemKind::Message, value))
+                }
+                Some("thinking") => {
+                    text(block, "thinking").map(|value| (HarnessSubagentItemKind::Reasoning, value))
+                }
+                _ => None,
+            };
+            if let Some((kind, value)) = content {
+                emit_child_item(
+                    inner,
+                    parent.clone(),
+                    HarnessSubagentItem {
+                        id,
+                        kind,
+                        status: HarnessSubagentStatus::Completed,
+                        text: value.to_owned(),
+                        title: None,
+                        input: None,
+                    },
+                )
+                .await;
+                continue;
+            }
+        }
         match text(block, "type") {
             Some("text") => {
                 if let Some(text) = text(block, "text") {
@@ -1218,29 +1384,74 @@ async fn ensure_item_started(
     input: Option<&Value>,
     parent_item_id: Option<String>,
     origin_turn: Option<String>,
-) {
-    let fresh = {
+) -> String {
+    let (id, fresh, late) = {
         let mut state = lock(&inner.state);
+        let mut key = id.to_owned();
         if let Some(parent_item_id) = parent_item_id.as_ref() {
+            let collision = state
+                .child_tool_ids
+                .keys()
+                .any(|(owner, native)| native == id && owner != parent_item_id);
+            let native_key = (parent_item_id.clone(), id.to_owned());
+            key = state
+                .child_tool_ids
+                .entry(native_key)
+                .or_insert_with(|| {
+                    if collision {
+                        scoped_child_id(id, Some(parent_item_id))
+                    } else {
+                        id.to_owned()
+                    }
+                })
+                .clone();
             state
                 .item_parents
-                .insert(id.to_owned(), parent_item_id.clone());
+                .insert(key.clone(), parent_item_id.clone());
         }
         if let Some(origin_turn) = origin_turn {
-            state.item_turns.entry(id.to_owned()).or_insert(origin_turn);
+            state.item_turns.entry(key.clone()).or_insert(origin_turn);
         }
-        state.started.insert(id.to_owned())
+        if matches!(name, "Agent" | "Task") {
+            state.task_calls.insert(key.clone());
+        }
+        let late = late_child(&state, parent_item_id.as_deref());
+        let fresh = state.started.insert(key.clone());
+        (key, fresh, late)
     };
     if fresh {
         let action = action_for(name, input.unwrap_or(&Value::Null), &inner.cwd).await;
+        if let Some(parent) = parent_item_id.as_ref() {
+            lock(&inner.state)
+                .child_actions
+                .insert(id.clone(), action.clone());
+            if late {
+                let (title, input) = child_tool_fields(Some(&action));
+                emit_child_item(
+                    inner,
+                    parent.clone(),
+                    HarnessSubagentItem {
+                        id: id.clone(),
+                        kind: HarnessSubagentItemKind::Tool,
+                        status: HarnessSubagentStatus::Running,
+                        text: String::new(),
+                        title,
+                        input,
+                    },
+                )
+                .await;
+                return id;
+            }
+        }
         inner
             .emit(HarnessEvent::ItemStarted {
-                item_id: id.to_owned(),
+                item_id: id.clone(),
                 action,
                 parent_item_id,
             })
             .await;
     }
+    id
 }
 
 /// For package (б) (`approval: never` by a list), which is off: a command whose folder cannot be
@@ -1365,16 +1576,40 @@ async fn handle_user(inner: &Inner, message: &Value) {
         let Some(id) = text(block, "tool_use_id") else {
             continue;
         };
-        let (known, declined, parent_item_id) = {
+        let (item_id, known, declined, parent_item_id, late, action) = {
             let mut state = lock(&inner.state);
+            let item_id = match message_parent.as_ref() {
+                Some(parent) => state
+                    .child_tool_ids
+                    .get(&(parent.clone(), id.to_owned()))
+                    .cloned()
+                    .unwrap_or_else(|| id.to_owned()),
+                None => match infer_child_tool_parent(&state, id) {
+                    Ok(Some(parent)) => {
+                        state.child_tool_ids[&(parent.to_owned(), id.to_owned())].clone()
+                    }
+                    Ok(None) => id.to_owned(),
+                    Err(()) => continue,
+                },
+            };
+            if let (Some(expected), Some(actual)) =
+                (message_parent.as_ref(), state.item_parents.get(&item_id))
+                && expected != actual
+            {
+                continue;
+            }
             let parent_item_id = state
                 .item_parents
-                .remove(id)
+                .remove(&item_id)
                 .or_else(|| message_parent.clone());
+            let late = late_child(&state, parent_item_id.as_deref());
             (
-                state.started.remove(id),
-                state.declined.remove(id),
+                item_id.clone(),
+                state.started.remove(&item_id),
+                state.declined.remove(&item_id),
                 parent_item_id,
+                late,
+                state.child_actions.remove(&item_id),
             )
         };
         if !known {
@@ -1393,15 +1628,38 @@ async fn handle_user(inner: &Inner, message: &Value) {
         } else {
             ItemOutcome::Completed
         };
-        inner
-            .emit(HarnessEvent::ItemCompleted {
-                item_id: id.to_owned(),
-                outcome,
-                output: Some(tool_result_text(block.get("content"))),
-                exit_code: None,
-                parent_item_id,
-            })
+        let output = tool_result_text(block.get("content"));
+        if let Some(parent) = parent_item_id.as_ref().filter(|_| late) {
+            let (title, input) = child_tool_fields(action.as_ref());
+            let status = match outcome {
+                ItemOutcome::Completed => HarnessSubagentStatus::Completed,
+                ItemOutcome::Failed | ItemOutcome::Declined => HarnessSubagentStatus::Failed,
+                ItemOutcome::Interrupted => HarnessSubagentStatus::Interrupted,
+            };
+            emit_child_item(
+                inner,
+                parent.clone(),
+                HarnessSubagentItem {
+                    id: item_id,
+                    kind: HarnessSubagentItemKind::Tool,
+                    status,
+                    text: output,
+                    title,
+                    input,
+                },
+            )
             .await;
+        } else {
+            inner
+                .emit(HarnessEvent::ItemCompleted {
+                    item_id,
+                    outcome,
+                    output: Some(output),
+                    exit_code: None,
+                    parent_item_id,
+                })
+                .await;
+        }
     }
 }
 
@@ -1503,21 +1761,30 @@ async fn handle_result(inner: &Inner, message: &Value) {
         let model = lock(&inner.state).model.clone();
         context_window(message, model.as_deref())
     };
+    let failed = message.get("is_error").and_then(Value::as_bool) == Some(true)
+        || text(message, "subtype").is_some_and(|subtype| subtype != "success");
     let (turn, interrupted, open, withdrawn, auth_failed, usage, max_tokens) = {
         let mut state = lock(&inner.state);
         state.prompt_uuid = None;
-        let parents = std::mem::take(&mut state.item_parents);
-        let open: Vec<(String, Option<String>)> = state
+        let stops_children = state.interrupting || failed;
+        let finished: Vec<String> = state
             .started
-            .drain()
-            .map(|id| {
-                let parent = parents.get(&id).cloned();
-                (id, parent)
+            .iter()
+            .filter(|id| {
+                stops_children
+                    || state
+                        .item_parents
+                        .get(*id)
+                        .is_none_or(|parent| !state.task_calls.contains(parent))
             })
+            .cloned()
             .collect();
-        state.declined.clear();
-        state.consumed.clear();
-        state.message_ids.clear();
+        let open: Vec<_> = finished
+            .into_iter()
+            .map(|id| interrupt_tool(&mut state, id))
+            .collect();
+        state.consumed.retain(|id, _| id.starts_with("child:"));
+        state.message_ids.remove(&None);
         if reported_context_window.is_some() {
             state.context_window = reported_context_window;
         }
@@ -1537,16 +1804,8 @@ async fn handle_result(inner: &Inner, message: &Value) {
             .emit(HarnessEvent::RequestResolved { request_id })
             .await;
     }
-    for (item_id, parent_item_id) in open {
-        inner
-            .emit(HarnessEvent::ItemCompleted {
-                item_id,
-                outcome: ItemOutcome::Interrupted,
-                output: None,
-                exit_code: None,
-                parent_item_id,
-            })
-            .await;
+    for event in open {
+        inner.emit(event).await;
     }
     let Some(turn_id) = turn else {
         return;
@@ -1554,8 +1813,6 @@ async fn handle_result(inner: &Inner, message: &Value) {
     if let Some(usage) = usage {
         emit_usage(inner, usage, max_tokens).await;
     }
-    let failed = message.get("is_error").and_then(Value::as_bool) == Some(true)
-        || text(message, "subtype").is_some_and(|subtype| subtype != "success");
     let event = if interrupted {
         HarnessEvent::TurnAborted { turn_id }
     } else if failed {
@@ -1620,23 +1877,26 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
     let native_id = text(request, "tool_use_id")
         .unwrap_or(request_id)
         .to_owned();
-    let tool_use_id = text(request, "tool_use_id").map(str::to_owned);
-    let (parent_item_id, origin_turn) = {
+    let mut tool_use_id = text(request, "tool_use_id").map(str::to_owned);
+    let attribution = {
         let state = lock(&inner.state);
-        let parent_item_id = tool_use_id
-            .as_deref()
-            .and_then(|id| state.item_parents.get(id).cloned())
-            .or_else(|| parent.map(str::to_owned));
-        let origin_turn = tool_use_id
-            .as_deref()
-            .and_then(|id| state.item_turns.get(id).cloned())
-            .or_else(|| {
-                parent_item_id
-                    .as_deref()
-                    .and_then(|id| state.item_turns.get(id).cloned())
-            })
-            .or_else(|| state.turn.clone());
-        (parent_item_id, origin_turn)
+        let parent = match (parent, tool_use_id.as_deref()) {
+            (Some(parent), _) => Ok(Some(parent)),
+            (None, Some(id)) => infer_child_tool_parent(&state, id),
+            _ => Ok(None),
+        };
+        parent.map(|parent| {
+            let origin_turn = parent
+                .and_then(|id| state.item_turns.get(id).cloned())
+                .or_else(|| state.turn.clone());
+            (parent.map(str::to_owned), origin_turn)
+        })
+    };
+    let Ok((parent_item_id, origin_turn)) = attribution else {
+        inner
+            .reply_error(request_id, "Ambiguous subagent tool identity")
+            .await;
+        return;
     };
     if name == "ExitPlanMode" {
         if let Some(id) = tool_use_id.as_deref() {
@@ -1646,7 +1906,7 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
                 name,
                 Some(&input),
                 parent_item_id.clone(),
-                origin_turn.clone(),
+                origin_turn,
             )
             .await;
         }
@@ -1678,15 +1938,17 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
         return;
     }
     if let Some(id) = tool_use_id.as_deref() {
-        ensure_item_started(
-            inner,
-            id,
-            name,
-            Some(&input),
-            parent_item_id.clone(),
-            origin_turn,
-        )
-        .await;
+        tool_use_id = Some(
+            ensure_item_started(
+                inner,
+                id,
+                name,
+                Some(&input),
+                parent_item_id.clone(),
+                origin_turn.clone(),
+            )
+            .await,
+        );
     }
     if inner.bypass && is_removal_safety_refusal(name, request) {
         // T3 `ClaudeAdapterV2.ts:12494-12510`: the CLI's own removal check refused it under
@@ -1705,14 +1967,24 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
     }
     let reason = approval_reason(name, &input, request);
     let action = action_for(name, &input, &inner.cwd).await;
-    lock(&inner.state).pending.insert(
-        request_id.to_owned(),
-        Pending::Approval {
-            input,
-            tool_use_id: tool_use_id.clone(),
-            native_id,
-        },
-    );
+    {
+        let mut state = lock(&inner.state);
+        // A reused native callback id is ambiguous for an outstanding signed comment.
+        let feedback_turn = if state.feedback_approval_ids.insert(request_id.to_owned()) {
+            origin_turn
+        } else {
+            None
+        };
+        state.pending.insert(
+            request_id.to_owned(),
+            Pending::Approval {
+                input,
+                tool_use_id: tool_use_id.clone(),
+                native_id,
+                feedback_turn,
+            },
+        );
+    }
     inner
         .emit(HarnessEvent::ApprovalRequested {
             request_id: request_id.to_owned(),
@@ -1979,42 +2251,31 @@ fn spawn_interrupt_watch(inner: &Arc<Inner>, turn_id: String) {
 
 async fn settle_unanswered_interrupt(inner: Arc<Inner>, turn_id: String) {
     tokio::time::sleep(inner.interrupt_timeout).await;
-    let open: Vec<(String, Option<String>)> = {
+    let open: Vec<HarnessEvent> = {
         let mut state = lock(&inner.state);
         if state.turn.as_deref() != Some(turn_id.as_str())
             || inner.terminated.load(Ordering::SeqCst)
         {
             return;
         }
+        let ids: Vec<_> = state.started.iter().cloned().collect();
+        let open = ids
+            .into_iter()
+            .map(|id| interrupt_tool(&mut state, id))
+            .collect();
         state.turn = None;
         state.interrupting = false;
         state.declined.clear();
-        let parents = std::mem::take(&mut state.item_parents);
         state.consumed.clear();
         state.message_ids.clear();
-        state
-            .started
-            .drain()
-            .map(|id| {
-                let parent = parents.get(&id).cloned();
-                (id, parent)
-            })
-            .collect()
+        open
     };
     inner.terminated.store(true, Ordering::SeqCst);
     // The settlement is not the watcher's to lose: the end of the stream aborts the watchers,
     // and the turn must still get its one end and the session its `SessionEnded`.
     tokio::spawn(async move {
-        for (item_id, parent_item_id) in open {
-            inner
-                .emit(HarnessEvent::ItemCompleted {
-                    item_id,
-                    outcome: ItemOutcome::Interrupted,
-                    output: None,
-                    exit_code: None,
-                    parent_item_id,
-                })
-                .await;
+        for event in open {
+            inner.emit(event).await;
         }
         release_requests(&inner).await;
         inner.emit(HarnessEvent::TurnAborted { turn_id }).await;
@@ -2032,7 +2293,20 @@ async fn settle_unanswered_interrupt(inner: Arc<Inner>, turn_id: String) {
     });
 }
 
+fn tool_denial(native_id: &str, message: &str) -> Value {
+    json!({
+        "behavior": "deny",
+        "message": message,
+        "toolUseID": native_id,
+        "decisionClassification": "user_reject",
+    })
+}
+
 impl HarnessSession for ClaudeSession {
+    fn has_running_subagents(&self) -> bool {
+        !lock(&self.inner.state).native_tasks.is_empty()
+    }
+
     fn stop_native_task(
         &self,
         task_id: String,
@@ -2133,10 +2407,31 @@ impl HarnessSession for ClaudeSession {
         })
     }
 
+    fn supports_rejection_feedback(&self, session_id: &str, request_id: &str) -> bool {
+        self.inner
+            .can_receive_rejection_feedback(&lock(&self.inner.state), session_id, request_id)
+    }
+
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
         let inner = self.inner.clone();
         Box::pin(async move {
-            let pending = lock(&inner.state).pending.remove(&params.request_id);
+            let pending = {
+                let mut state = lock(&inner.state);
+                if matches!(
+                    &params.response,
+                    HarnessResponse::DeclineWithFeedback { .. }
+                ) && !inner.can_receive_rejection_feedback(
+                    &state,
+                    &params.session_id,
+                    &params.request_id,
+                ) {
+                    return Err(HarnessFailure::new(
+                        code::PROTOCOL,
+                        "This Claude approval is unavailable for feedback.",
+                    ));
+                }
+                state.pending.remove(&params.request_id)
+            };
             let Some(pending) = pending else {
                 return Err(HarnessFailure::new(
                     code::PROTOCOL,
@@ -2151,6 +2446,7 @@ impl HarnessSession for ClaudeSession {
                         input,
                         tool_use_id,
                         native_id,
+                        ..
                     },
                     HarnessResponse::Approval { decision },
                 ) => match decision {
@@ -2162,16 +2458,28 @@ impl HarnessSession for ClaudeSession {
                             "decisionClassification": "user_temporary",
                         })
                     }
-                    ApprovalDecision::Deny => {
-                        declined = tool_use_id.clone();
-                        json!({
-                            "behavior": "deny",
-                            "message": "User declined tool execution.",
-                            "toolUseID": native_id,
-                            "decisionClassification": "user_reject",
-                        })
+                    ApprovalDecision::Deny | ApprovalDecision::AllowForSession => {
+                        declined = tool_use_id;
+                        tool_denial(&native_id, "User declined tool execution.")
                     }
                 },
+                (
+                    Pending::Approval {
+                        tool_use_id,
+                        native_id,
+                        ..
+                    },
+                    HarnessResponse::DeclineWithFeedback { feedback },
+                ) => {
+                    declined = tool_use_id;
+                    tool_denial(
+                        &native_id,
+                        &format!(
+                            "The user declined this tool call and said:\n{}",
+                            feedback.expose().trim()
+                        ),
+                    )
+                }
                 (
                     Pending::Question {
                         input,
@@ -2377,6 +2685,7 @@ mod tests {
             events: Mutex::new(Some(events)),
             state: Mutex::new(State::default()),
             launch_id: "test".into(),
+            hoh_session_id: None,
             cwd: PathBuf::from("/tmp"),
             next_request: AtomicU64::new(1),
             terminated: AtomicBool::new(false),
@@ -2755,6 +3064,7 @@ mod round2_tests {
                 ..State::default()
             }),
             launch_id: "test-launch".into(),
+            hoh_session_id: None,
             cwd: PathBuf::from("/w/proj"),
             next_request: AtomicU64::new(1),
             terminated: AtomicBool::new(false),
@@ -2821,6 +3131,7 @@ mod round2_tests {
                 input: json!({}),
                 tool_use_id: None,
                 native_id: "r1".into(),
+                feedback_turn: None,
             },
         );
         let respond = session.respond(RespondParams {

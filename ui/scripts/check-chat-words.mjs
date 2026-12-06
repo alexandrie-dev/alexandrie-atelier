@@ -7,7 +7,7 @@ import ts from 'typescript';
 
 const dist = resolve(process.env.HOH_CHECK_DIST ?? 'dist');
 const exceptions = [
-  { file: /^(?:en|ru)-[^/]+\.js$/, reason: 'upstream translation dictionaries include unused message hashes' },
+  { file: /^(?:de|en|es|fr|ja|ko|pt-BR|ru|sv|zh)-[^/]+\.js$/, reason: 'upstream translation dictionaries include unused message hashes' },
   { file: /^(?:blade|bsl|cobol|gherkin|hack|lua|luau|php|racket|sdbl)-[^/]+\.js$/, reason: 'syntax-highlighting grammar, not interface copy' },
 ];
 const cyrillicFileExceptions = [

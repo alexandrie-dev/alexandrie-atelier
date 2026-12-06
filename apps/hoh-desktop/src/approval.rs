@@ -1,5 +1,7 @@
 //! Native-only approval state. JavaScript sees a redacted view and never the key or MAC.
-use hoh_protocol::{ApprovalOutcome, HostApprovalDecision, HostApprovalRequest, Risk};
+use hoh_protocol::{
+    ApprovalOutcome, HostApprovalDecision, HostApprovalRequest, Risk, SecretString,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -404,6 +406,12 @@ struct Pending {
     in_chat: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ChatApproval<'a> {
+    session_id: &'a str,
+    feedback: Option<&'a str>,
+}
+
 impl Pending {
     /// The channel the person answers through, as the journal names it.
     fn via(&self) -> &'static str {
@@ -806,6 +814,7 @@ impl Broker {
         let decision = HostApprovalDecision {
             approval_id: request.approval_id.clone(),
             outcome: ApprovalOutcome::AllowedOnce,
+            feedback: None,
             mac: hoh_protocol::approval::mac(&self.key, &request, "allowed-once"),
         };
         hoh_protocol::approval::verify_decision(&self.key, &request, &decision, now)
@@ -905,17 +914,70 @@ impl Broker {
         now: u64,
         instant: Instant,
     ) -> Result<DecisionOutcome, String> {
+        self.decide_in_chat_for_session(approval_id, None, outcome, now, instant)
+    }
+
+    pub fn decide_in_chat_for_session(
+        &self,
+        approval_id: &str,
+        session_id: Option<&str>,
+        outcome: ApprovalOutcome,
+        now: u64,
+        instant: Instant,
+    ) -> Result<DecisionOutcome, String> {
+        let chat = session_id.map(|session_id| ChatApproval {
+            session_id,
+            feedback: None,
+        });
+        self.decide_chat_approval(approval_id, chat, outcome, now, instant)
+    }
+
+    pub fn decline_in_chat_with_feedback(
+        &self,
+        approval_id: &str,
+        session_id: &str,
+        feedback: &str,
+        now: u64,
+        instant: Instant,
+    ) -> Result<DecisionOutcome, String> {
+        let feedback = feedback.trim();
+        hoh_protocol::approval::validate_rejection_feedback(feedback)?;
+        let chat = ChatApproval {
+            session_id,
+            feedback: Some(feedback),
+        };
+        self.decide_chat_approval(
+            approval_id,
+            Some(chat),
+            ApprovalOutcome::Rejected,
+            now,
+            instant,
+        )
+    }
+
+    fn decide_chat_approval(
+        &self,
+        approval_id: &str,
+        chat: Option<ChatApproval<'_>>,
+        outcome: ApprovalOutcome,
+        now: u64,
+        instant: Instant,
+    ) -> Result<DecisionOutcome, String> {
         let label = {
             let slot = self
                 .pending
                 .lock()
                 .map_err(|_| "The confirmation is unavailable")?;
             slot.iter()
-                .find(|pending| pending.in_chat && pending.request.approval_id == approval_id)
+                .find(|pending| {
+                    pending.in_chat
+                        && pending.request.approval_id == approval_id
+                        && chat.is_none_or(|chat| chat.session_id == pending.request.session_id)
+                })
                 .map(|pending| pending.label.clone())
                 .ok_or("No such permission request exists in this conversation")?
         };
-        self.decide(&label, approval_id, outcome, now, instant)
+        self.decide_pending(&label, approval_id, chat, outcome, now, instant)
     }
 
     pub fn current(&self, label: &str, now: u64, instant: Instant) -> Result<ApprovalView, String> {
@@ -948,12 +1010,27 @@ impl Broker {
         now: u64,
         instant: Instant,
     ) -> Result<DecisionOutcome, String> {
+        self.decide_pending(label, approval_id, None, outcome, now, instant)
+    }
+
+    fn decide_pending(
+        &self,
+        label: &str,
+        approval_id: &str,
+        chat: Option<ChatApproval<'_>>,
+        outcome: ApprovalOutcome,
+        now: u64,
+        instant: Instant,
+    ) -> Result<DecisionOutcome, String> {
         if !matches!(
             outcome,
-            ApprovalOutcome::AllowedOnce | ApprovalOutcome::Rejected
+            ApprovalOutcome::AllowedOnce
+                | ApprovalOutcome::AllowedForSession
+                | ApprovalOutcome::Rejected
         ) {
             return Err("Invalid response from the window".into());
         }
+        let feedback = chat.and_then(|chat| chat.feedback);
         let request = {
             let slot = self
                 .pending
@@ -966,13 +1043,32 @@ impl Broker {
             if pending.request.approval_id != approval_id {
                 return Err("The confirmation request has changed".into());
             }
-            if outcome == ApprovalOutcome::AllowedOnce && pending.blocks_allow {
+            let matches_chat = pending.in_chat
+                && chat.is_some_and(|chat| chat.session_id == pending.request.session_id);
+            if outcome == ApprovalOutcome::AllowedForSession
+                && (!matches_chat
+                    || !hoh_protocol::approval::offers_session_approval(&pending.request))
+            {
+                return Err("Session-scoped permission is unavailable for this request.".into());
+            }
+            if feedback.is_some()
+                && (outcome != ApprovalOutcome::Rejected
+                    || !matches_chat
+                    || !hoh_protocol::approval::offers_rejection_feedback(&pending.request))
+            {
+                return Err("Rejection feedback is unavailable for this request.".into());
+            }
+            let grants_access = matches!(
+                outcome,
+                ApprovalOutcome::AllowedOnce | ApprovalOutcome::AllowedForSession
+            );
+            if grants_access && pending.blocks_allow {
                 return Err(
                     "Part of the command is hidden and contains a nested command: Allow once is unavailable"
                         .into(),
                 );
             }
-            if outcome == ApprovalOutcome::AllowedOnce
+            if grants_access
                 && pending.shown_at.is_none_or(|shown_at| {
                     instant
                         .checked_duration_since(shown_at)
@@ -983,15 +1079,21 @@ impl Broker {
             }
             pending.request.clone()
         };
-        let outcome_text = serde_json::to_value(&outcome)
-            .expect("approval outcome serializes")
-            .as_str()
-            .expect("approval outcome is a string")
-            .to_owned();
+        let mac = if let Some(feedback) = feedback {
+            hoh_protocol::approval::rejection_feedback_mac(&self.key, &request, feedback)
+        } else {
+            let outcome_text = serde_json::to_value(&outcome).expect("approval outcome serializes");
+            hoh_protocol::approval::mac(
+                &self.key,
+                &request,
+                outcome_text.as_str().expect("approval outcome is a string"),
+            )
+        };
         let decision = HostApprovalDecision {
             approval_id: request.approval_id.clone(),
             outcome,
-            mac: hoh_protocol::approval::mac(&self.key, &request, &outcome_text),
+            feedback: feedback.map(SecretString::from),
+            mac,
         };
         self.submit_signed(label, approval_id, decision, now)
     }
@@ -1003,13 +1105,15 @@ impl Broker {
         decision: HostApprovalDecision,
         now: u64,
     ) -> Result<DecisionOutcome, String> {
-        if decision.outcome == ApprovalOutcome::AllowedOnce
-            && self
-                .pending
-                .lock()
-                .map_err(|_| "The confirmation is unavailable")?
-                .iter()
-                .any(|pending| pending.label == label && pending.blocks_allow)
+        if matches!(
+            decision.outcome,
+            ApprovalOutcome::AllowedOnce | ApprovalOutcome::AllowedForSession
+        ) && self
+            .pending
+            .lock()
+            .map_err(|_| "The confirmation is unavailable")?
+            .iter()
+            .any(|pending| pending.label == label && pending.blocks_allow)
         {
             return Err(
                 "Part of the command is hidden and contains a nested command: Allow once is unavailable"
@@ -1022,8 +1126,8 @@ impl Broker {
         let verified =
             hoh_protocol::approval::verify_decision(&self.key, &pending.request, &decision, now);
         match (&verified, &decision.outcome) {
-            (Ok(()), ApprovalOutcome::AllowedOnce) => {
-                if settings_window {
+            (Ok(()), ApprovalOutcome::AllowedOnce | ApprovalOutcome::AllowedForSession) => {
+                if settings_window && decision.outcome == ApprovalOutcome::AllowedOnce {
                     self.confirm(&pending.request, via, now);
                 }
                 self.log(
@@ -1031,7 +1135,11 @@ impl Broker {
                     "human",
                     via,
                     &pending.request,
-                    "allowed-once",
+                    if decision.outcome == ApprovalOutcome::AllowedForSession {
+                        "allowed-for-session"
+                    } else {
+                        "allowed-once"
+                    },
                     match via {
                         "settings-window" => "confirmed by the person in the settings window",
                         "chat" => "confirmed by the person in the main window conversation",
@@ -1085,6 +1193,7 @@ impl Broker {
         let decision = HostApprovalDecision {
             approval_id: pending.request.approval_id.clone(),
             outcome: ApprovalOutcome::Cancelled,
+            feedback: None,
             mac: hoh_protocol::approval::mac(&self.key, &pending.request, "cancelled"),
         };
         let verified =
@@ -1127,6 +1236,7 @@ impl Broker {
         let decision = HostApprovalDecision {
             approval_id: pending.request.approval_id.clone(),
             outcome: ApprovalOutcome::Rejected,
+            feedback: None,
             mac: hoh_protocol::approval::mac(&self.key, &pending.request, "rejected"),
         };
         let verified =
@@ -1217,6 +1327,8 @@ fn validate_time(request: &HostApprovalRequest, now: u64) -> Result<(), String> 
 fn redacted_action(method: &str, params: &Value) -> Result<Value, String> {
     let params = if method == "hoh/model/probe" {
         hoh_protocol::approval::model_probe_approval_params(params)?
+    } else if method == "hoh/executor/feedback/upload" {
+        hoh_protocol::approval::feedback_upload_approval_params(params)?
     } else if method == "hoh/model/key/set" {
         let api_key = params.get("apiKey").ok_or("The model key is missing")?;
         let base_url = params
@@ -1348,6 +1460,9 @@ fn preflight_text(method: &str, params: &Value) -> Result<String, String> {
                 "Allow work in folder {} and internet access {internet}?",
                 quoted(&rules.folder)
             ))
+        }
+        "hoh/executor/feedback/upload" => {
+            hoh_protocol::approval::feedback_upload_approval_text(params)
         }
         // Folder trust is shared by both executors (the same text as hoh-user-approval).
         "hoh/executor/trust/set" => {
@@ -1534,6 +1649,7 @@ mod tests {
         let decision = HostApprovalDecision {
             approval_id: "a".into(),
             outcome: ApprovalOutcome::AllowedOnce,
+            feedback: None,
             mac: "00".repeat(32),
         };
         let result = broker
@@ -1541,6 +1657,129 @@ mod tests {
             .unwrap();
         assert!(result.command_result.is_err());
         assert!(broker.current(&open.label, now, Instant::now()).is_err());
+    }
+
+    #[test]
+    fn scoped_consent_requires_the_visible_request_and_its_own_chat() {
+        let now = 10_000;
+        let key = [0x42; 32];
+        let broker = Broker::new(key).unwrap();
+        let shown = Instant::now();
+        let ready = shown + ALLOW_DELAY;
+        let scoped = ApprovalOutcome::AllowedForSession;
+        let mut params = request("session-consent", now);
+        params["toolName"] = json!("bash");
+        params["action"] = json!({"method":"approval/request","params":{"sessionId":"s","toolName":"bash","canAllowForSession":true}});
+        params["actionHash"] = json!(hoh_protocol::approval::action_hash(&params["action"]));
+        let request: HostApprovalRequest = serde_json::from_value(params.clone()).unwrap();
+        let Begun::Window(open) = broker
+            .begin_engine_in_chat(7, json!(81), "approval/request", params, now, shown)
+            .unwrap() else {
+            panic!("expected an in-chat request");
+        };
+        assert!(broker.decide(&open.label, "session-consent", scoped.clone(), now, ready).is_err());
+        assert!(
+            broker
+                .decide_in_chat("session-consent", scoped.clone(), now, ready)
+                .is_err()
+        );
+        assert!(
+            broker
+                .decide_in_chat_for_session("session-consent", Some("foreign"), scoped.clone(), now, ready)
+                .is_err()
+        );
+        assert!(
+            broker
+                .decide_in_chat_for_session("session-consent", Some("s"), scoped.clone(), now, shown)
+                .is_err()
+        );
+        let answer = broker
+            .decide_in_chat_for_session("session-consent", Some("s"), scoped.clone(), now, ready)
+            .unwrap();
+        let Resolution::Engine {
+            generation: 7,
+            id,
+            decision: Ok(decision),
+        } = answer.resolution
+        else {
+            panic!("expected a signed answer for the original engine generation");
+        };
+        assert_eq!(id, 81);
+        assert_eq!(decision.outcome, scoped);
+        assert!(hoh_protocol::approval::verify_decision(&key, &request, &decision, now).is_ok());
+        assert!(
+            broker
+                .decide_in_chat_for_session("session-consent", Some("s"), scoped.clone(), now, ready)
+                .is_err()
+        );
+
+        let mut one_shot = request;
+        one_shot.action["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("canAllowForSession");
+        one_shot.action_hash = hoh_protocol::approval::action_hash(&one_shot.action);
+        let forged = HostApprovalDecision {
+            approval_id: one_shot.approval_id.clone(),
+            outcome: scoped,
+            feedback: None,
+            mac: hoh_protocol::approval::mac(&key, &one_shot, "allowed-for-session"),
+        };
+        assert!(hoh_protocol::approval::verify_decision(&key, &one_shot, &forged, now).is_err());
+    }
+
+    #[test]
+    fn rejection_feedback_is_signed_for_the_current_tool_and_chat() {
+        let now = 10_000;
+        let key = [0x42; 32];
+        let broker = Broker::new(key).unwrap();
+        let shown = Instant::now();
+        let mut params = request("comment", now);
+        params["toolName"] = json!("bash");
+        params["action"] = json!({"method":"approval/request","params":{"sessionId":"s","toolName":"bash","supportsRejectionFeedback":true}});
+        params["actionHash"] = json!(hoh_protocol::approval::action_hash(&params["action"]));
+        let request: HostApprovalRequest = serde_json::from_value(params.clone()).unwrap();
+        broker
+            .begin_engine_in_chat(7, json!(1), "approval/request", params, now, shown)
+            .unwrap();
+        let feedback = "Use an inspection command.\nKeep the file.";
+        assert!(
+            broker
+                .decline_in_chat_with_feedback("comment", "other", feedback, now, shown)
+                .is_err()
+        );
+        assert!(
+            broker
+                .decline_in_chat_with_feedback("comment", "s", " ", now, shown)
+                .is_err()
+        );
+        let answer = broker
+            .decline_in_chat_with_feedback("comment", "s", feedback, now, shown)
+            .unwrap();
+        let Resolution::Engine {
+            generation: 7,
+            id,
+            decision: Ok(mut decision),
+        } = answer.resolution
+        else {
+            panic!("expected the original engine callback");
+        };
+        assert_eq!(id, 1);
+        assert_eq!(decision.outcome, ApprovalOutcome::Rejected);
+        assert_eq!(
+            decision.feedback.as_ref().map(SecretString::expose),
+            Some(feedback)
+        );
+        assert!(hoh_protocol::approval::verify_decision(&key, &request, &decision, now).is_ok());
+        assert!(!format!("{decision:?}").contains("Keep the file."));
+        assert!(!format!("{:?}", broker.history(10)).contains("Keep the file."));
+        decision.feedback = Some("Change the signed message.".into());
+        assert!(hoh_protocol::approval::verify_decision(&key, &request, &decision, now).is_err());
+        assert!(
+            broker
+                .decline_in_chat_with_feedback("comment", "s", feedback, now, shown)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1813,6 +2052,11 @@ mod tests {
                 "hoh/executor/select",
                 json!({"executor":"claude","model":"opus-sample"}),
                 "Claude (model opus-sample)",
+            ),
+            (
+                "hoh/executor/feedback/upload",
+                json!({"sessionId":"codex-chat-7","nativeSessionId":"codex-native-7","reason":"never-show-this"}),
+                "Codex chat «codex-chat-7»",
             ),
             (
                 "hoh/workspace/add",

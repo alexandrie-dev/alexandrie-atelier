@@ -9,7 +9,7 @@ use hoh_external_harness::{
     TitleRouteBinding, TitleWorkspace, VersionStatus, code,
 };
 use hoh_harness_codex::{CodexConfig, CodexHarness};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn stub() -> PathBuf {
@@ -481,7 +481,7 @@ async fn workspace_skills_are_listed_without_starting_a_thread() {
             .iter()
             .map(|command| command.name.as_str())
             .collect::<Vec<_>>(),
-        ["goal"]
+        ["goal", "feedback"]
     );
     assert_eq!(catalog.skills.len(), 1);
     assert_eq!(catalog.skills[0].name, "review");
@@ -489,6 +489,11 @@ async fn workspace_skills_are_listed_without_starting_a_thread() {
         catalog.skills[0].description.as_deref(),
         Some("Review changes")
     );
+    assert_eq!(
+        catalog.skills[0].source_file,
+        Some(cwd.join(".agents/skills/review/SKILL.md"))
+    );
+    assert!(catalog.commands.iter().all(|command| command.source_file.is_none()));
     let requests = lines(&log);
     let methods: Vec<_> = requests
         .iter()
@@ -518,6 +523,7 @@ fn start_params(temp: &TempDir, resume: Option<String>) -> StartParams {
         service_tier: None,
         interaction_mode: InteractionMode::Default,
         policy: HarnessPolicy::default(),
+        managed_delegation: false,
         resume: resume.map(Into::into),
     }
 }
@@ -565,6 +571,7 @@ async fn codex_title_uses_the_verified_thread_route_and_isolated_json_output() {
             "initialized",
             "config/read",
             "configRequirements/read",
+            "collaborationMode/list",
             "thread/start",
             "initialize",
             "initialized",
@@ -1163,6 +1170,201 @@ async fn codex_title_uses_the_verified_route_with_changed_or_missing_version_met
     }
 }
 
+#[tokio::test]
+async fn codex_prompt_suggestion_samples_once_and_rejects_a_late_result() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "prompt-suggestion");
+    let mut started = harness
+        .start_or_resume(start_params(&temp, None))
+        .await
+        .unwrap();
+    let control = started.session.clone();
+    assert_eq!(control.prompt_suggestion("first".into()).await, None);
+    suggestion_test_turn(&mut started, "first").await;
+    assert_eq!(control.prompt_suggestion("wrong".into()).await, None);
+    assert!(
+        !lines(&log)
+            .iter()
+            .any(|entry| entry["method"] == "thread/sample")
+    );
+    let (left, right) = tokio::join!(
+        control.prompt_suggestion("first".into()),
+        control.prompt_suggestion("first".into())
+    );
+    assert_eq!(left.as_deref(), Some("Add a regression test"));
+    assert_eq!(right, left);
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|entry| entry["method"] == "thread/sample")
+            .count(),
+        1
+    );
+
+    suggestion_test_turn(&mut started, "second").await;
+    let late = tokio::spawn(control.prompt_suggestion("second".into()));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !lines(&log).iter().any(|entry| {
+            entry["method"] == "thread/sample"
+                && entry["params"]["expectedTurnId"] == "sample-turn-2"
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    suggestion_test_turn(&mut started, "third").await;
+    assert_eq!(late.await.unwrap(), None);
+    assert_eq!(control.prompt_suggestion("first".into()).await, None);
+    assert_eq!(
+        control.prompt_suggestion("third".into()).await,
+        None,
+        "no impersonated delegated wake"
+    );
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|entry| entry["method"] == "thread/sample")
+            .count(),
+        3
+    );
+
+    suggestion_test_turn(&mut started, "fourth").await;
+    control.interrupt().await.unwrap();
+    assert_eq!(control.prompt_suggestion("fourth".into()).await, None);
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|entry| entry["method"] == "thread/sample")
+            .count(),
+        3
+    );
+    control.terminate(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn codex_prompt_suggestion_silences_an_older_app_server_without_fallback() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "prompt-suggestion-unsupported");
+    let mut started = harness
+        .start_or_resume(start_params(&temp, None))
+        .await
+        .unwrap();
+    for turn in ["first", "second"] {
+        suggestion_test_turn(&mut started, turn).await;
+        assert_eq!(started.session.prompt_suggestion(turn.into()).await, None);
+    }
+    let requests = lines(&log);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|entry| entry["method"] == "thread/sample")
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|entry| entry["method"] == "turn/start")
+            .count(),
+        2
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|entry| entry["method"] == "thread/start")
+            .count(),
+        1
+    );
+    started.session.terminate(Duration::ZERO).await;
+}
+
+async fn suggestion_test_turn(started: &mut Started, id: &str) {
+    started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: id.into(),
+            text: "Complete this turn".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, id);
+                return;
+            }
+            HarnessEvent::TurnFailed { error, .. } => panic!("the stub turn failed: {error}"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_feedback_checks_native_thread_and_omits_empty_reason() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "feedback");
+    let started = harness
+        .start_or_resume(start_params(&temp, Some("feedback-thread".into())))
+        .await
+        .unwrap();
+    assert_eq!(
+        started
+            .session
+            .upload_feedback("other-thread".into(), None)
+            .await
+            .unwrap_err()
+            .code,
+        code::SESSION_NOT_FOUND,
+    );
+    assert_eq!(
+        started
+            .session
+            .upload_feedback("feedback-thread".into(), None)
+            .await
+            .unwrap(),
+        "fixture-feedback-id",
+    );
+    let requests = lines(&log);
+    let feedback: Vec<_> = requests
+        .iter()
+        .filter(|request| request["method"] == "feedback/upload")
+        .collect();
+    assert_eq!(feedback.len(), 1);
+    assert_eq!(
+        feedback[0]["params"],
+        serde_json::json!({
+            "threadId": "feedback-thread", "classification": "bug", "includeLogs": true,
+        })
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request["method"] == "turn/start")
+    );
+    started.session.terminate(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn codex_feedback_with_older_cli_reports_the_missing_method() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "feedback-unsupported");
+    let started = harness
+        .start_or_resume(start_params(&temp, None))
+        .await
+        .unwrap();
+    let failure = started
+        .session
+        .upload_feedback(started.result.native_session_id.to_string(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, code::POLICY_UNAVAILABLE);
+    assert!(failure.message.contains("Update Codex"));
+    started.session.terminate(Duration::ZERO).await;
+}
+
 fn lines(path: &Path) -> Vec<Value> {
     let contents = fs::read_to_string(path).unwrap_or_default();
     let complete = contents
@@ -1303,17 +1505,69 @@ async fn protocol_end_without_a_request_card(
 }
 
 #[tokio::test]
-async fn plan_is_refused_before_codex_process_can_start_even_with_full_access() {
+async fn plan_is_refused_before_starting_a_thread_when_codex_does_not_offer_it() {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "plan-refused");
     let mut params = start_params(&temp, None);
     params.interaction_mode = InteractionMode::Plan;
     let failure = match harness.start_with_access(params, AccessMode::Full).await {
-        Ok(_) => panic!("Codex must not run a plan as an ordinary full-access turn"),
+        Ok(_) => panic!("a native plan was not available"),
         Err(failure) => failure,
     };
-    assert!(failure.message.contains("coming soon"));
-    assert!(lines(&log).is_empty());
+    assert_eq!(failure.code, code::POLICY_UNAVAILABLE);
+    assert!(failure.message.contains("did not offer Plan mode"));
+    let requests = lines(&log);
+    assert!(requests.iter().any(|entry| entry["method"] == "collaborationMode/list"));
+    assert!(!requests.iter().any(|entry| matches!(entry["method"].as_str(), Some("thread/start" | "turn/start"))));
+}
+
+#[tokio::test]
+async fn codex_plan_uses_native_mode_and_surfaces_the_completed_root_plan() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "plan-supported");
+    assert_eq!(harness.discover().await.unwrap().supports_plan_mode, Some(true));
+
+    let mut plan = start_params(&temp, None);
+    plan.interaction_mode = InteractionMode::Plan;
+    let mut started = harness.start_with_access(plan, AccessMode::Confirm).await.unwrap();
+    let native_id = started.result.native_session_id.to_string();
+    started.session.prompt(PromptParams {
+        turn_id: "outline".into(),
+        text: "Outline the fixture change.".into(),
+        ..Default::default()
+    }).await.unwrap();
+    let mut plans = Vec::new();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::ProposedPlan { item_id, markdown } => plans.push((item_id, markdown)),
+            HarnessEvent::TurnCompleted { .. } => break,
+            HarnessEvent::TurnFailed { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    }
+    assert_eq!(plans, vec![("plan-native".into(), "# Proposed plan\n\n1. Inspect the workspace.\n2. Add the verification.".into())]);
+    started.session.terminate(Duration::from_millis(300)).await;
+
+    let mut resumed = harness.start_with_access(start_params(&temp, Some(native_id.clone())), AccessMode::Confirm).await.unwrap();
+    assert_eq!(resumed.result.native_session_id.to_string(), native_id);
+    resumed.session.prompt(PromptParams {
+        turn_id: "next".into(),
+        text: "Continue the fixture chat.".into(),
+        ..Default::default()
+    }).await.unwrap();
+    while !matches!(event(&mut resumed.events).await, HarnessEvent::TurnCompleted { .. }) {}
+    let requests = lines(&log);
+    let params = requests.iter().filter(|entry| entry["method"] == "turn/start").map(|entry| &entry["params"]).collect::<Vec<_>>();
+    assert_eq!(params.len(), 2);
+    for (turn, mode) in params.into_iter().zip(["plan", "default"]) {
+        assert_eq!(turn["threadId"], native_id);
+        assert_eq!(turn["approvalPolicy"], "untrusted");
+        assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(
+            turn["collaborationMode"],
+            serde_json::json!({"mode":mode,"settings":{"model":"gpt-stub","reasoning_effort":"high","developer_instructions":null}}),
+        );
+    }
 }
 
 #[tokio::test]
@@ -1560,6 +1814,93 @@ async fn credential_tool_routes_into_a_dedicated_request_and_refuses_native_secr
     assert_eq!(content["status"], "saved");
     assert_eq!(content["file"], path);
 }
+#[tokio::test]
+async fn codex_dynamic_delegate_tool_emits_the_scoped_call_and_receives_a_structured_result() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "delegation-tool");
+    let mut params = start_params(&temp, None);
+    params.managed_delegation = true;
+    let mut started = harness
+        .start_with_access(params, AccessMode::Confirm)
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "turn-with-delegate".into(),
+            text: "Run the stub".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap();
+    let request_id = loop {
+        match event(&mut started.events).await {
+            HarnessEvent::DelegationRequested {
+                request_id,
+                call_id,
+                task,
+                title,
+                wait_timeout_ms,
+            } => {
+                assert_eq!(call_id, "task-call-1");
+                assert_eq!(task, "Independent native task");
+                assert_eq!(title.as_deref(), Some("Review"));
+                assert_eq!(wait_timeout_ms, Some(4_000));
+                break request_id;
+            }
+            HarnessEvent::SessionEnded { .. } => panic!("The stub tool call was not delivered"),
+            _ => {}
+        }
+    };
+    let result = json!({"status":"started","childThreadId":"hoh-task-proof"}).to_string();
+    started
+        .session
+        .respond(RespondParams {
+            session_id: "hoh-session".into(),
+            request_id,
+            response: HarnessResponse::Delegation {
+                success: true,
+                content: result.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    loop {
+        if matches!(
+            event(&mut started.events).await,
+            HarnessEvent::TurnCompleted { .. }
+        ) {
+            break;
+        }
+    }
+    started.session.terminate(Duration::from_millis(100)).await;
+    let wire = lines(&log);
+    let registration = wire
+        .iter()
+        .find(|line| line["method"] == "thread/start")
+        .unwrap();
+    assert!(
+        registration["params"]["dynamicTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "delegate_task")
+    );
+    assert!(
+        wire.iter()
+            .any(|line| line["id"] == "delegate-invalid" && line["error"]["code"] == -32602)
+    );
+    let response = wire
+        .iter()
+        .find(|line| line["id"] == "delegate-native")
+        .unwrap();
+    assert_eq!(
+        response["result"],
+        json!({"success":true,"contentItems":[{"type":"inputText","text":result}]})
+    );
+}
+
 #[tokio::test]
 async fn every_mode_is_present_on_thread_and_first_turn() {
     let expected = [
@@ -2348,6 +2689,12 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
     assert_eq!(text, "part done");
     assert_eq!(usage, [(120, 0, 200, 30, Some(200_000))]);
     use HarnessSubagentStatus::{Completed, Running};
+    let transcript: Vec<_> = subagents
+        .extract_if(.., |update| update.item.is_some())
+        .collect();
+    assert_eq!(transcript.len(), 1);
+    assert_eq!(transcript[0].id, "child-thread");
+    assert_eq!(transcript[0].item.as_ref().unwrap().text, "child output");
     assert_eq!(
         subagents
             .iter()
@@ -2365,6 +2712,11 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
     assert_eq!(subagents[1].title.as_deref(), Some("Backend Protocol"));
     assert_eq!(subagents[2].title.as_deref(), Some("/root/frontend_chat"));
     assert_eq!(subagents[4].result.as_deref(), Some("Protocol checked"));
+    let HarnessEvent::SubagentUpdated { update } = event(&mut started.events).await else {
+        panic!("the late sibling transcript was lost");
+    };
+    assert_eq!(update.id, "modern-child");
+    assert_eq!(update.item.unwrap().text, "late sibling output");
     let HarnessEvent::SubagentUpdated { update } = event(&mut started.events).await else {
         panic!("child completion after the parent turn was lost");
     };
@@ -2817,6 +3169,71 @@ async fn terminate_removes_the_process_tree_without_a_native_interrupt() {
     assert_child_stopped(child, "Codex termination").await;
     assert!(start.elapsed() < Duration::from_secs(3));
     let _ = event(&mut started.events).await;
+}
+
+#[tokio::test]
+async fn steering_targets_the_open_codex_turn_and_does_not_start_another_turn() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "steering");
+    let mut started = harness
+        .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+        .await
+        .unwrap();
+    let prompt = |turn: &str, text: &str| PromptParams {
+        session_id: "hoh-session".into(),
+        turn_id: turn.into(),
+        text: text.into(),
+        images: Vec::new(),
+    };
+    assert!(!started.session.can_steer("active"));
+    started
+        .session
+        .prompt(prompt("active", "Start the turn"))
+        .await
+        .unwrap();
+    loop {
+        if let HarnessEvent::TurnStarted { turn_id } = event(&mut started.events).await {
+            assert_eq!(turn_id, "active");
+            break;
+        }
+    }
+    assert!(started.session.can_steer("active"));
+    assert!(!started.session.can_steer("different"));
+    assert!(
+        started
+            .session
+            .steer(prompt("different", "Wrong turn"))
+            .await
+            .is_err()
+    );
+    started
+        .session
+        .steer(prompt("active", "Use the live turn"))
+        .await
+        .unwrap();
+    loop {
+        if let HarnessEvent::TurnCompleted { turn_id } = event(&mut started.events).await {
+            assert_eq!(turn_id, "active");
+            break;
+        }
+    }
+    assert!(
+        started
+            .session
+            .steer(prompt("active", "Too late"))
+            .await
+            .is_err()
+    );
+    for method in ["turn/start", "turn/steer"] {
+        assert_eq!(
+            lines(&log)
+                .iter()
+                .filter(|frame| frame["method"] == method)
+                .count(),
+            1
+        );
+    }
+    started.session.terminate(Duration::ZERO).await;
 }
 
 #[tokio::test]

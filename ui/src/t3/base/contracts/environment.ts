@@ -162,6 +162,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  localWorktrees: Schema.optionalKey(Schema.Boolean),
+  localGitWrite: Schema.optionalKey(Schema.Boolean),
+  localProjectIcons: Schema.optionalKey(Schema.Boolean),
+  /** The window verifies local PR attachments against the chat's Git remotes. */
+  localPullRequestLinks: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */

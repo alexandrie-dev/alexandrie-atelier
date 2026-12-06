@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionForceStopResult",
+  "type": "object",
+  "properties": {
+    "outcome": {
+      "$ref": "#/$defs/SessionForceStopOutcome"
+    }
+  },
+  "required": [
+    "outcome"
+  ],
+  "$defs": {
+    "SessionForceStopOutcome": {
+      "type": "string",
+      "enum": [
+        "released",
+        "releasing",
+        "superseded"
+      ]
+    }
+  },
+  "x-method": "session/force-stop"
+}

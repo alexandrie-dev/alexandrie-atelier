@@ -5,6 +5,8 @@
 //! message per line (`docs/packages.md` §3), when a harness runs out of process — see
 //! [`crate::StdioHarness`] and the [`method`] names. Nothing here names a concrete harness.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -66,6 +68,8 @@ pub mod code {
     /// the harness has no launch for the access mode the user chose: no native session is
     /// started under it.
     pub const POLICY_UNAVAILABLE: &str = "policy-unavailable";
+    /// The provider explicitly refused to apply the steering input.
+    pub const STEER_REJECTED: &str = "steer-rejected";
 }
 
 /// A failure, with an optional provider-reported usage limit reset in Unix seconds.
@@ -252,10 +256,13 @@ pub struct Discovery {
     /// Available presets when the provider reports an access allowlist. Absent for older peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported_access_modes: Option<Vec<AccessMode>>,
+    /// The native catalog advertised the provider's planning interaction mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_plan_mode: Option<bool>,
 }
 
 /// What the harness itself declares for a folder (HOH-41): its slash commands and its skills, as
-/// the window's `/` and `$` offer them. Only what the harness answered; HoH reads none of its files.
+/// the window's `/` and `$` offer them. Catalog discovery only asks the harness for metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCommands {
@@ -274,6 +281,9 @@ pub struct HarnessCommand {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_hint: Option<String>,
+    /// A native adapter can identify a skill file for local preview. The path stays in the engine.
+    #[serde(skip)]
+    pub source_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +413,9 @@ pub struct StartParams {
     #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
     pub interaction_mode: InteractionMode,
     pub policy: HarnessPolicy,
+    /// Whether this window can handle provider calls to Atelier's delegate_task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_delegation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<NativeSessionId>,
 }
@@ -477,8 +490,15 @@ pub enum HarnessResponse {
     Approval {
         decision: ApprovalDecision,
     },
+    DeclineWithFeedback {
+        feedback: hoh_protocol::SecretString,
+    },
     Answer {
         answers: Vec<QuestionAnswer>,
+    },
+    Delegation {
+        success: bool,
+        content: String,
     },
     /// The request was withdrawn on HoH's side (turn stopped, no answer possible).
     Cancelled,
@@ -488,6 +508,7 @@ pub enum HarnessResponse {
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalDecision {
     Allow,
+    AllowForSession,
     Deny,
 }
 
@@ -539,6 +560,30 @@ pub struct HarnessSubagentUpdate {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<HarnessSubagentItem>,
+}
+
+/// A read-only child transcript entry. Tool observations do not carry approval or execution handles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSubagentItem {
+    pub id: String,
+    pub kind: HarnessSubagentItemKind,
+    pub status: HarnessSubagentStatus,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HarnessSubagentItemKind {
+    Message,
+    Reasoning,
+    Tool,
 }
 
 /// Durable record written for raw provider telemetry. The session log supplies ordering; these
@@ -819,6 +864,11 @@ pub enum HarnessEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<String>,
     },
+    /// A completed native plan document for the current turn.
+    ProposedPlan {
+        item_id: String,
+        markdown: String,
+    },
     /// A progress line (not part of the answer).
     Status {
         text: String,
@@ -889,6 +939,15 @@ pub enum HarnessEvent {
         questions: Vec<HarnessQuestion>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<String>,
+    },
+    /// Ask Atelier to start an independent managed child chat.
+    DelegationRequested {
+        request_id: String,
+        call_id: String,
+        task: String,
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_timeout_ms: Option<u64>,
     },
     /// The harness no longer waits for this request (answered elsewhere, timed out, turn over).
     RequestResolved {

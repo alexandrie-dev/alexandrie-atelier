@@ -21,7 +21,8 @@ use windows::{
         UI::{
             Shell::{
                 FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
-                IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW,
+                IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+                ShellExecuteW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -115,6 +116,7 @@ pub(crate) fn move_write_through(
 pub(crate) fn pick_local_folder(
     window: &tauri::WebviewWindow,
     title: &str,
+    initial_path: Option<&Path>,
 ) -> Result<Option<String>, String> {
     let unavailable = |_| "Выбор папки недоступен".to_owned();
     let title = wide(OsStr::new(title)).map_err(|_| "Недопустимый заголовок папки")?;
@@ -135,6 +137,13 @@ pub(crate) fn pick_local_folder(
         dialog
             .SetTitle(PCWSTR(title.as_ptr()))
             .map_err(unavailable)?;
+        if let Some(path) = initial_path.and_then(|path| wide(path.as_os_str()).ok()) {
+            let folder: windows::core::Result<IShellItem> =
+                SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None);
+            if let Ok(folder) = folder {
+                let _ = dialog.SetFolder(&folder);
+            }
+        }
         match dialog.Show(Some(owner)) {
             Ok(()) => {}
             Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),

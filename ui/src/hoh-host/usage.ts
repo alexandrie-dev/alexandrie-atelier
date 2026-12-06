@@ -1,3 +1,4 @@
+import type { ServerSettings, UsageCategoryCost, UsageModelPriceOverride } from '@t3tools/contracts';
 import type { ThreadModel } from './threads.ts';
 import { RpcFailure } from './wire.ts';
 
@@ -30,7 +31,8 @@ interface UsageBucket {
   };
   costUsd: number;
   cacheSavingsUsd: number;
-  costSource: 'unpriced';
+  costSource: 'unpriced' | 'modelPriced';
+  categoryCostUsd?: UsageCategoryCost;
   records: number;
   unpricedRecords: number;
   sessions: number;
@@ -38,10 +40,47 @@ interface UsageBucket {
 
 export const usagePricing = { status: 'unavailable', source: 'HoH', fetchedAt: null, knownModels: 0 } as const;
 
+function resolveAliases(aliases: Readonly<Record<string, string>>) {
+  const resolved = new Map<string, string | undefined>();
+  for (const model of Object.keys(aliases)) {
+    if (resolved.has(model)) continue;
+    const chain = new Set<string>();
+    let target = model;
+    while (Object.hasOwn(aliases, target) && !chain.has(target) && !resolved.has(target)) {
+      chain.add(target);
+      target = aliases[target]!;
+    }
+    // Keep original model IDs when a chain enters a cycle.
+    const canonical = chain.has(target) ? undefined : resolved.has(target) ? resolved.get(target) : target;
+    for (const alias of chain) resolved.set(alias, canonical);
+  }
+  return resolved;
+}
+
+function priceBucket(bucket: UsageBucket, price: UsageModelPriceOverride): UsageBucket {
+  const { totals } = bucket;
+  const input = price.inputCostPerMillionTokens / 1_000_000;
+  const cacheRead = (price.cacheReadCostPerMillionTokens ?? price.inputCostPerMillionTokens) / 1_000_000;
+  const cacheWrite = (price.cacheWriteCostPerMillionTokens ?? price.inputCostPerMillionTokens) / 1_000_000;
+  const output = price.outputCostPerMillionTokens / 1_000_000;
+  const categoryCostUsd = {
+    input: totals.uncachedInputTokens * input,
+    cacheRead: totals.cachedInputTokens * cacheRead,
+    cacheWrite: totals.cacheCreationTokens * cacheWrite,
+    output: totals.outputTokens * output,
+  };
+  const costUsd = categoryCostUsd.input + categoryCostUsd.cacheRead + categoryCostUsd.cacheWrite + categoryCostUsd.output;
+  const cacheSavingsUsd = totals.cachedInputTokens * (input - cacheRead);
+  // Keep the token report usable if one custom rate cannot be represented in the cost estimate.
+  if (!Number.isFinite(costUsd) || !Number.isFinite(cacheSavingsUsd)) return bucket;
+  return { ...bucket, categoryCostUsd, costUsd, cacheSavingsUsd, costSource: 'modelPriced', unpricedRecords: 0 };
+}
+
 export function usageSummary(
   input: UsageSummaryInput,
   threads: readonly ThreadModel[],
   inspected: ReadonlySet<string>,
+  preferences?: Pick<ServerSettings, 'usagePriceOverrides' | 'usageModelAliases'>,
 ) {
   const started = Date.now();
   const hourMs = 60 * 60 * 1000;
@@ -60,6 +99,8 @@ export function usageSummary(
   const localHour = input.resolution === 'hour' && !hourlyWindow ? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : undefined;
   const buckets: UsageBucket[] = [];
   const sources = [];
+  const aliases = resolveAliases(preferences?.usageModelAliases ?? {});
+  const prices = preferences?.usagePriceOverrides ?? {};
   for (const provider of ['claude', 'codex'] as const) {
     const sessions = threads.filter(thread => thread.executor === provider);
     const sourcePath = `hoh:chat-history:${provider}`;
@@ -67,10 +108,12 @@ export function usageSummary(
     let distinctSessions = 0;
     for (const thread of sessions) {
       const sessionBuckets = new Set<string>();
-      for (const { model, usage, cacheCreationTokens } of thread.usageTurns()) {
+      for (const { model: rawModel, usage, cacheCreationTokens } of thread.usageTurns()) {
+        const sourceModel = rawModel.trim();
         const matches = (selector: { provider?: string; model: string }) =>
-          (!selector.provider || selector.provider === provider) && selector.model === model;
+          (!selector.provider || selector.provider === provider) && selector.model === sourceModel;
         if ((modelFilter?.include && !modelFilter.include.some(matches)) || modelFilter?.exclude?.some(matches)) continue;
+        const model = aliases.get(sourceModel) ?? sourceModel;
         const at = new Date(usage.updatedAt);
         const timestamp = at.getTime();
         if ((since !== undefined && timestamp < since) || (until !== undefined && timestamp >= until)) continue;
@@ -109,7 +152,10 @@ export function usageSummary(
       }
       if (sessionBuckets.size) distinctSessions++;
     }
-    buckets.push(...byBucket.values());
+    for (const bucket of byBucket.values()) {
+      const price = Object.hasOwn(prices, bucket.model) ? prices[bucket.model] : undefined;
+      buckets.push(price ? priceBucket(bucket, price) : bucket);
+    }
     const scannedFiles = sessions.filter(thread => thread.loaded || inspected.has(thread.id)).length;
     const skippedFiles = sessions.length - scannedFiles;
     sources.push({

@@ -19,7 +19,7 @@ pub mod integration {
 pub use rpc_methods::{
     HohPrivilegedApprover, HohRpcMethodRegistry, HohRpcMethods, PrivilegedApprover,
 };
-pub use server::{HarnessSdkJsonRpcServer, HarnessSdkJsonRpcServerOptions};
+pub use server::{HarnessSdkJsonRpcServer, HarnessSdkJsonRpcServerOptions, ModelDelegationRequest};
 
 use hoh_agent::Agents;
 use hoh_error::{BoxError, HarnessError};
