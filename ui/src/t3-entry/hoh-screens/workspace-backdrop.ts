@@ -59,38 +59,65 @@ function colorValue(value: string, fallback: string): string {
   return '#' + Array.from(channels, channel => channel.toString(16).padStart(2, '0')).join('');
 }
 
-type ReadThemeColor = (fallback: string, ...roles: string[]) => string;
+type ReadThemeColor = (fallback: string, ...values: string[]) => string;
 
-function canvasColor(readColor: ReadThemeColor): string {
-  for (const role of ['--background', '--app-theme-canvas', 'background-color']) {
-    const color = readColor(transparent, role);
+function readColorValues(styles: CSSStyleDeclaration, ...roles: string[]): string[] {
+  return roles.map(role => styles.getPropertyValue(role).trim());
+}
+
+function readWorkspaceColorValues(styles: CSSStyleDeclaration) {
+  return {
+    surface: readColorValues(styles, '--card'),
+    raised: readColorValues(styles, '--hoh-surface-raised', '--surface-raised'),
+    overlay: readColorValues(styles, '--popover'),
+    foreground: readColorValues(styles, '--contrast-card-foreground', '--card-foreground', '--foreground'),
+    mutedForeground: readColorValues(styles, '--contrast-muted-foreground', '--muted-foreground'),
+    border: readColorValues(styles, '--hoh-surface-edge', '--contrast-border', '--border'),
+    input: readColorValues(styles, '--contrast-input', '--input'),
+    accent: readColorValues(styles, '--primary'),
+    accentForeground: readColorValues(styles, '--primary-foreground'),
+    focus: readColorValues(styles, '--ring'),
+    warning: readColorValues(styles, '--warning'),
+    warningForeground: readColorValues(styles, '--warning-foreground'),
+    warningSurface: readColorValues(styles, '--warning-surface'),
+  };
+}
+
+function canvasColor(readColor: ReadThemeColor, values: string[]): string {
+  for (const value of values) {
+    const color = readColor(transparent, value);
     if (!color.endsWith('00')) return color;
   }
   return '#111111ff';
 }
 
-function readWorkspaceTheme(color: ReadThemeColor, dark: boolean, reduceTransparency: boolean): WorkspaceTheme {
-  const surface = color(dark ? '#242428ff' : '#ffffffff', '--card');
-  const foreground = color(dark ? '#f2f1eeff' : '#17171aff', '--contrast-card-foreground', '--card-foreground', '--foreground');
-  const border = color(dark ? '#79798180' : '#ccccd2ff', '--hoh-surface-edge', '--contrast-border', '--border');
-  const accent = color(dark ? '#bbb9ffff' : '#4b4fb8ff', '--primary');
-  const warning = color(dark ? '#ffb971ff' : '#b6681bff', '--warning');
+function readWorkspaceTheme(
+  color: ReadThemeColor,
+  values: ReturnType<typeof readWorkspaceColorValues>,
+  dark: boolean,
+  reduceTransparency: boolean,
+): WorkspaceTheme {
+  const surface = color(dark ? '#242428ff' : '#ffffffff', ...values.surface);
+  const foreground = color(dark ? '#f2f1eeff' : '#17171aff', ...values.foreground);
+  const border = color(dark ? '#79798180' : '#ccccd2ff', ...values.border);
+  const accent = color(dark ? '#bbb9ffff' : '#4b4fb8ff', ...values.accent);
+  const warning = color(dark ? '#ffb971ff' : '#b6681bff', ...values.warning);
   return {
     mode: dark ? 'dark' : 'light',
     reduceTransparency,
     surface,
-    raised: color(surface, '--hoh-surface-raised', '--surface-raised'),
-    overlay: color(surface, '--popover'),
+    raised: color(surface, ...values.raised),
+    overlay: color(surface, ...values.overlay),
     foreground,
-    mutedForeground: color(dark ? '#c1c1c6ff' : '#55555eff', '--contrast-muted-foreground', '--muted-foreground'),
+    mutedForeground: color(dark ? '#c1c1c6ff' : '#55555eff', ...values.mutedForeground),
     border,
-    input: color(border, '--contrast-input', '--input'),
+    input: color(border, ...values.input),
     accent,
-    accentForeground: color(dark ? '#18182aff' : '#ffffffff', '--primary-foreground'),
-    focus: color(accent, '--ring'),
+    accentForeground: color(dark ? '#18182aff' : '#ffffffff', ...values.accentForeground),
+    focus: color(accent, ...values.focus),
     warning,
-    warningForeground: color(warning, '--warning-foreground'),
-    warningSurface: color(dark ? '#ffb97129' : '#b6681b14', '--warning-surface'),
+    warningForeground: color(warning, ...values.warningForeground),
+    warningSurface: color(dark ? '#ffb97129' : '#b6681b14', ...values.warningSurface),
   };
 }
 
@@ -118,9 +145,14 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
   const base = shell ? colorValue(getComputedStyle(shell).backgroundColor, transparent) : transparent;
   const tint = inset ? colorValue(getComputedStyle(inset).backgroundColor, transparent) : transparent;
   const { color: foreground, colorScheme, forcedColorAdjust } = page;
+  const workspaceValues = readWorkspaceColorValues(page);
+  const rootStyles = base.endsWith('00') ? getComputedStyle(root) : undefined;
+  const canvas = rootStyles && {
+    colorScheme: rootStyles.colorScheme,
+    values: readColorValues(rootStyles, '--background', '--app-theme-canvas', 'background-color'),
+  };
   const context = JSON.stringify([
     foreground,
-    colorScheme,
     forcedColorAdjust,
     ...workspaceColorQueries.map(query => matchMedia(query).matches),
   ]);
@@ -132,10 +164,9 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
   let probeStyles: CSSStyleDeclaration | undefined;
   let backdrop: WorkspaceBackdrop;
   try {
-    const color = (styles: CSSStyleDeclaration): ReadThemeColor => (fallback, ...roles) => {
-      for (const role of roles) {
-        const value = styles.getPropertyValue(role).trim();
-        const key = JSON.stringify([value, fallback]);
+    const color = (scheme: string): ReadThemeColor => (fallback, ...values) => {
+      for (const value of values) {
+        const key = JSON.stringify([scheme, value, fallback]);
         const cached = resolvedColors.get(key);
         if (cached !== undefined) return cached;
         if (!CSS.supports('color', value)) continue;
@@ -143,9 +174,11 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
           probe = document.createElement('span');
           probe.style.setProperty('display', 'none', 'important');
           probe.style.setProperty('color', foreground, 'important');
-          probe.style.setProperty('color-scheme', colorScheme, 'important');
           probe.style.setProperty('forced-color-adjust', forcedColorAdjust, 'important');
           root.append(probe);
+        }
+        if (probe.style.colorScheme !== scheme) {
+          probe.style.setProperty('color-scheme', scheme, 'important');
         }
         probe.style.setProperty('background-color', value, 'important');
         probeStyles ??= getComputedStyle(probe);
@@ -157,10 +190,10 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
       return fallback;
     };
     backdrop = {
-      color: base.endsWith('00') ? canvasColor(color(getComputedStyle(root))) : base,
+      color: canvas ? canvasColor(color(canvas.colorScheme), canvas.values) : base,
       tint,
       foreground: colorValue(foreground, '#f2f1eeff'),
-      theme: readWorkspaceTheme(color(page), dark, reduceTransparency),
+      theme: readWorkspaceTheme(color(colorScheme), workspaceValues, dark, reduceTransparency),
     };
   } finally {
     probe?.remove();

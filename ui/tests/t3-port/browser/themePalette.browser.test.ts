@@ -122,17 +122,22 @@ describe("standard painted theme colors", () => {
     const rootStyle = root.getAttribute("style");
     const bodyStyle = body.getAttribute("style");
     const surface = body.appendChild(document.createElement("div"));
+    const scopedTheme = document.head.appendChild(document.createElement("style"));
     const append = vi.spyOn(root, "append");
     try {
+      const adaptiveColor = "light-dark(#ffeddd, #27324d)";
+      scopedTheme.textContent = "body:last-child { --primary: #78a0ff; }";
+      root.style.colorScheme = "light";
+      root.style.setProperty("--background", adaptiveColor);
       root.style.setProperty("--primary", "#1a694a");
       root.style.setProperty("--primary-foreground", "#ffffff");
-      body.style.setProperty("--primary", "#78a0ff");
       body.style.setProperty("--primary-foreground", "#081125");
       body.style.setProperty("--card", "currentColor");
-      body.style.setProperty("--hoh-surface-raised", "light-dark(#ffeddd, #27324d)");
+      body.style.setProperty("--hoh-surface-raised", adaptiveColor);
       surface.style.color = "#181d2e";
       surface.style.colorScheme = "dark";
-      const { theme } = readWorkspaceBackdrop(surface, false);
+      const { color, theme } = readWorkspaceBackdrop(surface, false);
+      expect(color).toBe("#ffedddff");
       expect(theme).toMatchObject({
         accent: "#78a0ffff",
         accentForeground: "#081125ff",
@@ -141,8 +146,14 @@ describe("standard painted theme colors", () => {
       });
 
       append.mockClear();
-      expect(readWorkspaceBackdrop(surface, true).theme).toEqual({ ...theme, reduceTransparency: true });
+      expect(readWorkspaceBackdrop(surface, true)).toMatchObject({
+        color,
+        theme: { ...theme, reduceTransparency: true },
+      });
       expect(append).not.toHaveBeenCalled();
+
+      root.style.colorScheme = "dark";
+      expect(readWorkspaceBackdrop(surface, false)).toMatchObject({ color: "#27324dff", theme });
 
       body.style.setProperty("--primary", "#e7bb72");
       expect(readWorkspaceBackdrop(surface, false).theme.accent).toBe("#e7bb72ff");
@@ -154,6 +165,7 @@ describe("standard painted theme colors", () => {
       expect(readWorkspaceBackdrop(surface, false).theme.surface).toBe("#283952ff");
     } finally {
       append.mockRestore();
+      scopedTheme.remove();
       if (rootStyle === null) root.removeAttribute("style");
       else root.setAttribute("style", rootStyle);
       if (bodyStyle === null) body.removeAttribute("style");
