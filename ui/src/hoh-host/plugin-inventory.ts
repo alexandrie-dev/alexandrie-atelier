@@ -8,6 +8,7 @@ export interface PluginInventoryItem {
     description?: string;
     repository?: string;
     runtime?: 'external-memory-provider';
+    managed?: boolean;
     permissions?: { observe?: string[]; tools?: string[]; journal?: string[]; network?: string[] };
     panel?: { title?: string; fields?: Array<{ key: string; label: string }> };
   };

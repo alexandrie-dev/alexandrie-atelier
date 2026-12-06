@@ -464,7 +464,7 @@ test('keeps the active managed Mem0 service visible beside an older setup page',
   const catalog = { packages: [{ id: listing.id, version: listing.version, digest: listing.digest }] };
   const runtime = {
     id: 'mem0',
-    manifest: { name: 'Mem0 Memory', version: '0.1.1', runtime: 'external-memory-provider',
+    manifest: { name: 'Mem0 Memory', version: '0.1.1', runtime: 'external-memory-provider', managed: true,
       panel: { title: 'Conversation memory', fields: [{ key: 'status', label: 'Last memory action' }] } },
     status: 'configured',
     data: { status: 'Saved a project fact' },
@@ -481,6 +481,9 @@ test('keeps the active managed Mem0 service visible beside an older setup page',
   assert.equal(cards.length, 2);
   assert.match(textOf(cards[0]), /Mem0 Memory.*v0\.1\.1.*Service.*configured/);
   assert.match(textOf(cards[1]), /Mem0 Memory setup page.*v0\.1\.0/);
+  catalog.packages[0].version = '0.1.1';
+  h.forceRender();
+  assert.equal(h.nodes().filter(node => node.props['data-plugin-id'] === 'mem0').length, 2);
   cards[0].props.onClick();
   await h.settle();
   const detail = h.tree().props.children.find(node => node?.props.plugin === runtime);
