@@ -57,6 +57,32 @@ object!(HohInitializeResult {
 choices!(SessionInteractionMode { Default => "default", Plan => "plan" });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionPromptPresentation {
+    pub text: String,
+    #[schemars(length(min = 1, max = 200))]
+    pub records: Vec<JsonObject>,
+}
+
+fn read_prompt_presentation<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SessionPromptPresentation>, D::Error> {
+    let presentation = SessionPromptPresentation::deserialize(input)?;
+    if presentation.records.is_empty()
+        || presentation.records.len() > 200
+        || serde_json::to_vec(&presentation)
+            .map_err(serde::de::Error::custom)?
+            .len()
+            > 16 * 1024 * 1024
+    {
+        return Err(serde::de::Error::custom(
+            "Invalid conversation context presentation",
+        ));
+    }
+    Ok(Some(presentation))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionPromptParams {
     pub session_id: String,
     /// Stable caller id used to safely retry an uncertain accepted prompt.
@@ -76,7 +102,41 @@ pub struct SessionPromptParams {
     )]
     #[schemars(required)]
     pub interaction_mode: Option<SessionInteractionMode>,
+    /// Begin a new native conversation for this message in the same Atelier chat.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub fresh_context: Option<bool>,
+    /// Local text and reference chips for the timeline. Model input is carried in contentBlocks.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_prompt_presentation"
+    )]
+    #[schemars(required)]
+    pub prompt_presentation: Option<SessionPromptPresentation>,
 }
+optional!(SessionQueueEditParams {
+    session_id: String,
+    message_id: String,
+    command_id: String,
+    displayed_text: String,
+    content_blocks: Vec<SdkPromptContentBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_prompt_presentation")]
+    #[schemars(required)]
+    prompt_presentation: Option<SessionPromptPresentation>,
+});
+object!(SessionQueueEditResult { updated: bool });
+object!(SessionQueueSteerParams {
+    session_id: String,
+    message_id: String,
+    target_message_id: String,
+    command_id: String
+});
+object!(SessionQueueSteerResult { steered: bool });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionQueryParams {
@@ -382,7 +442,30 @@ optional!(AskUserQuestionAnswerItem {
     custom: Option<String>,
 });
 object!(SdkUserQuestionRequest { request_id: String, session_id: String, questions: Vec<AskUserQuestionItem> });
-object!(SdkUserQuestionAnswer { answers: Vec<AskUserQuestionAnswerItem> });
+optional!(SdkUserQuestionAnswer {
+    answers: Vec<AskUserQuestionAnswerItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    attachment_receipt: Option<String>,
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SdkQuestionAttachmentUpload {
+    Image(SdkEncodedImageBlock),
+    File(SdkEncodedFileBlock),
+}
+object!(SessionQuestionAttachmentsPrepareParams {
+    session_id: String,
+    request_id: String,
+    attachments_by_question_id: std::collections::BTreeMap<String, Vec<SdkQuestionAttachmentUpload>>,
+});
+object!(SessionQuestionAttachmentsPrepareResult { receipt: String });
+object!(SessionQuestionAttachmentsStatusParams {
+    session_id: String,
+    request_id: String
+});
+object!(SessionQuestionAttachmentsStatusResult { supported: bool });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum SdkUserQuestionResult {
@@ -416,7 +499,7 @@ optional!(ApprovalRequestParams {
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
     action_hash: Option<String>,
 });
-choices!(ApprovalOutcome { AllowedOnce => "allowed-once", Rejected => "rejected", Cancelled => "cancelled", Unavailable => "unavailable" });
+choices!(ApprovalOutcome { AllowedOnce => "allowed-once", AllowedForSession => "allowed-for-session", Rejected => "rejected", Cancelled => "cancelled", Unavailable => "unavailable" });
 optional!(ApprovalRequestResult {
     outcome: ApprovalOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]

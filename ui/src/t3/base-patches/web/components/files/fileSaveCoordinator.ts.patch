@@ -9,7 +9,17 @@
 +  constructor(options: FileSaveCoordinatorOptions<A, E>) {
 +    this.options = options;
 +  }
-@@ -77 +81,19 @@
+@@ -44,0 +49,9 @@
++  }
++
++  discard(): boolean {
++    if (this.saving) return false;
++    this.clearTimer();
++    this.confirmedRevision = this.latestRevision;
++    this.options.onPendingChange(false);
++    this.settle();
++    return true;
+@@ -77 +90,19 @@
 -    const result = await this.options.persist(contents);
 +    let result: AtomCommandResult<A, E>;
 +    try {
@@ -30,7 +40,7 @@
 +      else this.schedule(remainingDebounce);
 +      return;
 +    }
-@@ -87,0 +110,4 @@
+@@ -87,0 +119,4 @@
 +      else if (!succeeded) {
 +        this.options.onPendingChange(true);
 +        this.options.onFailure?.(result);

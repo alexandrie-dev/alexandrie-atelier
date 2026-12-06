@@ -459,7 +459,12 @@ function SubagentTimelineLink(props: {
   // A task in a linked environment opens there, if this client is connected to it.
   const open =
     threadId !== null
-      ? () => props.onOpenThread(threadId)
+      ? props.origin === "provider_native"
+        ? () => void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(props.parentRef.environmentId, threadId)),
+          })
+        : () => props.onOpenThread(threadId)
       : remote !== undefined && remoteEnvironment !== null
         ? () =>
             void navigate({

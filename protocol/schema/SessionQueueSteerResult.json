@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQueueSteerResult",
+  "type": "object",
+  "properties": {
+    "steered": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "steered"
+  ],
+  "x-hoh-method": "session/queue/steer"
+}

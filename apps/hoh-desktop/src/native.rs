@@ -502,6 +502,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         set_window_icons(&window);
     }
     let legacy = legacy_shell_requested(std::env::var_os("HOH_WINDOW_SHELL").as_deref());
+    #[cfg(target_os = "linux")]
+    if !legacy && let Some(window) = app.get_webview_window("main") {
+        crate::project_folder_drop::install(&window)?;
+    }
     if legacy && let Some(window) = app.get_webview_window("main") {
         let page = window.url()?.join("legacy.html")?;
         window.navigate(page)?;
@@ -509,6 +513,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The T3 client answers the engine's permission requests in its conversation; the previous
     // shell keeps the separate approval window.
     let in_chat = !legacy;
+    #[cfg(unix)]
+    app.manage(crate::project_actions::ProjectActions::default());
     #[cfg(windows)]
     let data_dir = app.path().app_local_data_dir()?;
     #[cfg(not(windows))]
@@ -1793,16 +1799,39 @@ pub fn approval_decide(
     state: tauri::State<'_, Host>,
     approval_id: String,
     outcome: ApprovalOutcome,
+    session_id: Option<String>,
+    feedback: Option<String>,
 ) -> Result<(), String> {
     let label = window.label().to_owned();
     // The main window answers only the request shown in its conversation (`Broker::show_in_chat`).
     if label == "main" {
-        let decision =
-            state
-                .approvals
-                .decide_in_chat(&approval_id, outcome, now_ms(), Instant::now())?;
+        let decision = match feedback.as_deref() {
+            Some(feedback) if outcome == ApprovalOutcome::Rejected => {
+                let session_id = session_id
+                    .as_deref()
+                    .ok_or("Choose the chat with the pending approval.")?;
+                state.approvals.decline_in_chat_with_feedback(
+                    &approval_id,
+                    session_id,
+                    feedback,
+                    now_ms(),
+                    Instant::now(),
+                )?
+            }
+            Some(_) => return Err("Feedback belongs to a declined tool request.".into()),
+            None => state.approvals.decide_in_chat_for_session(
+                &approval_id,
+                session_id.as_deref(),
+                outcome,
+                now_ms(),
+                Instant::now(),
+            )?,
+        };
         dispatch_resolution(window.app_handle(), decision.resolution);
         return decision.command_result;
+    }
+    if feedback.is_some() {
+        return Err("Use the conversation to decline with feedback.".into());
     }
     let decision =
         state
@@ -1818,6 +1847,10 @@ pub fn shutdown(handle: &tauri::AppHandle, host: &Host) -> bool {
     for (label, resolution) in host.approvals.cancel_all() {
         dispatch_resolution(handle, resolution);
         destroy_window(handle, &label);
+    }
+    #[cfg(unix)]
+    if let Some(actions) = handle.try_state::<crate::project_actions::ProjectActions>() {
+        actions.close();
     }
     let stopped = host.engine.stop_confirmed();
     host.chat_secrets.close();
@@ -1921,6 +1954,111 @@ pub async fn browse_folders_for(
     .map_err(|_| "Request interrupted.".to_owned())?
 }
 
+/// The path as shown in the New Project form, before any files have been created.
+#[tauri::command]
+pub async fn new_projects_root(window: tauri::WebviewWindow) -> Result<PathBuf, String> {
+    if window.label() != "main" {
+        return Err("New Project is available in the main window only.".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| crate::managed_projects::root(&window_home()?))
+        .await
+        .map_err(|_| "Could not find the projects folder.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn create_named_project(
+    window: tauri::WebviewWindow,
+    name: String,
+    slug: String,
+) -> Result<crate::managed_projects::CreatedProject, String> {
+    if window.label() != "main" {
+        return Err("New Project is available in the main window only.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::managed_projects::create(&window_home()?, &name, &slug)
+    })
+    .await
+    .map_err(|_| "Project creation was interrupted.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn project_worktree(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    cwd: String,
+    request: crate::git_workspace::WorktreeRequest,
+) -> Result<crate::git_workspace::WorktreeCheckout, String> {
+    if window.label() != "main" {
+        return Err("Worktrees are available in the main window only.".into());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, cwd, request);
+        Err("Worktree launch is unavailable on this platform.".into())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            let (root, identity) = crate::project_files::project_root(&engine, &cwd)?;
+            if private.overlaps(&root) {
+                return Err(
+                    "Worktrees are unavailable in a folder containing Atelier data.".into(),
+                );
+            }
+            let directory = crate::project_files::open_project_directory(&root, identity)?;
+            crate::git_workspace::checkout_worktree(
+                directory,
+                &root,
+                &window_home()?,
+                request,
+                &private,
+            )
+        })
+        .await
+        .map_err(|_| "The worktree operation was interrupted.".to_owned())?
+    }
+}
+
+#[tauri::command]
+pub async fn project_git_write(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    cwd: String,
+    mutation: crate::git_workspace::GitMutation,
+    identity: Option<crate::git_workspace::CheckoutIdentity>,
+) -> Result<Value, crate::git_workspace::GitMutationError> {
+    if window.label() != "main" {
+        return Err("Git actions are available in the main window only.".into());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, cwd, mutation, identity);
+        Err("Git actions are unavailable on this platform.".into())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let (root, root_identity) = crate::project_files::project_root(&engine, &cwd)?;
+            if crate::project_files::PrivateDirectory::new(&private).overlaps(&root) {
+                return Err(
+                    "Git actions are unavailable in a folder containing Atelier data.".into(),
+                );
+            }
+            let directory = crate::project_files::open_project_directory(&root, root_identity)?;
+            crate::git_workspace::mutate(directory, &root, &window_home()?, mutation, identity)
+        })
+        .await
+        .map_err(|_| {
+            crate::git_workspace::GitMutationError::from("The Git action was interrupted.")
+        })?
+    }
+}
+
 /// Bounded, metadata-only scan for project folders named in Claude Code and Codex session logs.
 #[tauri::command]
 pub async fn scan_agent_session_projects(window: tauri::WebviewWindow) -> Result<Value, String> {
@@ -1970,6 +2108,46 @@ pub async fn project_list_entries(
 }
 
 #[tauri::command]
+pub async fn project_search_contents(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    input: crate::project_files::ProjectContentSearch,
+) -> Result<crate::project_files::ProjectContentHits, crate::project_files::FileError> {
+    use crate::project_files::FileError;
+
+    if window.label() != "main" {
+        return Err(FileError::operation(
+            "Project files are available to the main window only.",
+        ));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEARCH_REQUEST: AtomicU64 = AtomicU64::new(0);
+        let request = SEARCH_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            let (root, identity) = crate::project_files::project_root(&engine, &input.cwd)
+                .map_err(FileError::operation)?;
+            crate::project_files::search_contents(&root, identity, &private, &input, || {
+                SEARCH_REQUEST.load(Ordering::Relaxed) != request
+            })
+        })
+        .await
+        .map_err(|_| FileError::operation("Project search was interrupted."))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, input);
+        Err(FileError::operation(
+            "Project files are unavailable on this platform.",
+        ))
+    }
+}
+
+#[tauri::command]
 pub async fn project_read_file(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Host>,
@@ -2003,6 +2181,104 @@ pub async fn project_read_file(
         Err(FileError::operation(
             "Project files are unavailable on this platform.",
         ))
+    }
+}
+
+#[tauri::command]
+pub async fn project_read_icon(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    cwd: String,
+    path: Option<String>,
+) -> Result<Option<crate::image_asset::ImageAsset>, crate::project_files::FileError> {
+    use crate::project_files::FileError;
+
+    if window.label() != "main" {
+        return Err(FileError::operation(
+            "Project icons are available to the main window only.",
+        ));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            let (root, identity) =
+                crate::project_files::project_root(&engine, &cwd).map_err(FileError::operation)?;
+            crate::project_files::read_icon(&root, identity, path.as_deref(), &private)
+        })
+        .await
+        .map_err(|_| FileError::operation("Reading the project icon was interrupted."))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, cwd, path);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn project_write_file(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    input: crate::project_files::ProjectWriteText,
+) -> Result<crate::project_files::ProjectWriteResult, crate::project_files::FileError> {
+    use crate::project_files::FileError;
+
+    if window.label() != "main" {
+        return Err(FileError::operation("Project files can only be edited from the main window."));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            let (root, identity) = crate::project_files::project_root(&engine, &input.cwd)
+                .map_err(FileError::operation)?;
+            crate::project_files::write_text(&root, identity, input, &private)
+        })
+        .await
+        .map_err(|_| FileError::operation("Saving the project file was interrupted."))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, input);
+        Err(FileError::operation("Editing project files is unavailable on this platform."))
+    }
+}
+
+#[tauri::command]
+pub async fn project_save_plan(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Host>,
+    cwd: String,
+    path: String,
+    contents: String,
+) -> Result<crate::project_files::SavedProjectPlan, crate::project_files::FileError> {
+    use crate::project_files::FileError;
+
+    if window.label() != "main" {
+        return Err(FileError::operation("Workspace plans can only be saved from the main window."));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let engine = state.engine.clone();
+        let private = state.chat_secret_directory().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let private = crate::project_files::PrivateDirectory::new(&private);
+            let (root, identity) =
+                crate::project_files::project_root(&engine, &cwd).map_err(FileError::operation)?;
+            crate::project_files::save_plan(&root, identity, &path, &contents, &private)
+        })
+        .await
+        .map_err(|_| FileError::operation("Saving the workspace plan was interrupted."))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, cwd, path, contents);
+        Err(FileError::operation("Saving plans to the workspace is unavailable on this platform."))
     }
 }
 
@@ -2366,14 +2642,21 @@ pub async fn preview_html(
 }
 
 #[tauri::command]
-pub async fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    window: tauri::WebviewWindow,
+    initial_path: Option<String>,
+) -> Result<Option<String>, String> {
     if window.label() != "main" {
         return Err("Выбор папки доступен главному окну".into());
     }
     let app = window.app_handle().clone();
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
-        let _ = tx.send(crate::platform::pick_folder(&window));
+        let initial_path = initial_path
+            .as_deref()
+            .map(std::path::Path::new)
+            .filter(|path| path.is_absolute());
+        let _ = tx.send(crate::platform::pick_folder(&window, initial_path));
     })
     .map_err(|_| "Не удалось открыть выбор папки".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {

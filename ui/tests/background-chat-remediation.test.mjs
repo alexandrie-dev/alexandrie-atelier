@@ -20,14 +20,13 @@ test('ordinary T3 Vite overlay keeps side-chat drafts, adds results without send
   assert.doesNotMatch(close, /onlyIfUnused: true/);
 
   const sidePane = await transform('src/t3/base/web/components/chat/SideChatPane.tsx');
-  assert.match(sidePane, /SideChatResultTransfer/);
-  assert.match(sidePane, /assistant_message/);
-  const transfer = await readFile(resolve(ui, 'src/t3-entry/hoh-screens/SideChatResultTransfer.tsx'), 'utf8');
-  assert.match(transfer, /side-chat-result:/);
-  assert.match(transfer, /if \(prompt\.includes\(marker\)\) return/);
-  assert.match(transfer, /disabled=\{!props\.result\.trim\(\) \|\| copied\}/);
-  assert.match(transfer, /draft\.setPrompt\(props\.parentRef/);
-  assert.doesNotMatch(transfer, /startThreadTurn|sendMessage/);
+  assert.match(sidePane, /Bring back/);
+  assert.match(sidePane, /home\?\.canMergeBack\(threadId, parentRef.threadId, mergeRun.id\)/);
+  assert.match(sidePane, /await mergeBack\(/);
+  assert.doesNotMatch(sidePane, /SideChatResultTransfer|startThreadTurn|sendMessage/);
+  const relationships = await transform('src/t3/base/web/components/chat/ThreadRelationshipsControl.tsx');
+  assert.match(relationships, /home\?\.canMergeBack\(props.threadId, mergeTargetThreadId, latestMergeBackRun.id\)/);
+  assert.match(relationships, /if \(!canMerge \|\| !latestMergeBackRun/);
 
   const opener = await transform('src/t3/base/web/components/chat/useSideChat.ts');
   const tabs = await transform('src/t3/base/web/components/RightPanelTabs.tsx');

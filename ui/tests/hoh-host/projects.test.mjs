@@ -71,6 +71,572 @@ test('absolute previews follow the file’s registered project after the chat ch
   ]);
 });
 
+test('the project icon persists independently and can be reset', async t => {
+  const engine = new FakeEngine();
+  const storage = new MemoryStorage();
+  const first = connect(engine, storage);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  await first.client.call('projects.mutate', create('p-icon', '/home/person/Projects/site'));
+  const icon = { kind: 'emoji', emoji: '🛰️' };
+  const update = (client, commandId, projectIcon) => client.call('projects.mutate', {
+    type: 'project.update', projectId: 'p-icon', commandId, projectIcon,
+  });
+  assert.deepEqual((await update(first.client, 'pick-icon', icon)).projectIcon, icon);
+  const second = connect(new FakeEngine(), storage);
+  t.after(() => { second.client.close(); second.host.stop(); });
+  const shell = await second.client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await shell.until(value => value.kind === 'snapshot');
+  assert.deepEqual(snapshot.projects.find(project => project.id === 'p-icon').projectIcon, icon);
+  assert.equal((await update(second.client, 'reset-icon', null)).projectIcon, null);
+});
+
+test('a project file icon is restored and only the saved path resolves for the project', async t => {
+  const cwd = '/home/person/Projects/brand';
+  const storage = new MemoryStorage();
+  const setup = () => {
+    const engine = new FakeEngine();
+    engine.folders.add(cwd);
+    const reads = [];
+    engine.readProjectIcon = async input => {
+      reads.push(input);
+      if (input.path === null) return null;
+      if (input.path !== 'brand/custom.png') throw new Error('No such icon');
+      return {
+        sizeBytes: 7, dataBase64: 'Zml4dHVyZQ==', mimeType: 'image/png',
+        sourcePath: cwd + '/' + input.path, fileRevision: 'native-icon-v1',
+      };
+    };
+    const connection = connect(engine, storage, { os: 'linux', arch: 'x64' });
+    t.after(() => { connection.client.close(); connection.host.stop(); });
+    return { ...connection, reads };
+  };
+  const first = setup();
+  await first.client.call('projects.mutate', create('brand', cwd));
+  const update = (client, faviconPath) => client.call('projects.mutate', {
+    type: 'project.update', projectId: 'brand', commandId: 'choose-file-icon', projectIcon: null, faviconPath,
+  });
+  assert.equal((await update(first.client, 'brand/custom.png')).faviconPath, 'brand/custom.png');
+  await assert.rejects(() => update(first.client, '../outside.png'));
+  await assert.rejects(() => update(first.client, 'missing.png'));
+  const second = setup();
+  const getIcon = (root, path) => second.client.call('assets.createUrl', {
+    resource: { _tag: 'project-favicon', cwd: root, path },
+  });
+  assert.match((await getIcon(cwd, 'forged-cache-hint.png')).relativeUrl, /^blob:/);
+  assert.deepEqual(second.reads, [{ cwd, path: 'brand/custom.png' }]);
+  assert.match((await getIcon('/home/person/AnotherProject')).relativeUrl, /project-favicon-missing$/);
+  assert.equal(second.reads.length, 1);
+  assert.equal((await update(second.client, null)).faviconPath, null);
+  assert.match((await getIcon(cwd)).relativeUrl, /project-favicon-missing$/);
+  assert.equal(second.reads.at(-1).path, null);
+});
+
+function managedProjectEngine(commitError) {
+  const engine = new FakeEngine();
+  const roots = '/home/person/Atelier Projects';
+  const projectPath = roots + '/rapport-demo';
+  const names = [];
+  engine.newProjectsRoot = async () => roots;
+  engine.createNamedProject = async name => {
+    names.push(name);
+    engine.folders.add(projectPath);
+    return { workspaceRoot: projectPath, ...(commitError ? { commitError } : {}) };
+  };
+  return { engine, roots, projectPath, names };
+}
+
+test('New Project advertises the native root, registers the folder and opens chats there after restart', async t => {
+  const { engine, roots, projectPath, names } = managedProjectEngine('Set Git user.name and user.email.');
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage);
+  t.after(() => { client.close(); host.stop(); });
+  assert.equal((await client.call('server.getConfig', {})).newProjectsRoot, roots);
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  const created = await client.call('projects.createNew', { name: '  Rapport Démo  ' });
+  assert.deepEqual(names, ['Rapport Démo']);
+  assert.equal(created.workspaceRoot, projectPath);
+  assert.equal(created.commitError, 'Set Git user.name and user.email.');
+  assert(engine.projectFolders.has(projectPath));
+  assert(!engine.requests.some(entry => entry.method === 'session/prompt'));
+  const event = await shell.until(value => value.kind === 'project.updated' && value.project.id === created.projectId);
+  assert.equal(event.project.title, 'Rapport Démo');
+  assert.equal(event.project.workspaceRoot, projectPath);
+
+  const restartedEngine = new FakeEngine({ folders: [...engine.folders] });
+  const restarted = connect(restartedEngine, storage);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const restartedShell = await restarted.client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await restartedShell.until(value => value.kind === 'snapshot');
+  assert(snapshot.projects.some(project => project.id === created.projectId && project.workspaceRoot === projectPath));
+  await restarted.client.call('orchestration.launchThread', {
+    commandId: 'new-project-chat', threadId: 'new-project-chat', projectId: created.projectId, title: 'First chat',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+    interactionMode: 'default', workspaceStrategy: { type: 'root' },
+    initialMessage: { messageId: 'first-message', text: 'Start here', attachments: [] },
+  });
+  const bound = restartedEngine.requests.findIndex(entry => entry.method === 'session/working-directory/set' && entry.params.path === projectPath);
+  const prompt = restartedEngine.requests.findIndex(entry => entry.method === 'session/prompt');
+  assert(bound >= 0 && prompt > bound);
+});
+
+test('New Project reports the published path if the sidebar cannot be saved', async t => {
+  const { engine, roots, projectPath } = managedProjectEngine();
+  const storage = new MemoryStorage();
+  const write = storage.setItem.bind(storage);
+  let quota = false;
+  storage.setItem = (key, value) => {
+    if (quota && key === 'hoh-host.projects.v1') throw new Error('Quota exhausted');
+    write(key, value);
+  };
+  const { host, client } = connect(engine, storage);
+  t.after(() => { client.close(); host.stop(); });
+  assert.equal((await client.call('server.getConfig', {})).newProjectsRoot, roots);
+  quota = true;
+  const result = await client.request('projects.createNew', { name: 'Rapport Démo' });
+  const failure = failureOf(result);
+  assert.equal(failure._tag, 'OrchestrationDispatchCommandError');
+  assert(failure.message.includes(projectPath));
+  assert.match(failure.message, /Local folder/);
+  const shell = await client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await shell.until(value => value.kind === 'snapshot');
+  assert(!snapshot.projects.some(project => project.workspaceRoot === projectPath));
+  quota = false;
+  assert.equal((await client.call('projects.mutate', create('recovered', projectPath))).workspaceRoot, projectPath);
+});
+
+const worktreeProject = '/home/person/Projects/site';
+const exampleWorktree = '/home/person/Atelier Worktrees/site-topic';
+const worktreePlatform = { os: 'linux', arch: 'x64' };
+const worktreeLaunch = (threadId, workspaceStrategy, message = 'Work here') => ({
+  commandId: 'launch-' + threadId, threadId, projectId: 'site-project', title: 'Topic work',
+  modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required',
+  interactionMode: 'default', workspaceStrategy,
+  initialMessage: { messageId: 'message-' + threadId, text: message, attachments: [] },
+});
+
+function worktreeFixture(engine, options = {}) {
+  const calls = [];
+  engine.folders.add(exampleWorktree);
+  engine.projectWorktree = async input => {
+    calls.push(input);
+    assert.equal(input.cwd, worktreeProject);
+    if (input.request.type === 'reuse' && input.request.worktreePath !== exampleWorktree) {
+      throw new Error('This folder is no longer a worktree of the selected project.');
+    }
+    return { path: exampleWorktree, branch: 'topic', repositoryId: '1:2', checkoutId: options.changed ? '1:4' : '1:3' };
+  };
+  engine.projectGit = async input => ({ isRepo: input.cwd === exampleWorktree });
+  return calls;
+}
+
+test('workspace edits require a live checkout and revision without replacing the create-only plan route', async t => {
+  const engine = new FakeEngine();
+  worktreeFixture(engine);
+  const entry = { path: 'notes.txt', kind: 'file' };
+  engine.files = [entry];
+  const calls = [];
+  engine.readProjectFile = async ({ path }) => ({
+    relativePath: path, contents: 'old', byteLength: 3, truncated: false, exists: true, fileRevision: 'disk',
+  });
+  engine.writeProjectFile = async input => {
+    calls.push(['edit', input]);
+    if (input.expectedFileRevision !== 'disk') throw { failure: 'file_changed', message: 'File changed.' };
+    return { relativePath: input.path, fileRevision: 'saved' };
+  };
+  engine.saveProjectPlan = async input => {
+    calls.push(['plan', input]);
+    return { relativePath: input.path };
+  };
+  const { host, client } = connect(engine, new MemoryStorage(), worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  await client.call('orchestration.launchThread', worktreeLaunch('edit-worktree', { type: 'worktree', baseRef: 'main' }));
+
+  const input = { cwd: exampleWorktree, relativePath: 'notes.txt' };
+  const files = await client.call('projects.searchEntries', { cwd: exampleWorktree, query: 'notes', limit: 20 });
+  assert.deepEqual(files.entries, [entry]);
+  const read = await client.call('projects.readFile', input);
+  assert.equal(read.fileRevision, 'disk');
+  const request = { ...input, contents: 'new', expectedFileRevision: read.fileRevision };
+  assert.deepEqual(await client.call('projects.writeFile', request), { relativePath: 'notes.txt', fileRevision: 'saved' });
+  assert.deepEqual(calls[0], ['edit', {
+    cwd: exampleWorktree, path: 'notes.txt', contents: 'new', expectedFileRevision: 'disk',
+    identity: { repositoryId: '1:2', checkoutId: '1:3' },
+  }]);
+  assert.equal(failureOf(await client.request('projects.writeFile', {
+    ...request, expectedFileRevision: 'stale',
+  })).failure, 'file_changed');
+  assert.equal(failureOf(await client.request('projects.writeFile', {
+    ...request, cwd: `${exampleWorktree}/nested`,
+  }))._tag, 'ProjectWriteFileError');
+  assert.deepEqual(await client.call('projects.writeFile', {
+    cwd: exampleWorktree, relativePath: 'plan.md', contents: '# Plan',
+  }), { relativePath: 'plan.md' });
+  assert.deepEqual(calls.at(-1), ['plan', { cwd: exampleWorktree, path: 'plan.md', contents: '# Plan' }]);
+  assert.equal(calls.length, 3);
+});
+
+test('worktree launch binds the real folder before prompting and restores the branch and project', async t => {
+  const engine = new FakeEngine();
+  const calls = worktreeFixture(engine);
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  assert.equal((await client.call('server.getConfig', {})).environment.capabilities.localWorktrees, true);
+  const created = await client.call('orchestration.launchThread', worktreeLaunch('in-worktree', { type: 'worktree', baseRef: 'main' }));
+  assert.equal(calls[0].request.type, 'create');
+  assert.equal(calls[0].request.baseRef, 'main');
+  assert.equal(created.projection.thread.worktreePath, exampleWorktree);
+  assert.equal(created.projection.thread.branch, 'topic');
+  const registeredAt = engine.requests.findIndex(({ method, params }) => method === 'hoh/workspace/add' && params.cwd === exampleWorktree);
+  const boundAt = engine.requests.findIndex(({ method, params }) => method === 'session/working-directory/set' && params.path === exampleWorktree);
+  const promptAt = engine.requests.findIndex(({ method }) => method === 'session/prompt');
+  assert(registeredAt >= 0 && registeredAt < boundAt && boundAt < promptAt);
+  assert.equal(engine.starts[0]?.cwd, exampleWorktree);
+  assert.equal(JSON.parse(storage.getItem('hoh-host.thread-metadata.v1'))['in-worktree'].worktree.path, exampleWorktree);
+  assert.equal((await client.call('vcs.refreshStatus', { cwd: exampleWorktree })).isRepo, true);
+  engine.emitEvent('in-worktree', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  const restartedCalls = worktreeFixture(restartedEngine);
+  const restarted = connect(restartedEngine, storage, worktreePlatform);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const shell = await restarted.client.stream('orchestration.subscribeShell', {});
+  const entry = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.some(thread => thread.id === 'in-worktree'));
+  const thread = entry.snapshot.threads.find(thread => thread.id === 'in-worktree');
+  assert.equal(thread.projectId, 'site-project');
+  assert.equal(thread.branch, 'topic');
+  assert.equal(thread.worktreePath, exampleWorktree);
+  const second = worktreeLaunch('in-worktree', { type: 'root' }, 'Continue in the same folder');
+  second.initialMessage.messageId = 'message-after-restart';
+  await restarted.client.call('orchestration.launchThread', second);
+  assert.equal(restartedEngine.starts[0]?.cwd, exampleWorktree);
+  assert.deepEqual(restartedCalls.map(call => call.request.type), ['reuse']);
+});
+
+test('forks, edited turns, side chats and delegated tasks retain the verified worktree', async t => {
+  const engine = new FakeEngine();
+  worktreeFixture(engine);
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  const source = 'worktree-parent';
+  const originalMessage = 'message-' + source;
+  const dispatch = command => client.call('orchestration.dispatchCommand', command);
+  const projection = threadId => client.call('orchestration.getThreadProjection', { threadId });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  await client.call('orchestration.launchThread', worktreeLaunch(source, { type: 'worktree', baseRef: 'main' }));
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: source });
+  await stream.until(frame => frame.projection?.messages.some(message => message.id === originalMessage));
+  engine.emitEvent(source, 'assistant/message', { turn: 1, step: 1, message: { id: 'answer', content: [{ type: 'text', text: 'Ready to branch' }] } });
+  engine.emitEvent(source, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitStatus(source, 'idle');
+
+  const runId = (await projection(source)).runs.find(run => run.userMessageId === originalMessage).id;
+  const common = { type: 'thread.fork', sourceThreadId: source, createdBy: 'user', creationSource: 'web' };
+  await dispatch({ ...common, commandId: 'fork-worktree-command', targetThreadId: 'worktree-fork', sourcePoint: { type: 'run', runId } });
+  await dispatch({ ...common, commandId: 'side-worktree-command', targetThreadId: 'worktree-side', sourcePoint: { type: 'latest_stable' }, sideChat: true });
+  const edited = await host.editUserMessage(source, originalMessage, 'Edited task');
+  const point = host.home.delegationParentPoint(source);
+  await dispatch({
+    type: 'delegated_task.request', commandId: 'worktree-task', parentThreadId: source,
+    parentRunId: point.runId, parentNodeId: point.nodeId, task: 'Delegated task',
+    createdBy: 'user', creationSource: 'web', modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' },
+    runtimeMode: 'approval-required', interactionMode: 'default',
+  });
+  const childIds = ['worktree-fork', 'worktree-side', edited, 'hoh-task-worktree-task'];
+  for (const id of childIds) {
+    const { thread } = await projection(id);
+    assert.deepEqual([thread.projectId, thread.branch, thread.worktreePath], ['site-project', 'topic', exampleWorktree]);
+    assert.equal(JSON.parse(storage.getItem('hoh-host.thread-metadata.v1'))[id].worktree.checkoutId, '1:3');
+  }
+  assert.deepEqual(engine.starts.map(start => [start.sessionId, start.cwd]), [
+    [source, exampleWorktree], [edited, exampleWorktree], ['hoh-task-worktree-task', exampleWorktree],
+  ]);
+
+  const reopenedEngine = new FakeEngine({ store: engine.store });
+  worktreeFixture(reopenedEngine, { changed: true });
+  const reopened = connect(reopenedEngine, storage, worktreePlatform);
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const reloaded = await reopened.client.call('orchestration.getThreadProjection', { threadId: 'worktree-fork' });
+  assert.equal(reloaded.thread.worktreePath, exampleWorktree);
+  await assert.rejects(reopened.client.call('orchestration.launchThread', worktreeLaunch('worktree-fork', { type: 'root' })), /worktree folder or repository has changed/);
+  assert.deepEqual(reopenedEngine.starts, []);
+});
+
+test('a delegated task uses its own worktree at the linked parent commit before sending and after retry', async t => {
+  const source = 'isolated-delegation-parent';
+  const commandId = 'isolated-task';
+  const childId = 'hoh-task-' + commandId;
+  const childPath = '/home/person/Atelier Worktrees/delegated-task';
+  const sourceHead = 'f'.repeat(40);
+  const checkout = { path: childPath, branch: 'atelier-chat-child', head: sourceHead, repositoryId: '1:2', checkoutId: '1:5' };
+  const fixture = (engine, parentHead) => {
+    const calls = worktreeFixture(engine);
+    const baseWorktree = engine.projectWorktree;
+    engine.folders.add(childPath);
+    engine.projectWorktree = async input => {
+      assert.equal(input.cwd, worktreeProject);
+      if (input.request.threadId === childId || input.request.worktreePath === childPath) {
+        calls.push(input);
+        return checkout;
+      }
+      return { ...await baseWorktree(input), head: parentHead };
+    };
+    return calls;
+  };
+  const engine = new FakeEngine();
+  const calls = fixture(engine, sourceHead);
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  await client.call('orchestration.launchThread', worktreeLaunch(source, { type: 'existing_worktree', worktreePath: exampleWorktree }));
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: source });
+  await stream.until(frame => frame.projection?.messages.some(message => message.id === 'message-' + source));
+  const point = host.home.delegationParentPoint(source);
+  assert.equal(point.gitProjectRoot, worktreeProject);
+  const command = {
+    type: 'delegated_task.request', commandId, parentThreadId: source, parentRunId: point.runId, parentNodeId: point.nodeId,
+    task: 'Review from another checkout', createdBy: 'user', creationSource: 'web',
+    modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required', interactionMode: 'default',
+    workspaceStrategy: { type: 'worktree', baseRef: 'HEAD', startFromOrigin: false },
+  };
+  const request = engine.request.bind(engine);
+  let loseBindReceipt = true;
+  engine.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'session/working-directory/set' && params.sessionId === childId && loseBindReceipt) {
+      loseBindReceipt = false;
+      throw new Error('Lost working directory receipt');
+    }
+    return result;
+  };
+  await assert.rejects(client.call('orchestration.dispatchCommand', command), /Lost working directory receipt/);
+  assert.equal(engine.starts.length, 1);
+  assert.equal(engine.store.get(childId).cwd, childPath);
+  assert.deepEqual(calls.filter(call => call.request.type === 'create').map(call => call.request), [
+    { type: 'create', threadId: childId, baseRef: sourceHead, branch: undefined },
+  ]);
+  assert.equal(engine.store.get(source).cwd, exampleWorktree);
+
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  const restartedCalls = fixture(restartedEngine, 'e'.repeat(40));
+  const restarted = connect(restartedEngine, storage, worktreePlatform);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const delegate = value => restarted.client.call('orchestration.dispatchCommand', value);
+  await delegate(command);
+  await delegate(command);
+  const { thread } = await restarted.client.call('orchestration.getThreadProjection', { threadId: childId });
+  assert.deepEqual([thread.projectId, thread.branch, thread.worktreePath], ['site-project', checkout.branch, childPath]);
+  assert.equal(thread.lineage.parentThreadId, source);
+  assert.equal(restartedEngine.starts.length, 1);
+  assert.deepEqual(restartedEngine.starts[0], { sessionId: childId, executor: 'codex', cwd: childPath });
+  assert(!restartedCalls.some(call => call.request.type === 'create'));
+  assert(!restartedEngine.requests.some(request => request.method === 'session/working-directory/set'));
+  await assert.rejects(delegate({ ...command, workspaceStrategy: undefined }), /already has its own worktree/);
+});
+
+test('a linked branch can open a second chat and a changed checkout blocks sending', async t => {
+  const engine = new FakeEngine();
+  const calls = worktreeFixture(engine);
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  const strategy = { type: 'existing_worktree', worktreePath: exampleWorktree, branch: 'topic' };
+  const result = await client.call('orchestration.launchThread', worktreeLaunch('reusing', strategy));
+  assert.equal(result.projection.thread.worktreePath, exampleWorktree);
+  assert.deepEqual(calls[0].request, { type: 'reuse', worktreePath: exampleWorktree, branch: 'topic' });
+  const refused = await client.request('orchestration.launchThread', worktreeLaunch('wrong-tree', { ...strategy, worktreePath: '/private/other-tree' }));
+  assert.match(failureOf(refused).message, /no longer a worktree/);
+  assert(!engine.requests.some(({ method, params }) => method === 'session/working-directory/set' && params.sessionId === 'wrong-tree'));
+  assert.equal(engine.starts.length, 1);
+  engine.emitEvent('reusing', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  worktreeFixture(restartedEngine, { changed: true });
+  const restarted = connect(restartedEngine, storage, worktreePlatform);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const next = worktreeLaunch('reusing', { type: 'root' }, 'Do not use the replacement folder');
+  next.initialMessage.messageId = 'message-after-replacement';
+  const blocked = await restarted.client.request('orchestration.launchThread', next);
+  assert.match(failureOf(blocked).message, /saved worktree folder or repository has changed/);
+  assert.equal(restartedEngine.starts.length, 0);
+});
+
+test('Git writes carry the chat worktree identity and report a typed pull conflict', async t => {
+  const engine = new FakeEngine();
+  worktreeFixture(engine);
+  const writes = [];
+  engine.projectGitWrite = async request => {
+    writes.push(request);
+    if (request.mutation.type === 'pull') throw { message: 'Your branch and its upstream have diverged.' };
+    if (request.mutation.type === 'switchRef') return { refName: request.mutation.refName };
+    return { status: 'created', commitSha: 'abc', subject: request.mutation.message };
+  };
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  assert.equal((await client.call('server.getConfig', {})).environment.capabilities.localGitWrite, true);
+  const strategy = { type: 'existing_worktree', worktreePath: exampleWorktree, branch: 'topic' };
+  await client.call('orchestration.launchThread', worktreeLaunch('git-write', strategy));
+
+  const commit = await client.stream('git.runStackedAction', {
+    cwd: exampleWorktree, actionId: 'act1', threadId: 'git-write', action: 'commit',
+    commitMessage: 'Selected changes', filePaths: ['src/main.ts'],
+  });
+  const finished = await commit.until(event => event.kind === 'action_finished');
+  assert.equal(finished.result.commit.status, 'created');
+  assert.deepEqual(writes, [{
+    cwd: exampleWorktree,
+    mutation: { type: 'commit', message: 'Selected changes', filePaths: ['src/main.ts'] },
+    identity: { repositoryId: '1:2', checkoutId: '1:3' },
+  }]);
+
+  await client.call('vcs.switchRef', { cwd: exampleWorktree, refName: 'release', threadId: 'git-write' });
+  assert.equal(JSON.parse(storage.getItem('hoh-host.thread-metadata.v1'))['git-write'].worktree.branch, 'release');
+  const result = await client.request('vcs.pull', { cwd: exampleWorktree, threadId: 'git-write' });
+  assert.equal(failureOf(result)._tag, 'GitCommandError');
+  assert.match(failureOf(result).detail, /upstream have diverged/);
+  const other = await client.request('vcs.switchRef', { cwd: '/private/another-repo', refName: 'main' });
+  assert.match(failureOf(other).detail, /Open this folder as a project/);
+  const main = await client.request('vcs.pull', { cwd: worktreeProject, threadId: 'git-write' });
+  assert.match(failureOf(main).detail, /attached to a different Git checkout/);
+  assert(writes.every(write => write.cwd === exampleWorktree && write.identity?.checkoutId === '1:3'));
+});
+
+test('removing an owned worktree protects other chats and keeps the owner history read-only', async t => {
+  const engine = new FakeEngine();
+  const calls = worktreeFixture(engine);
+  const projectWorktree = engine.projectWorktree;
+  let dirty = true;
+  engine.projectWorktree = async input => {
+    const result = await projectWorktree(input);
+    if (input.request.type === 'remove' && dirty) throw new Error('This worktree has extra files.');
+    return result;
+  };
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  const strategy = { type: 'worktree', baseRef: 'main' };
+  const id = 'removes-worktree';
+  const launched = await client.call('orchestration.launchThread', worktreeLaunch(id, strategy));
+  assert.equal(launched.projection.thread.localWorktree.state, 'managed');
+  const input = { cwd: worktreeProject, path: exampleWorktree, threadId: id };
+  assert.match(failureOf(await client.request('vcs.removeWorktree', { ...input, force: true })).detail, /Confirm removal/);
+  assert.match(failureOf(await client.request('vcs.removeWorktree', input)).detail, /current turn/);
+  assert(!calls.some(call => call.request.type === 'remove'));
+  engine.emitEvent(id, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  engine.emitStatus(id, 'idle');
+
+  const metadataKey = 'hoh-host.thread-metadata.v1';
+  const saved = JSON.parse(storage.getItem(metadataKey));
+  storage.setItem(metadataKey, JSON.stringify({ ...saved, 'trashed-worktree-chat': { worktree: saved[id].worktree } }));
+  assert.match(failureOf(await client.request('vcs.removeWorktree', input)).detail, /Another chat or project/);
+  storage.setItem(metadataKey, JSON.stringify(saved));
+  assert.match(failureOf(await client.request('vcs.removeWorktree', input)).detail, /extra files/);
+  assert.equal((await client.call('orchestration.getThreadProjection', { threadId: id })).thread.localWorktree.state, 'managed');
+
+  dirty = false;
+  await client.call('vcs.removeWorktree', input);
+  assert.deepEqual(calls.at(-1), { cwd: worktreeProject, request: {
+    type: 'remove', threadId: id, worktreePath: exampleWorktree, identity: { repositoryId: '1:2', checkoutId: '1:3' },
+  } });
+  assert.equal(JSON.parse(storage.getItem(metadataKey))[id].worktree.removed, true);
+  assert.equal((await client.call('vcs.refreshStatus', { cwd: exampleWorktree })).isRepo, false);
+
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  worktreeFixture(restartedEngine);
+  const restarted = connect(restartedEngine, storage, worktreePlatform);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const shell = await restarted.client.stream('orchestration.subscribeShell', {});
+  await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.some(thread => thread.id === id));
+  const history = await restarted.client.call('orchestration.getThreadProjection', { threadId: id });
+  assert.equal(history.thread.localWorktree.state, 'removed');
+  assert(history.turnItems.some(item => item.type === 'user_message'));
+  assert(!restartedEngine.requests.some(({ method, params }) => method === 'session/resume' && params.sessionId === id));
+  const next = worktreeLaunch(id, { type: 'root' }, 'Must not go to the main checkout');
+  next.initialMessage.messageId = 'message-after-removal';
+  const blocked = await restarted.client.request('orchestration.launchThread', next);
+  assert.match(failureOf(blocked).message, /worktree was removed/);
+  assert.equal(restartedEngine.starts.length, 0);
+});
+
+test('links and unlinks a pull request in the chat checkout, keeping the link after reopening', async t => {
+  const engine = new FakeEngine();
+  worktreeFixture(engine);
+  const gitReads = [];
+  engine.projectGit = async input => {
+    gitReads.push(input);
+    return { remotes: [{ name: 'origin', url: 'https://github.com/demo/checkout.git' }] };
+  };
+  const storage = new MemoryStorage();
+  const { host, client } = connect(engine, storage, worktreePlatform);
+  t.after(() => { client.close(); host.stop(); });
+  await client.call('projects.mutate', create('site-project', worktreeProject));
+  const id = 'chat-with-verified-pr';
+  await client.call('orchestration.launchThread', worktreeLaunch(id, { type: 'worktree', baseRef: 'main' }));
+  assert.equal((await client.call('server.getConfig', {})).environment.capabilities.localPullRequestLinks, true);
+  const identity = await host.home.pullRequestRepository(id);
+  assert.equal(identity.canonicalKey, 'github.com/demo/checkout');
+
+  const key = { threadId:id, host:'github.com', repository:'demo/checkout', number:42 };
+  const link = { type:'thread.pull-request.link', commandId:'link-own-pr', ...key, source:'manual',
+    url:'https://github.com/demo/checkout/pull/42?token=synthetic-to-strip#discussion_r42' };
+  for (const [commandId, repository, url] of [
+    ['link-foreign-pr', 'demo/unrelated', 'https://github.com/demo/unrelated/pull/42'],
+    ['link-wrong-port', 'demo/checkout', 'https://github.com:8443/demo/checkout/pull/42'],
+  ]) {
+    const refused = await client.request('orchestration.dispatchCommand', { ...link, commandId, repository, url });
+    assert.match(failureOf(refused).message, /does not match any remote/);
+  }
+  await client.call('orchestration.dispatchCommand', link);
+  await client.call('orchestration.dispatchCommand', { ...link, commandId:'link-same-pr-again' });
+  assert(gitReads.length > 0);
+  for (const read of gitReads) assert.deepEqual(read, { cwd:exampleWorktree, query: {
+    action:'repositoryRemotes', identity:{ repositoryId:'1:2', checkoutId:'1:3' },
+  } });
+
+  const metadataKey = 'hoh-host.thread-metadata.v1';
+  const saved = JSON.parse(storage.getItem(metadataKey))[id].pullRequests;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].url, 'https://github.com/demo/checkout/pull/42');
+  assert.equal(saved[0].snapshot, null);
+  const restartedEngine = new FakeEngine({ store: engine.store });
+  worktreeFixture(restartedEngine);
+  const restarted = connect(restartedEngine, storage, worktreePlatform);
+  t.after(() => { restarted.client.close(); restarted.host.stop(); });
+  const shell = await restarted.client.stream('orchestration.subscribeShell', {});
+  const snapshot = await shell.until(value => value.kind === 'snapshot' && value.snapshot.threads.some(thread => thread.id === id));
+  assert.deepEqual(snapshot.snapshot.threads.find(thread => thread.id === id).pullRequests, saved);
+  assert.deepEqual((await restarted.client.call('orchestration.getThreadProjection', { threadId:id })).thread.pullRequests, saved);
+  await restarted.client.call('orchestration.dispatchCommand', { type:'thread.pull-request.unlink', commandId:'unlink-own-pr', ...key });
+  assert.deepEqual(JSON.parse(storage.getItem(metadataKey))[id].pullRequests, []);
+  assert.equal(restartedEngine.starts.length, 0);
+});
+
+test('project content search uses the desktop search only for an opened project', async t => {
+  const cwd = '/home/person/Projects/site';
+  const input = { cwd, query: ' fox ', limit: 3, caseSensitive: false, wholeWord: true, useRegex: false };
+  const expected = { matches: [{ path: 'note.md', lineNumber: 2, lineContent: '🦊 Fox foxes', matchRanges: [{ start: 3, end: 6 }] }], truncated: false };
+  const engine = new FakeEngine();
+  const calls = [];
+  engine.searchProjectContents = async request => { calls.push(request); return expected; };
+  const { host, client } = connect(engine, null);
+  t.after(() => { client.close(); host.stop(); });
+  const rejected = await client.request('projects.searchContents', input);
+  assert.equal(failureOf(rejected)._tag, 'ProjectSearchContentsError');
+  assert.equal(calls.length, 0);
+
+  await client.call('projects.mutate', create('search-project', cwd));
+  assert.deepEqual(await client.call('projects.searchContents', input), expected);
+  assert.deepEqual(calls, [input]);
+});
+
 test('project paths keep trailing spaces and a changed resolved folder refuses the first message', async () => {
   const spaced = '/home/person/Projects/site ';
   const engine = new FakeEngine({ folders: ['/home/person/Documents/HoH', spaced, '/home/person/Projects/site'] });

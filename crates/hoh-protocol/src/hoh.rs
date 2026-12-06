@@ -1,6 +1,7 @@
 //! HoH additions. Open design decisions are documented in PORT_NOTES.md.
 use crate::{
-    ApprovalOutcome, JsonObject, SecretString, SessionEvent, WorkingDirectoryRootIdentity, choices,
+    ApprovalOutcome, JsonObject, SecretString, SessionEvent, SessionInteractionMode,
+    WorkingDirectoryRootIdentity, choices,
     object, optional,
 };
 use schemars::JsonSchema;
@@ -41,6 +42,8 @@ pub struct StopGeneration {
     pub source: String,
     pub generation: u64,
     pub run_id: String,
+    #[serde(default)]
+    pub hold_queue: bool,
 }
 
 impl StopGeneration {
@@ -72,6 +75,30 @@ pub struct QueuedMessageCancelParams {
     pub message_id: String,
 }
 object!(QueuedMessageCancelResult { cancelled: bool });
+object!(SessionForceStopParams {
+    session_id: String,
+    message_id: String
+});
+choices!(SessionForceStopOutcome { Released => "released", Releasing => "releasing", Superseded => "superseded" });
+object!(SessionForceStopResult {
+    outcome: SessionForceStopOutcome
+});
+optional!(SessionQueueResumeParams {
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    message_id: Option<String>,
+});
+object!(SessionQueueResumeResult { resumed: bool });
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutorCommandOutputParams {
+    pub session_id: String,
+    pub turn: u64,
+    pub call_id: String,
+}
+object!(CommandOutputSnapshot { text: String, truncated: bool });
+object!(ExecutorCommandOutputResult { output: Option<CommandOutputSnapshot> });
 object!(JobOutputParams {
     id: String,
     session_id: String,
@@ -124,6 +151,18 @@ object!(SessionSideChat {
     parent_session_id: String,
     seed_end_seq: u64
 });
+optional!(SessionDelegation {
+    parent_session_id: String,
+    root_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    model_initiated: Option<bool>,
+});
+object!(SessionForkOrigin {
+    parent_session_id: String,
+    root_session_id: String,
+    source_turn_end_seq: u64
+});
 choices!(SessionChatTitleKind { Pending => "pending", Automatic => "automatic", Manual => "manual" });
 object!(SessionChatTitle {
     kind: SessionChatTitleKind,
@@ -155,6 +194,12 @@ optional!(SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     side_chat: Option<SessionSideChat>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    fork_origin: Option<SessionForkOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    delegation: Option<SessionDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     chat_title: Option<SessionChatTitle>,
@@ -252,13 +297,49 @@ object!(SessionForkForEditResult {
     session_id: String,
     attachments: Vec<Value>
 });
-object!(SessionForkSideChatParams {
+optional!(SessionForkSideChatParams {
     session_id: String,
-    target_session_id: String
+    target_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    include_active_prompt: Option<bool>,
 });
 object!(SessionForkSideChatResult {
     session_id: String,
     seed_end_seq: u64
+});
+object!(SessionForkAtTurnParams {
+    session_id: String,
+    target_session_id: String,
+    turn_end_seq: u64,
+    title: String
+});
+object!(SessionForkAtTurnResult {
+    session_id: String,
+    seed_end_seq: u64
+});
+object!(SessionDelegateTaskParams {
+    session_id: String,
+    target_session_id: String,
+    parent_message_seq: u64,
+    command_id: String,
+    executor: String,
+    model: String,
+    title: String,
+    cwd: String
+});
+object!(SessionDelegatedCompletionWakeParams {
+    session_id: String,
+    child_session_id: String,
+    child_turn_end_seq: u64
+});
+choices!(DelegatedCompletionWakeStatus { Queued => "queued", Deferred => "deferred", Disposed => "disposed" });
+object!(SessionDelegatedCompletionWakeResult { status: DelegatedCompletionWakeStatus });
+object!(SessionMergeBackParams {
+    session_id: String,
+    source_session_id: String,
+    source_turn_end_seq: u64,
+    command_id: String
 });
 choices!(EmployeeStatus { Working => "working", Waiting => "waiting", Sleeping => "sleeping" });
 choices!(InternetMode { Ask => "ask", Public => "public", Deny => "deny" });
@@ -787,12 +868,19 @@ object!(ArtifactPresented {
     run_id: String,
     session_id: String
 });
-object!(ApprovalPending {
+optional!(ApprovalPending {
     approval_id: String,
     session_id: String,
     risk: Risk,
     human_text: String,
-    expires_at: u64
+    expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    details: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    can_allow_for_session: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    supports_rejection_feedback: bool,
 });
 object!(ApprovalResolved {
     approval_id: String,
@@ -835,6 +923,13 @@ pub struct HostApprovalDecision {
     #[schemars(length(min = 1, max = 128), regex(pattern = "^[A-Za-z0-9_.:-]+$"))]
     pub approval_id: String,
     pub outcome: ApprovalOutcome,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub feedback: Option<SecretString>,
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
     pub mac: String,
 }
@@ -953,6 +1048,28 @@ pub struct ExecutorTitleCancelParams {
     pub cancellation_id: String,
 }
 object!(ExecutorTitleCancelResult { cancelled: bool });
+object!(ExecutorSessionRestartResult { restarted: bool });
+object!(ExecutorPromptSuggestionParams { session_id: String, turn_end_seq: u64 });
+optional!(ExecutorPromptSuggestionResult {
+    #[schemars(required)]
+    text: Option<String>,
+});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutorFeedbackUploadParams {
+    pub session_id: String,
+    pub native_session_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+}
+object!(ExecutorFeedbackUploadResult {
+    feedback_id: String
+});
 optional!(ExecutorAccessSetParams {
     executor: String,
     mode: ExecutorAccessMode,
@@ -996,6 +1113,8 @@ optional!(ExecutorSessionAccess {
     runtime_mode: Option<ExecutorRuntimeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     running_runtime_mode: Option<ExecutorRunningRuntimeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    running_interaction_mode: Option<SessionInteractionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     builtin: Option<bool>,
     pending: bool
@@ -1063,6 +1182,11 @@ optional!(ExecutorDiscoverResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     #[schemars(required)]
     supported_runtime_modes: Option<Vec<ExecutorRuntimeMode>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    supports_plan_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    supports_fresh_context: Option<bool>,
 });
 choices!(ExecutorLimitsState {
     Available => "available",
@@ -1117,6 +1241,8 @@ optional!(ExecutorCommand {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
     argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    preview_id: Option<String>,
 });
 optional!(ExecutorCommandsResult {
     executor: String,
@@ -1127,6 +1253,15 @@ optional!(ExecutorCommandsResult {
     #[schemars(required)]
     skills_error: Option<String>,
 });
+// Read the instruction file recorded by the native skill catalog for this executor and folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutorSkillReadParams {
+    pub executor: String,
+    pub cwd: String,
+    pub skill_id: String,
+}
+object!(ExecutorSkillReadResult { contents: String });
 // `hoh/workspace/add` (HOH-41): a folder the person added as a project in the main window; the
 // engine keeps it (next to its profile) as a folder `/`, `$` and `@` answer for before the
 // project's first conversation. Privileged. The answer is the folder as the engine resolved it.

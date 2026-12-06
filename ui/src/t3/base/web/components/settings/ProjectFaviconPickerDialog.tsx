@@ -43,6 +43,7 @@ export function canPickExternalProjectFavicon(cwd: string, platform: string): bo
 }
 
 export function ProjectFaviconPickerDialog(props: {
+  readonly acceptsPath?: (path: string) => boolean;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly onOpenChange: (open: boolean) => void;
@@ -73,7 +74,7 @@ export function ProjectFaviconPickerDialog(props: {
   const items: CommandPaletteActionItem[] = getProjectFilePickerMatches(
     result.entries,
     result.matchedQuery,
-  ).map((match) => ({
+  ).filter((match) => props.acceptsPath?.(match.path) ?? true).map((match) => ({
     kind: "action",
     value: `project-favicon:${match.path}`,
     searchTerms: [match.name, match.path],

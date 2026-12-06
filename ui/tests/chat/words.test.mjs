@@ -8,12 +8,11 @@ import { join, relative, resolve } from 'node:path';
 const UI = resolve(import.meta.dirname, '../..');
 const ROOT = resolve(UI, '..');
 const FORBIDDEN = [/API-ключ/i, /\/v1/, /провайдер/i, /движок|движк/i, /песочниц/i, /Только чтение/i, /Команда завершена/i, /Неизвестная ошибка/i, /код /i];
-/** The only places where a listed word is a value, not a text: model addresses and the exact local image-reference namespace pattern. */
+/** Model addresses are configuration values. */
 const ALLOWED = [
   { file: 'screens/firstrun/FirstRun.tsx', line: /const LOCAL_ADDRESS = /},
   { file: 't3-entry/hoh-screens/ModelConnectionSettings.tsx', line: /^const LOCAL_DEFAULT = 'http:\/\/127\.0\.0\.1:8080\/v1';$/ },
   { file: 'lib/providers.mjs', line: /v1/ },
-  { file: 'hoh-host/composer.ts', line: /^const IMAGE_CONTEXT_REFERENCE = / },
 ];
 
 function files(dir) {
@@ -27,7 +26,10 @@ function code(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' ')).split('\n').map(line => line.replace(/(^|\s)\/\/.*$/, '$1'));
 }
 function hits(text, source) {
-  return code(text).flatMap((line, index) => FORBIDDEN.filter(word => word.test(line) && !(source === 'hoh-host/composer.ts' && word === FORBIDDEN[1] && line.startsWith('const IMAGE_CONTEXT_REFERENCE = /!'))).map(word => `${source}:${index + 1}: ${word} — ${line.trim().slice(0, 90)}`));
+  return code(text).flatMap((line, index) => FORBIDDEN.filter(word => word.test(line) && !(
+    source === 'hoh-host/composer.ts' && word === FORBIDDEN[1]
+      && /^const (?:IMAGE|FILE)_CONTEXT_REFERENCE = \//.test(line)
+  )).map(word => `${source}:${index + 1}: ${word} — ${line.trim().slice(0, 90)}`));
 }
 
 test('the words of the window do not use the forbidden words', () => {

@@ -26,6 +26,7 @@ fn params(cwd: &Path) -> StartParams {
             network: NetworkAccess::Allowed,
             ..Default::default()
         },
+        managed_delegation: false,
         resume: None,
     }
 }
@@ -148,8 +149,8 @@ for line in sys.stdin:
             continue
         data = {"commands": [
             {"name": "summary", "source": "extension"},
-            {"name": "summary", "source": "prompt", "description": "Summarize the release"},
-            {"name": "skill:ship", "source": "skill", "description": "Prepare release"},
+            {"name": "summary", "source": "prompt", "description": "Summarize the release", "sourceInfo": {"path": str(pathlib.Path.cwd() / "summary.md")}},
+            {"name": "skill:ship", "source": "skill", "description": "Prepare release", "sourceInfo": {"path": str(pathlib.Path.cwd() / ".pi/skills/ship.md")}, "path": str(pathlib.Path.cwd() / "ignored.md")},
             {"name": "skill:ship", "source": "skill"},
             {"name": "run-extension", "source": "extension"},
         ]}
@@ -317,6 +318,8 @@ async fn workspace_get_commands_uses_no_session_or_extensions() {
         catalog.skills[0].description.as_deref(),
         Some("Prepare release")
     );
+    assert_eq!(catalog.skills[0].source_file, Some(cwd.join(".pi/skills/ship.md")));
+    assert!(catalog.commands[0].source_file.is_none());
     assert!(!cwd.join("sessions").exists());
 }
 

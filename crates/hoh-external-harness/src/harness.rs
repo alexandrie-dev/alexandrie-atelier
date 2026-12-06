@@ -273,6 +273,20 @@ pub struct Started {
 /// Control of one running native session.
 pub trait HarnessSession: Send + Sync + 'static {
     fn prompt(&self, params: PromptParams) -> BoxFuture<'static, HarnessResult<()>>;
+    /// The exact active turn can accept more input through the native provider.
+    fn can_steer(&self, _turn_id: &str) -> bool {
+        false
+    }
+    fn steer(&self, _params: PromptParams) -> BoxFuture<'static, HarnessResult<()>> {
+        Box::pin(std::future::ready(Err(HarnessFailure::new(
+            code::POLICY_UNAVAILABLE,
+            "This native session cannot steer a running turn.",
+        ))))
+    }
+    /// Suggest a prompt using the exact completed turn on this existing native conversation.
+    fn prompt_suggestion(&self, _turn_id: String) -> BoxFuture<'static, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
     /// A fingerprint of the live settings that a later, isolated title process must match.
     fn title_route_fingerprint(&self, _model: String) -> BoxFuture<'static, Option<[u8; 32]>> {
         Box::pin(std::future::ready(None))
@@ -309,6 +323,25 @@ pub trait HarnessSession: Send + Sync + 'static {
             "This native session cannot stop a child task independently.",
         ))))
     }
+    /// Upload feedback for this running native conversation after the host has confirmed it.
+    fn upload_feedback(
+        &self,
+        _native_session_id: String,
+        _reason: Option<String>,
+    ) -> BoxFuture<'static, HarnessResult<String>> {
+        Box::pin(std::future::ready(Err(HarnessFailure::new(
+            code::POLICY_UNAVAILABLE,
+            "This provider does not support feedback uploads.",
+        ))))
+    }
+    /// The native provider can grant this exact pending approval for the life of its session.
+    fn can_allow_for_session(&self, _session_id: &str, _request_id: &str) -> bool {
+        false
+    }
+    /// The provider accepts user feedback in the rejection of this exact pending approval.
+    fn supports_rejection_feedback(&self, _session_id: &str, _request_id: &str) -> bool {
+        false
+    }
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, HarnessResult<()>>;
     /// End the session for good: a graceful stop, then for a process SIGTERM to its group and,
     /// after `grace`, killing the group. Idempotent.
@@ -321,6 +354,10 @@ pub trait HarnessSession: Send + Sync + 'static {
     fn diagnostics(&self) -> String;
     fn is_running(&self) -> bool {
         true
+    }
+    /// Provider-native children that can continue after the parent turn completes.
+    fn has_running_subagents(&self) -> bool {
+        false
     }
     fn supports_goals(&self) -> bool {
         false

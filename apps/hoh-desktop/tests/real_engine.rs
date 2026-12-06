@@ -85,6 +85,7 @@ fn pump(
                 // The person picks the first option of every question.
                 let view = questions.begin(generation, id, params).unwrap();
                 let answers: Vec<Value> = view
+                    .request
                     .questions
                     .iter()
                     .map(|q| json!({"id":q.id,"selected":[q.options.as_ref().unwrap()[0].label]}))
@@ -94,7 +95,7 @@ fn pump(
                     .questions
                     .push(serde_json::to_value(&view).unwrap());
                 let (generation, frame) = questions
-                    .answer(&view.request_id, &json!({"answers":answers}))
+                    .answer(&view.request.request_id, &json!({"answers":answers}))
                     .unwrap();
                 engine.respond(generation, frame).unwrap();
             }

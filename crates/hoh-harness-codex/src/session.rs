@@ -11,10 +11,10 @@ use hoh_external_harness::TitleRequest;
 use hoh_external_harness::{
     AccessMode, ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction,
     HarnessEvent, HarnessFailure, HarnessGoal, HarnessQuestion, HarnessResponse, HarnessSession,
-    ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, code,
+    InteractionMode, ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, code,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 
 #[cfg(unix)]
 use crate::harness::CodexConfig;
@@ -28,6 +28,7 @@ use goal::{GoalState, PendingGoalObservation};
 
 const METHOD_NOT_FOUND: &str = "method-not-found";
 const PIPE_CLOSE_GRACE: Duration = Duration::from_millis(500);
+const PROMPT_SUGGESTION: &str = "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
 
 /// Explicit per-process trust masks previously trusted parent entries for an untrusted folder.
 pub(crate) fn project_trust(cwd: &std::path::Path, trusted: bool) -> Map<String, Value> {
@@ -172,11 +173,23 @@ struct HostReply {
 
 #[derive(Clone)]
 enum ServerRequestKind {
-    CommandOrFile,
+    CommandOrFile { can_allow_for_session: bool },
     Permissions { requested: Value },
     Question { ids: Vec<String> },
     SecretFile,
+    Delegation,
     McpElicitation,
+}
+
+impl ServerRequestKind {
+    fn offers_session_approval(&self) -> bool {
+        matches!(
+            self,
+            Self::CommandOrFile {
+                can_allow_for_session: true
+            }
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -191,6 +204,23 @@ struct RequestContext {
     thread_id: String,
     native_turn: String,
     hoh_turn: String,
+}
+
+struct PromptSample {
+    context: RequestContext,
+    answer: OnceCell<Option<String>>,
+}
+
+impl PromptSample {
+    fn is_current(&self, state: &State) -> bool {
+        !state.closed
+            && state.hoh_turn.is_none()
+            && state.thread_id == self.context.thread_id
+            && state
+                .prompt_sample
+                .as_deref()
+                .is_some_and(|current| std::ptr::eq(current, self))
+    }
 }
 
 #[derive(Default)]
@@ -211,11 +241,15 @@ struct State {
     item_parents: HashMap<String, String>,
     items_seen: HashSet<String>,
     subagents: subagents::Subagents,
+    hoh_session_id: String,
     thread_id: String,
+    managed_delegation: bool,
     hoh_turn: Option<String>,
     native_turn: Option<String>,
     turn_opened: bool,
     last_opened_hoh_turn: Option<String>,
+    prompt_sample: Option<Arc<PromptSample>>,
+    prompt_sample_unsupported: bool,
     /// Stop may arrive while `turn/start` is still in flight. Remember it until the canonical
     /// `turn/started` notification opens the native turn; its result alone is too early to stop.
     interrupt_requested: bool,
@@ -247,6 +281,7 @@ fn own_turn(state: &mut State, turn_id: &str) -> Result<(), HarnessFailure> {
     state.native_turn = None;
     state.turn_opened = false;
     state.last_opened_hoh_turn = None;
+    state.prompt_sample = None;
     state.interrupt_requested = false;
     state.interrupt_sent = false;
     state.goal.activation_error = None;
@@ -283,6 +318,7 @@ struct Inner {
     request_timeout: Duration,
     terminated: AtomicBool,
     mode: OnceLock<ModeSettings>,
+    collaboration: OnceLock<Value>,
     cwd: String,
     trusted: bool,
     model: Option<String>,
@@ -309,6 +345,7 @@ impl Drop for Owner {
 }
 
 pub(crate) struct StartSettings {
+    pub hoh_session_id: String,
     pub event_queue: usize,
     pub request_timeout: Duration,
     pub access: AccessMode,
@@ -316,7 +353,9 @@ pub(crate) struct StartSettings {
     pub trusted: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub interaction_mode: InteractionMode,
     pub service_tier: Option<String>,
+    pub managed_delegation: bool,
     pub resume: Option<String>,
 }
 
@@ -328,6 +367,7 @@ pub(crate) struct Probe {
     pub models_complete: bool,
     pub account: Value,
     pub supported_access_modes: Option<Vec<AccessMode>>,
+    pub supports_plan_mode: Option<bool>,
 }
 
 impl CodexSession {
@@ -355,6 +395,7 @@ impl CodexSession {
             request_timeout,
             terminated: AtomicBool::new(false),
             mode: OnceLock::new(),
+            collaboration: OnceLock::new(),
             cwd,
             trusted,
             model,
@@ -393,6 +434,7 @@ impl CodexSession {
         #[cfg(unix)] title_launcher: Option<TitleLauncher>,
     ) -> Result<(Arc<Self>, mpsc::Receiver<HarnessEvent>, String, bool), HarnessFailure> {
         let StartSettings {
+            hoh_session_id,
             event_queue,
             request_timeout,
             access,
@@ -400,7 +442,9 @@ impl CodexSession {
             trusted,
             model,
             effort,
+            interaction_mode,
             service_tier,
+            managed_delegation,
             resume,
         } = settings;
         let (session, events, initialization) = Self::open(
@@ -427,6 +471,13 @@ impl CodexSession {
         };
         let requirements = session.read_requirements().await?;
         let mode = Requirements::from_response(requirements.as_ref())?.resolve(access)?;
+        let supports_plan = session.supports_plan_mode().await;
+        if interaction_mode == InteractionMode::Plan && supports_plan != Some(true) {
+            return Err(HarnessFailure::new(
+                code::POLICY_UNAVAILABLE,
+                "This Codex App Server did not offer Plan mode. Check the provider and try again.",
+            ));
+        }
         session.inner.mode.set(mode).expect("new Codex session");
         let mut params = session.thread_policy();
         #[cfg(unix)]
@@ -452,9 +503,9 @@ impl CodexSession {
             params["excludeTurns"] = json!(true);
             "thread/resume"
         } else {
+            let mut tools = Vec::new();
             #[cfg(unix)]
-            {
-                params["dynamicTools"] = json!([{
+            tools.push(json!({
                     "type": "function",
                     "name": "request_secret",
                     "description": "Ask the user to provide a credential in a masked private form. The result gives a temporary owner-only file path for shell use. Quote the path and read it only inside the command that needs it. Keep the value out of tool arguments and output, shell traces, and logs. If declined, do not ask for the value in chat.",
@@ -467,7 +518,26 @@ impl CodexSession {
                         "required": ["label", "reason"],
                         "additionalProperties": false
                     }
-                }]);
+                }));
+            if managed_delegation {
+                tools.push(json!({
+                    "type":"function",
+                    "name":"delegate_task",
+                    "description":"With user approval, start a separate Atelier child chat in the same folder and with supervised permissions. The child receives the task. Use mode wait to receive its answer in this tool call. Use async to return the child chat ID immediately.",
+                    "inputSchema":{
+                        "type":"object",
+                        "properties":{
+                            "task":{"type":"string"}, "title":{"type":"string"},
+                            "mode":{"type":"string","enum":["async","wait"],"default":"async"},
+                            "timeoutMs":{"type":"integer","minimum":1,"maximum":45000,"description":"Wait duration in milliseconds. Use with mode wait."}
+                        },
+                        "required":["task"],
+                        "additionalProperties":false
+                    }
+                }));
+            }
+            if !tools.is_empty() {
+                params["dynamicTools"] = json!(tools);
             }
             "thread/start"
         };
@@ -504,8 +574,38 @@ impl CodexSession {
         }
         {
             let mut state = lock(&session.inner.state);
+            state.hoh_session_id = hoh_session_id;
             state.thread_id.clone_from(&thread_id);
+            state.managed_delegation = managed_delegation;
             state.goal.read_on_first_prompt = resumed;
+        }
+        if supports_plan == Some(true) || result["collaborationMode"]["mode"] == "plan" {
+            let model = result["model"].as_str().filter(|model| !model.trim().is_empty())
+                .or(session.inner.model.as_deref());
+            if let Some(model) = model {
+                let mode = match interaction_mode {
+                    InteractionMode::Plan => "plan",
+                    InteractionMode::Default => "default",
+                };
+                let effort = session.inner.effort.as_deref().or_else(|| {
+                    result["reasoningEffort"].as_str()
+                });
+                // The native mode takes precedence over the top-level model and effort.
+                // Keep the bound chat's choices and ask Codex for its built-in mode instructions.
+                session.inner.collaboration.set(json!({
+                    "mode": mode,
+                    "settings": {
+                        "model": model,
+                        "reasoning_effort": effort,
+                        "developer_instructions": null
+                    }
+                })).expect("new Codex session");
+            } else if interaction_mode == InteractionMode::Plan || result["collaborationMode"]["mode"] == "plan" {
+                return Err(HarnessFailure::new(
+                    code::PROTOCOL,
+                    "Codex did not report this chat's model for the requested interaction mode.",
+                ));
+            }
         }
         #[cfg(unix)]
         if result["modelProvider"].as_str() == Some("openai")
@@ -689,6 +789,7 @@ impl CodexSession {
                     .map_err(|error| ("configRequirements/read", error))?;
                 probe.supported_access_modes = Some(policy.supported_modes());
             }
+            probe.supports_plan_mode = session.supports_plan_mode().await;
             Ok(())
         }
         .await;
@@ -731,6 +832,19 @@ impl CodexSession {
             Err(failure) if failure.code == METHOD_NOT_FOUND => Ok(None),
             Err(failure) => Err(failure),
         }
+    }
+
+    async fn supports_plan_mode(&self) -> Option<bool> {
+        let response = request_with_timeout(
+            &self.inner,
+            "collaborationMode/list",
+            json!({}),
+            self.inner.request_timeout.min(Duration::from_secs(2)),
+        )
+        .await
+        .ok()?;
+        let modes = response["data"].as_array()?;
+        Some(modes.iter().any(|mode| mode["mode"].as_str() == Some("plan")))
     }
 
     fn mode(&self) -> &ModeSettings {
@@ -780,15 +894,11 @@ impl CodexSession {
     }
 
     fn turn_params(&self, prompt: &PromptParams) -> Value {
-        let mut input = Vec::with_capacity(prompt.images.len() + 1);
-        if !prompt.text.is_empty() || prompt.images.is_empty() {
-            input.push(json!({"type": "text", "text": prompt.text}));
-        }
-        input.extend(prompt.images.iter().map(|image| {
-            json!({"type": "image", "url": format!("data:{};base64,{}", image.media_type, image.data)})
-        }));
         let mut params = self.turn_settings();
-        params["input"] = json!(input);
+        params["input"] = prompt_input(prompt);
+        if let Some(collaboration) = self.inner.collaboration.get() {
+            params["collaborationMode"] = collaboration.clone();
+        }
         if std::env::var("HOH_CHAT_HTML_PREVIEW").as_deref() == Ok("1") {
             params["additionalContext"] = json!({
                 "hoh-html-preview": {
@@ -834,6 +944,32 @@ impl CodexSession {
             self.inner.supervisor.wait().await;
         }
     }
+}
+
+fn prompt_input(prompt: &PromptParams) -> Value {
+    let mut input = Vec::with_capacity(prompt.images.len() + 1);
+    if !prompt.text.is_empty() || prompt.images.is_empty() {
+        input.push(json!({"type": "text", "text": prompt.text}));
+    }
+    input.extend(prompt.images.iter().map(|image| {
+        json!({"type": "image", "url": format!("data:{};base64,{}", image.media_type, image.data)})
+    }));
+    Value::Array(input)
+}
+
+fn steer_context(state: &State, turn_id: &str) -> Option<RequestContext> {
+    if state.closed
+        || !state.turn_opened
+        || state.interrupt_requested
+        || state.hoh_turn.as_deref() != Some(turn_id)
+    {
+        return None;
+    }
+    Some(RequestContext {
+        thread_id: state.thread_id.clone(),
+        native_turn: state.native_turn.clone()?,
+        hoh_turn: turn_id.to_owned(),
+    })
 }
 
 struct PendingHostRequest<'a> {
@@ -1095,6 +1231,65 @@ async fn watch_turn_start(inner: Arc<Inner>, turn_id: String, timeout: Duration)
 }
 
 impl HarnessSession for CodexSession {
+    fn prompt_suggestion(&self, turn_id: String) -> BoxFuture<'static, Option<String>> {
+        let inner = self.inner.clone();
+        let sample = lock(&inner.state).prompt_sample.clone();
+        Box::pin(async move {
+            let sample = sample.filter(|sample| sample.context.hoh_turn == turn_id)?;
+            // A closed caller can stop waiting without discarding the one in-flight native sample.
+            tokio::spawn(async move {
+                let answer = sample
+                    .answer
+                    .get_or_init(|| async {
+                        {
+                            let state = lock(&inner.state);
+                            if state.prompt_sample_unsupported || !sample.is_current(&state) {
+                                return None;
+                            }
+                        }
+                        let result = request(
+                            &inner,
+                            "thread/sample",
+                            json!({
+                                "threadId": sample.context.thread_id,
+                                "expectedTurnId": sample.context.native_turn,
+                                "prompt": PROMPT_SUGGESTION,
+                                "effort": "low",
+                            }),
+                        )
+                        .await;
+                        match result {
+                            Ok(response) => {
+                                if response
+                                    .get("sourceTurnId")
+                                    .is_some_and(|id| id != &sample.context.native_turn)
+                                {
+                                    return None;
+                                }
+                                let text = response["text"].as_str()?.trim();
+                                (!text.is_empty() && !text.starts_with("Delegated task"))
+                                    .then(|| text.to_owned())
+                            }
+                            Err(error) => {
+                                if error.code == METHOD_NOT_FOUND {
+                                    lock(&inner.state).prompt_sample_unsupported = true;
+                                }
+                                None
+                            }
+                        }
+                    })
+                    .await;
+                sample
+                    .is_current(&lock(&inner.state))
+                    .then(|| answer.clone())
+                    .flatten()
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
     #[cfg(unix)]
     fn title_route_fingerprint(&self, model: String) -> BoxFuture<'static, Option<[u8; 32]>> {
         let session = self.clone();
@@ -1140,12 +1335,96 @@ impl HarnessSession for CodexSession {
         })
     }
 
+    fn can_steer(&self, turn_id: &str) -> bool {
+        steer_context(&lock(&self.inner.state), turn_id).is_some()
+    }
+
+    fn steer(&self, params: PromptParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
+        let session = self.owned();
+        Box::pin(async move {
+            let context =
+                steer_context(&lock(&session.inner.state), &params.turn_id).ok_or_else(|| {
+                    HarnessFailure::new(
+                        code::POLICY_UNAVAILABLE,
+                        "The selected Codex turn is no longer available for steering.",
+                    )
+                })?;
+            let receipt = session.request("turn/steer", json!({
+                "threadId": context.thread_id, "expectedTurnId": context.native_turn, "input": prompt_input(&params),
+            })).await.map_err(|mut failure| {
+                if matches!(failure.code.as_str(), code::HARNESS | METHOD_NOT_FOUND) {
+                    failure.code = code::STEER_REJECTED.into();
+                }
+                failure
+            })?;
+            if receipt["turnId"] != context.native_turn {
+                return Err(HarnessFailure::new(
+                    code::PROTOCOL,
+                    "Codex app-server acknowledged steering for a different turn.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn supports_goals(&self) -> bool {
         true
     }
 
     fn is_running(&self) -> bool {
         CodexSession::is_running(self)
+    }
+
+    fn upload_feedback(
+        &self,
+        native_session_id: String,
+        reason: Option<String>,
+    ) -> BoxFuture<'static, Result<String, HarnessFailure>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if native_session_id.is_empty() || lock(&inner.state).thread_id != native_session_id {
+                return Err(HarnessFailure::new(
+                    code::SESSION_NOT_FOUND,
+                    "The running Codex conversation no longer matches this chat.",
+                ));
+            }
+            if inner.terminated.load(Ordering::SeqCst) {
+                return Err(HarnessFailure::new(
+                    code::CLOSED,
+                    "The Codex session has closed.",
+                ));
+            }
+            let mut params = json!({
+                "threadId": native_session_id,
+                "classification": "bug",
+                "includeLogs": true,
+            });
+            if let Some(reason) = reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+            {
+                params["reason"] = json!(reason);
+            }
+            let response = request(&inner, "feedback/upload", params).await.map_err(|error| {
+                if error.code == METHOD_NOT_FOUND {
+                    HarnessFailure::new(
+                        code::POLICY_UNAVAILABLE,
+                        "This Codex CLI does not support feedback uploads. Update Codex to use /feedback.",
+                    )
+                } else {
+                    error
+                }
+            })?;
+            response["threadId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    HarnessFailure::new(code::PROTOCOL, "Codex returned no feedback ID.")
+                })
+        })
     }
 
     fn goal_prompt(
@@ -1179,7 +1458,19 @@ impl HarnessSession for CodexSession {
 
     fn interrupt(&self) -> BoxFuture<'static, Result<(), HarnessFailure>> {
         let session = self.owned();
-        Box::pin(async move { session.interrupt_turn().await })
+        Box::pin(async move {
+            lock(&session.inner.state).prompt_sample = None;
+            session.interrupt_turn().await
+        })
+    }
+
+    fn can_allow_for_session(&self, session_id: &str, request_id: &str) -> bool {
+        let state = lock(&self.inner.state);
+        state.hoh_session_id == session_id
+            && state.server.get(request_id).is_some_and(|pending| {
+                pending.kind.offers_session_approval()
+                    && context_is_current(&state, &pending.context)
+            })
     }
 
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
@@ -1197,6 +1488,19 @@ impl HarnessSession for CodexSession {
                     .ok_or_else(|| {
                         HarnessFailure::new(code::PROTOCOL, "Codex request is no longer pending")
                     })?;
+                if matches!(
+                    &params.response,
+                    HarnessResponse::Approval {
+                        decision: ApprovalDecision::AllowForSession
+                    }
+                ) && (state.hoh_session_id != params.session_id
+                    || !pending.kind.offers_session_approval())
+                {
+                    return Err(HarnessFailure::new(
+                        code::PROTOCOL,
+                        "Codex did not offer this session approval",
+                    ));
+                }
                 if !context_is_current(&state, &pending.context) {
                     None
                 } else {
@@ -1220,8 +1524,16 @@ impl HarnessSession for CodexSession {
                 ));
             };
             let result = match (pending.kind, params.response) {
-                (ServerRequestKind::CommandOrFile, HarnessResponse::Approval { decision }) => {
-                    json!({"decision": if decision == ApprovalDecision::Allow {"accept"} else {"decline"}})
+                (
+                    ServerRequestKind::CommandOrFile { .. },
+                    HarnessResponse::Approval { decision },
+                ) => {
+                    let decision = match decision {
+                        ApprovalDecision::Allow => "accept",
+                        ApprovalDecision::AllowForSession => "acceptForSession",
+                        ApprovalDecision::Deny => "decline",
+                    };
+                    json!({"decision":decision})
                 }
                 (
                     ServerRequestKind::Permissions { requested },
@@ -1262,10 +1574,17 @@ impl HarnessSession for CodexSession {
                     };
                     json!({"success":true,"contentItems":[{"type":"inputText","text":result.to_string()}]})
                 }
+                (
+                    ServerRequestKind::Delegation,
+                    HarnessResponse::Delegation { success, content },
+                ) => dynamic_tool_result(success, content),
+                (ServerRequestKind::Delegation, HarnessResponse::Cancelled) => {
+                    dynamic_tool_result(false, "Delegation was cancelled.")
+                }
                 (ServerRequestKind::McpElicitation, HarnessResponse::Approval { decision }) => {
                     json!({"action": if decision == ApprovalDecision::Allow {"accept"} else {"decline"}})
                 }
-                (ServerRequestKind::CommandOrFile, HarnessResponse::Cancelled) => {
+                (ServerRequestKind::CommandOrFile { .. }, HarnessResponse::Cancelled) => {
                     json!({"decision":"cancel"})
                 }
                 (ServerRequestKind::Permissions { .. }, HarnessResponse::Cancelled) => {
@@ -1531,6 +1850,26 @@ async fn handle_message(inner: &Arc<Inner>, message: Value) {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DelegateTaskArguments {
+    task: String,
+    title: Option<String>,
+    mode: Option<DelegateTaskMode>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DelegateTaskMode {
+    Async,
+    Wait,
+}
+
+fn dynamic_tool_result(success: bool, content: impl Into<String>) -> Value {
+    json!({"success":success,"contentItems":[{"type":"inputText","text":content.into()}]})
+}
+
 async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, params: Value) {
     enum Registration {
         Event(HarnessEvent),
@@ -1614,8 +1953,14 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             );
                         }
                     }
+                    let can_allow_for_session = (params["kind"].is_null() || params["kind"] == "command")
+                        && params["networkApprovalContext"].is_null()
+                        && params["additionalPermissions"].is_null()
+                        && params["availableDecisions"].as_array().is_some_and(|decisions| {
+                            decisions.iter().any(|decision| decision == "acceptForSession")
+                        });
                     (
-                        ServerRequestKind::CommandOrFile,
+                        ServerRequestKind::CommandOrFile { can_allow_for_session },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
                             item_id: item_id.clone(),
@@ -1643,8 +1988,17 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             );
                         }
                     }
+                    // File approvals declare their standing decision in the response schema.
+                    // Codex only caches the normal, reason-free patch review by concrete path.
+                    let can_allow_for_session = params["reason"].is_null()
+                        && params["grantRoot"].is_null()
+                        && params.get("availableDecisions").is_none_or(|offered| {
+                            offered.as_array().is_some_and(|decisions| {
+                                decisions.iter().any(|decision| decision == "acceptForSession")
+                            })
+                        });
                     (
-                        ServerRequestKind::CommandOrFile,
+                        ServerRequestKind::CommandOrFile { can_allow_for_session },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
                             item_id: item_id.clone(),
@@ -1712,6 +2066,32 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             parent_item_id: request_parent,
                         },
                     )
+                }
+                "item/tool/call" if state.managed_delegation && params["tool"] == "delegate_task" && params["namespace"].is_null() => {
+                    let call_id = string(&params, "callId").filter(|id| {
+                        !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+                    });
+                    let input = serde_json::from_value::<DelegateTaskArguments>(params["arguments"].clone());
+                    let (Some(call_id), Ok(input)) = (call_id, input) else {
+                        state.server_seen.insert(request_id.clone(), context);
+                        return Ok(Registration::InvalidToolInput("Provide a task and an optional title or wait mode for delegate_task."));
+                    };
+                    let task = input.task.trim();
+                    if task.is_empty() || task.len() > 32_000 || input.title.as_ref().is_some_and(|title| title.chars().count() > 80) {
+                        state.server_seen.insert(request_id.clone(), context);
+                        return Ok(Registration::InvalidToolInput("The delegated task or title is too long or empty."));
+                    }
+                    let wait_timeout_ms = if matches!(input.mode, Some(DelegateTaskMode::Wait)) {
+                        Some(input.timeout_ms.unwrap_or(30_000).clamp(1, 45_000))
+                    } else if input.timeout_ms.is_some() {
+                        state.server_seen.insert(request_id.clone(), context);
+                        return Ok(Registration::InvalidToolInput("Use timeoutMs with mode wait."));
+                    } else {
+                        None
+                    };
+                    (ServerRequestKind::Delegation, HarnessEvent::DelegationRequested {
+                        request_id: request_id.clone(), call_id, task: task.to_owned(), title: input.title, wait_timeout_ms,
+                    })
                 }
                 "item/tool/call" => {
                     state.server_seen.insert(request_id.clone(), context);
@@ -1829,15 +2209,19 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
             | "turn/completed"
     );
     if turn_scoped || method == "turn/started" {
-        // Codex also publishes subagent turn and item notifications on this connection.
-        // They must not open, end, or add items to the conversation we own.
-        let state = lock(&inner.state);
-        if !state.thread_id.is_empty()
-            && params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty() && id != state.thread_id)
-        {
+        // Child work gets its own journal records. It must not reach the root turn or its approvals.
+        let other_thread = {
+            let state = lock(&inner.state);
+            !state.thread_id.is_empty()
+                && params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && id != state.thread_id)
+        };
+        if other_thread {
+            if method.starts_with("item/") {
+                subagents::transcript_notification(inner, method, &params).await;
+            }
             return;
         }
     }
@@ -2194,6 +2578,13 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
             Err("Codex completed a turn while a human request was still pending".to_owned())
         } else {
             let retired: Vec<_> = state.server.drain().map(|(id, _)| id).collect();
+            state.prompt_sample =
+                (status == "completed" && !settling && !state.interrupt_requested).then(|| {
+                    Arc::new(PromptSample {
+                        context: context.clone(),
+                        answer: OnceCell::new(),
+                    })
+                });
             if settling {
                 state.goal_interrupted_turns.insert(context);
             }
@@ -2306,6 +2697,11 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
         .or_else(|| parent_item_id(item))
         .or_else(|| lock(&inner.state).item_parents.get(&item_id).cloned());
     match item.get("type").and_then(Value::as_str).unwrap_or("") {
+        "plan" if parent_item_id.is_none() => {
+            if let Some(markdown) = string(item, "text").filter(|text| !text.trim().is_empty()) {
+                emit_event(inner, HarnessEvent::ProposedPlan { item_id, markdown }).await;
+            }
+        }
         "agentMessage" => {
             emit_event(
                 inner,

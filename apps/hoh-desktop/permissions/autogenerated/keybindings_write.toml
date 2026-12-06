@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-keybindings-write"
+description = "Enables the keybindings_write command without any pre-configured scope."
+commands.allow = ["keybindings_write"]
+
+[[permission]]
+identifier = "deny-keybindings-write"
+description = "Denies the keybindings_write command without any pre-configured scope."
+commands.deny = ["keybindings_write"]

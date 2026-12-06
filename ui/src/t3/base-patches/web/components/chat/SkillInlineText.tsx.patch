@@ -1,10 +1,106 @@
 --- a/web/components/chat/SkillInlineText.tsx
 +++ b/web/components/chat/SkillInlineText.tsx
-@@ -115,7 +115,7 @@
+@@ -2,10 +2,15 @@
+ import type { EnvironmentId, ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
+ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+ import { T, useGT } from "gt-react";
+-import { Children, cloneElement, isValidElement, type ReactNode } from "react";
++import { Children, cloneElement, isValidElement, useState, type ReactNode } from "react";
+ import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
+
+ import { useRightPanelStore } from "~/rightPanelStore";
++import {
++  SkillInstructionsDialog,
++  skillViewAction,
++  type SkillPreview,
++} from "../../../../../t3-entry/SkillInstructionsDialog";
+ import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
+ import { ContextChipPopover } from "../contextChipParts";
+ import { Button } from "../ui/button";
+@@ -111,43 +116,63 @@
+   return skill.description?.trim() || skill.shortDescription?.trim() || null;
+ }
+
++export { skillViewAction };
++
+ export function skillInstructionsOpener(
    threadRef: ScopedThreadRef | null | undefined,
    skill: Pick<ServerProviderSkill, "path"> | undefined,
  ) {
 -  if (!threadRef || !skill?.path) return undefined;
-+  if (!threadRef || !skill?.path || skill.path.startsWith("hoh-skill:")) return undefined;
-   return () => useRightPanelStore.getState().openFile(threadRef, skill.path);
+-  return () => useRightPanelStore.getState().openFile(threadRef, skill.path);
++  if (!threadRef) return undefined;
++  return skillViewAction(threadRef.environmentId, skill?.path, (path) =>
++    useRightPanelStore.getState().openFile(threadRef, path),
++  );
  }
+
+ export function SkillChipPopover(props: {
+   label: string;
+   description: string | null | undefined;
+   copyMarkdown?: string | undefined;
+-  onViewInstructions: (() => void) | undefined;
++  onViewInstructions: (() => void | Promise<string>) | undefined;
+ }) {
+   const gt = useGT();
++  const [preview, setPreview] = useState<Promise<SkillPreview> | null>(null);
+   return (
+-    <ContextChipPopover
+-      kind="skill"
+-      icon={<SkillChipIcon />}
+-      label={props.label}
+-      accessibleLabel={gt("Skill {label}", { label: props.label })}
+-      copyMarkdown={props.copyMarkdown}
+-    >
+-      <div className="space-y-3 p-2 text-sm">
+-        <p className="font-medium">{props.label}</p>
+-        <p>{props.description || gt("No description is available for this skill.")}</p>
+-        {props.onViewInstructions ? (
+-          <PopoverClose
+-            render={<Button variant="outline" size="sm" />}
+-            onClick={props.onViewInstructions}
+-          >
+-            <T>View instructions</T>
+-          </PopoverClose>
+-        ) : null}
+-      </div>
+-    </ContextChipPopover>
++    <>
++      <ContextChipPopover
++        kind="skill"
++        icon={<SkillChipIcon />}
++        label={props.label}
++        accessibleLabel={gt("Skill {label}", { label: props.label })}
++        copyMarkdown={props.copyMarkdown}
++      >
++        <div className="space-y-3 p-2 text-sm">
++          <p className="font-medium">{props.label}</p>
++          <p>{props.description || gt("No description is available for this skill.")}</p>
++          {props.onViewInstructions ? (
++            <PopoverClose
++              render={<Button variant="outline" size="sm" />}
++              onClick={() => {
++                const request = props.onViewInstructions?.();
++                if (request) {
++                  setPreview(request.then(
++                    (contents) => ({ contents }),
++                    (error: unknown) => ({
++                      error: error instanceof Error ? error.message : gt("The skill instructions are unavailable."),
++                    }),
++                  ));
++                }
++              }}
++            >
++              <T>View instructions</T>
++            </PopoverClose>
++          ) : null}
++        </div>
++      </ContextChipPopover>
++      {preview && (
++        <SkillInstructionsDialog label={props.label} preview={preview} close={() => setPreview(null)} />
++      )}
++    </>
+   );
+ }
+
+ export function SkillChipIcon() {

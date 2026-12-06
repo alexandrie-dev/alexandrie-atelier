@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQueueSteerParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "messageId": {
+      "type": "string"
+    },
+    "targetMessageId": {
+      "type": "string"
+    },
+    "commandId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "messageId",
+    "targetMessageId",
+    "commandId"
+  ]
+}

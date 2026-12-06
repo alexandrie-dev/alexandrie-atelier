@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQueueEditParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "messageId": {
+      "type": "string"
+    },
+    "commandId": {
+      "type": "string"
+    },
+    "displayedText": {
+      "type": "string"
+    },
+    "contentBlocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SdkPromptContentBlock"
+      }
+    },
+    "promptPresentation": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "minItems": 1,
+          "maxItems": 200
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "records"
+      ]
+    }
+  },
+  "required": [
+    "sessionId",
+    "messageId",
+    "commandId",
+    "displayedText",
+    "contentBlocks"
+  ],
+  "$defs": {
+    "SdkPromptContentBlock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentBlock"
+        },
+        {
+          "$ref": "#/$defs/SdkEncodedImageBlock"
+        },
+        {
+          "$ref": "#/$defs/SdkEncodedFileBlock"
+        }
+      ]
+    },
+    "ContentBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reasoning"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "image"
+            },
+            "attachment": {
+              "$ref": "#/$defs/ImageAttachmentRef"
+            },
+            "offloaded": {
+              "description": "Literal true, rather than a bool that would admit false.",
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "type",
+            "attachment"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "file"
+            },
+            "attachment": {
+              "$ref": "#/$defs/FileAttachmentRef"
+            },
+            "display": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "pastedText": {
+                  "type": "boolean"
+                },
+                "contextId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "mimeType",
+                "pastedText"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "attachment"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tool-call"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tool-addition"
+            },
+            "toolName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "toolName"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tool-removal"
+            },
+            "toolName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "toolName"
+          ]
+        }
+      ]
+    },
+    "ImageAttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "mediaType": {
+          "$ref": "#/$defs/ImageMediaType"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "originalDimensions": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "height": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ]
+        }
+      },
+      "required": [
+        "attachmentId",
+        "mediaType",
+        "bytes",
+        "width",
+        "height"
+      ]
+    },
+    "ImageMediaType": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+      ]
+    },
+    "FileAttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "bytes"
+      ]
+    },
+    "SdkEncodedImageBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ImageTag"
+        },
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ImageMediaType"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "mimeType"
+      ]
+    },
+    "ImageTag": {
+      "type": "string",
+      "enum": [
+        "image"
+      ]
+    },
+    "SdkEncodedFileBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/FileTag"
+        },
+        "data": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "display": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "mimeType": {
+              "type": "string"
+            },
+            "pastedText": {
+              "type": "boolean"
+            },
+            "contextId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "mimeType",
+            "pastedText"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "name"
+      ]
+    },
+    "FileTag": {
+      "type": "string",
+      "enum": [
+        "file"
+      ]
+    }
+  }
+}

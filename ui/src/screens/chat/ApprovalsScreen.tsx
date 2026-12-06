@@ -3,12 +3,17 @@ import { useEffect, useState } from 'react';
 import { Icon } from '../shared/icons';
 import { chatTransport, type ApprovalRecord } from './transport';
 
-const OUTCOME: Record<string, string> = { 'allowed-once': 'Разрешено один раз', rejected: 'Не разрешено', cancelled: 'Без ответа', expired: 'Без ответа' };
+const OUTCOME: Record<string, string> = {
+  'allowed-once': 'Разрешено один раз',
+  'allowed-for-session': 'Разрешено на время сессии',
+  rejected: 'Не разрешено', cancelled: 'Без ответа', expired: 'Без ответа',
+};
+const granted = (outcome: string) => outcome === 'allowed-once' || outcome === 'allowed-for-session';
 /** A record as something that happened: «Вы разрешили: …», «Вы не разрешили: …». The engine's wording is a question («Удалить 2 файла?»). */
 function pastTense(record: ApprovalRecord): string {
   const what = tidyHuman(record.humanText).replace(/\?\s*$/, '');
   const lower = what.charAt(0).toLowerCase() + what.slice(1);
-  if (record.outcome === 'allowed-once') return `Вы разрешили: ${lower}`;
+  if (granted(record.outcome)) return `Вы разрешили: ${lower}`;
   if (record.outcome === 'rejected') return `Вы не разрешили: ${lower}`;
   return `Вы не ответили, поэтому не разрешено: ${lower}`;
 }
@@ -26,7 +31,7 @@ export function ApprovalsScreen() {
     return () => { live = false; };
   }, []);
   const row = (record: ApprovalRecord) => <li key={`${record.at}-${record.method}-${record.outcome}-${record.humanText}`} className="ap-history-row" data-outcome={record.outcome}>
-    <Icon name={record.outcome === 'allowed-once' ? 'checkCircle' : 'shield'} className="ap-history-icon" />
+    <Icon name={granted(record.outcome) ? 'checkCircle' : 'shield'} className="ap-history-icon" />
     <div className="ap-history-text">
       <p className="ap-history-what">{pastTense(record)}</p>
       <p className="ap-history-meta">{record.asker === 'assistant' ? 'Просил Помощник' : 'Вы, в настройках'} · {when(record.at)}</p>

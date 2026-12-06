@@ -18,6 +18,8 @@ pub mod contract;
 mod entries;
 mod executor;
 mod harness;
+mod queued_prompts;
+mod skills;
 pub mod redact;
 mod stdio;
 pub mod supervisor;
@@ -124,7 +126,8 @@ pub(crate) struct SessionAccessChoice {
 }
 
 /// Turn choices captured when the prompt was accepted.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PromptChoice {
     pub model: Option<String>,
     pub effort: Option<String>,

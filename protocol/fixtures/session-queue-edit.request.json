@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/queue/edit","method":"session/queue/edit","params":{"sessionId":"session-1","messageId":"waiting-b","commandId":"edit-1","displayedText":"Edited task","contentBlocks":[{"type":"text","text":"Edited task"}]}}

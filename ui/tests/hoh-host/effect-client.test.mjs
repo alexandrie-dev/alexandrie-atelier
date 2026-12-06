@@ -404,9 +404,11 @@ test('T3 client: list, new chat, streamed answer, tool step, permission, questio
     const titles = await run(client['orchestration.getThreadTitles']({ threadIds: ['thread-1', 'nope'] }));
     assert.deepEqual({ ...titles }, { 'thread-1': 'Hello' });
     const cancels = engine.requests.filter(request => request.method === 'session/cancel').length;
-    const force = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
-    assert.equal(force._tag, 'Failure');
-    assert.equal(Cause.squash(force.cause)._tag, 'OrchestrationV2ForceStopThreadError');
+    const force = await run(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
+    assert.deepEqual(force, { outcome: 'released', sharedWithThreadIds: [] });
+    const stale = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1', runId: 'earlier-run' }));
+    assert.equal(stale._tag, 'Failure');
+    assert.equal(Cause.squash(stale.cause).reason, 'superseded');
     assert.equal(engine.requests.filter(request => request.method === 'session/cancel').length, cancels);
     await run(client['orchestration.dispatchCommand']({ type: 'thread.runtime-mode.set', commandId: 'c-4', threadId: 'thread-1', runtimeMode: 'full-access' }));
     await run(client['orchestration.dispatchCommand']({ type: 'thread.model-selection.set', commandId: 'c-5', threadId: 'thread-1', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' } }));

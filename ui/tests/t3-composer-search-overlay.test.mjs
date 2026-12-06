@@ -54,6 +54,6 @@ test('05-04 explains preserved chat folders before the single folder-change acti
   assert.match(transformed, /group\.memberProjects\.length === 1 && canEditGroup/);
   assert.match(action, /Existing chats will keep their working directory/);
   assert.match(action, /dialogs\.confirm\(gt\(/);
-  assert.match(action, /api\.dialogs\.pickFolder\(\{ initialPath: project\.workspaceRoot \}\)/);
+  assert.match(action, /await pickNativeProjectFolder\(project\.workspaceRoot\)/);
   assert.match(action, /updateProjectGroup\(\[project\], \{ workspaceRoot: selected \}/);
 });

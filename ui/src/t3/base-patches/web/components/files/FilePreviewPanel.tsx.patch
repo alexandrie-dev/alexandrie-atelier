@@ -3,18 +3,24 @@
 @@ -5,0 +6,2 @@
 +import { Button } from "~/components/ui/button";
 +import { openCommandPalette } from "~/commandPaletteBus";
-@@ -135 +137,6 @@
+@@ -17 +19,3 @@
+-import { AuthFilesystemWriteScope } from "@t3tools/contracts";
++import { AuthFilesystemWriteScope, ProjectWriteFileError } from "@t3tools/contracts";
++import * as Cause from "effect/Cause";
++import { readLocalApi } from "~/localApi";
+@@ -135 +139,7 @@
 -import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
 +import { dispatchPreviewAction } from "../preview/previewActionBus";
 +import {
 +  changeFileSaveSession,
++  discardFileSaveSession,
 +  retryFileSaveSession,
 +  useFileSaveSession,
 +} from "./fileSaveSessions";
-@@ -191,0 +199,2 @@
+@@ -191,0 +202,2 @@
 +  readonly refreshRevision: number;
 +  readonly manualRefreshToken: string | null;
-@@ -193,11 +202,22 @@
+@@ -193,11 +205,22 @@
 -  const resource = workspaceAssetResource({
 -    kind:
 -      mediaFileReference(props.absolutePath, props.workspaceRoot).relativePath !== undefined
@@ -48,78 +54,109 @@
 +        });
 +  const revision = `${props.workspaceMutationId ?? "initial"}:${props.refreshRevision}`;
 +  const assetUrl = useAssetUrlState(props.environmentId, resource, revision);
-@@ -205 +225,2 @@
+@@ -205 +228,2 @@
 -    props.workspaceMutationId === null
 +    props.environmentId === "hoh-local" ||
 +    (props.workspaceMutationId === null && props.refreshRevision === 0)
-@@ -207,2 +228,3 @@
+@@ -207,2 +231,3 @@
 -      : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}workspace-revision=${encodeURIComponent(props.workspaceMutationId)}`;
 -  const imageUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
 +      : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}workspace-revision=${encodeURIComponent(revision)}`;
 +  const imageUrl =
 +    assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
-@@ -247,0 +270 @@
+@@ -247,0 +273 @@
 +  readonly refreshRevision: number;
-@@ -259 +282,2 @@
+@@ -259 +285,2 @@
 -  const assetUrl = useAssetUrlState(props.environmentId, resource, props.workspaceMutationId);
 +  const refreshKey = `${props.workspaceMutationId ?? "initial"}:${props.refreshRevision}`;
 +  const assetUrl = useAssetUrlState(props.environmentId, resource, refreshKey);
-@@ -261 +285 @@
+@@ -261 +288 @@
 -  const [settledMutationId, setSettledMutationId] = useState(props.workspaceMutationId);
 +  const [settledMutationId, setSettledMutationId] = useState(refreshKey);
-@@ -265 +289 @@
+@@ -265 +292 @@
 -    settledMutationId !== props.workspaceMutationId
 +    settledMutationId !== refreshKey
-@@ -267 +291 @@
+@@ -267 +294 @@
 -    setSettledMutationId(props.workspaceMutationId);
 +    setSettledMutationId(refreshKey);
-@@ -270 +294 @@
+@@ -270 +297 @@
 -  const revision = fileRevision ?? (pdf ? props.workspaceMutationId : settledMutationId);
 +  const revision = fileRevision ?? (pdf ? refreshKey : settledMutationId);
-@@ -1245,0 +1270,9 @@
-+  const [saveFailed, setSaveFailed] = useState(false);
+@@ -833,0 +861 @@
++  fileRevision?: string | undefined;
+@@ -840,0 +869,2 @@
++
++const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
+@@ -853,0 +884 @@
++  fileRevision,
+@@ -910 +941 @@
+-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
++    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, fileRevision);
+@@ -1146,0 +1178 @@
++  fileRevision,
+@@ -1185 +1217 @@
+-                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
++                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, fileRevision);
+@@ -1245,0 +1278,25 @@
++  const [saveFailures, setSaveFailures] = useState<Record<string, { conflict: boolean; message?: string }>>({});
 +  const [retryingSave, setRetryingSave] = useState(false);
 +  const handleFileSavePendingChange = useStableCallback(
 +    (path: string, pending: boolean, saveError?: unknown) => {
 +      onPendingChange(path, pending);
-+      setSaveFailed(saveError !== undefined);
++      const cause = typeof saveError === "object" && saveError !== null
++        && "cause" in saveError && Cause.isCause(saveError.cause)
++        ? Cause.squash(saveError.cause)
++        : saveError;
++      setSaveFailures((current) => {
++        if (cause !== undefined) return {
++          ...current,
++          [path]: {
++            conflict: isProjectWriteFileError(cause) && cause.failure === "file_changed",
++            ...(environmentId === "hoh-local" && cause instanceof Error ? { message: cause.message } : {}),
++          },
++        };
++        if (!Object.hasOwn(current, path)) return current;
++        const next = { ...current };
++        delete next[path];
++        return next;
++      });
 +      if (!pending || saveError !== undefined) setRetryingSave(false);
 +    },
 +  );
-@@ -1260,2 +1293,4 @@
+@@ -1260,2 +1317,4 @@
 -  const isVideo = relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
 -  const isAudio = relativePath !== null && !isVideo && isWorkspaceAudioPreviewPath(relativePath);
 +  // The HoH host serves workspace text and raster assets without T3's range-download service.
 +  const workspaceAssetStreams = environmentId !== "hoh-local";
 +  const isVideo = workspaceAssetStreams && relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
 +  const isAudio = workspaceAssetStreams && relativePath !== null && !isVideo && isWorkspaceAudioPreviewPath(relativePath);
-@@ -1264 +1299 @@
+@@ -1264 +1323 @@
 -  const isPdf = relativePath !== null && isPdfPreviewFile(relativePath);
 +  const isPdf = workspaceAssetStreams && relativePath !== null && isPdfPreviewFile(relativePath);
-@@ -1266 +1301 @@
+@@ -1266 +1325 @@
 -    relativePath !== null &&
 +    workspaceAssetStreams && relativePath !== null &&
-@@ -1270 +1305 @@
+@@ -1270 +1329 @@
 -  const isHtml = relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
 +  const isHtml = workspaceAssetStreams && relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
-@@ -1275 +1310,4 @@
+@@ -1275 +1334 @@
 -  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-+  // Atelier's local workspace bridge can read files and launch an editor. The legacy
-+  // orchestration grant must not imply a file-writing method the bridge cannot provide.
 +  const hasFileWriteScope = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-+  const canWriteFiles = environmentId !== "hoh-local" && hasFileWriteScope;
-@@ -1283,0 +1322,4 @@
+@@ -1282,0 +1342,2 @@
++  const canWriteFiles = hasFileWriteScope && (environmentId !== "hoh-local" || file.data?.fileRevision !== undefined);
++  const saveFailure = relativePath && Object.hasOwn(saveFailures, relativePath) ? saveFailures[relativePath] : undefined;
+@@ -1283,0 +1345,4 @@
 +  const [manualImageRefresh, setManualImageRefresh] = useState<{
 +    path: string;
 +    token: string;
 +  } | null>(null);
-@@ -1284,0 +1327,5 @@
+@@ -1284,0 +1350,5 @@
 +  const canAddPreviewProject =
 +    environmentId === "hoh-local" &&
 +    isHostFile &&
 +    file.readError?.failure === "workspace_path_outside_root" &&
 +    file.readError.operationPath === relativePath;
-@@ -1377,0 +1425,18 @@
+@@ -1377,0 +1448,18 @@
 +  const canEditMarkdownSource =
 +    isMarkdown &&
 +    previewPath !== null &&
@@ -138,9 +175,10 @@
 +    !file.data.truncated &&
 +    remoteOpenState.mode === "local-exec" &&
 +    availableEditors.some((editor) => editor !== "file-manager");
-@@ -1567,0 +1633 @@
+@@ -1567,0 +1656 @@
 +              {...(isMarkdown && file.data?.truncated ? { primaryText: gt("Open full text") } : {})}
-@@ -1592,0 +1659,13 @@
+@@ -1591,0 +1681,13 @@
++          ) : null}
 +          {rendered && canEditMarkdownSource ? (
 +            <Button
 +              type="button"
@@ -153,8 +191,7 @@
 +            >
 +              <T>Edit source</T>
 +            </Button>
-+          ) : null}
-@@ -1623 +1702,26 @@
+@@ -1623 +1725,37 @@
 -          <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
 +          <T>Read-only file preview.</T>
 +        </div>
@@ -164,10 +201,21 @@
 +          <T>This isolated HTML preview supports embedded images, styles, and fonts. For separate local resources, ask your agent to make the file self-contained; preview isolation stays enabled.</T>
 +        </div>
 +      ) : null}
-+      {saveFailed && relativePath && attachment === undefined ? (
++      {saveFailure && relativePath && attachment === undefined ? (
 +        <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-2 text-xs text-warning-foreground" role="alert">
-+          <span className="min-w-0 flex-1"><T>Your draft is still here, but it could not be saved.</T></span>
-+          {retryingSave ? (
++          <span className="min-w-0 flex-1">
++            {saveFailure.conflict
++              ? gt("The file changed on disk. Your unsaved edits are still here.")
++              : saveFailure.message || gt("Your draft is still here, but it could not be saved.")}
++          </span>
++          {saveFailure.conflict ? (
++            <Button type="button" size="sm" variant="outline" onClick={async () => {
++              const confirmed = await readLocalApi()?.dialogs.confirm(gt("Discard your unsaved edits and reload this file?"));
++              if (confirmed && discardFileSaveSession({ environmentId, cwd, relativePath })) file.refresh();
++            }}>
++              <T>Reload from disk…</T>
++            </Button>
++          ) : retryingSave ? (
 +            <span className="shrink-0" role="status"><T>Retrying save…</T></span>
 +          ) : (
 +            <Button
@@ -182,30 +230,30 @@
 +              <T>Retry save</T>
 +            </Button>
 +          )}
-@@ -1631 +1735 @@
+@@ -1631 +1769 @@
 -      (draft || isMarkdown || isMermaid || isHtml) ? (
 +      (!workspaceAssetStreams || draft || isMarkdown || isMermaid || isHtml) ? (
-@@ -1636,0 +1741,3 @@
+@@ -1636,0 +1775,3 @@
 +          {isMarkdown && availableEditors.length === 0 ? (
 +            <span className="ms-1"><T>Open the file from its project folder to read the rest.</T></span>
 +          ) : null}
-@@ -1698,0 +1806,4 @@
+@@ -1698,0 +1840,4 @@
 +              refreshRevision={fileRefreshRevision}
 +              manualRefreshToken={
 +                manualImageRefresh?.path === absolutePath ? manualImageRefresh.token : null
 +              }
-@@ -1709,0 +1821 @@
+@@ -1709,0 +1855 @@
 +              refreshRevision={fileRefreshRevision}
-@@ -1712,0 +1825 @@
+@@ -1712,0 +1859 @@
 +            workspaceAssetStreams &&
-@@ -1732,0 +1846 @@
+@@ -1732,0 +1880 @@
 +            workspaceAssetStreams &&
-@@ -1753 +1867,3 @@
+@@ -1753 +1901,3 @@
 -                  {file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
 +                  {canAddPreviewProject
 +                    ? <T>Add the folder containing this file as a project, then retry.</T>
 +                    : file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
-@@ -1754,0 +1871,20 @@
+@@ -1754,0 +1905,20 @@
 +                {canAddPreviewProject ? (
 +                  <Button
 +                    type="button"
@@ -226,7 +274,7 @@
 +                >
 +                  <T>Retry reading file</T>
 +                </Button>
-@@ -1766,9 +1902,23 @@
+@@ -1766,9 +1936,23 @@
 -                  <p className="text-muted-foreground">
 -                    <T>
 -                      Workspace folder:{" "}
@@ -259,19 +307,23 @@
 +                      <T>Find file in Files</T>
 +                    </Button>
 +                  </>
-@@ -1797 +1947 @@
+@@ -1794,0 +1979 @@
++                fileRevision={file.data.fileRevision}
+@@ -1797 +1982 @@
 -                onPendingChange={onPendingChange}
 +                onPendingChange={handleFileSavePendingChange}
-@@ -1828 +1978 @@
+@@ -1823,0 +2009 @@
++                  fileRevision={file.data.fileRevision}
+@@ -1828 +2014 @@
 -                  onPendingChange={onPendingChange}
 +                  onPendingChange={handleFileSavePendingChange}
-@@ -1857 +2007 @@
+@@ -1857 +2043 @@
 -                answersPanelFind={!previewPath}
 +                answersPanelFind={!previewPath || (file.error !== null && file.data === null)}
-@@ -1859 +2009 @@
+@@ -1859 +2045 @@
 -                {...(previewPath && !isMedia && !isPdf
 +                {...(previewPath
-@@ -1862 +2012,4 @@
+@@ -1862 +2048,4 @@
 -                        if (!isDocument) file.refresh();
 +                        if (!isMedia && !isPdf && !isDocument) file.refresh();
 +                        if (isImage && environmentId === "hoh-local" && absolutePath) {

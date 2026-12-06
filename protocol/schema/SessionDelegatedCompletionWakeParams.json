@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionDelegatedCompletionWakeParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "childSessionId": {
+      "type": "string"
+    },
+    "childTurnEndSeq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "sessionId",
+    "childSessionId",
+    "childTurnEndSeq"
+  ]
+}

@@ -110,12 +110,32 @@ pub enum Request {
     SessionForkForEdit(SessionForkForEditParams),
     #[serde(rename = "session/attachment/read")]
     SessionAttachmentRead(SessionAttachmentReadParams),
+    #[serde(rename = "session/question/attachments/prepare")]
+    SessionQuestionAttachmentsPrepare(SessionQuestionAttachmentsPrepareParams),
+    #[serde(rename = "session/question/attachments/status")]
+    SessionQuestionAttachmentsStatus(SessionQuestionAttachmentsStatusParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
+    #[serde(rename = "session/fork-at-turn")]
+    SessionForkAtTurn(SessionForkAtTurnParams),
+    #[serde(rename = "session/delegate-task")]
+    SessionDelegateTask(SessionDelegateTaskParams),
+    #[serde(rename = "session/delegated-completion/wake")]
+    SessionDelegatedCompletionWake(SessionDelegatedCompletionWakeParams),
+    #[serde(rename = "session/merge-back")]
+    SessionMergeBack(SessionMergeBackParams),
     #[serde(rename = "session/chat-title/set")]
     SessionChatTitleSet(SessionChatTitleSetParams),
     #[serde(rename = "session/cancel")]
     SessionCancel(SessionIdParams),
+    #[serde(rename = "session/force-stop")]
+    SessionForceStop(SessionForceStopParams),
+    #[serde(rename = "session/queue/edit")]
+    SessionQueueEdit(SessionQueueEditParams),
+    #[serde(rename = "session/queue/resume")]
+    SessionQueueResume(SessionQueueResumeParams),
+    #[serde(rename = "session/queue/steer")]
+    SessionQueueSteer(SessionQueueSteerParams),
     #[serde(rename = "session/delete")]
     SessionDelete(SessionIdParams),
     #[serde(rename = "hoh/employee/list")]
@@ -220,12 +240,22 @@ pub enum Request {
     ExecutorAccessGet(ExecutorAccessGetParams),
     #[serde(rename = "hoh/executor/access/set")]
     ExecutorAccessSet(ExecutorAccessSetParams),
+    #[serde(rename = "hoh/executor/session/restart")]
+    ExecutorSessionRestart(SessionIdParams),
+    #[serde(rename = "hoh/executor/feedback/upload")]
+    ExecutorFeedbackUpload(ExecutorFeedbackUploadParams),
+    #[serde(rename = "hoh/executor/prompt-suggestion")]
+    ExecutorPromptSuggestion(ExecutorPromptSuggestionParams),
     #[serde(rename = "hoh/executor/trust/get")]
     ExecutorTrustGet(ExecutorTrustGetParams),
     #[serde(rename = "hoh/executor/trust/set")]
     ExecutorTrustSet(ExecutorTrustSetParams),
     #[serde(rename = "hoh/executor/commands")]
     ExecutorCommands(ExecutorCommandsParams),
+    #[serde(rename = "hoh/executor/command-output")]
+    ExecutorCommandOutput(ExecutorCommandOutputParams),
+    #[serde(rename = "hoh/executor/skill/read")]
+    ExecutorSkillRead(ExecutorSkillReadParams),
     #[serde(rename = "hoh/workspace/entries")]
     WorkspaceEntries(WorkspaceEntriesParams),
     #[serde(rename = "hoh/workspace/add")]
@@ -262,9 +292,19 @@ impl Request {
             Self::SessionEvents(_) => "session/events",
             Self::SessionForkForEdit(_) => "session/fork-for-edit",
             Self::SessionAttachmentRead(_) => "session/attachment/read",
+            Self::SessionQuestionAttachmentsPrepare(_) => "session/question/attachments/prepare",
+            Self::SessionQuestionAttachmentsStatus(_) => "session/question/attachments/status",
             Self::SessionForkSideChat(_) => "session/fork-side-chat",
+            Self::SessionForkAtTurn(_) => "session/fork-at-turn",
+            Self::SessionDelegateTask(_) => "session/delegate-task",
+            Self::SessionDelegatedCompletionWake(_) => "session/delegated-completion/wake",
+            Self::SessionMergeBack(_) => "session/merge-back",
             Self::SessionChatTitleSet(_) => "session/chat-title/set",
             Self::SessionCancel(_) => "session/cancel",
+            Self::SessionForceStop(_) => "session/force-stop",
+            Self::SessionQueueEdit(_) => "session/queue/edit",
+            Self::SessionQueueResume(_) => "session/queue/resume",
+            Self::SessionQueueSteer(_) => "session/queue/steer",
             Self::SessionDelete(_) => "session/delete",
             Self::EmployeeList(_) => "hoh/employee/list",
             Self::EmployeeGet(_) => "hoh/employee/get",
@@ -317,9 +357,14 @@ impl Request {
             Self::ExecutorSelect(_) => "hoh/executor/select",
             Self::ExecutorAccessGet(_) => "hoh/executor/access/get",
             Self::ExecutorAccessSet(_) => "hoh/executor/access/set",
+            Self::ExecutorSessionRestart(_) => "hoh/executor/session/restart",
+            Self::ExecutorFeedbackUpload(_) => "hoh/executor/feedback/upload",
+            Self::ExecutorPromptSuggestion(_) => "hoh/executor/prompt-suggestion",
             Self::ExecutorTrustGet(_) => "hoh/executor/trust/get",
             Self::ExecutorTrustSet(_) => "hoh/executor/trust/set",
             Self::ExecutorCommands(_) => "hoh/executor/commands",
+            Self::ExecutorCommandOutput(_) => "hoh/executor/command-output",
+            Self::ExecutorSkillRead(_) => "hoh/executor/skill/read",
             Self::WorkspaceEntries(_) => "hoh/workspace/entries",
             Self::WorkspaceAdd(_) => "hoh/workspace/add",
             Self::WorkspaceResolve(_) => "hoh/workspace/resolve",
@@ -387,9 +432,19 @@ pub const REQUEST_METHODS: &[&str] = &[
     "session/events",
     "session/fork-for-edit",
     "session/attachment/read",
+    "session/question/attachments/prepare",
+    "session/question/attachments/status",
     "session/fork-side-chat",
+    "session/fork-at-turn",
+    "session/delegate-task",
+    "session/delegated-completion/wake",
+    "session/merge-back",
     "session/chat-title/set",
     "session/cancel",
+    "session/force-stop",
+    "session/queue/edit",
+    "session/queue/resume",
+    "session/queue/steer",
     "session/delete",
     "hoh/employee/list",
     "hoh/employee/get",
@@ -442,9 +497,14 @@ pub const REQUEST_METHODS: &[&str] = &[
     "hoh/executor/select",
     "hoh/executor/access/get",
     "hoh/executor/access/set",
+    "hoh/executor/session/restart",
+    "hoh/executor/feedback/upload",
+    "hoh/executor/prompt-suggestion",
     "hoh/executor/trust/get",
     "hoh/executor/trust/set",
     "hoh/executor/commands",
+    "hoh/executor/command-output",
+    "hoh/executor/skill/read",
     "hoh/workspace/entries",
     "hoh/workspace/add",
     "hoh/workspace/resolve",
@@ -497,9 +557,23 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "session/events" => admit::<SessionEventsParams>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditParams>(value),
         "session/attachment/read" => admit::<SessionAttachmentReadParams>(value),
+        "session/question/attachments/prepare" => {
+            admit::<SessionQuestionAttachmentsPrepareParams>(value)
+        }
+        "session/question/attachments/status" => {
+            admit::<SessionQuestionAttachmentsStatusParams>(value)
+        }
         "session/fork-side-chat" => admit::<SessionForkSideChatParams>(value),
+        "session/fork-at-turn" => admit::<SessionForkAtTurnParams>(value),
+        "session/delegate-task" => admit::<SessionDelegateTaskParams>(value),
+        "session/delegated-completion/wake" => admit::<SessionDelegatedCompletionWakeParams>(value),
+        "session/merge-back" => admit::<SessionMergeBackParams>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetParams>(value),
         "session/cancel" | "session/delete" => admit::<SessionIdParams>(value),
+        "session/force-stop" => admit::<SessionForceStopParams>(value),
+        "session/queue/edit" => admit::<SessionQueueEditParams>(value),
+        "session/queue/resume" => admit::<SessionQueueResumeParams>(value),
+        "session/queue/steer" => admit::<SessionQueueSteerParams>(value),
         "hoh/employee/list" => admit::<Empty>(value),
         "hoh/employee/get" => admit::<IdParams>(value),
         "hoh/employee/create" => admit::<EmployeeCreateParams>(value),
@@ -550,9 +624,14 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "hoh/executor/select" => admit::<ExecutorSelectParams>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetParams>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetParams>(value),
+        "hoh/executor/session/restart" => admit::<SessionIdParams>(value),
+        "hoh/executor/feedback/upload" => admit::<ExecutorFeedbackUploadParams>(value),
+        "hoh/executor/prompt-suggestion" => admit::<ExecutorPromptSuggestionParams>(value),
         "hoh/executor/trust/get" => admit::<ExecutorTrustGetParams>(value),
         "hoh/executor/trust/set" => admit::<ExecutorTrustSetParams>(value),
         "hoh/executor/commands" => admit::<ExecutorCommandsParams>(value),
+        "hoh/executor/command-output" => admit::<ExecutorCommandOutputParams>(value),
+        "hoh/executor/skill/read" => admit::<ExecutorSkillReadParams>(value),
         "hoh/workspace/entries" => admit::<WorkspaceEntriesParams>(value),
         "hoh/workspace/add" => admit::<WorkspaceAddParams>(value),
         "hoh/workspace/resolve" => admit::<WorkspaceResolveParams>(value),
@@ -605,9 +684,23 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "session/events" => admit::<SessionEventsResult>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditResult>(value),
         "session/attachment/read" => admit::<SessionAttachmentReadResult>(value),
+        "session/question/attachments/prepare" => {
+            admit::<SessionQuestionAttachmentsPrepareResult>(value)
+        }
+        "session/question/attachments/status" => {
+            admit::<SessionQuestionAttachmentsStatusResult>(value)
+        }
         "session/fork-side-chat" => admit::<SessionForkSideChatResult>(value),
+        "session/fork-at-turn" => admit::<SessionForkAtTurnResult>(value),
+        "session/delegate-task" => admit::<SessionIdResult>(value),
+        "session/delegated-completion/wake" => admit::<SessionDelegatedCompletionWakeResult>(value),
+        "session/merge-back" => admit::<Empty>(value),
         "session/chat-title/set" => admit::<SessionChatTitleSetResult>(value),
         "session/cancel" | "session/delete" => admit::<Empty>(value),
+        "session/force-stop" => admit::<SessionForceStopResult>(value),
+        "session/queue/edit" => admit::<SessionQueueEditResult>(value),
+        "session/queue/resume" => admit::<SessionQueueResumeResult>(value),
+        "session/queue/steer" => admit::<SessionQueueSteerResult>(value),
         "hoh/employee/list" => admit::<Vec<Employee>>(value),
         "hoh/employee/get" => admit::<Employee>(value),
         "hoh/employee/create" => admit::<IdRev>(value),
@@ -669,8 +762,13 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "hoh/executor/select" => admit::<ExecutorSelection>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetResult>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetResult>(value),
+        "hoh/executor/session/restart" => admit::<ExecutorSessionRestartResult>(value),
+        "hoh/executor/feedback/upload" => admit::<ExecutorFeedbackUploadResult>(value),
+        "hoh/executor/prompt-suggestion" => admit::<ExecutorPromptSuggestionResult>(value),
         "hoh/executor/trust/get" | "hoh/executor/trust/set" => admit::<ExecutorTrustResult>(value),
         "hoh/executor/commands" => admit::<ExecutorCommandsResult>(value),
+        "hoh/executor/command-output" => admit::<ExecutorCommandOutputResult>(value),
+        "hoh/executor/skill/read" => admit::<ExecutorSkillReadResult>(value),
         "hoh/workspace/entries" => admit::<WorkspaceEntriesResult>(value),
         "hoh/workspace/add" => admit::<WorkspaceAddResult>(value),
         "hoh/workspace/resolve" => admit::<WorkspaceResolveResult>(value),
@@ -927,6 +1025,32 @@ pub fn schemas() -> Vec<(String, Value)> {
         schemas.push(("SessionEventsResult".into(), schema));
     }
     schemas.push((
+        "SessionQuestionAttachmentsPrepareParams".into(),
+        serde_json::to_value(schema_for!(SessionQuestionAttachmentsPrepareParams)).unwrap(),
+    ));
+    {
+        let mut schema =
+            serde_json::to_value(schema_for!(SessionQuestionAttachmentsPrepareResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/question/attachments/prepare".into()),
+        );
+        schemas.push(("SessionQuestionAttachmentsPrepareResult".into(), schema));
+    }
+    schemas.push((
+        "SessionQuestionAttachmentsStatusParams".into(),
+        serde_json::to_value(schema_for!(SessionQuestionAttachmentsStatusParams)).unwrap(),
+    ));
+    {
+        let mut schema =
+            serde_json::to_value(schema_for!(SessionQuestionAttachmentsStatusResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/question/attachments/status".into()),
+        );
+        schemas.push(("SessionQuestionAttachmentsStatusResult".into(), schema));
+    }
+    schemas.push((
         "SessionAttachmentReadParams".into(),
         serde_json::to_value(schema_for!(SessionAttachmentReadParams)).unwrap(),
     ));
@@ -963,9 +1087,90 @@ pub fn schemas() -> Vec<(String, Value)> {
         schemas.push(("SessionForkSideChatResult".into(), schema));
     }
     schemas.push((
+        "SessionForkAtTurnParams".into(),
+        serde_json::to_value(schema_for!(SessionForkAtTurnParams)).unwrap(),
+    ));
+    schemas.push((
+        "SessionDelegateTaskParams".into(),
+        serde_json::to_value(schema_for!(SessionDelegateTaskParams)).unwrap(),
+    ));
+    schemas.push((
+        "SessionDelegatedCompletionWakeParams".into(),
+        serde_json::to_value(schema_for!(SessionDelegatedCompletionWakeParams)).unwrap(),
+    ));
+    {
+        let mut schema =
+            serde_json::to_value(schema_for!(SessionDelegatedCompletionWakeResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/delegated-completion/wake".into()),
+        );
+        schemas.push(("SessionDelegatedCompletionWakeResult".into(), schema));
+    }
+    schemas.push((
+        "SessionMergeBackParams".into(),
+        serde_json::to_value(schema_for!(SessionMergeBackParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionForkAtTurnResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/fork-at-turn".into()),
+        );
+        schemas.push(("SessionForkAtTurnResult".into(), schema));
+    }
+    schemas.push((
         "SessionCancelParams".into(),
         serde_json::to_value(schema_for!(SessionIdParams)).unwrap(),
     ));
+    schemas.push((
+        "SessionForceStopParams".into(),
+        serde_json::to_value(schema_for!(SessionForceStopParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionForceStopResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/force-stop".into()),
+        );
+        schemas.push(("SessionForceStopResult".into(), schema));
+    }
+    schemas.push((
+        "SessionQueueEditParams".into(),
+        serde_json::to_value(schema_for!(SessionQueueEditParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionQueueEditResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/queue/edit".into()),
+        );
+        schemas.push(("SessionQueueEditResult".into(), schema));
+    }
+    schemas.push((
+        "SessionQueueResumeParams".into(),
+        serde_json::to_value(schema_for!(SessionQueueResumeParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionQueueResumeResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/queue/resume".into()),
+        );
+        schemas.push(("SessionQueueResumeResult".into(), schema));
+    }
+    schemas.push((
+        "SessionQueueSteerParams".into(),
+        serde_json::to_value(schema_for!(SessionQueueSteerParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionQueueSteerResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-hoh-method".into(),
+            Value::String("session/queue/steer".into()),
+        );
+        schemas.push(("SessionQueueSteerResult".into(), schema));
+    }
     {
         let mut schema = serde_json::to_value(schema_for!(Empty)).unwrap();
         schema
@@ -1573,6 +1778,24 @@ pub fn schemas() -> Vec<(String, Value)> {
             schema_for!(ExecutorAccessSetResult),
         ),
         (
+            "ExecutorSessionRestart",
+            "hoh/executor/session/restart",
+            schema_for!(SessionIdParams),
+            schema_for!(ExecutorSessionRestartResult),
+        ),
+        (
+            "ExecutorFeedbackUpload",
+            "hoh/executor/feedback/upload",
+            schema_for!(ExecutorFeedbackUploadParams),
+            schema_for!(ExecutorFeedbackUploadResult),
+        ),
+        (
+            "ExecutorPromptSuggestion",
+            "hoh/executor/prompt-suggestion",
+            schema_for!(ExecutorPromptSuggestionParams),
+            schema_for!(ExecutorPromptSuggestionResult),
+        ),
+        (
             "ExecutorTrustGet",
             "hoh/executor/trust/get",
             schema_for!(ExecutorTrustGetParams),
@@ -1589,6 +1812,18 @@ pub fn schemas() -> Vec<(String, Value)> {
             "hoh/executor/commands",
             schema_for!(ExecutorCommandsParams),
             schema_for!(ExecutorCommandsResult),
+        ),
+        (
+            "ExecutorSkillRead",
+            "hoh/executor/skill/read",
+            schema_for!(ExecutorSkillReadParams),
+            schema_for!(ExecutorSkillReadResult),
+        ),
+        (
+            "ExecutorCommandOutput",
+            "hoh/executor/command-output",
+            schema_for!(ExecutorCommandOutputParams),
+            schema_for!(ExecutorCommandOutputResult),
         ),
         (
             "WorkspaceEntries",
@@ -1675,12 +1910,32 @@ enum RequestDecode {
     SessionForkForEdit(SessionForkForEditParams),
     #[serde(rename = "session/attachment/read")]
     SessionAttachmentRead(SessionAttachmentReadParams),
+    #[serde(rename = "session/question/attachments/prepare")]
+    SessionQuestionAttachmentsPrepare(SessionQuestionAttachmentsPrepareParams),
+    #[serde(rename = "session/question/attachments/status")]
+    SessionQuestionAttachmentsStatus(SessionQuestionAttachmentsStatusParams),
     #[serde(rename = "session/fork-side-chat")]
     SessionForkSideChat(SessionForkSideChatParams),
+    #[serde(rename = "session/fork-at-turn")]
+    SessionForkAtTurn(SessionForkAtTurnParams),
+    #[serde(rename = "session/delegate-task")]
+    SessionDelegateTask(SessionDelegateTaskParams),
+    #[serde(rename = "session/delegated-completion/wake")]
+    SessionDelegatedCompletionWake(SessionDelegatedCompletionWakeParams),
+    #[serde(rename = "session/merge-back")]
+    SessionMergeBack(SessionMergeBackParams),
     #[serde(rename = "session/chat-title/set")]
     SessionChatTitleSet(SessionChatTitleSetParams),
     #[serde(rename = "session/cancel")]
     SessionCancel(SessionIdParams),
+    #[serde(rename = "session/force-stop")]
+    SessionForceStop(SessionForceStopParams),
+    #[serde(rename = "session/queue/edit")]
+    SessionQueueEdit(SessionQueueEditParams),
+    #[serde(rename = "session/queue/resume")]
+    SessionQueueResume(SessionQueueResumeParams),
+    #[serde(rename = "session/queue/steer")]
+    SessionQueueSteer(SessionQueueSteerParams),
     #[serde(rename = "session/delete")]
     SessionDelete(SessionIdParams),
     #[serde(rename = "hoh/employee/list")]
@@ -1785,12 +2040,22 @@ enum RequestDecode {
     ExecutorAccessGet(ExecutorAccessGetParams),
     #[serde(rename = "hoh/executor/access/set")]
     ExecutorAccessSet(ExecutorAccessSetParams),
+    #[serde(rename = "hoh/executor/session/restart")]
+    ExecutorSessionRestart(SessionIdParams),
+    #[serde(rename = "hoh/executor/feedback/upload")]
+    ExecutorFeedbackUpload(ExecutorFeedbackUploadParams),
+    #[serde(rename = "hoh/executor/prompt-suggestion")]
+    ExecutorPromptSuggestion(ExecutorPromptSuggestionParams),
     #[serde(rename = "hoh/executor/trust/get")]
     ExecutorTrustGet(ExecutorTrustGetParams),
     #[serde(rename = "hoh/executor/trust/set")]
     ExecutorTrustSet(ExecutorTrustSetParams),
     #[serde(rename = "hoh/executor/commands")]
     ExecutorCommands(ExecutorCommandsParams),
+    #[serde(rename = "hoh/executor/command-output")]
+    ExecutorCommandOutput(ExecutorCommandOutputParams),
+    #[serde(rename = "hoh/executor/skill/read")]
+    ExecutorSkillRead(ExecutorSkillReadParams),
     #[serde(rename = "hoh/workspace/entries")]
     WorkspaceEntries(WorkspaceEntriesParams),
     #[serde(rename = "hoh/workspace/add")]
@@ -1857,6 +2122,7 @@ privileged_methods! {
     "hoh/model/key/set" => |_:&Value| true,
     "hoh/settings/rules/set" => |_:&Value| true,
     "hoh/executor/trust/set" => |_:&Value| true,
+    "hoh/executor/feedback/upload" => |_:&Value| true,
     "hoh/executor/access/set" => |_:&Value| true,
     "hoh/executor/select" => |_:&Value| true,
     "hoh/workspace/add" => |_:&Value| true,
