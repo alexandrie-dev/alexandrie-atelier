@@ -10,6 +10,8 @@ const ts = require('../../node_modules/typescript');
 export const T3_CONTRACTS = process.env.HOH_T3_CONTRACTS || '/mnt/toshiba/alexandrie/third-party/t3code/packages/contracts/src';
 const EFFECT = fileURLToPath(new URL('../../node_modules/effect', import.meta.url));
 
+const ATELIER_CONTRACTS = new Set(['filesystem.ts', 'orchestrationProject.ts', 'project.ts', 'providerPolicy.ts']);
+
 const T3_ROOT = join(T3_CONTRACTS, '..', '..', '..');
 /** T3's own first-run and welcome-page decisions (apps/web/src/onboarding), pure functions over contracts. */
 const WEB_LOGIC = [
@@ -31,8 +33,8 @@ export async function buildContracts() {
   await mkdir(join(out, 'contracts'));
   for (const name of await readdir(T3_CONTRACTS)) {
     if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
-    // The desktop contract carries HoH's explicit unknown runtime state.
-    const source = await readFile(name === 'providerPolicy.ts' ? new URL('../../src/t3/base/contracts/providerPolicy.ts', import.meta.url) : join(T3_CONTRACTS, name), 'utf8');
+    // Use Atelier's patched contracts for the behavior exercised here.
+    const source = await readFile(ATELIER_CONTRACTS.has(name) ? new URL('../../src/t3/base/contracts/' + name, import.meta.url) : join(T3_CONTRACTS, name), 'utf8');
     const { outputText } = ts.transpileModule(source, {
       fileName: name,
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, rewriteRelativeImportExtensions: true, useDefineForClassFields: true },

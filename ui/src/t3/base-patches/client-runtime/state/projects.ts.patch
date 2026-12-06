@@ -1,12 +1,20 @@
 --- a/client-runtime/state/projects.ts
 +++ b/client-runtime/state/projects.ts
-@@ -138,7 +138,8 @@
- export function isScratchProject(
+@@ -98,3 +98,3 @@
+-  const trimmedValue = value.trim();
+-  if (!isExplicitRelativePath(trimmedValue) || !cwd) {
+-    return normalizeProjectPathForDispatch(trimmedValue);
++  const path = value.trimStart();
++  if (!isExplicitRelativePath(path) || !cwd) {
++    return normalizeProjectPathForDispatch(path);
+@@ -105 +105 @@
+-    return normalizeProjectPathForDispatch(trimmedValue);
++    return normalizeProjectPathForDispatch(path);
+@@ -109 +109 @@
+-  for (const segment of trimmedValue.split(/[\\/]+/)) {
++  for (const segment of path.split(/[\\/]+/)) {
+@@ -139 +139 @@
 -  project: { readonly workspaceRoot: string; readonly isScratch?: true },
 +  project: { readonly id?: string; readonly workspaceRoot: string; readonly isScratch?: true },
-   scratchWorkspaceRoot: string | null | undefined,
- ): boolean {
+@@ -141,0 +142 @@
 +  if (project.id !== undefined) return project.id === "hoh-project";
-   return (
-     project.isScratch === true ||
-     (scratchWorkspaceRoot != null &&

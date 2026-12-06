@@ -1,0 +1,7 @@
+--- a/shared/path.ts
++++ b/shared/path.ts
+@@ -57 +57,3 @@
+-  return trimTrailingPathSeparators(value.trim());
++  const path = value.trimStart();
++  // On POSIX, the last component can end in whitespace.
++  return trimTrailingPathSeparators(path.startsWith("/") || path.startsWith("~/") ? path : path.trimEnd());

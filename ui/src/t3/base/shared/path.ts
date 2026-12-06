@@ -54,7 +54,9 @@ function trimTrailingPathSeparators(value: string): string {
 }
 
 export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
+  const path = value.trimStart();
+  // On POSIX, the last component can end in whitespace.
+  return trimTrailingPathSeparators(path.startsWith("/") || path.startsWith("~/") ? path : path.trimEnd());
 }
 
 export function normalizeProjectPathForComparison(value: string): string {

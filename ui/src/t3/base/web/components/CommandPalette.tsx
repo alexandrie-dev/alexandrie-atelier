@@ -752,7 +752,7 @@ function OpenCommandPaletteDialog(props: {
   const isBareProjectPath = typedPath !== "" && !/^(?:[/\\]|~|\.\.?[/\\]|[A-Za-z]:)/.test(typedPath);
   const projectBrowseInput =
     addProjectEnvironmentId !== null && !isRemoteProjectCloneFlow && isBareProjectPath
-      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${typedPath}`
+      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${query}`
       : query;
   const browsePath = getFilesystemBrowsePath(projectBrowseInput, browseEnvironmentPlatform, canBrowsePaths);
   const isBrowsing = browsePath.isBrowsing;
@@ -761,7 +761,7 @@ function OpenCommandPaletteDialog(props: {
   const getBrowseCwdForEnvironment = (environmentId: EnvironmentId | null): string | null =>
     environmentId && currentProjectEnvironmentId === environmentId ? currentProjectCwd : null;
   const relativePathNeedsActiveProject =
-    isExplicitRelativeProjectPath(query.trim()) && currentProjectCwdForBrowse === null;
+    isExplicitRelativeProjectPath(projectBrowseInput) && currentProjectCwdForBrowse === null;
   const browseAccess = useFilesystemReadAccess(browseEnvironmentId, messages);
   const hasBrowseTarget =
     isBrowsing &&
@@ -2396,7 +2396,7 @@ function OpenCommandPaletteDialog(props: {
           cloneDirectoryName: pinnedCloneDirectoryName,
           caseSensitive: !isWindowsPlatform(browseEnvironmentPlatform),
         })
-      : appendBrowsePathSegment(query, name);
+      : appendBrowsePathSegment(projectBrowseInput, name);
     await browseNavigation.run(
       () => prefetchBrowsePath(getBrowseDirectoryPath(nextQuery)),
       () => {
@@ -2424,9 +2424,9 @@ function OpenCommandPaletteDialog(props: {
     );
   };
 
-  const resolvedAddProjectPath = hasTrailingPathSeparator(query)
-    ? (browseResult?.parentPath ?? query.trim())
-    : (exactBrowseEntry?.fullPath ?? query.trim());
+  const resolvedAddProjectPath = hasTrailingPathSeparator(projectBrowseInput)
+    ? (browseResult?.parentPath ?? projectBrowseInput)
+    : (exactBrowseEntry?.fullPath ?? projectBrowseInput);
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 
@@ -2627,7 +2627,7 @@ function OpenCommandPaletteDialog(props: {
     browseAccessError === null &&
     query.trim().length > 0 &&
     !hasHighlightedBrowseItem &&
-    (hasTrailingPathSeparator(query) ? !browseResult : exactBrowseEntry === null);
+    (hasTrailingPathSeparator(projectBrowseInput) ? !browseResult : exactBrowseEntry === null);
   const useMetaForMod = isMacPlatform(navigator.platform);
   const submitModifierLabel = useMetaForMod ? "\u2318" : "Ctrl";
   const submitActionLabel = isCloneDestinationStep
@@ -2666,14 +2666,13 @@ function OpenCommandPaletteDialog(props: {
       return undefined;
     }
 
-    const trimmedQuery = query.trim();
-    if (trimmedQuery.length === 0) {
+    if (query.trim().length === 0) {
       return undefined;
     }
 
-    const initialPath = hasTrailingPathSeparator(query)
-      ? (browseResult?.parentPath ?? trimmedQuery)
-      : browseDirectoryPath || trimmedQuery;
+    const initialPath = hasTrailingPathSeparator(projectBrowseInput)
+      ? (browseResult?.parentPath ?? projectBrowseInput)
+      : browseDirectoryPath || projectBrowseInput;
 
     const resolvedPath = resolveProjectPathForDispatch(initialPath, currentProjectCwdForBrowse);
     return resolvedPath.length > 0 ? resolvedPath : undefined;
@@ -2815,7 +2814,7 @@ function OpenCommandPaletteDialog(props: {
         void browseTo(completion.name);
       } else if (completion && !pinnedCloneDirectoryName) {
         setHighlightedItemValue(null);
-        setQuery(`${getBrowseDirectoryPath(query)}${completion.name}`);
+        setQuery(`${getBrowseDirectoryPath(projectBrowseInput)}${completion.name}`);
       }
       return;
     }
@@ -3092,8 +3091,8 @@ function OpenCommandPaletteDialog(props: {
       <T>Searching messages…</T>
     </span>
   ) : null;
-  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput.trim())
-    ? resolveProjectPathForDispatch(projectBrowseInput.trim(), currentProjectCwdForBrowse)
+  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput)
+    ? resolveProjectPathForDispatch(projectBrowseInput, currentProjectCwdForBrowse)
     : null;
   const displayedProjectPath = relativeProjectPath ?? resolvedAddProjectPath;
 

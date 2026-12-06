@@ -1,0 +1,23 @@
+--- a/contracts/filesystem.ts
++++ b/contracts/filesystem.ts
+@@ -30,2 +30,2 @@
+-  partialPath: TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH)),
+-  cwd: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH))),
++  partialPath: Schema.NonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH)),
++  cwd: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH))),
+@@ -36,2 +36,2 @@
+-  name: TrimmedNonEmptyString,
+-  fullPath: TrimmedNonEmptyString,
++  name: Schema.NonEmptyString,
++  fullPath: Schema.NonEmptyString,
+@@ -42 +42 @@
+-  parentPath: TrimmedNonEmptyString,
++  parentPath: Schema.NonEmptyString,
+@@ -62,2 +62,2 @@
+-    partialPath: Schema.optional(TrimmedNonEmptyString),
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    partialPath: Schema.optional(Schema.NonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -65 +65 @@
+-    parentPath: Schema.optional(TrimmedNonEmptyString),
++    parentPath: Schema.optional(Schema.NonEmptyString),
