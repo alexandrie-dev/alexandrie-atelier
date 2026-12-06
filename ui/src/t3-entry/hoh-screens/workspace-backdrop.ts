@@ -35,6 +35,8 @@ interface WorkspaceTheme {
   warningSurface: string;
 }
 
+export const workspaceColorQueries = ['(prefers-color-scheme: dark)', '(forced-colors: active)'] as const;
+
 const transparent = '#00000000';
 const resolvedColors = new Map<string, string>();
 let colorContext: string | undefined;
@@ -120,8 +122,7 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
     foreground,
     colorScheme,
     forcedColorAdjust,
-    matchMedia('(prefers-color-scheme: dark)').matches,
-    matchMedia('(forced-colors: active)').matches,
+    ...workspaceColorQueries.map(query => matchMedia(query).matches),
   ]);
   if (colorContext !== context) {
     resolvedColors.clear();
@@ -131,11 +132,9 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
   let probeStyles: CSSStyleDeclaration | undefined;
   let backdrop: WorkspaceBackdrop;
   try {
-    const color: ReadThemeColor = (fallback, ...roles) => {
+    const color = (styles: CSSStyleDeclaration): ReadThemeColor => (fallback, ...roles) => {
       for (const role of roles) {
-        const value = role === 'background-color'
-          ? getComputedStyle(root).backgroundColor
-          : page.getPropertyValue(role).trim();
+        const value = styles.getPropertyValue(role).trim();
         const key = JSON.stringify([value, fallback]);
         const cached = resolvedColors.get(key);
         if (cached !== undefined) return cached;
@@ -158,10 +157,10 @@ export function readWorkspaceBackdrop(surface: HTMLElement, reduceTransparency: 
       return fallback;
     };
     backdrop = {
-      color: base.endsWith('00') ? canvasColor(color) : base,
+      color: base.endsWith('00') ? canvasColor(color(getComputedStyle(root))) : base,
       tint,
       foreground: colorValue(foreground, '#f2f1eeff'),
-      theme: readWorkspaceTheme(color, dark, reduceTransparency),
+      theme: readWorkspaceTheme(color(page), dark, reduceTransparency),
     };
   } finally {
     probe?.remove();

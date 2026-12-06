@@ -85,6 +85,7 @@ describe("standard painted theme colors", () => {
 
       root.classList.add("dark");
       surface.style.color = "#181d2e";
+      surface.style.setProperty("--background", "#725238");
       root.style.setProperty("--background", "currentColor");
       root.style.setProperty("--card", "currentColor");
       root.style.setProperty("--hoh-surface-raised", "light-dark(#ffeddd, #27324d)");
