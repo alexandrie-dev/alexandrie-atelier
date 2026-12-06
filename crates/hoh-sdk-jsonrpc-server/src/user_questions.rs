@@ -3,7 +3,10 @@ use crate::{transport::JsonRpcTransportPeer, user_question_helpers::UserQuestion
 use hoh_agent::Agent;
 use hoh_error::{BoxError, HarnessError};
 use hoh_kernel::{Context, Disposer};
-use hoh_protocol::{SdkUserQuestionAnswer, SdkUserQuestionRequest};
+use hoh_protocol::{
+    SdkUserQuestionAnswer, SdkUserQuestionRequest, SessionQuestionAttachmentsPrepareParams,
+    SessionQuestionAttachmentsPrepareResult,
+};
 use hoh_timeout::{AbortController, AbortSignal};
 use serde_json::Value;
 use std::sync::{
@@ -15,6 +18,9 @@ use hoh_user_questions::AskUserQuestionAnswer;
 /// The owner crate's request event (`user-questions/request`), answered through a waterfall.
 pub use hoh_user_questions::AskUserQuestionRequest;
 
+mod attachments;
+use attachments::{AttachmentQuestions, append_prepared_paths};
+
 /// Same JSON on both sides (`deny_unknown_fields`, camelCase); the wire type lives in hoh-protocol.
 fn convert<T: serde::Serialize, U: serde::de::DeserializeOwned>(value: &T) -> Result<U, BoxError> {
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
@@ -24,6 +30,7 @@ pub struct SdkUserQuestionBridge {
     enabled: Arc<AtomicBool>,
     shutdown: Arc<AbortController>,
     unregister: Mutex<Option<Disposer>>,
+    attachments: AttachmentQuestions,
 }
 impl SdkUserQuestionBridge {
     pub fn new(
@@ -33,18 +40,29 @@ impl SdkUserQuestionBridge {
     ) -> Result<Self, BoxError> {
         let enabled = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(AbortController::new());
+        let attachments = AttachmentQuestions::default();
+        let active_attachments = attachments.clone();
         let (enabled_listener, shutdown_listener, owner) =
             (enabled.clone(), shutdown.clone(), ctx.clone());
         let unregister = ctx.on_waterfall::<AskUserQuestionRequest, AskUserQuestionAnswer, _>(move |request, next| {
             let (enabled, shutdown, ctx, transport) = (enabled_listener.clone(), shutdown_listener.clone(), owner.clone(), transport.clone());
             let owned = enabled.load(Ordering::SeqCst) && request.agent.as_ref().is_some_and(&owns_agent);
+            let active_attachments = active_attachments.clone();
             async move {
                 if !enabled.load(Ordering::SeqCst) || !owned { return next.run().await; }
                 // The ownership predicate above established presence.
                 let agent = request.agent.as_ref().ok_or("missing question Agent")?;
-                let params = SdkUserQuestionRequest { request_id: hoh_util_crypto::random_uuid().to_string(), session_id: agent.session().id().to_string(), questions: convert(&request.questions)? };
+                let supports_attachments = agent.supports_question_attachments()
+                    && request.questions.iter().all(|question| question.intent.is_none())
+                    && ctx.get::<hoh_attachment::Attachments>().is_some();
+                let params = SdkUserQuestionRequest {
+                    request_id: hoh_util_crypto::random_uuid().to_string(),
+                    session_id: agent.session().id().to_string(),
+                    questions: convert(&request.questions)?,
+                };
                 let signal = request.signal.as_ref().map_or_else(|| shutdown.signal(), |s| AbortSignal::any([s.clone(), shutdown.signal()]));
                 signal.throw_if_aborted()?;
+                let open_attachments = supports_attachments.then(|| active_attachments.open(&params, signal.clone()));
                 let result = transport.request("user-question/ask", serde_json::to_value(&params)?, Some(signal.clone()));
                 // The request starts before cancellation admission; no task survives this call.
                 let result = tokio::select! {
@@ -57,8 +75,13 @@ impl SdkUserQuestionBridge {
                     }
                     result = result => result,
                 };
+                let prepared = open_attachments.and_then(|open| open.take());
                 match result {
-                    Ok(value) => parse_host_answer(value, &request.questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>()).and_then(|answer| convert(&answer)),
+                    Ok(value) => {
+                        let mut answer = parse_host_answer(value, &request.questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>())?;
+                        append_prepared_paths(&mut answer, prepared)?;
+                        convert(&answer)
+                    }
                     Err(error) => {
                         if HarnessError::of(error.as_ref()).is_some_and(|e| e.is_named(UserQuestionError::NAME)) { return Err(error); }
                         let cancelled = signal.aborted();
@@ -71,7 +94,22 @@ impl SdkUserQuestionBridge {
             enabled,
             shutdown,
             unregister: Mutex::new(Some(unregister)),
+            attachments,
         })
+    }
+
+    pub fn prepare_attachments(
+        &self,
+        ctx: Context,
+        params: SessionQuestionAttachmentsPrepareParams,
+    ) -> impl Future<Output = Result<SessionQuestionAttachmentsPrepareResult, BoxError>> + use<>
+    {
+        let attachments = self.attachments.clone();
+        async move { attachments.prepare(&ctx, params).await }
+    }
+
+    pub fn supports_attachments(&self, session_id: &str, request_id: &str) -> bool {
+        self.attachments.supported(session_id, request_id)
     }
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
@@ -81,6 +119,7 @@ impl SdkUserQuestionBridge {
     }
     pub fn close(&self) {
         self.set_enabled(false);
+        self.attachments.clear();
         if let Some(unregister) = crate::lock(&self.unregister).take() {
             drop(unregister.dispose());
         }
@@ -112,6 +151,16 @@ pub fn parse_host_answer(
         .get("answers")
         .and_then(Value::as_array)
         .ok_or_else(bad)?;
+    let attachment_receipt = value
+        .get("attachmentReceipt")
+        .map(|receipt| {
+            receipt
+                .as_str()
+                .filter(|receipt| receipt.len() == 36)
+                .map(str::to_owned)
+                .ok_or_else(bad)
+        })
+        .transpose()?;
     let mut answers = Vec::with_capacity(values.len());
     let mut ids = std::collections::HashSet::new();
     for value in values {
@@ -143,5 +192,8 @@ pub fn parse_host_answer(
     if answers.len() != question_ids.len() || question_ids.iter().any(|id| !ids.contains(id)) {
         return Err(bad());
     }
-    Ok(SdkUserQuestionAnswer { answers })
+    Ok(SdkUserQuestionAnswer {
+        answers,
+        attachment_receipt,
+    })
 }

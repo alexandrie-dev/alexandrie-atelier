@@ -6,7 +6,9 @@ mod state;
 pub mod types;
 pub use host::HostApprovalPeer;
 pub use method::method_human_text;
-pub use types::{ApprovalOutcome, ApprovalRequestEvent, ApprovalRequestId, DisplayReason};
+pub use types::{
+    ApprovalAnswer, ApprovalOutcome, ApprovalRequestEvent, ApprovalRequestId, DisplayReason,
+};
 pub type ApprovalRequest = ApprovalRequestEvent;
 
 use futures_util::future::BoxFuture;
@@ -412,6 +414,14 @@ impl ApprovalService {
         &self,
         req: impl Into<Arc<ApprovalRequest>>,
     ) -> BoxFuture<'static, Result<ApprovalOutcome, BoxError>> {
+        let response = self.request_answer(req);
+        Box::pin(async move { Ok(response.await?.outcome) })
+    }
+
+    pub fn request_answer(
+        &self,
+        req: impl Into<Arc<ApprovalRequest>>,
+    ) -> BoxFuture<'static, Result<ApprovalAnswer, BoxError>> {
         let req = req.into();
         let session = req.agent.session().clone();
         let prepare = (|| -> Result<_, BoxError> {
@@ -457,8 +467,8 @@ impl ApprovalService {
         // No context timer/task in source: this is continuation of an already
         // started public Promise, rather than a background plugin effect.
         let task = tokio::spawn(async move {
-            let outcome = match immediate {
-                Some(outcome) => outcome,
+            let reply = match immediate {
+                Some(outcome) => outcome.into(),
                 None => {
                     if let Some(host) = host {
                         host.resolve(&context, req.clone(), id.as_str()).await
@@ -478,7 +488,7 @@ impl ApprovalService {
                                 .map(ApprovalOutcome::normalize)
                                 .unwrap_or(ApprovalOutcome::Unavailable)
                         };
-                        match &req.signal {
+                        let outcome = match &req.signal {
                             None => answer.await,
                             Some(signal) => {
                                 tokio::select! {
@@ -487,16 +497,20 @@ impl ApprovalService {
                                     outcome = answer => outcome,
                                 }
                             }
-                        }
+                        };
+                        outcome.into()
                     }
                 }
             };
             session.append(
                 types::ApprovalDecided::TYPE,
-                serde_json::to_value(types::ApprovalDecided { id, outcome })?,
+                serde_json::to_value(types::ApprovalDecided {
+                    id,
+                    outcome: reply.outcome,
+                })?,
                 None,
             )?;
-            Ok(outcome)
+            Ok(reply)
         });
         Box::pin(async move { task.await.map_err(|error| Box::new(error) as BoxError)? })
     }

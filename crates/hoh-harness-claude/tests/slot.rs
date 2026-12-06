@@ -160,6 +160,7 @@ impl Slot {
             service_tier: None,
             interaction_mode: hoh_external_harness::InteractionMode::Default,
             policy,
+            managed_delegation: false,
             resume: None,
         }
     }

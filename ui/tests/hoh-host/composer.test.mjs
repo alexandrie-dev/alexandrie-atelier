@@ -51,6 +51,60 @@ async function siteProject(client) {
   await client.call('projects.mutate', { type: 'project.create', commandId: 'cp', projectId: 'p-site', title: 'site', workspaceRoot: SITE, createWorkspaceRootIfMissing: false, defaultModelSelection: null });
 }
 
+test('local chat references deliver journal excerpts and survive reopening as chips', async t => {
+  const engine = new FakeEngine();
+  const sourceId = 'previous-chat';
+  const targetId = 'chat-with-references';
+  const answer = 'A saved answer with the real release date. The earlier prompt mentioned $release-notes here.';
+  engine.seed(sourceId, 'Previous chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'release-question', source: { kind: 'user' }, content: [{ type: 'text', text: 'Which day is the release?' }] }],
+    ['tool/call', { turn: 1, callId: 'private-tool', name: 'shell', arguments: JSON.stringify({ command: 'internal tool output' }) }],
+    ['assistant/message', { turn: 1, step: 1, message: { id: 'release-reply', content: [{ type: 'text', text: answer }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  const reference = { version: 1, kind: 'thread', contextId: 'source', label: 'Previous chat', environmentId: 'hoh-local', threadId: sourceId, title: 'Previous chat' };
+  const response = {
+    version: 1, kind: 'response', contextId: 'the-reply', label: 'Release response', itemId: 'item-live-reply',
+    citation: { version: 1, environmentId: 'hoh-local', threadId: sourceId, messageId: 'msg-a-release-reply', text: 'A saved answer', start: 0, end: 14, prefix: '', suffix: '' },
+  };
+  const display = `${mod.context.formatComposerContextReference(reference)} and ${mod.context.formatComposerContextReference(response)}. Summarize.`;
+  const first = connect(engine);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  await newThread(first.client, targetId);
+  const call = (messageId, records) => first.client.call('orchestration.dispatchCommand', { ...dispatch(targetId, messageId, display), context: { version: 1, records } });
+  await assert.rejects(call('foreign', [{ ...reference, environmentId: 'other-environment' }, response]), /this Atelier instance/);
+  await assert.rejects(call('missing', [reference, { ...response, citation: { ...response.citation, messageId: 'missing-reply' } }]), /attached response is unavailable/);
+  assert.equal(sent(engine, 'session/prompt').length, 0);
+
+  await call('send-references', [reference, response]);
+  const request = sent(engine, 'session/prompt').at(-1).params;
+  const body = request.contentBlocks.at(-1).text;
+  assert.match(body, /Which day is the release\?/);
+  assert.ok(JSON.parse(body.split('\n').at(-1))[1].messages.some(message => message.text === answer));
+  assert.doesNotMatch(body, /t3-context:|internal tool output|\$release-notes/);
+  assert.deepEqual(request.promptPresentation, { text: display, records: [reference, response] });
+  assert.equal(sent(engine, 'session/resume').some(request => request.params.sessionId === sourceId), false);
+
+  // The fake engine publishes the same source metadata it keeps in the stored user message.
+  await tick(8);
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const snapshot = await reopened.client.call('orchestration.getThreadProjection', { threadId: targetId });
+  const message = snapshot.messages.find(item => item.role === 'user');
+  assert.equal(message.text, display);
+  assert.deepEqual(message.context, { version: 1, records: [reference, response] });
+  assert.deepEqual(snapshot.turnItems.find(item => item.type === 'user_message').context, message.context);
+
+  engine.emitEvent(targetId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  const edited = display.replace('Summarize.', 'Compare the excerpts.');
+  const branch = await first.host.editUserMessage(targetId, 'send-references', edited);
+  const branchPrompt = sent(engine, 'session/prompt').at(-1).params;
+  assert.equal(branchPrompt.sessionId, branch);
+  assert.deepEqual(branchPrompt.promptPresentation, { text: edited, records: [reference, response] });
+  assert.match(branchPrompt.contentBlocks.at(-1).text, /Compare the excerpts/);
+});
+
 test('Codex offers /goal before a workspace command lookup succeeds', async () => {
   const engine = new FakeEngine();
   const request = engine.request.bind(engine);
@@ -255,7 +309,7 @@ test('a picture too big, of another type, or not what it says is refused with T3
     [upload({ dataUrl: `data:image/jpeg;base64,${PNG}` }), /invalid image payload/],
     [upload({ sizeBytes: PNG_BYTES + 1 }), /size does not match its payload/],
     [upload({ dataUrl: 'data:image/png;base64,%%%%' }), /not valid base64/],
-    [{ ...upload(), type: 'file' }, /does not support file attachments/],
+    [{ ...upload(), type: 'file' }, /through the upload endpoint/],
   ];
   for (const [attachment, message] of cases) {
     const refused = await client.request('assets.persistChatAttachments', { threadId: 't', messageId: 'm', attachments: [attachment] });
@@ -267,7 +321,7 @@ test('a picture too big, of another type, or not what it says is refused with T3
   // A file T3 staged elsewhere, or a picture never given here, is not sent.
   await newThread(client, 'chat-file');
   const file = await client.request('orchestration.dispatchCommand', dispatch('chat-file', 'm-f', 'read it', [{ type: 'file', id: 'f-1', name: 'a.txt', mimeType: 'text/plain', sizeBytes: 3 }]));
-  assert.match(failureOf(file).message, /does not support file attachments/);
+  assert.match(failureOf(file).message, /The attachment a.txt is no longer here/);
   assert.equal(sent(engine, 'session/prompt').length, 0);
 });
 
@@ -338,6 +392,41 @@ test('@ search errors stay distinct from empty results and a retry can return fi
   assert.deepEqual(await client.call('projects.searchEntries', input), {
     entries: [{ path: 'src/main.ts', kind: 'file' }], truncated: false,
   });
+});
+
+test('skill preview reads the exact provider catalog ID and reports an unavailable source', async t => {
+  const engine = new FakeEngine();
+  const previewId = 'c'.repeat(64);
+  const contents = '<img src="https://invalid.example/preview.png">\n$(touch no-tool)';
+  engine.commandCatalogs = {
+    codex: { skills: [{ name: 'review', previewId }] },
+    pi: { skills: [{ name: 'ship', previewId: 'd'.repeat(64) }] },
+    claude: { skills: [{ name: 'review' }] },
+  };
+  const previews = [];
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/skill/read') {
+      previews.push(params);
+      return { contents };
+    }
+    return original(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+
+  const catalogs = await client.call('server.refreshProviders', { cwd: DEFAULT_FOLDER, workspaceSnapshotsOnDemand: true });
+  const path = id => catalogs.providers.find(provider => provider.instanceId === id).workspaceSnapshots[0].skills[0].path;
+  assert.equal(await host.home.readSkillInstructions(path('codex')), contents);
+  assert.equal(await host.home.readSkillInstructions(path('pi')), contents);
+  assert.deepEqual(previews, [
+    { executor: 'codex', cwd: DEFAULT_FOLDER, skillId: previewId },
+    { executor: 'pi', cwd: DEFAULT_FOLDER, skillId: 'd'.repeat(64) },
+  ]);
+  await assert.rejects(host.home.readSkillInstructions(path('claudeAgent')), /did not report an instruction file/);
+  await assert.rejects(host.home.readSkillInstructions('/tmp/SKILL.md'), /did not report an instruction file/);
+  assert.equal(previews.length, 2);
+  assert.equal(sent(engine, 'session/prompt').length, 0);
 });
 
 test('/ and $ before the first turn: the folder\'s snapshot is what Claude declared; $skill goes as /skill', async () => {
@@ -524,7 +613,7 @@ test('a picture T3 uploads: an address for it, its bytes there, the message carr
   assert.equal(failureOf(lost)._tag, 'AssetAttachmentNotFoundError');
   // T3's server refusals for what cannot be a picture for Claude.
   for (const [fields, words] of [
-    [{ type: 'file', name: 'report.pdf', mimeType: 'application/pdf' }, /does not support file attachments/],
+    [{ type: 'file', name: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 50 * 1024 * 1024 + 1 }, /too large to attach: a file can be up to 50 MiB/],
     [{ name: 'logo.svg', mimeType: 'image/svg+xml' }, /'logo.svg' is not a supported image type/],
     [{ name: 'huge.png', sizeBytes: 10 * 1024 * 1024 + 1 }, /'huge.png' is too large to attach/],
   ]) {
@@ -553,13 +642,55 @@ test('a picture T3 uploads: an address for it, its bytes there, the message carr
   await assert.rejects(fetch(reminted.relativeUrl));
 });
 
+test('a pasted file keeps its byte count, text chip, and original bytes after reopening the chat', async () => {
+  const engine = new FakeEngine();
+  const { host, client } = connect(engine);
+  const bytes = Buffer.from('Большой текст\n'.repeat(50_000));
+  const mimeType = 'text/plain;charset=utf-8';
+  const id = 'file-thread';
+  const format = { type: 'file', name: 'pasted-text.txt', mimeType, sizeBytes: bytes.length };
+  const upload = await client.call('attachments.createUploadUrl', format);
+  const attachment = { ...format, id: upload.attachmentId, source: { _tag: 'pasted-text' } };
+  const result = await host.receiveUpload(upload.relativeUrl, mimeType, new Blob([bytes]));
+  assert.equal(result.status, 204);
+  await newThread(client, id);
+  const context = { version: 1, records: [{ kind: 'file', contextId: 'file_draft', attachmentId: attachment.id }] };
+  const text = '[pasted-text.txt](t3-context://v1/file/file_draft) Кратко перескажи.';
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await client.call('orchestration.dispatchCommand', { ...dispatch(id, 'paste-1', text, [attachment]), context });
+  const matchMessage = projection => projection?.messages?.find(message => message.text === text);
+  await stream.until(frame => matchMessage(frame.projection));
+  const prompt = sent(engine, 'session/prompt').at(-1).params.contentBlocks;
+  assert.equal(prompt[0].data, bytes.toString('base64'));
+  assert.deepEqual(prompt[0].display, { id: attachment.id, mimeType, pastedText: true, contextId: 'file_draft' });
+  assert.equal(prompt[1].text, text);
+  await tick(20);
+  await client.call('attachments.delete', { attachmentId: attachment.id });
+  host.stop();
+  client.close();
+
+  const reopened = connect(engine);
+  try {
+    const history = await reopened.host.readTimeline(id);
+    const message = matchMessage(history.projection);
+    assert.deepEqual(message.attachments, [attachment]);
+    assert.equal(message.context.records[0].contextId, 'file_draft');
+    const { relativeUrl } = await reopened.client.call('assets.createUrl', { resource: { _tag: 'attachment', attachmentId: attachment.id } });
+    assert.deepEqual(Buffer.from(await (await fetch(relativeUrl)).arrayBuffer()), bytes);
+    assert.deepEqual(sent(engine, 'session/attachment/read').map(request => request.params.offset), [0, 1024 * 1024]);
+  } finally {
+    reopened.host.stop();
+    reopened.client.close();
+  }
+});
+
 test('message limits are independent from the host-wide memory guard for other drafts', () => {
-  const { uploadSlot, MAX_TOTAL_IMAGE_BYTES, MAX_ATTACHMENTS, MAX_KEPT_IMAGE_BYTES, MAX_KEPT_ATTACHMENTS } = mod.composer;
+  const { uploadSlot, MAX_TOTAL_IMAGE_BYTES, MAX_ATTACHMENTS, MAX_KEPT_ATTACHMENT_BYTES, MAX_KEPT_ATTACHMENTS } = mod.composer;
   const input = { name: 'red.png', mimeType: 'image/png', sizeBytes: PNG_BYTES };
   assert(uploadSlot(input, { count: MAX_ATTACHMENTS, bytes: MAX_TOTAL_IMAGE_BYTES }, 1).slot,
     'one draft at its shared message limit must not consume another draft\'s budget');
-  assert.match(uploadSlot(input, { count: MAX_KEPT_ATTACHMENTS, bytes: 0 }, 1).error, /too many unsent pictures/);
-  assert.match(uploadSlot(input, { count: 0, bytes: MAX_KEPT_IMAGE_BYTES }, 1).error, /too many unsent picture data/);
+  assert.match(uploadSlot(input, { count: MAX_KEPT_ATTACHMENTS, bytes: 0 }, 1).error, /too many unsent attachments/);
+  assert.match(uploadSlot(input, { count: 0, bytes: MAX_KEPT_ATTACHMENT_BYTES }, 1).error, /too many unsent attachments/);
 });
 
 test('an external image snapshot requires confirmation and is confined to its chat and exact path', async () => {

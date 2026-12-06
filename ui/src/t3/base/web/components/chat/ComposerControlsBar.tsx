@@ -60,6 +60,7 @@ export function ComposerControlsBar(props: {
   compatibleRuntimeMode: RuntimeMode;
   currentRuntimeMode?: RuntimeMode | undefined;
   planAvailable: boolean;
+  independentPlanMode: boolean;
   planActive: boolean;
   currentPlanActive: boolean;
   onPlanToggle: () => void;
@@ -179,6 +180,7 @@ export function ComposerControlsBar(props: {
               runtimeMode={compatibleRuntimeMode}
               currentRuntimeMode={props.currentRuntimeMode}
               planAvailable={props.planAvailable}
+              independentPlanMode={props.independentPlanMode}
               planActive={props.planActive}
               currentPlanActive={props.currentPlanActive}
               onPlanToggle={props.onPlanToggle}

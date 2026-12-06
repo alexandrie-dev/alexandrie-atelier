@@ -9,6 +9,7 @@ import { HIDDEN_SELECTORS } from './features';
 import { createHohLocalSettings } from './local-settings';
 import { startUpdateChecks } from './desktop-update';
 import './brand.css';
+import './appearance.css';
 import './hoh-screens/sidebar.css';
 import './grid/tokens.css';
 import './grid/frame.css';
@@ -16,6 +17,8 @@ import { installGridCheck } from './grid/check';
 import { configureNativeProjectPicker } from './native-project-picker';
 import { installMacExternalLinks } from './external-links';
 import { installWhisperClient } from './whisper/client';
+import { publishApprovalTheme } from '../styles/approval-theme';
+import './overlay-theme.css';
 
 declare global {
   // Только снимки и проверки в браузере без Tauri (scripts/snapshot-t3.mjs): подделка движка.
@@ -68,5 +71,6 @@ export async function installDesktopHost() {
   hidden.textContent += '\nhtml:root { --workspace-topbar-height: 40px; }';
   document.head.append(hidden);
   installGridCheck();
+  publishApprovalTheme();
   if (import.meta.env.VITE_HOH_GRID_OVERLAY === '1') void import('./grid/overlay').then(({ installGridOverlay }) => installGridOverlay());
 }

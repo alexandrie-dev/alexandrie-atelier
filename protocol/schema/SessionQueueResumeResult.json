@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionQueueResumeResult",
+  "type": "object",
+  "properties": {
+    "resumed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "resumed"
+  ],
+  "x-method": "session/queue/resume"
+}

@@ -64,6 +64,8 @@ export function settingsNavFilter(code: string): string {
     ['      HOH_SETTINGS_PATHS.has(item.to) &&', '      HOH_SETTINGS_PATHS.has(item.to) &&\n      (HOH_SETTINGS_ITEMS[item.to]?.includes(item.id) ?? true) &&'],
     ['msg("name icon emoji image checkout remove delete")', 'msg("name pin archive folder checkout remove delete")'],
     ['"/settings/maintenance": msg("Maintenance")', '"/settings/maintenance": msg("Storage")'],
+    ['title: msg("Suggest next prompt"),\n    to: "/settings/labs",', 'title: msg("Suggest next prompt"),\n    to: "/settings/chat",'],
+    ['msg("beta tab autocomplete predict next message claude codex ghost text")', 'msg("tab autocomplete predict next message codex")'],
   ], items);
 }
 
@@ -343,7 +345,36 @@ function commandPalettePicker(code: string): string {
     ],
     ['      disabled={isPickingProjectFolder}\n', '      disabled={isPickingProjectFolder}\n      aria-keyshortcuts={useNativePickerShortcut ? "Meta+O" : undefined}\n'],
     ['      {gt("Open in {app}", { app: fileManagerName })}\n', '      {gt("Open in {app}", { app: fileManagerName })}\n      {useNativePickerShortcut ? <Kbd aria-hidden>⌘O</Kbd> : null}\n'],
-  ], `import { nativeProjectPicker } from ${JSON.stringify(picker)};\nimport { Kbd } from "./ui/kbd";\n`);
+    [
+      '        if (thread.runtime !== null) {\n          const stopped = await stopThreadSession({',
+      `        if (environmentId === HOH_ENVIRONMENT_ID) {
+          const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+          if (!home) throw new Error("Atelier's local engine is unavailable.");
+          await home.restartAgentSession(thread.id);
+        } else if (thread.runtime !== null) {
+          const stopped = await stopThreadSession({`,
+    ],
+    [
+      '          description: gt("Your next message starts a fresh session."),',
+      '          description: environmentId === HOH_ENVIRONMENT_ID ? undefined : gt("Your next message starts a fresh session."),',
+    ],
+    ['  if (activeThreadReferenceCopyTarget !== null) {', `  const atelierThreadLink = activeThread?.environmentId === HOH_ENVIRONMENT_ID ? atelierChatLink(activeThread.id) : null;
+  if (atelierThreadLink !== null) actionItems.push({
+    kind: "action", value: "action:copy-atelier-chat-link", title: gt("Copy chat link"),
+    searchTerms: ["copy", "chat", "link"], icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+    run: () => copyPromptLink(atelierThreadLink),
+  });
+  if (activeThreadReferenceCopyTarget !== null) {`],
+    ['  const resultRows = buildCommandPaletteRows(displayedGroups);', `  const linkPath = currentView === null && newProjectFlow === null && addProjectCloneFlow === null && !isBrowsing ? atelierLinkPath(query) : null;
+  if (linkPath !== null) displayedGroups = [{ value: "atelier-link", label: gt("Atelier"), items: [{
+    kind: "action", value: "action:open-atelier-link", title: gt("Open Atelier link"),
+    icon: <LinkIcon className={ITEM_ICON_CLASS} />, run: async () => { await navigate({ href: linkPath }); },
+  }] }];
+  const resultRows = buildCommandPaletteRows(displayedGroups);`],
+  ], `import { nativeProjectPicker } from ${JSON.stringify(picker)};\nimport { Kbd } from "./ui/kbd";\n`
+    + `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+    + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`
+    + `import { atelierChatLink, atelierLinkPath } from ${JSON.stringify(resolve(UI, 'src/t3-entry/local-prompt-links.ts'))};\n`);
 }
 
 /** Providers (ProviderSettingsPanel.tsx): только поставщики VISIBLE_PROVIDER_DRIVERS, без «Add provider» и «+», без настроек, которых движок не исполняет. */
@@ -458,15 +489,35 @@ import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(UI, 'src/hoh-host/co
 }
 
 function keybindingSettings(code: string): string {
-  const fileButton = code.indexOf('aria-label={gt("Open keybindings.json")}');
-  const from = code.lastIndexOf('          <Tooltip>\n', fileButton);
-  const end = '          </Tooltip>\n';
-  const to = code.indexOf(end, fileButton);
-  if (fileButton < 0 || from < 0 || to < 0) throw new Error('KeybindingsSettings.tsx: missing keybindings file control');
   return anchorPatch('KeybindingsSettings.tsx', code, [
-    [code.slice(from, to + end.length), ''],
-    ['headerAction={!isElectron ? <BrowserKeybindingNotice /> : null}', 'headerAction={!isElectron && !isTauri() ? <BrowserKeybindingNotice /> : null}'],
-  ], 'import { isTauri } from "@tauri-apps/api/core";\n');
+    [
+      '  const availableEditors = primaryEnvironment?.serverConfig?.availableEditors ?? [];',
+      `  const localFile = primaryEnvironment?.environmentId === HOH_ENVIRONMENT_ID && keybindingsConfigPath !== KEYBINDINGS_LOCATION;
+  const reportedEditors = primaryEnvironment?.serverConfig?.availableEditors ?? [];
+  const availableEditors = localFile && reportedEditors.length === 0 ? ["file-manager"] as const : reportedEditors;`,
+    ], [
+      'disabled={!keybindingsConfigPath || !canOpenKeybindingsFile}',
+      'disabled={!keybindingsConfigPath || !canOpenKeybindingsFile || keybindingsConfigPath === KEYBINDINGS_LOCATION || availableEditors.length === 0}',
+    ], [
+      'headerAction={!isElectron ? <BrowserKeybindingNotice /> : null}',
+      'headerAction={!isElectron && !isTauri() ? <BrowserKeybindingNotice /> : null}',
+    ],
+  ], `import { isTauri } from "@tauri-apps/api/core";
+import { HOH_ENVIRONMENT_ID, KEYBINDINGS_LOCATION } from ${JSON.stringify(resolve(UI, 'src/hoh-host/config.ts'))};\n`);
+}
+
+function keybindingConfigWarning(code: string): string {
+  return anchorPatch('KeybindingsConfigWarning.tsx', code, [
+    [
+      '  const openInEditor = useOpenInPreferredEditor(environmentId, availableEditors);',
+      `  const localFile = environmentId === HOH_ENVIRONMENT_ID && configPath !== KEYBINDINGS_LOCATION;
+  const editors = localFile && availableEditors.length === 0 ? ["file-manager"] as const : availableEditors;
+  const openInEditor = useOpenInPreferredEditor(environmentId, editors);`,
+    ], [
+      'disabled={!canOpenEditor || !configPath || availableEditors.length === 0}',
+      'disabled={!canOpenEditor || !configPath || configPath === KEYBINDINGS_LOCATION || editors.length === 0}',
+    ],
+  ], `import { HOH_ENVIRONMENT_ID, KEYBINDINGS_LOCATION } from ${JSON.stringify(resolve(UI, 'src/hoh-host/config.ts'))};\n`);
 }
 
 /** Имена тем в Appearance → Themes: без названий продуктов T3 («T3 Code» → «Default», «T3 Chat» → «Chat»). */
@@ -549,8 +600,25 @@ export function chatViewHome(code: string): string {
   return anchorPatch('ChatView.tsx', code, [
     ['  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);', '  const canOperateEnvironment = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);'],
     ['  const serverProjection = serverThreadProjection?.projection ?? null;', '  const serverProjection = serverThreadProjection?.projection ?? null;\n  const archivedLocalThread = environmentId === HOH_ENVIRONMENT_ID && serverProjection?.thread.archivedAt != null;\n  const canOperateThread = canOperateEnvironment && !archivedLocalThread;'],
+    [
+      '    !isServerThread || serverProjection === null\n      ? null\n      : deriveResumableRunId',
+      '    !isServerThread || serverProjection === null || (environmentId === HOH_ENVIRONMENT_ID && hasHeldQueuedRuns)\n      ? null\n      : deriveResumableRunId',
+    ],
     ['  const composerMounted = !showProviderSubagentBar;', '  const composerMounted = !showProviderSubagentBar && !archivedLocalThread;'],
+    ['    pendingApprovals,\n    pendingUserInputs,\n    activePendingApproval,', '    pendingApprovals,\n    pendingUserInputs,\n    activePendingApproval,\n    supportsQuestionAttachments: activeQuestionSupportsAttachments,'],
+    ['supportsQuestionAttachments={supportsQuestionAttachments}', 'supportsQuestionAttachments={activeQuestionSupportsAttachments}'],
+    ['  const freshSessionAvailable =\n    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;', `  const freshSessionAvailable =
+    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true &&
+    (environmentId !== HOH_ENVIRONMENT_ID || (canOperateThread && conversationProviderStatus !== null &&
+      conversationProviderStatus.instanceId === activeThreadModelInstanceId &&
+      "supportsFreshContext" in conversationProviderStatus && conversationProviderStatus.supportsFreshContext === true));`],
+    ['                  onReplyToResponse={replyToResponseStable}', '                  onReplyToResponse={composerMounted && canOperateThread ? replyToResponseStable : undefined}'],
     ['            data-chat-header\n', '            data-chat-header\n            data-tauri-drag-region="deep"\n'],
+    ['              parentThreadLink={headerParentThreadLink}', `              parentThreadLink={headerParentThreadLink}
+              delegateTaskAction={environmentId === HOH_ENVIRONMENT_ID && isServerThread && canOperateThread && !isProviderSubagent ? (
+                <DelegateTask key={activeThread.id} environmentId={activeThread.environmentId} threadId={activeThread.id}
+                  currentModel={activeThread.modelSelection} entries={providerInstanceEntries} settings={settings} onOpenThread={onOpenRelatedThreadStable} />
+              ) : null}`],
     [`    const result = await interruptThreadTurn({
       environmentId,
       input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
@@ -563,17 +631,85 @@ export function chatViewHome(code: string): string {
     });`],
     ['            errorCode: serverRuntime?.lastErrorCode ?? null,', '            errorCode: serverRuntime?.lastErrorCode ?? null,\n            failureMessage: serverRuntime?.lastError ?? null,'],
     ['const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true;',
-      'const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? false;'],
-    ['                                  showGitControls={isGitRepo}', '                                  showGitControls={false}'],
+      'const isGitRepo = serverProjection?.thread.localWorktree?.state !== "removed" && (liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? false);'],
+    ['                                  showGitControls={isGitRepo}', '                                  showGitControls={isGitRepo && activeProject?.id !== "hoh-project" && serverConfig?.environment.capabilities.localWorktrees === true}'],
+    ['                  isGitRepo={isGitRepo}\n                  envLocked={envLocked}', '                  isGitRepo={isGitRepo}\n                  localGitWrite={activeProject?.id !== "hoh-project" && serverConfig?.environment.capabilities.localGitWrite === true}\n                  envLocked={envLocked}'],
+    ['sendDisabledReason={\n                                  !canOperateThread', 'sendDisabledReason={\n                                  serverProjection?.thread.localWorktree?.state === "removed"\n                                    ? gt("This worktree was removed. Start a new chat to continue.")\n                                    : !canOperateThread'],
+    ['  const gitStatusCwd = activeThread?.worktreePath ?? gitCwd;', '  const gitStatusCwd = isServerThread ? (activeThread?.worktreePath ?? gitCwd) : (activeProject?.workspaceRoot ?? gitCwd);'],
+    [
+      '  const startFromOrigin = isLocalDraftThread\n    ? (draftThread?.startFromOrigin ?? false)\n    : canOverrideServerThreadEnvMode\n      ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??\n        activeProjectSettings.settings.newWorktreesStartFromOrigin)\n      : false;',
+      '  const startFromOrigin = false;',
+    ],
     ['"pointer-events-none absolute inset-0 z-20 flex items-center [@media(max-height:34rem)]:items-end"', '"hoh-draft-hero pointer-events-none absolute inset-0 z-20 flex flex-col justify-end"'],
     ['              <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">', '              {isDraftHeroState ? <HohHomeBody /> : null}\n              <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">'],
     ['            <ChatBannerLane\n', '            {archivedLocalThread ? <p role="status" className="px-4 py-2 text-center text-sm text-muted-foreground">{gt("This chat is archived. Restore it from Archive to continue.")}</p> : isServerThread ? <UnconfirmedSendAction threadId={routeThreadRef.threadId} /> : null}\n            <ChatBannerLane\n'],
     ['              <WorkspaceMutationIdContext value={workspaceMutationId}>\n                <ThreadTimeline', '              {!embedded && !backgroundThread && !threadDetailLoading ? <DesktopUpdateReady /> : null}\n              <WorkspaceMutationIdContext value={workspaceMutationId}>\n                <ThreadTimeline'],
-  ], COMPOSER_STOP_IMPORT + DESKTOP_UPDATE_READY + `import { UnconfirmedSendAction } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/UnconfirmedSendAction.tsx'))};\nimport { HomeBody as HohHomeBody } from ${JSON.stringify(HOME_BODY)};\n`);
+    ['      if (!scriptId || !activeProject || !canOperateTerminal) return undefined;',
+      '      if (!scriptId || !activeProject || (!canOperateTerminal && (activeProject.id === "hoh-project" || !readProjectActionsForShortcut(environmentId)))) return undefined;'],
+  ], COMPOSER_STOP_IMPORT + DESKTOP_UPDATE_READY + `import { readProjectActions as readProjectActionsForShortcut } from ${JSON.stringify(resolve(UI, 'src/t3-entry/project-actions.ts'))};\nimport { UnconfirmedSendAction } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/UnconfirmedSendAction.tsx'))};\nimport { HomeBody as HohHomeBody } from ${JSON.stringify(HOME_BODY)};\nimport { DelegateTask } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/DelegateTask.tsx'))};\n`);
 }
 
-function kimiComposerStop(code: string) {
+function atelierComposerSend(code: string) {
   return anchorPatch('useComposerSend.ts', code, [
+    ['    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {', `    if (environmentId === HOH_ENVIRONMENT_ID && !freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
+      toastManager.add(stackedThreadToast({
+        type: "warning", title: m(msg("Fresh context is unavailable in this chat.")),
+      }));
+      return;
+    }
+    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {`],
+    [
+      '    const promptForSend = withReplyReference(draftPrompt, replyTo);\n',
+      `    const promptForSend = withReplyReference(draftPrompt, replyTo);
+    const localCodexFeedback = environmentId === HOH_ENVIRONMENT_ID && ctxSelectedProvider === "codex"
+      ? parseCodexFeedbackCommand(promptRef.current) : null;
+    if (localCodexFeedback && queuedRunEdit.isEditing) {
+      toastManager.add(stackedThreadToast({
+        type: "warning",
+        title: m(msg("Finish editing the queued message before sending feedback.")),
+      }));
+      return;
+    }
+`,
+    ],
+    [
+      '    if (feedbackCommand && multipleModelSelections === null) {\n      if (!isServerThread || activeThread.activeProviderThreadId === null) {',
+      `    if (localCodexFeedback && (!feedbackCommand || multipleModelSelections !== null || replyTo !== null)) {
+      toastManager.add(stackedThreadToast({
+        type: "warning",
+        title: m(msg("Send feedback as plain text in one Codex chat.")),
+      }));
+      return;
+    }
+    if (feedbackCommand && multipleModelSelections === null) {
+      if (!isServerThread || (!localCodexFeedback && activeThread.activeProviderThreadId === null)) {`,
+    ],
+    [
+      '          clearDraft: () => {\n            promptRef.current = "";',
+      `          clearDraft: () => {
+            if (localCodexFeedback) return; // The native window has yet to confirm the upload.
+            promptRef.current = "";`,
+    ],
+    [
+      `          upload: () =>
+            uploadThreadFeedback({
+              environmentId: activeThread.environmentId,
+              input: { threadId: activeThread.id, ...feedbackCommand },
+            }),`,
+      `          upload: async () => {
+            const result = await uploadThreadFeedback({
+              environmentId: activeThread.environmentId,
+              input: { threadId: activeThread.id, ...feedbackCommand },
+            });
+            if (localCodexFeedback && result._tag === "Success" &&
+                currentRouteThreadKeyRef.current === routeThreadKey && promptRef.current === draftPrompt) {
+              promptRef.current = "";
+              setComposerDraftPrompt(composerDraftTarget, "");
+              composerRef.current?.resetCursorState();
+            }
+            return result;
+          },`,
+    ],
     ['  const composerSendGenerationRef = useRef(0);', `  const localSendGenerationRef = useRef(0);
   const kimiSend = environmentId === HOH_ENVIRONMENT_ID && activeThread?.modelSelection.instanceId === KIMI_INSTANCE_ID;
   const composerSendGenerationRef = kimiSend ? composerSendGeneration(sendInFlightRef) : localSendGenerationRef;`],
@@ -613,6 +749,37 @@ function kimiComposerStop(code: string) {
   ], COMPOSER_STOP_IMPORT);
 }
 
+function atelierQuestionAttachments(code: string) {
+  return anchorPatch('usePendingThreadRequests.ts', code, [
+    ['    supportsQuestionAttachments,\n    composerDraftTarget,', '    supportsQuestionAttachments: environmentSupportsQuestionAttachments,\n    composerDraftTarget,'],
+    ['  const activePendingUserInput = pendingUserInputs[0] ?? null;', `  const activePendingUserInput = pendingUserInputs[0] ?? null;
+  const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+  const supportsQuestionAttachments = environmentSupportsQuestionAttachments && (
+    environmentId !== HOH_ENVIRONMENT_ID || (activeThreadId !== null && activePendingUserInput !== null &&
+      home?.canAttachToQuestion(activeThreadId, activePendingUserInput.requestId) === true)
+  );`],
+    ['    pendingApprovals,\n    pendingUserInputs,', '    pendingApprovals,\n    pendingUserInputs,\n    supportsQuestionAttachments,'],
+  ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\nimport type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`);
+}
+
+function atelierQuestionAttachmentUploads(code: string) {
+  return anchorPatch('attachmentUploadQueue.ts', code, [[
+    '      sizeBytes: file.size,', `      sizeBytes: file.size,
+      ...(job.environmentId === HOH_ENVIRONMENT_ID && typeof job.draftTarget === "string" &&
+        job.draftTarget.startsWith(encodeURIComponent(JSON.stringify(HOH_ENVIRONMENT_ID)) + ":question-")
+        ? { questionDraftKey: job.draftTarget } : {}),`,
+  ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`);
+}
+
+function atelierQuestionAttachmentContract(code: string) {
+  return anchorPatch('contracts/assets.ts', code, [
+    ['  type: Schema.optionalKey(Schema.Literal("image")),\n  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),',
+      '  type: Schema.optionalKey(Schema.Literal("image")),\n  questionDraftKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),\n  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),'],
+    ['const FileAttachmentCreateUploadUrlInput = Schema.Struct({',
+      'const FileAttachmentCreateUploadUrlInput = Schema.Struct({\n  questionDraftKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),'],
+  ]);
+}
+
 function kimiThreadCommands(code: string) {
   return anchorPatch('operations/commands.ts', code, [
     ['export interface StartThreadTurnInput extends ThreadCommandInput {', 'export interface StartThreadTurnInput extends ThreadCommandInput {\n  readonly isCurrentSend?: () => boolean;'],
@@ -639,7 +806,9 @@ function timelineMessageEdit(code: string): string {
           <HohEditUserMessageAction
             threadId={ctx.threadRef.threadId}
             messageId={row.message.id}
-            text={plainText}
+            text={replaceComposerContextReferences(resolvedContext.text, (reference) =>
+              reference.kind === "thread" || reference.kind === "response" ? reference.source : reference.label,
+            )}
             disabled={busy}
             onOpenChat={ctx.onOpenThread}
           />
@@ -650,29 +819,33 @@ function timelineMessageEdit(code: string): string {
     '  const activity = use(TimelineRowActivityCtx);\n  const busy = activity.isWorking || activity.isRevertingCheckpoint;\n  const attachmentReferences',
   ]], `import { EditUserMessageAction as HohEditUserMessageAction } from ${JSON.stringify(editAction)};\n`);
 }
+
+function timelineResponseFork(code: string) {
+  return anchorPatch('TimelineAssistantRows.tsx', code, [[
+    `  const canFork = canForkProjectedAssistantItem({
+    projectedItem,
+    capabilities: support.providerSession?.capabilities,
+  });`,
+    `  const runIdForFork = projectedItem.item.runId;
+  const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+  const canFork = ctx.activeThreadEnvironmentId === HOH_ENVIRONMENT_ID
+    ? ctx.canOperateThread && runIdForFork !== null && home?.canForkFromRun(projectedItem.sourceThreadId, runIdForFork) === true
+    : canForkProjectedAssistantItem({ projectedItem, capabilities: support.providerSession?.capabilities });`,
+  ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+    + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`);
+}
 /** SidebarTop combines the HoH navigation with T3 search, project controls, and chat organization. */
 export function sidebarList(code: string): string {
   return anchorPatch('Sidebar.tsx', code, [
     ['import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";', 'import { SidebarHeaderIconButton } from "./sidebar/SidebarThreadHeader";\nimport { SidebarTop as SidebarThreadHeader } from ' + JSON.stringify(SIDEBAR_TOP) + ';'],
-    ['  const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(', '  const [storedSettledShelfExpanded, setSettledShelfExpanded] = useLocalStorage('],
-    ['  const [snoozedShelfExpanded, setSnoozedShelfExpanded]', '  const settledShelfExpanded = HOH_SHOW_SETTLED_SHELF && storedSettledShelfExpanded;\n  const [snoozedShelfExpanded, setSnoozedShelfExpanded]'],
-    [`  const renderedSettledThreads = settledShelfExpanded
-    ? visibleSettledThreads
-    : routeThreadOnly(visibleSettledThreads, routeRowThreadKey);`, `  const renderedSettledThreads = HOH_SHOW_SETTLED_SHELF
-    ? settledShelfExpanded
-      ? visibleSettledThreads
-      : routeThreadOnly(visibleSettledThreads, routeRowThreadKey)
-    : EMPTY_THREADS;`],
     [`    items.push({ kind: "marker", marker: "settled-header" });
     const settledRows = rowsOf(renderedSettledThreads, "settled");
     items.push({ kind: "marker", marker: "settled-placeholder" });
-    items.push(...settledRows);`, `    if (HOH_SHOW_SETTLED_SHELF) {
+    items.push(...settledRows);`, `    if (settledCount > 0) {
       items.push({ kind: "marker", marker: "settled-header" });
       items.push({ kind: "marker", marker: "settled-placeholder" });
       items.push(...rowsOf(renderedSettledThreads, "settled"));
     }`],
-    ['        settledCount ===\n', '        (HOH_SHOW_SETTLED_SHELF ? settledCount : 0) ===\n'],
-    ['          (settledCount === 0 || scopedProjectGroups.length > 0) ? (', '          (!HOH_SHOW_SETTLED_SHELF || settledCount === 0 || scopedProjectGroups.length > 0) ? ('],
     ['                <T>No chats yet</T>', '                settledCount > 0 ? <T>No active chats</T> : <T>No chats yet</T>'],
     ['scopedProjectGroups.length > 0 || (group.pinned && !group.archived)', '!group.archived'],
     ['section === "active" || section === "pinned" || section === "working";', 'false;'],
@@ -685,7 +858,7 @@ export function sidebarList(code: string): string {
       }`],
     ['        ref={sidebarContentRef}', '        ref={sidebarContentRef}\n        data-hoh-hide-in-rail=""'],
     ['newThreadDisabled={projects.length === 0}', 'newThreadDisabled={projects.length === 0 && scratchId === null}'],
-  ], 'import { useMemo as useHohMemo } from "react";\nimport { useScratchProject as useHohScratchProject } from "~/hooks/useScratchProject";\nconst HOH_SHOW_SETTLED_SHELF = false;\n');
+  ], 'import { useMemo as useHohMemo } from "react";\nimport { useScratchProject as useHohScratchProject } from "~/hooks/useScratchProject";\n');
 }
 function sidebarLayout(code: string): string {
   return anchorPatch('AppSidebarLayout.tsx', code, [
@@ -894,15 +1067,151 @@ function gitActionsClearStaleStatus(code: string): string {
     '  const { data: gitStatus, error: gitStatusError } = gitStatusQuery;',
     `  const { data: lastGitStatus, error: gitStatusError } = gitStatusQuery;
   const gitStatus = gitStatusError ? null : lastGitStatus;`,
+  ], [
+    '  const canChangeThreadBranch = canWriteSourceControl && (isLocalDraftThread || canOperateThread);',
+    '  const canChangeThreadBranch = false;',
+  ], [
+    '  const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };',
+    '  const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd, ...(activeServerThread ? { threadId: activeServerThread.id } : {}) };',
+  ], [
+    '  const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;',
+    '  const hasPrimaryRemote = gitStatus?.hasPushRemote ?? gitStatus?.hasPrimaryRemote ?? false;',
+  ], [
+    '    messages,\n  );\n  const quickAction = resolveQuickAction(\n    gitStatusForActions,\n    isGitActionRunning,\n    isDefaultRef,\n    hasPrimaryRemote,\n    messages,\n  );',
+    `    messages,
+  ).filter(item => item.id !== "pr").map(item => item.id === "push"
+    ? { ...item, disabled: isGitActionRunning || gitStatusForActions?.refName == null || (gitStatusForActions?.behindCount ?? 0) > 0 }
+    : item);
+  const isDiverged = gitStatusForActions?.hasUpstream === true
+    && gitStatusForActions.aheadCount > 0 && gitStatusForActions.behindCount > 0;
+  const canPull = gitStatusForActions?.hasUpstream === true && gitStatusForActions.refName !== null
+    && gitStatusForActions.hasPushRemote !== false && !isDiverged;
+  const quickAction: ReturnType<typeof resolveQuickAction> = !isGitActionRunning && gitStatusForActions?.hasWorkingTreeChanges
+    ? { kind: "run_action", action: "commit", label: gt("Commit"), disabled: false }
+    : isDiverged
+      ? resolveQuickAction(gitStatusForActions, isGitActionRunning, isDefaultRef, hasPrimaryRemote, messages)
+      : !isGitActionRunning && canPull
+        ? { kind: "run_pull", label: gt("Pull"), disabled: false }
+        : !isGitActionRunning && hasPrimaryRemote && gitStatusForActions?.refName
+          ? { kind: "run_action", action: "push", label: gt("Push"), disabled: false }
+          : resolveQuickAction(null, isGitActionRunning, false, false, messages);`,
+  ], [
+    '  const runQuickAction = () => {\n    if (quickAction.kind === "open_publish") {\n      setIsPublishDialogOpen(true);\n      return;\n    }\n    if (quickAction.kind === "run_pull") {\n      void (async () => {',
+    '  const runPull = () => {\n      void (async () => {',
+  ], [
+    '      })();\n      return;\n    }\n    if (quickAction.kind === "show_hint") {',
+    `      })();
+  };
+  const runQuickAction = () => {
+    if (quickAction.kind === "run_pull") {
+      runPull();
+      return;
+    }
+    if (quickAction.action === "commit") {
+      setExcludedFiles(new Set());
+      setIsEditingFiles(false);
+      setIsCommitDialogOpen(true);
+      return;
+    }
+    if (quickAction.kind === "show_hint") {`,
+  ], [
+    '  const canPublishRepository =\n    canWriteSourceControl && isRepo && gitStatusForActions !== null && !hasPrimaryRemote;',
+    '  const canPublishRepository = false;',
+  ], [
+    '    <>\n      {gitActionMenuItems.map((item) => {',
+    `    <>
+      {canPull ? (
+        <MenuItem disabled={!canWriteSourceControl || isGitActionRunning} onClick={runPull}>
+          <CloudDownloadIcon />
+          <MenuItemLabel><T>Pull</T></MenuItemLabel>
+        </MenuItem>
+      ) : null}
+      {gitActionMenuItems.map((item) => {`,
+  ], [
+    '"Review and confirm your commit. Leave the message blank to auto-generate one."',
+    '"Review the files and enter a commit message."',
+  ], [
+    '<T>Commit message (optional)</T>',
+    '<T>Commit message</T>',
+  ], [
+    'placeholder={gt("Leave empty to auto-generate")}',
+    'placeholder={gt("Describe your changes")}',
+  ], [
+    '            <Button\n              variant="outline"\n              size="sm"\n              disabled={!canChangeThreadBranch || noneSelected}\n              onClick={runDialogActionOnNewBranch}\n            >\n              <T>Commit on new branch</T>\n            </Button>\n',
+    '',
+  ], [
+    'disabled={!canWriteSourceControl || noneSelected}',
+    'disabled={!canWriteSourceControl || noneSelected || !dialogCommitMessage.trim()}',
+  ], [
+    '      ...(!allSelected ? { filePaths: selectedFiles.map((f) => f.path) } : {}),\n    }).then(restoreDialogCommitMessageOnFailure(commitMessage));',
+    '      filePaths: selectedFiles.flatMap(file => file.previousPath ? [file.previousPath, file.path] : [file.path]),\n    }).then(restoreDialogCommitMessageOnFailure(commitMessage));',
+  ], [
+    '{showActions ? (\n        <PublishRepositoryDialog',
+    '{canPublishRepository ? (\n        <PublishRepositoryDialog',
+  ], [
+    '            <DialogDescription>{pendingDefaultBranchActionCopy?.description}</DialogDescription>\n            {featureBranchUnavailableReason && (\n              <p className="text-xs text-muted-foreground">{featureBranchUnavailableReason}</p>\n            )}',
+    `            <DialogDescription>{pendingDefaultBranchAction ? gt('Atelier will push local commits on "{branch}" to its configured Git remote.', { branch: pendingDefaultBranchAction.branchName }) : null}</DialogDescription>`,
+  ], [
+    '            <Button\n              className="w-full max-w-full sm:w-auto"\n              size="sm-multiline"\n              onClick={() => continuePendingDefaultBranchAction(true)}\n              disabled={!canChangeThreadBranch || featureBranchUnavailableReason !== null}\n            >\n              <T>Check out feature branch & continue</T>\n            </Button>\n',
+    '',
   ]]);
+}
+
+function projectActionTerminal(code: string): string {
+  const adapter = resolve(UI, 'src/t3-entry/project-actions.ts');
+  return anchorPatch('useChatTerminalActions.ts', code, [
+    [
+      '    if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;',
+      `    const localActions = options === undefined ? readProjectActions(environmentId) : undefined;
+    if ((!localActions && !hasTerminalWriteAccess()) || !activeThreadId || !activeProject || !activeThread) return;`,
+    ], [
+      '    const targetCwd = options?.cwd ?? gitCwd ?? activeProject.workspaceRoot;',
+      `    if (localActions) {
+      try {
+        const run = await localActions.run(activeThreadId, activeProject.id, script.id);
+        if (run) {
+          window.dispatchEvent(new Event(PROJECT_ACTION_STARTED));
+          toastManager.add({
+            type: "success",
+            title: m(msg("Project action started")),
+            description: m(msg("Open Chat details to see its output.")),
+          });
+        }
+      } catch (error) {
+        toastManager.add({
+          type: "error", title: m(msg("Could not run project action")),
+          description: projectActionError(error),
+        });
+      }
+      return;
+    }
+    const targetCwd = options?.cwd ?? gitCwd ?? activeProject.workspaceRoot;`,
+    ],
+  ], `import { PROJECT_ACTION_STARTED, projectActionError, readProjectActions } from ${JSON.stringify(adapter)};\n`);
+}
+
+function manualProjectActionEditor(code: string): string {
+  return anchorPatch('projectScriptEditor.tsx', code, [
+    [
+      '            <div className="space-y-1.5">\n              <Label htmlFor="script-preview-url">',
+      '            {environmentId !== "hoh-local" ? <>\n            <div className="space-y-1.5">\n              <Label htmlFor="script-preview-url">',
+    ], [
+      '            {validationError && <p className="text-sm text-destructive">{validationError}</p>}',
+      '            </> : null}\n            {validationError && <p className="text-sm text-destructive">{validationError}</p>}',
+    ],
+  ]);
 }
 
 function projectFolderChange(code: string): string {
   const component = resolve(UI, 'src/t3-entry/hoh-screens/ChangeProjectFolder.tsx');
+  const actions = resolve(UI, 'src/t3-entry/project-actions.ts');
+  const projectIcon = resolve(UI, 'src/hoh-host/project-icon.ts');
   return anchorPatch('ProjectSettingsPanel.tsx', code, [
     [
       'import { ProjectActionsSettings } from "./ProjectActionsSettings";',
       `import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { readProjectActions } from ${JSON.stringify(actions)};
+import { readProjectFaviconPath } from ${JSON.stringify(projectIcon)};
 import { ChangeProjectFolder as HohChangeProjectFolder } from ${JSON.stringify(component)};`,
     ],
     [
@@ -912,6 +1221,24 @@ import { ChangeProjectFolder as HohChangeProjectFolder } from ${JSON.stringify(c
           visible={isHohProject && group.memberProjects.length === 1 && canEditGroup}
         />
         <SettingsSection id="project-overview" title={gt("Project")} hideTitle>`,
+    ], [
+      '{!isHohProject ? <ProjectActionsSettings /> : null}',
+      '{!isHohProject || (!isHohScratch && readProjectActions("hoh-local")) ? <ProjectActionsSettings /> : null}',
+    ], [
+      '{!isHohProject ? <ProjectDefaultsSettings category="project" /> : null}',
+      '{!isHohScratch ? <ProjectDefaultsSettings category={isHohProject ? "general" : "project"} /> : null}',
+    ], [
+      '{!isHohProject ? <SettingsRow\n            title={gt("Project icon")}',
+      '{!isHohScratch ? <SettingsRow\n            title={gt("Project icon")}',
+    ], [
+      '                <Button\n                  size="sm"\n                  variant="outline"\n                  type="button"\n                  aria-label={gt("Choose a project icon file")}',
+      '                {!isHohProject || environmentById.get(filePickerProject.environmentId)?.serverConfig?.environment.capabilities.localProjectIcons ? <Button\n                  size="sm"\n                  variant="outline"\n                  type="button"\n                  aria-label={gt("Choose a project icon file")}',
+    ], [
+      '                  <T>Choose file</T>\n                </Button>',
+      '                  <T>Choose file</T>\n                </Button> : null}',
+    ], [
+      '      <ProjectFaviconPickerDialog\n',
+      '      <ProjectFaviconPickerDialog\n        {...(isHohProject ? { acceptsPath: (path: string) => !!readProjectFaviconPath(path) } : {})}\n',
     ],
   ]);
 }
@@ -919,8 +1246,25 @@ function chatSettings(code: string): string {
   const titleSetting = resolve(import.meta.dirname, 'hoh-screens/ChatTitles.tsx');
   const setting = resolve(import.meta.dirname, 'hoh-screens/whisper/WhisperSetting.tsx');
   return anchorPatch('SettingsPanels.tsx', code, [[
-    '    <SettingsPageContainer>\n      <SettingsSection id="composer"',
-    '    <SettingsPageContainer>\n      <HohChatTitleSetting />\n      <HohWhisperSetting />\n      <SettingsSection id="composer"',
+    '    <SettingsPageContainer>\n      <SettingsSection id="composer" title={gt("Composer")}>',
+    `    <SettingsPageContainer>
+      <HohChatTitleSetting />
+      <HohWhisperSetting />
+      <SettingsSection id="composer" title={gt("Composer")}>
+        <SettingsRow
+          serverScoped
+          {...setting("prompt-suggestions-beta")}
+          settingKeys={["promptSuggestionsEnabled"]}
+          description={gt("Show a prediction after a Codex turn. Tab accepts it and Escape dismisses it. Each suggestion uses an extra request on your plan.")}
+          control={
+            <ScopedSwitch
+              settingKeys={["promptSuggestionsEnabled"]}
+              checked={settings.promptSuggestionsEnabled}
+              onCheckedChange={(checked) => updateSettings({ promptSuggestionsEnabled: Boolean(checked) })}
+              aria-label={gt("Suggest next prompt")}
+            />
+          }
+        />`,
   ]], `import { ChatTitleSetting as HohChatTitleSetting } from ${JSON.stringify(titleSetting)};\nimport { WhisperSettingsLink as HohWhisperSetting } from ${JSON.stringify(setting)};\n`);
 }
 
@@ -964,11 +1308,11 @@ function claudeSkillsStatus(code: string): string {
   ]);
 }
 
-function claudeSkillsWorkspaceContract(code: string): string {
-  return anchorPatch('contracts/server.ts', code, [[
-    '  skills: Schema.Array(ServerProviderSkill),',
-    '  skills: Schema.Array(ServerProviderSkill),\n  skillsError: Schema.optional(TrimmedNonEmptyString),',
-  ]]);
+function atelierProviderContract(code: string): string {
+  return anchorPatch('contracts/server.ts', code, [
+    ['  skills: Schema.Array(ServerProviderSkill),', '  skills: Schema.Array(ServerProviderSkill),\n  skillsError: Schema.optional(TrimmedNonEmptyString),'],
+    ['  supportsConversationRollback: Schema.optional(Schema.Boolean),', '  supportsConversationRollback: Schema.optional(Schema.Boolean),\n  supportsFreshContext: Schema.optional(Schema.Boolean),'],
+  ]);
 }
 
 function providerAttachmentPreflight(code: string): string {
@@ -1065,7 +1409,7 @@ import { KimiUsageButton } from ${JSON.stringify(usageButton)};
 `);
 }
 
-/** HoH accepts pasted text as text. The native engine only accepts raster attachments. */
+/** Recover clipboard images hidden by WebKitGTK before the usual T3 paste handling. */
 function composerPaste(code: string): string {
   const pastedImage = resolve(UI, 'src/t3-entry/pastedImage.ts');
   return anchorPatch('ChatComposer.tsx', code, [
@@ -1087,24 +1431,6 @@ function composerPaste(code: string): string {
       }).finally(() => pendingDraftWork.end(draftKey));
       return;
     }`],
-    ['  const { addComposerAttachments, removeComposerImage, foldPastedText } =', '  const { addComposerAttachments, removeComposerImage } ='],
-    ['    if (!foldPastedText(plainText, bypassAutoAttachment)) {\n      return;\n    }\n\n    event.preventDefault();\n    event.stopPropagation();', '    // Leave text to the editor, including long and multiline clipboard content.'],
-    [`      pasteTextAtEnd: (text: string, options) => {
-        const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
-        const bypassAutoAttachment = options?.bypassAutoAttachment === true || shortcutArmed;
-        const promptLength = promptRef.current.length;
-        if (
-          !foldPastedText(text, bypassAutoAttachment, {
-            start: promptLength,
-            end: promptLength,
-          })
-        ) {
-          return false;
-        }
-        focusComposer();
-        return true;
-      },`, '      pasteTextAtEnd: () => false,'],
-    ['      foldPastedText,\n', ''],
   ], `import { readPastedImage as readHohPastedImage } from ${JSON.stringify(pastedImage)};\n`);
 }
 function editorPaste(code: string): string {
@@ -1147,14 +1473,19 @@ function localVideoLifetime(code: string): string {
   ]);
 }
 
-/** Local HTML links open in chat. An assistant can explicitly request an inline card. */
+/** Local HTML links open in chat. Marked assistant links place the visual above the reply. */
 function markdownHtml(code: string): string {
   const preview = resolve(UI, 'src/t3-entry/preview/HtmlDocument.tsx');
   const config = resolve(HOST, 'config.ts');
+  const visuals = resolve(UI, 'src/t3-entry/preview/html-visual-replies.ts');
   return anchorPatch('ChatMarkdown.tsx', code, [
     ['    useChatMarkdownState({ text, inline, ...props });', '    useChatMarkdownState({ text, inline, renderInsights, ...props });'],
     ['  isStreaming = false,\n  skills', '  isStreaming = false,\n  renderInsights = false,\n  skills'],
-    ['    mediaSource?: string,\n  ) => {', '    mediaSource?: string,\n    showHtmlPreview = false,\n  ) => {'],
+    ['  const fileLinkChip = (', `  const htmlPreviewThread = !inline && isTauri() && /^(Linux|Mac)/.test(navigator.platform) &&
+    threadRef?.environmentId === HOH_ENVIRONMENT_ID ? threadRef : undefined;
+  const showHtmlVisuals = htmlPreviewThread !== undefined && renderInsights && !isStreaming;
+  const fileLinkChip = (`],
+    ['    mediaSource?: string,\n  ) => {', '    mediaSource?: string,\n    htmlPlacement: "link" | "source" | "visual" = "link",\n  ) => {'],
     ['    return (\n      <MarkdownFileLink\n        environmentId={environmentId}', `    const renderChip = (onPreviewHtml?: () => void, onOpenSource?: () => void) => (
       <MarkdownFileLink
         onPreviewHtml={onPreviewHtml}
@@ -1163,19 +1494,35 @@ function markdownHtml(code: string): string {
      '        onOpenInPanel={onOpenSource ? () => onOpenSource() : (path) => openFileInPanel(fileLinkMeta, path)}'],
     ['      />\n    );\n  };\n\n  const componentState = {', `      />
     );
-    if (!inline && fileLinkMeta.line === undefined && threadRef?.environmentId === HOH_ENVIRONMENT_ID && isTauri() &&
-        /^(Linux|Mac)/.test(navigator.platform) && /[.]html?$/i.test(fileLinkMeta.filePath)) {
-      return <HohHtmlDocument key={threadRef.threadId + ":" + fileLinkMeta.filePath} sessionId={threadRef.threadId}
-        path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
-        autoOpen={showHtmlPreview && renderInsights && !isStreaming}
-        openSource={() => { if (panelPath) openFileInPanel(fileLinkMeta, panelPath); }} file={renderChip} />;
+    if (htmlPlacement !== "source" && htmlPreviewThread !== undefined &&
+        fileLinkMeta.line === undefined && /[.]html?$/i.test(fileLinkMeta.filePath)) {
+      return <HohHtmlDocument key={htmlPreviewThread.threadId + ":" + fileLinkMeta.filePath}
+        sessionId={htmlPreviewThread.threadId} path={fileLinkMeta.filePath} title={fileLinkMeta.basename}
+        autoOpen={htmlPlacement === "visual"}
+        openSource={panelPath ? () => openFileInPanel(fileLinkMeta, panelPath) : undefined}
+        file={htmlPlacement === "link" ? renderChip : undefined} />;
     }
-    return renderChip();
+    return htmlPlacement === "visual" ? null : renderChip();
   };
 
-  const componentState = {`],
+  const componentState = {
+    showHtmlVisuals,`],
+    ['      fileLinkChip,\n      renderContextReference,', '      fileLinkChip,\n      showHtmlVisuals,\n      renderContextReference,'],
+    ['    if (!fileLinkMeta) {\n      const faviconHost', `    if (node?.data?.hohHtmlVisual === true) {
+      return fileLinkMeta ? fileLinkChip(fileLinkMeta, "", normalizedHref, "visual") : null;
+    }
+    if (!fileLinkMeta) {
+      const faviconHost`],
     ['    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref);',
-      '    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref, _title === "hoh-preview");'],
+      '    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref, showHtmlVisuals && _title === "hoh-preview" ? "source" : "link");'],
+    ['const MarkdownSource = memo(', `const HOH_VISUAL_REHYPE_PLUGINS = [...CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS, rehypeHtmlVisualReplies];
+const HOH_LITERAL_VISUAL_REHYPE_PLUGINS = [...CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS, rehypeHtmlVisualReplies];
+
+const MarkdownSource = memo(`],
+    ['              parseRawHtml\n                ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS\n                : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS',
+      `              componentState.showHtmlVisuals
+                ? (parseRawHtml ? HOH_VISUAL_REHYPE_PLUGINS : HOH_LITERAL_VISUAL_REHYPE_PLUGINS)
+                : (parseRawHtml ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS)`],
     ['  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {',
       '  const clipboardSearchRegistry = useContext(RegistryContext);\n  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {'],
     ['  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false) => {', `  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta, refreshSearch = false, signal?: AbortSignal) => {
@@ -1248,6 +1595,7 @@ function markdownHtml(code: string): string {
       '        resolveCopyPaths={async (signal) =>\n          markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(signal), cwd)'],
   ], 'import { isTauri } from "@tauri-apps/api/core";\n'
     + `import { HtmlDocument as HohHtmlDocument } from ${JSON.stringify(preview)};\n`
+    + `import { rehypeHtmlVisualReplies } from ${JSON.stringify(visuals)};\n`
     + `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(config)};\n`
     + 'import { RegistryContext } from "@effect/atom-react";\n'
     + 'import { useContext } from "react";\n'
@@ -1257,6 +1605,7 @@ function markdownHtml(code: string): string {
 function externalMarkdownImage(code: string): string {
   const component = resolve(UI, 'src/t3-entry/preview/ExternalImageApproval.tsx');
   const config = resolve(HOST, 'config.ts');
+  const visuals = resolve(UI, 'src/t3-entry/preview/html-visual-replies.ts');
   return anchorPatch('ChatMarkdownMedia.tsx', code, [[
     '  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);',
     `  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);
@@ -1701,6 +2050,21 @@ function hohT3(): Plugin {
         };
       }
       if (id === resolve(T3_WEB, 'components/CommandPalette.tsx')) return { code: commandPalettePicker(code), map: null };
+      if (id === resolve(T3_WEB, 'components/promptLinks/copyPromptLink.ts')) return {
+        code: anchorPatch('copyPromptLink.ts', code, [
+          ['  buildNewThreadLink,\n', ''],
+          ['import { configuredHostedAppUrl } from "~/hostedPairing";\n', ''],
+          ['  return buildNewThreadLink({ prompt: trimmed, ...context, origin: configuredHostedAppUrl() });',
+            '  return atelierPromptLink({ prompt: trimmed, ...context });'],
+        ], `import { atelierPromptLink } from ${JSON.stringify(resolve(UI, 'src/t3-entry/local-prompt-links.ts'))};\n`),
+        map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/promptLinks/NewThreadLinkView.tsx')) return {
+        code: anchorPatch('NewThreadLinkView.tsx', code, [[
+          'T3 Code could not open a new chat.', 'Atelier could not open a new chat.',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/settings/ProviderSettingsPanel.tsx')) return { code: providerSettingsPanel(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/SettingsPanels.tsx')) return {
         code: anchorPatch('SettingsPanels.tsx', chatSettings(code), [[
@@ -1712,6 +2076,7 @@ function hohT3(): Plugin {
         ]], `import { ModelConnectionSettings as HohModelConnection } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/ModelConnectionSettings.tsx'))};\n`),
         map: null,
       };
+      if (id === resolve(T3_WEB, 'components/KeybindingsConfigWarning.tsx')) return { code: keybindingConfigWarning(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/KeybindingsSettings.tsx')) return { code: keybindingSettings(code), map: null };
       if (id === resolve(T3_WEB, 'routes/_chat.settings.threads.tsx')) return {
         code: localSettingsRoute(code, 'ThreadsSettingsPanel', 'SettingsPanels', 'ThreadSettings.tsx'),
@@ -1751,8 +2116,8 @@ function hohT3(): Plugin {
       }
       if (id === resolve(T3_WEB, 'keybindings.ts')) return {
         code: anchorPatch('keybindings.ts', code, [[
-          '    isWeb: !isElectron,\n    isDesktop: isElectron,',
-          '    isWeb: !isElectron && !isTauri(),\n    isDesktop: isElectron || isTauri(),',
+          '    ...options?.context,\n  };',
+          '    ...options?.context,\n    ...(isTauri() ? { isWeb: false, isDesktop: true } : {}),\n  };',
         ]], 'import { isTauri } from "@tauri-apps/api/core";\n'),
         map: null,
       };
@@ -1766,6 +2131,13 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/settings/ThemePreviewCircles.tsx')) return { code: themeCards(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ThemeSettings.tsx')) return { code: themeSettings(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ThemeImportDialog.tsx')) return { code: themeImportDialog(code), map: null };
+      if (id === resolve(T3_WEB, 'components/settings/SettingsGroup.tsx')) return {
+        code: anchorPatch('SettingsGroup.tsx', code, [[
+          '"rounded-xl border border-border/60 bg-card/40 shadow-xs/5"',
+          '"hoh-settings-group rounded-xl border border-border/60 bg-card/40 shadow-xs/5"',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_BASE, 'shared/themePalettes.ts')) return { code: themePalettes(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/secretRequest.ts')) return {
         code: anchorPatch('secretRequest.ts', code, [[
@@ -1806,7 +2178,8 @@ function hohT3(): Plugin {
         ]]),
         map: null,
       };
-      if (id === resolve(T3_BASE, 'contracts/server.ts')) return { code: claudeSkillsWorkspaceContract(code), map: null };
+      if (id === resolve(T3_BASE, 'contracts/server.ts')) return { code: atelierProviderContract(code), map: null };
+      if (id === resolve(T3_BASE, 'contracts/assets.ts')) return { code: atelierQuestionAttachmentContract(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/providerClients.ts')) return { code: kimiProviderClient(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/operations/commands.ts')) return { code: kimiThreadCommands(code), map: null };
       if (id === resolve(T3_BASE, 'client-runtime/state/threadCommands.ts')) return {
@@ -1826,6 +2199,8 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/chat/UsageLimitRecoveryBanner.tsx')) return { code: kimiUsageBanner(code), map: null };
       if (id === resolve(T3_WEB, 'components/DiffPanel.tsx')) return { code: diffPanelGitReadRecovery(code), map: null };
       if (id === resolve(T3_WEB, 'components/GitActionsControl.tsx')) return { code: gitActionsClearStaleStatus(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/useChatTerminalActions.ts')) return { code: projectActionTerminal(code), map: null };
+      if (id === resolve(T3_WEB, 'components/projectScriptEditor.tsx')) return { code: manualProjectActionEditor(code), map: null };
       if (id === resolve(T3_WEB, 'components/settings/ProjectSettingsPanel.tsx')) return { code: projectFolderChange(code), map: null };
       if (id === resolve(T3_WEB, 'components/chat/DraftHeroHeadline.tsx')) return { code: personalChatDraftFolder(draftHeroAtelierLabel(code)), map: null };
       if (id === resolve(T3_WEB, 'components/chat/useComposerMenuItems.ts')) return { code: composerSearchErrors(code), map: null };
@@ -1873,42 +2248,118 @@ function hohT3(): Plugin {
         ]]),
         map: null,
       };
-      if (id === resolve(T3_WEB, 'components/chat/useComposerSend.ts')) return { code: kimiComposerStop(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/useComposerSend.ts')) return { code: atelierComposerSend(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/usePendingThreadRequests.ts')) return { code: atelierQuestionAttachments(code), map: null };
+      if (id === resolve(T3_WEB, 'lib/attachmentUploadQueue.ts')) return { code: atelierQuestionAttachmentUploads(code), map: null };
+      if (id === resolve(T3_BASE, 'contracts/provider.ts')) return {
+        code: anchorPatch('contracts/provider.ts', code, [[
+          '    return `Failed to upload feedback for chat ${this.threadId}.`;',
+          '    if (this.cause instanceof Error && this.cause.name === "AtelierFeedbackError") return this.cause.message;\n    return `Failed to upload feedback for chat ${this.threadId}.`;',
+        ]]),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/chat/QueuedRunsControl.tsx')) return {
         code: anchorPatch('QueuedRunsControl.tsx', code, [
           [`  const canSendRun = (freshContext: boolean) =>
     workflow?.canSendNow === true ||
     (workflow?.canPromoteToSteer === true &&
       (!freshContext || workflow.promoteSkipsCompaction === true));`, `  const supportsQueueActions = props.environmentId !== HOH_ENVIRONMENT_ID;
-  const canSendRun = (freshContext: boolean) =>
-    supportsQueueActions &&
-    (workflow?.canSendNow === true ||
+  const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+  const canSendRun = (freshContext: boolean, runId: RunId | null) =>
+    !supportsQueueActions
+      ? runId !== null && (workflow?.canSendNow === true && home?.canStartQueuedMessage(props.threadId, runId) === true
+        || !freshContext && activeRun !== null && home?.canSteerQueuedMessage(props.threadId, runId, activeRun.id) === true)
+      : (workflow?.canSendNow === true ||
       (workflow?.canPromoteToSteer === true &&
         (!freshContext || workflow.promoteSkipsCompaction === true)));`],
-          ['        !latest ||\n', '        !supportsQueueActions ||\n        !latest ||\n'],
-          ['                {isEditing ? (', `                {!supportsQueueActions && projection?.thread.providerInstanceId === "kimi" ? (
-                  <Tooltip>
-                    <TooltipTrigger render={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={gt("Remove queued message")}
-                        disabled={item.runId === null || busyRunId !== null}
-                        onClick={() => {
-                          if (item.runId !== null) void remove(item.runId);
-                        }}
-                      />
-                    }>
-                      <XIcon />
-                    </TooltipTrigger>
-                    <TooltipPopup><T>Remove from queue</T></TooltipPopup>
-                  </Tooltip>
-                ) : isEditing ? (`],
-        ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`),
+          ['canSendRun(next.run.freshContext === true)', 'canSendRun(next.run.freshContext === true, next.run.id)'],
+          ['canSendRun(item.freshContext)', 'canSendRun(item.freshContext, item.runId)'],
+          ['canSendRun(freshContext) || steerInFlightRef.current', 'canSendRun(freshContext, queuedRunId) || steerInFlightRef.current'],
+          ['        !latest ||\n', '        !latest ||\n        (!supportsQueueActions && home?.canEditQueuedMessage(props.threadId, latest.run.id) !== true) ||\n'],
+          ['                            !item.editable ||', '                            !item.editable ||\n                            (!supportsQueueActions && home?.canEditQueuedMessage(props.threadId, item.runId) !== true) ||'],
+          ['                            disabled={item.runId === null || busyRunId !== null}\n                            onClick={() => {\n                              if (item.runId !== null) void remove(item.runId);',
+            '                            disabled={item.runId === null || busyRunId !== null || (!supportsQueueActions && home?.canCancelQueuedMessage(props.threadId, item.runId) !== true)}\n                            onClick={() => {\n                              if (item.runId !== null) void remove(item.runId);'],
+        ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+          + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`),
         map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/chat/useQueuedRunEdit.ts')) return {
+        code: anchorPatch('useQueuedRunEdit.ts', code, [[
+          '      !workflow.canPromoteToSteer ||',
+          '      !(environmentId === HOH_ENVIRONMENT_ID\n        ? (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__?.canSteerQueuedMessage(edited.threadId, edited.runId, workflow.activeRun.id)\n        : workflow.canPromoteToSteer) ||',
+        ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+          + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/chat/ChatHeader.tsx')) return {
+        code: anchorPatch('ChatHeader.tsx', code, [
+          ['  parentThreadLink: { threadId: ThreadId; title: string } | null;',
+            '  parentThreadLink: { threadId: ThreadId; title: string } | null;\n  delegateTaskAction?: import("react").ReactNode;'],
+          ['  parentThreadLink,\n  onOpenThread,', '  parentThreadLink,\n  delegateTaskAction,\n  onOpenThread,'],
+          ['      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}',
+            '      {delegateTaskAction}\n      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}'],
+        ]), map: null,
       };
       if (id === resolve(T3_WEB, 'components/chat/ThreadRelationshipsControl.tsx')) return {
         code: anchorPatch('ThreadRelationshipsControl.tsx', code, [
+          [
+            '  const mergeTargetThreadId = resolveMergeBackTargetThreadId(projection);',
+            `  const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+  const mergeTargetThreadId = props.environmentId === HOH_ENVIRONMENT_ID
+    ? (home?.mergeBackParentId(props.threadId) as ThreadId | undefined) ?? null
+    : resolveMergeBackTargetThreadId(projection);`,
+          ],
+          [
+            '  const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;',
+            `  const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null &&
+    (props.environmentId !== HOH_ENVIRONMENT_ID || home?.canMergeBack(props.threadId, mergeTargetThreadId, latestMergeBackRun.id) === true);`,
+          ],
+          [
+            '    if (!latestMergeBackRun || mergeTargetThreadId === null || busyAction !== null) return;',
+            '    if (!canMerge || !latestMergeBackRun || mergeTargetThreadId === null || busyAction !== null) return;',
+          ],
+          [
+            '  const stopWorkflow = async (subagentId: string) => {',
+            `  const stopManagedChild = async (childId: ThreadId, runId: string) => {
+    if (stoppingId !== null || !home) return;
+    setStoppingId(childId);
+    try {
+      await home.stopManagedChild(props.threadId, childId, runId);
+    } catch {
+      toastManager.add({ type: "error", title: gt("Could not stop subagent") });
+    } finally {
+      setStoppingId(null);
+    }
+  };
+
+  const stopWorkflow = async (subagentId: string) => {`,
+          ],
+          [
+            '    const canStop =\n      agent &&',
+            `    const childRunId = node?.thread?.activeRunId;
+    const managedRunId = props.environmentId === HOH_ENVIRONMENT_ID && isSubagent && !isParent && childRunId &&
+      home?.canStopManagedChild(props.threadId, threadId, childRunId) ? childRunId : null;
+    const canStopSubagent =
+      agent &&`,
+          ],
+          [
+            '    const trailingVisibilityClass = (workflowGroup ? canStopWorkflow : canStop)',
+            '    const trailingVisibilityClass = (workflowGroup ? canStopWorkflow : canStopSubagent || managedRunId !== null)',
+          ],
+          [
+            '        {agent ? null : (\n          <ArrowRightIcon',
+            '        {agent || managedRunId !== null ? null : (\n          <ArrowRightIcon',
+          ],
+          [
+            '        {canStop && agent ? (',
+            '        {managedRunId !== null || (canStopSubagent && agent) ? (',
+          ],
+          [
+            '                    onClick={() => void stopSubagent(threadId, agent)}',
+            `                    onClick={() => {
+                      if (managedRunId !== null) void stopManagedChild(threadId, managedRunId);
+                      else if (agent) void stopSubagent(threadId, agent);
+                    }}`,
+          ],
           [
             '  const title = formatSubagentDisplayTitle(runtime.title);',
             '  const title = formatSubagentDisplayTitle(runtime.title);\n  const [reportOpen, setReportOpen] = useState(false);',
@@ -1917,7 +2368,8 @@ function hohT3(): Plugin {
             `    </li>\n  );\n}\n\n/**\n * The thread on a linked environment`,
             `      {agent.result?.trim() ? (\n        <button\n          type="button"\n          className={cn("absolute top-1 z-10 rounded-md border border-border bg-popover px-2 py-1 text-xs text-foreground shadow-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", onStop ? "right-10" : "right-1")}\n          aria-expanded={reportOpen}\n          aria-controls={\"native-subagent-report-\" + agent.id}\n          onClick={() => setReportOpen((open) => !open)}\n        >\n          {gt("Read full report ({count} characters)", { count: agent.result.length })}\n        </button>\n      ) : null}\n      {reportOpen && agent.result?.trim() ? (\n        <pre\n          id={\"native-subagent-report-\" + agent.id}\n          role="region"\n          aria-label={gt("Full subagent report")}\n          tabIndex={0}\n          className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"\n        >\n          {agent.result}\n        </pre>\n      ) : null}\n    </li>\n  );\n}\n\n/**\n * The thread on a linked environment`,
           ],
-        ]),
+        ], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+          + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`),
         map: null,
       };
       if (id === resolve(T3_WEB, 'routes/welcome.tsx')) return { code: welcomeRoute(code), map: null };
@@ -1952,6 +2404,13 @@ function hohT3(): Plugin {
       };
       if (id === resolve(T3_WEB, 'components/chat/ThreadDetailsPanel.tsx')) return {
         code: anchorPatch('ThreadDetailsPanel.tsx', code, [[
+          'export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {',
+          `export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const gt = useGT();
+  const actionsAvailable = props.projectId !== "hoh-project" && props.activeProjectScripts !== undefined
+    && projectionActionsAvailable(props.environmentId);
+  const fileScripts = useT3ProjectFileScripts(props.environmentId, actionsAvailable ? props.gitCwd : null);`,
+        ], [
           '  const goalItem = projection?.turnItems.find((item) => item.type === "user_message");\n  const goal = goalItem?.type === "user_message" ? goalItem.text.trim() : "";',
           '  const goal = projection?.thread.goal ?? null;\n  const firstRequest = projection?.turnItems.find((item) => item.type === "user_message");',
         ], [
@@ -1960,6 +2419,36 @@ function hohT3(): Plugin {
         ], [
           '      {() => <div className="group/details-items">',
           `      {() => <div className="group/details-items">
+        {actionsAvailable ? <ThreadDetailsSection headingId="chat-details-actions-heading" title={gt("Project actions")}>
+          {projection?.thread.localWorktree?.state !== "removed" ? <ProjectScriptsControl
+            environmentId={props.environmentId} displayMode="panel"
+            scripts={props.activeProjectScripts ?? []} fileScripts={fileScripts}
+            preferredScriptId={props.preferredScriptId}
+            onRunScript={props.onRunProjectScript} onAddScript={props.onAddProjectScript}
+            onUpdateScript={props.onUpdateProjectScript} onDeleteScript={props.onDeleteProjectScript}
+          /> : null}
+          <ProjectActionOutput key={props.threadId} environmentId={props.environmentId} threadId={props.threadId} />
+        </ThreadDetailsSection> : null}
+        {props.worktreePath ? <ThreadDetailsSection headingId="chat-details-worktree-heading" title="Worktree">
+          {(!props.localGitWrite || projection?.thread.localWorktree?.state === "removed") && projection?.thread.branch ? row("Branch", projection.thread.branch) : null}
+          <div className="select-text break-all px-2.5 py-1 text-xs text-muted-foreground">{props.worktreePath}</div>
+          {projection?.thread.localWorktree?.state === "removed" ? row(gt("Status"), gt("Worktree removed")) : null}
+          {props.localGitWrite && projection?.thread.localWorktree?.state === "managed" ? (
+            <RemoveThreadWorktree environmentId={props.environmentId} threadId={props.threadId}
+              projectRoot={projection.thread.localWorktree.projectRoot} path={props.worktreePath} />
+          ) : null}
+        </ThreadDetailsSection> : null}
+        {props.isServerThread && props.isGitRepo && props.localGitWrite ? (
+          <BranchToolbarBranchSelector
+            displayMode="panel"
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            effectiveEnvModeOverride={props.envMode}
+            envLocked={props.envLocked}
+            startFromOrigin={props.startFromOrigin}
+            onStartFromOriginChange={props.onStartFromOriginChange}
+          />
+        ) : null}
         {props.isServerThread ? (
           <ThreadRelationshipsPanel
             environmentId={props.environmentId} threadId={props.threadId}
@@ -1971,11 +2460,12 @@ function hohT3(): Plugin {
             activeThreadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
             gitCwd={props.gitCwd}
             workspaceMutationId={props.workspaceMutationId}
-            showActions={false}
+            {...(props.draftId ? { draftId: props.draftId } : {})}
+            showActions={props.localGitWrite === true}
             onOpenChanges={props.onOpenChanges}
           />
         ) : null}
-        {props.showOpenInPicker && props.gitCwd && props.availableEditors.length > 0 ? (
+        {props.showOpenInPicker && props.gitCwd && props.availableEditors.length > 0 && projection?.thread.localWorktree?.state !== "removed" ? (
           <OpenInPicker
             environmentId={props.environmentId}
             keybindings={props.keybindings}
@@ -1985,24 +2475,108 @@ function hohT3(): Plugin {
             displayMode="panel"
           />
         ) : null}`,
+        ], [
+          '  onOpenChanges?: () => void;',
+          '  onOpenChanges?: () => void;\n  localGitWrite?: boolean;',
+        ]], `import { BranchToolbarBranchSelector } from "../BranchToolbarBranchSelector";
+import { RemoveThreadWorktree } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/RemoveThreadWorktree.tsx'))};
+import { readProjectActions as projectionActionsAvailable } from ${JSON.stringify(resolve(UI, 'src/t3-entry/project-actions.ts'))};
+import { ProjectActionOutput } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/ProjectActionOutput.tsx'))};\n`), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/pullRequest/LinkPullRequestDialog.tsx')) return {
+        code: anchorPatch('LinkPullRequestDialog.tsx', code, [[
+          '  const ownProject = pullRequestLinkProject(\n    projects.find(',
+          '  const localRepository = useLocalPullRequestRepository(threadRef);\n  const ownProject = pullRequestLinkProject(\n    localRepository ?? projects.find(',
+        ]], `import { useLocalPullRequestRepository } from ${JSON.stringify(resolve(UI, 'src/t3-entry/local-pull-request-repository.ts'))};\n`), map: null,
+      };
+      if (id === resolve(T3_WEB, 'lib/openPullRequestLink.ts')) return {
+        code: anchorPatch('openPullRequestLink.ts', code, [[
+          '    configLoaded: (environmentId) => serverConfigs.has(environmentId),',
+          '    configLoaded: (environmentId) => {\n      const config = serverConfigs.get(environmentId);\n      return config !== undefined && config.environment.capabilities.localPullRequestLinks === undefined;\n    },',
         ]]), map: null,
       };
-      if (id === resolve(T3_WEB, 'components/chat/SideChatPane.tsx')) {
-        const button = code.indexOf('                <T>Bring back</T>');
-        const from = code.lastIndexOf('        <Tooltip>\n', button);
-        const end = '        </Tooltip>\n';
-        const to = code.indexOf(end, button);
-        if (button < 0 || from < 0 || to < 0) throw new Error('SideChatPane.tsx: missing merge action');
-        const action = `        <SideChatResultTransfer parentRef={parentRef} threadId={threadId} title={shell?.title ?? gt("Side chat")} result={projection?.turnItems.filter((item) => item.type === "assistant_message" && item.runId === mergeRun?.id).at(-1)?.text ?? ""} />\n`;
-        code = code.slice(0, from) + action + code.slice(to + end.length);
-        return {
-          code: anchorPatch('SideChatPane.tsx', code, [[
-            'import ChatView from "../ChatView";',
-            'import ChatView from "../ChatView";\nimport { SideChatResultTransfer } from ' + JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/SideChatResultTransfer.tsx')) + ';',
-          ]]),
-          map: null,
-        };
-      }
+      if (id === resolve(T3_WEB, 'components/pullRequest/ThreadPullRequestsPanel.tsx')) return {
+        code: anchorPatch('ThreadPullRequestsPanel.tsx', code, [[
+          '  const { link, depth, stack } = line;\n  const snapshot = link.snapshot;',
+          '  const { link, depth, stack } = line;\n  const snapshot = link.snapshot;\n  const localLinks = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities.localPullRequestLinks === true;',
+        ], [
+          'aria-label={gt("Waiting for host state")}',
+          'aria-label={localLinks ? gt("Saved pull request link") : gt("Waiting for host state")}',
+        ], [
+          '  const capabilities = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities;\n',
+          '',
+        ], [
+          '  const links = visibleThreadPullRequests(thread?.pullRequests ?? []);',
+          '  const capabilities = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities;\n  const links = visibleThreadPullRequests(thread?.pullRequests ?? []);',
+        ], [
+          '    (link) => link.snapshot === null || link.snapshot.state === "open",',
+          '    (link) => link.snapshot?.state === "open" || (link.snapshot === null && capabilities?.localPullRequestLinks !== true),',
+        ]]), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/BranchToolbarBranchSelector.tsx')) return {
+        code: anchorPatch('BranchToolbarBranchSelector.tsx', code, [
+          ['  const canChangeThreadBranch = canWriteSourceControl && canUpdateThreadBranch;', '  const canChangeThreadBranch = false;'],
+          [
+            '  const branchCwd = activeWorktreePath ?? activeProjectCwd;\n  const hasServerThread = serverThread !== null;',
+            '  const hasServerThread = serverThread !== null;\n  const branchCwd = hasServerThread ? (activeWorktreePath ?? activeProjectCwd) : activeProjectCwd;',
+          ],
+          [
+            '    currentGitBranch,\n  });\n  const [branchHold, setBranchHold]',
+            '    currentGitBranch: !hasServerThread && activeWorktreePath ? null : currentGitBranch,\n  });\n  const [branchHold, setBranchHold]',
+          ],
+          ['input: { cwd: worktreePath, query: listedRef.name, refKind: "local", limit: 1 },', 'input: { cwd: activeProjectCwd ?? worktreePath, query: listedRef.name, refKind: "local", limit: 50 },'],
+          [
+            '      nextWorktreePath: isSelectingWorktreeBase\n        ? null',
+            '      nextWorktreePath: hasServerThread && !refName.worktreePath\n        ? activeWorktreePath\n        : isSelectingWorktreeBase\n          ? null',
+          ],
+          [
+            '    const selectionTarget = resolveBranchSelectionTarget({',
+            `    if (hasServerThread && refName.worktreePath && refName.worktreePath !== branchCwd) return;
+    const selectionTarget = hasServerThread && !refName.worktreePath
+      ? { checkoutCwd: branchCwd, nextWorktreePath: latest.worktreePath, reuseExistingWorktree: false, staysInActiveCheckout: true }
+      : resolveBranchSelectionTarget({`,
+          ],
+          [
+            '    const selectedBranchName = refName.isRemote',
+            '    if (!canWriteSourceControl || (!hasServerThread && activeWorktreePath)) return;\n    const selectedBranchName = refName.isRemote',
+          ],
+          [
+            '          cwd: selectionTarget.checkoutCwd,\n          refName: refName.name,',
+            '          cwd: selectionTarget.checkoutCwd,\n          refName: refName.name,\n          ...(hasServerThread ? { threadId } : {}),',
+          ],
+          [
+            '          !canUpdateThreadBranch ||\n          (!canWriteSourceControl &&',
+            `          !canUpdateThreadBranch ||
+          (hasServerThread && !!refName.worktreePath && refName.worktreePath !== branchCwd) ||
+          (!hasServerThread && !!activeWorktreePath && !refName.worktreePath) ||
+          (!canWriteSourceControl &&`,
+          ],
+          [
+            '    return resolveConfirmedSelectedRef(listedRef, result._tag === "Success" ? result.value : null);',
+            `    const listed = result._tag === "Success" ? result.value : null;
+    return resolveConfirmedSelectedRef(listedRef, listed && {
+      ...listed, refs: listed.refs.map(ref => ({ ...ref, current: ref.worktreePath === worktreePath })),
+    });`,
+          ],
+          ['      originControl={\n        isSelectingWorktreeBase\n          ? { checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }\n          : undefined\n      }\n', ''],
+        ]), map: null,
+      };
+      if (id === resolve(T3_WEB, 'components/chat/SideChatPane.tsx')) return {
+        code: anchorPatch('SideChatPane.tsx', code, [[
+          '  const bringBackBlockedReason = !canOperate',
+          `  const home = (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__;
+  const bringBackBlockedReason = !canOperate`,
+        ], [
+          '        ? gt("Available after a finished reply.")\n        : null;',
+          `        ? gt("Available after a finished reply.")
+        : parentRef.environmentId === HOH_ENVIRONMENT_ID &&
+            home?.canMergeBack(threadId, parentRef.threadId, mergeRun.id) !== true
+          ? gt("Available after a finished reply and when the main thread has no queued work or other context to bring back.")
+          : null;`,
+        ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+          + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'hooks/useRightPanelSurfaceClose.ts')) return {
         code: anchorPatch('useRightPanelSurfaceClose.ts', code, [[
           `    if (
@@ -2041,7 +2615,27 @@ function hohT3(): Plugin {
         map: null,
       };
       if (id === resolve(T3_WEB, 'components/chat/TimelineUserMessageRow.tsx')) return { code: timelineMessageEdit(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/TimelineAssistantRows.tsx')) return { code: timelineResponseFork(code), map: null };
+      if (id === resolve(T3_WEB, 'components/chat/useThreadLifecycle.tsx')) return {
+        code: anchorPatch('useThreadLifecycle.tsx', code, [[
+          '          canForceStop: forceStop.canForceStop,',
+          `          canForceStop: forceStop.canForceStop && (environmentId !== HOH_ENVIRONMENT_ID ||
+            (globalThis as typeof globalThis & { __HOH_HOME__?: HohHost["home"] }).__HOH_HOME__?.canForceStopFromRun(activeThread.id, runStop.runId) === true),`,
+        ]], `import { HOH_ENVIRONMENT_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`
+          + `import type { HohHost } from ${JSON.stringify(resolve(HOST, 'host.ts'))};\n`),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/Sidebar.tsx')) return { code: sidebarExportOverlay(sidebarList(code)), map: null };
+      if (id === resolve(T3_WEB, 'components/sidebar/SidebarFolderDrop.tsx')) return {
+        code: anchorPatch('SidebarFolderDrop.tsx', code, [
+          ['  const bridge = window.desktopBridge;', '  const bridge = window.desktopBridge;\n  const nativeDrop = useNativeProjectFolderDrop(openLocalWorkspace);'],
+          ['      className="relative flex min-h-0 flex-1 flex-col"', '      ref={nativeDrop.zone}\n      className="relative flex min-h-0 flex-1 flex-col"'],
+          ['        if (folders.length > 0) void addFolders(folders);', '        if (!nativeDrop.enabled && folders.length > 0) void addFolders(folders);'],
+          ['        if (files.length > 0 && !claimedByRow) {', '        if (!nativeDrop.enabled && files.length > 0 && !claimedByRow) {'],
+          ['          {bridge === undefined', '          {bridge === undefined && !nativeDrop.enabled'],
+        ], `import { useNativeProjectFolderDrop } from ${JSON.stringify(resolve(UI, 'src/t3-entry/use-native-project-folder-drop.ts'))};\n`),
+        map: null,
+      };
       if (id === resolve(T3_WEB, 'components/AppSidebarLayout.tsx')) return { code: sidebarLayout(code), map: null };
       if (id === resolve(T3_WEB, 'components/sidebar/SidebarChrome.tsx')) return { code: sidebarChrome(code), map: null };
       if (id === resolve(T3_WEB, 'components/sidebar/SidebarThreadUndoNotice.tsx')) return {

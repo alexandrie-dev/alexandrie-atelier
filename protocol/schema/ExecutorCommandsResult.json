@@ -49,6 +49,12 @@
             "string",
             "null"
           ]
+        },
+        "previewId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

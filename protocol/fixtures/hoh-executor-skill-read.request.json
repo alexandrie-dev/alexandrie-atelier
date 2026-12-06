@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/executor/skill/read","method":"hoh/executor/skill/read","params":{"executor":"codex","cwd":"/home/user/project","skillId":"f76eee97eaf815281cb6621df56417169cfccc968e8d0575b30052d3159a132f"}}

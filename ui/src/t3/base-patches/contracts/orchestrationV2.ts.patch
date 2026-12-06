@@ -1,58 +1,46 @@
 --- a/contracts/orchestrationV2.ts
 +++ b/contracts/orchestrationV2.ts
-@@ -1537 +1537 @@
--    return `Rollback target ${this.target} is unavailable for thread ${this.threadId}.`;
-+    return `Rollback target ${this.target} is unavailable for chat ${this.threadId}.`;
-@@ -1798,0 +1799,2 @@
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -1810,0 +1813,5 @@
-+    output: Schema.optional(Schema.String),
-+    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
-+    outputOmitted: Schema.optional(Schema.Boolean),
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -1945,0 +1953,2 @@
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -2686,0 +2696,2 @@
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -2698,0 +2710,5 @@
-+    output: Schema.optional(Schema.String),
-+    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
-+    outputOmitted: Schema.optional(Schema.Boolean),
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -2826,0 +2843,2 @@
-+    /** Number of characters omitted from the bounded saved output. */
-+    outputTruncatedChars: Schema.optional(NonNegativeInt),
-@@ -3388,0 +3407 @@
-+    interactionMode: Schema.optional(ProviderInteractionMode),
-@@ -3405,0 +3425 @@
-+    runtimeMode: Schema.optional(RuntimeMode),
-@@ -4201 +4221 @@
--      encode: SchemaGetter.forbidden(() => "Servers never send unknown thread events."),
-+      encode: SchemaGetter.forbidden(() => "Servers never send unknown chat events."),
-
-diff --git a/contracts/orchestrationV2.ts b/contracts/orchestrationV2.ts
-index 143e01f63..29feb6a0f 100644
---- a/contracts/orchestrationV2.ts
-+++ b/contracts/orchestrationV2.ts
-@@ -939,6 +939,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
-   providerInstanceId: ProviderInstanceId,
-   providerThreadId: Schema.NullOr(ProviderThreadId),
-   childThreadId: Schema.NullOr(ThreadId),
+@@ -482,0 +483,4 @@
++  localWorktree: Schema.optional(Schema.Struct({
++    state: Schema.Literals(["managed", "removed"]),
++    projectRoot: TrimmedNonEmptyString,
++  })),
+@@ -941,0 +946,2 @@
 +  /** The parent timeline item that represents this provider-native child, when available. */
 +  sourceItemId: Schema.optional(TrimmedNonEmptyString),
-   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
-   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
-   prompt: Schema.String,
-@@ -1129,6 +1131,7 @@ export type OrchestrationV2ProviderGoalStatus = typeof OrchestrationV2ProviderGo
- export const OrchestrationV2ProviderGoal = Schema.Struct({
-   objective: TrimmedNonEmptyString,
-   status: OrchestrationV2ProviderGoalStatus,
+@@ -1131,0 +1138 @@
 +  pauseReason: Schema.optional(TrimmedNonEmptyString),
-   tokensUsed: Schema.optional(NonNegativeInt),
-   tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
-   timeUsedSeconds: Schema.optional(NonNegativeInt),
+@@ -1537 +1544 @@
+-    return `Rollback target ${this.target} is unavailable for thread ${this.threadId}.`;
++    return `Rollback target ${this.target} is unavailable for chat ${this.threadId}.`;
+@@ -1798,0 +1806,2 @@
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -1810,0 +1820,5 @@
++    output: Schema.optional(Schema.String),
++    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
++    outputOmitted: Schema.optional(Schema.Boolean),
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -1945,0 +1960,2 @@
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -2686,0 +2703,2 @@
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -2698,0 +2717,5 @@
++    output: Schema.optional(Schema.String),
++    /** Set on the wire when output was withheld; fetch it with getTurnItem. */
++    outputOmitted: Schema.optional(Schema.Boolean),
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -2826,0 +2850,2 @@
++    /** Number of characters omitted from the bounded saved output. */
++    outputTruncatedChars: Schema.optional(NonNegativeInt),
+@@ -3388,0 +3414 @@
++    interactionMode: Schema.optional(ProviderInteractionMode),
+@@ -3405,0 +3432 @@
++    runtimeMode: Schema.optional(RuntimeMode),
+@@ -4201 +4228 @@
+-      encode: SchemaGetter.forbidden(() => "Servers never send unknown thread events."),
++      encode: SchemaGetter.forbidden(() => "Servers never send unknown chat events."),

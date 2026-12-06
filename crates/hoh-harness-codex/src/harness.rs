@@ -243,6 +243,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
         detail: None,
         warning: None,
         supported_access_modes: None,
+        supports_plan_mode: None,
         failure: None,
     };
     let supervisor = config
@@ -263,6 +264,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
             found.models = models_from(probe.models);
             found.models_complete = (!probe.models_complete).then_some(false);
             found.supported_access_modes = probe.supported_access_modes;
+            found.supports_plan_mode = probe.supports_plan_mode;
             match auth_from(&probe.account) {
                 Ok(auth) => found.auth = auth,
                 Err(detail) => found.detail = Some(detail.to_owned()),
@@ -414,6 +416,7 @@ fn skills_from(answer: &Value, cwd: &str) -> HarnessResult<Vec<HarnessCommand>> 
                 name: name.to_owned(),
                 description,
                 argument_hint: None,
+                source_file: skill["path"].as_str().map(PathBuf::from),
             })
         })
         .collect())
@@ -448,11 +451,22 @@ impl ExternalHarness for CodexHarness {
             )
             .await?;
             Ok(HarnessCommands {
-                commands: vec![HarnessCommand {
-                    name: "goal".to_owned(),
-                    description: Some("Set or manage a persistent goal for this chat".to_owned()),
-                    argument_hint: Some("<objective> | pause | resume | clear".to_owned()),
-                }],
+                commands: vec![
+                    HarnessCommand {
+                        name: "goal".to_owned(),
+                        description: Some(
+                            "Set or manage a persistent goal for this chat".to_owned(),
+                        ),
+                        argument_hint: Some("<objective> | pause | resume | clear".to_owned()),
+                        source_file: None,
+                    },
+                    HarnessCommand {
+                        name: "feedback".to_owned(),
+                        description: Some("Send feedback and chat logs to OpenAI".to_owned()),
+                        argument_hint: Some("[reason]".to_owned()),
+                        source_file: None,
+                    },
+                ],
                 skills: skills_from(&result, cwd_string)?,
                 skills_error: None,
             })
@@ -507,12 +521,6 @@ impl ExternalHarness for CodexHarness {
     ) -> BoxFuture<'static, HarnessResult<Started>> {
         let config = self.config.clone();
         Box::pin(async move {
-            if params.interaction_mode == hoh_external_harness::InteractionMode::Plan {
-                return Err(HarnessFailure::new(
-                    code::POLICY_UNAVAILABLE,
-                    "Plan mode for Codex is coming soon",
-                ));
-            }
             let config = config.with_installation().await?;
             let cwd = PathBuf::from(&params.cwd);
             let mut process = app_server_spec(&config, &cwd, trusted);
@@ -524,6 +532,7 @@ impl ExternalHarness for CodexHarness {
             let started = CodexSession::start(
                 supervisor,
                 StartSettings {
+                    hoh_session_id: params.session_id,
                     event_queue: config.event_queue,
                     request_timeout: config.request_timeout,
                     access,
@@ -531,7 +540,9 @@ impl ExternalHarness for CodexHarness {
                     trusted,
                     model: params.model,
                     effort: params.effort,
+                    interaction_mode: params.interaction_mode,
                     service_tier: params.service_tier.filter(|tier| tier == "fast"),
+                    managed_delegation: params.managed_delegation,
                     resume,
                 },
                 #[cfg(unix)]

@@ -1,0 +1,12 @@
+--- a/contracts/git.ts
++++ b/contracts/git.ts
+@@ -129,0 +130 @@
++  threadId: Schema.optional(ThreadId),
+@@ -184,0 +186 @@
++  threadId: Schema.optional(ThreadId),
+@@ -202,0 +205 @@
++  threadId: Schema.optional(ThreadId),
+@@ -226,0 +230 @@
++  hasPushRemote: Schema.optional(Schema.Boolean),
+@@ -236,0 +241 @@
++        previousPath: Schema.optional(GitFilePath),

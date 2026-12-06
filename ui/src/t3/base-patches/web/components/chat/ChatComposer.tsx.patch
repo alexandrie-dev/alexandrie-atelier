@@ -4,27 +4,29 @@
 +import { VOICE_RECORDING_LIMIT_SECONDS } from "@t3tools/client-runtime/voice-input";
 @@ -249,0 +251 @@
 +import { ComposerControl } from "./ComposerControl";
-@@ -295,0 +298 @@
+@@ -293,0 +296 @@
++import { HOH_ENVIRONMENT_ID as ATELIER_ENVIRONMENT_ID } from "../../../../../hoh-host/config";
+@@ -295,0 +299 @@
 +import { requestConfirmDialog } from "../../confirmDialog";
-@@ -414,0 +418 @@
+@@ -414,0 +419 @@
 +  currentRuntimeMode?: RuntimeMode | undefined;
-@@ -422,0 +427,3 @@
+@@ -422,0 +428,3 @@
 +  onStandaloneCommandProviderAvailableChange?:
 +    | ((readiness: { readonly threadKey: string; readonly available: boolean } | null) => void)
 +    | undefined;
-@@ -464 +471 @@
+@@ -464 +472 @@
 -  onInterrupt: () => void;
 +  onInterrupt: () => void | Promise<boolean>;
-@@ -625,0 +633,3 @@
+@@ -625,0 +634,3 @@
 +  const setComposerDraftInteractionMode = useComposerDraftStore(
 +    (store) => store.setInteractionMode,
 +  );
-@@ -677,0 +688 @@
+@@ -677,0 +689 @@
 +  const fullAccessConfirmationRef = useRef(false);
-@@ -931 +942 @@
+@@ -931 +943 @@
 -  const { modes: compatibleRuntimeModes, mode: compatibleRuntimeMode } =
 +  const { modes: compatibleRuntimeModes, mode: resolvedRuntimeMode } =
-@@ -935,0 +947,12 @@
+@@ -935,0 +948,12 @@
 +  // Pi requires an explicit choice of Full access, even when it is the only supported mode.
 +  const piNeedsFullAccess = selectedProviderEntry?.snapshot.driver === "pi" &&
 +    selectedProviderEntry.snapshot.supportedRuntimeModes?.includes("full-access") === true &&
@@ -37,7 +39,7 @@
 +  const compatibleRuntimeMode = piNeedsFullAccess
 +    ? "approval-required"
 +    : codexModeUnavailable ? runtimeMode : resolvedRuntimeMode;
-@@ -953,0 +977,12 @@
+@@ -953,0 +978,12 @@
 +  const providerAvailable =
 +    multipleModelSelections !== null || (!noProviderAvailable && providerSendBlockReason === null);
 +  const { onStandaloneCommandProviderAvailableChange } = props;
@@ -50,13 +52,9 @@
 +    });
 +    return () => onStandaloneCommandProviderAvailableChange(null);
 +  }, [commandThreadKey, onStandaloneCommandProviderAvailableChange, providerAvailable]);
-@@ -959,0 +995,2 @@
+@@ -959,0 +996,2 @@
 +        (piNeedsFullAccess ? gt("Choose Full access in the composer to use Pi Agent.") : null) ??
 +        (codexModeUnavailable ? gt("Choose a permission mode allowed by your Codex policy.") : null) ??
-@@ -1205 +1242,2 @@
--    fileStagingLimit !== null &&
-+    // HoH (ui/T3-MAP.md): Claude accepts image uploads even though generic file staging is absent.
-+    supportsAttachmentUploads &&
 @@ -1267 +1305 @@
 -    ? gt("Resume thread")
 +    ? gt("Resume chat")
@@ -64,13 +62,17 @@
 -    attachmentTargetKeyRef,
 +    isCurrentAttachmentTarget: (key) =>
 +      composerMountedRef.current && attachmentTargetKeyRef.current === key,
-@@ -2520,0 +2560,5 @@
+@@ -2504,0 +2544,2 @@
++  const independentPlanMode = environmentId === ATELIER_ENVIRONMENT_ID && selectedProvider === "codex";
++  const planActive = (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan";
+@@ -2520,0 +2562,6 @@
 +      currentRuntimeMode={props.currentRuntimeMode}
-+      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true}
-+      planActive={(composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan"}
++      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true || (independentPlanMode && planActive)}
++      independentPlanMode={independentPlanMode}
++      planActive={planActive}
 +      currentPlanActive={props.currentRuntimeMode !== undefined && activeThread?.interactionMode === "plan"}
-+      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan" ? "default" : "plan")}
-@@ -2523 +2567,29 @@
++      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, planActive ? "default" : "plan")}
+@@ -2523 +2570,29 @@
 -      handleRuntimeModeChange={handleRuntimeModeChange}
 +      handleRuntimeModeChange={(mode) => {
 +        if (mode === "full-access" && (routeKind === "draft" ? composerDraft.runtimeMode : runtimeMode) !== "full-access") {
@@ -93,40 +95,40 @@
 +              // The default may already be Full, in which case the parent sees no mode change.
 +              useComposerDraftStore.getState().setRuntimeMode(composerDraftTarget, mode);
 +            }
-+            setComposerDraftInteractionMode(composerDraftTarget, "default");
++            if (!independentPlanMode) setComposerDraftInteractionMode(composerDraftTarget, "default");
 +            handleRuntimeModeChange(mode);
 +          })();
 +          return;
 +        }
-+        setComposerDraftInteractionMode(composerDraftTarget, "default");
++        if (!independentPlanMode) setComposerDraftInteractionMode(composerDraftTarget, "default");
 +        handleRuntimeModeChange(mode);
 +      }}
-@@ -2909 +2981 @@
+@@ -2909 +2984 @@
 -        title: gt("Loading thread context…"),
 +        title: gt("Loading chat context…"),
-@@ -2949 +3021 @@
+@@ -2949 +3024 @@
 -          title: gt("Unable to read the dropped thread"),
 +          title: gt("Unable to read the dropped chat"),
-@@ -2953 +3025 @@
+@@ -2953 +3028 @@
 -              ? gt("This thread exceeds the attachment size limit. Try a shorter thread.")
 +              ? gt("This chat exceeds the attachment size limit. Try a shorter chat.")
-@@ -2998 +3070 @@
+@@ -2998 +3073 @@
 -          title: gt("Unable to add thread"),
 +          title: gt("Unable to add chat"),
-@@ -3031 +3103 @@
+@@ -3031 +3106 @@
 -    void onInterrupt();
 +    return onInterrupt();
-@@ -3304,3 +3376 @@
+@@ -3304,3 +3379 @@
 -        providerAvailable:
 -          multipleModelSelections !== null ||
 -          (!noProviderAvailable && providerSendBlockReason === null),
 +        providerAvailable,
-@@ -3367,2 +3437 @@
+@@ -3367,2 +3440 @@
 -      noProviderAvailable,
 -      providerSendBlockReason,
 +      providerAvailable,
-@@ -3742 +3811 @@
+@@ -3742 +3814 @@
 -                            ? gt("Choose a project above to start a thread")
 +                            ? gt("Choose a project above to start a chat")
-@@ -3889,0 +3959 @@
+@@ -3889,0 +3962 @@
 +                          recordingLimitSeconds={VOICE_RECORDING_LIMIT_SECONDS}

@@ -1,5 +1,8 @@
 //! Shared native-host approval verification. See PORT_NOTES.md for canonical bytes.
-use crate::{ApprovalOutcome, HostApprovalDecision, HostApprovalRequest, ModelProbeParams};
+use crate::{
+    ApprovalOutcome, ExecutorFeedbackUploadParams, HostApprovalDecision, HostApprovalRequest,
+    ModelProbeParams,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +22,30 @@ pub fn model_probe_approval_params(params: &Value) -> Result<Value, String> {
         "model": probe.model,
         "keyHash": action_hash(&json!({"apiKey": key.expose()})),
     }))
+}
+
+/// Match the confirmed feedback to the exact conversation and comment without including
+/// the comment in the approval handshake.
+pub fn feedback_upload_approval_params(params: &Value) -> Result<Value, String> {
+    let request: ExecutorFeedbackUploadParams =
+        serde_json::from_value(params.clone()).map_err(|_| "invalid Codex feedback")?;
+    if request.session_id.trim().is_empty() || request.native_session_id.trim().is_empty() {
+        return Err("invalid Codex feedback conversation".into());
+    }
+    Ok(json!({
+        "sessionId": request.session_id,
+        "nativeSessionId": request.native_session_id,
+        "reasonHash": action_hash(&json!(request.reason)),
+    }))
+}
+
+pub fn feedback_upload_approval_text(params: &Value) -> Result<String, String> {
+    let request: ExecutorFeedbackUploadParams =
+        serde_json::from_value(params.clone()).map_err(|_| "invalid Codex feedback")?;
+    Ok(format!(
+        "Send feedback for Codex chat «{}» to OpenAI? This shares the optional comment and Codex diagnostic logs, which can include conversation content and tool output.",
+        request.session_id,
+    ))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -97,6 +124,15 @@ pub fn mac(key: &[u8; 32], request: &HostApprovalRequest, outcome: &str) -> Stri
         key,
         &serde_json::to_string(&record).expect("MAC record serializes"),
     )
+}
+/// Bind the user's exact feedback to this rejection. The feedback itself stays out of the MAC record.
+pub fn rejection_feedback_mac(
+    key: &[u8; 32],
+    request: &HostApprovalRequest,
+    feedback: &str,
+) -> String {
+    let digest = hex(&Sha256::digest(feedback.as_bytes()));
+    mac(key, request, &format!("rejected:{digest}"))
 }
 pub fn verify(expected: &str, actual: &str) -> bool {
     expected.len() == 64
@@ -189,8 +225,37 @@ pub fn validate_host_decision(decision: &HostApprovalDecision) -> Result<(), Str
     if decision.outcome == ApprovalOutcome::Unavailable {
         return Err("unavailable is a log outcome, not host consent".into());
     }
+    if let Some(feedback) = &decision.feedback {
+        if decision.outcome != ApprovalOutcome::Rejected {
+            return Err("Feedback belongs to a declined tool request.".into());
+        }
+        validate_rejection_feedback(feedback.expose())?;
+    }
     Ok(())
 }
+
+pub fn validate_rejection_feedback(feedback: &str) -> Result<(), String> {
+    if feedback.trim().is_empty() || feedback.encode_utf16().count() > MAX_DETAILS_UNITS {
+        return Err("Enter a rejection comment of 1–8192 characters.".into());
+    }
+    Ok(())
+}
+
+/// The scope option is part of the signed action, and only native tool approvals can offer it.
+pub fn offers_session_approval(request: &HostApprovalRequest) -> bool {
+    tool_approval_option(request, "canAllowForSession")
+}
+
+pub fn offers_rejection_feedback(request: &HostApprovalRequest) -> bool {
+    tool_approval_option(request, "supportsRejectionFeedback")
+}
+
+fn tool_approval_option(request: &HostApprovalRequest, option: &str) -> bool {
+    request.action["method"] == "approval/request"
+        && request.action["params"]["sessionId"].as_str() == Some(request.session_id.as_str())
+        && request.action["params"][option] == true
+}
+
 /// The caller must remove the pending request before calling this function:
 /// valid, invalid and expired answers consume that request once.
 pub fn verify_decision(
@@ -207,14 +272,25 @@ pub fn verify_decision(
     if request.approval_id != decision.approval_id {
         return Err("approvalId mismatch".into());
     }
+    if decision.outcome == ApprovalOutcome::AllowedForSession && !offers_session_approval(request) {
+        return Err("Session-scoped permission is unavailable for this request.".into());
+    }
     if now >= request.expires_at {
         return Err("approval expired".into());
     }
     if request.expires_at - now > 300_000 {
         return Err("approval lifetime exceeds five minutes".into());
     }
-    let outcome = serde_json::to_value(&decision.outcome).expect("outcome");
-    if !verify(&mac(key, request, outcome.as_str().unwrap()), &decision.mac) {
+    let expected_mac = if let Some(feedback) = &decision.feedback {
+        if !offers_rejection_feedback(request) {
+            return Err("Rejection feedback is unavailable for this request.".into());
+        }
+        rejection_feedback_mac(key, request, feedback.expose())
+    } else {
+        let outcome = serde_json::to_value(&decision.outcome).expect("outcome");
+        mac(key, request, outcome.as_str().unwrap())
+    };
+    if !verify(&expected_mac, &decision.mac) {
         return Err("invalid approval mac".into());
     }
     Ok(())

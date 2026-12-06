@@ -16,6 +16,7 @@ fn decision(request: &HostApprovalRequest) -> HostApprovalDecision {
     HostApprovalDecision {
         approval_id: request.approval_id.clone(),
         outcome: ApprovalOutcome::AllowedOnce,
+        feedback: None,
         mac: mac(&key(), request, "allowed-once"),
     }
 }
@@ -156,6 +157,34 @@ fn session_prompt_interaction_mode_is_a_closed_wire_choice() {
         params["interactionMode"] = invalid;
         assert!(validate_params("session/prompt", &params).is_err());
         assert!(serde_json::from_value::<SessionPromptParams>(params).is_err());
+    }
+}
+
+#[test]
+fn session_prompt_fresh_context_is_an_optional_boolean() {
+    let base = json!({"sessionId":"chat","messageId":"prompt","contentBlocks":[]});
+    for (flag, expected) in [
+        (None, None),
+        (Some(json!(true)), Some(true)),
+        (Some(json!(false)), Some(false)),
+    ] {
+        let mut params = base.clone();
+        if let Some(flag) = flag {
+            params["freshContext"] = flag;
+        }
+        validate_params("session/prompt", &params).unwrap();
+        let request: SessionPromptParams = serde_json::from_value(params).unwrap();
+        assert_eq!(request.fresh_context, expected);
+    }
+    for invalid in [
+        Value::Null,
+        json!(1),
+        json!("true"),
+        json!({"enabled":true}),
+    ] {
+        let mut params = base.clone();
+        params["freshContext"] = invalid;
+        assert!(validate_params("session/prompt", &params).is_err());
     }
 }
 

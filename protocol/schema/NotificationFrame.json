@@ -765,6 +765,28 @@
             },
             "attachment": {
               "$ref": "#/$defs/FileAttachmentRef"
+            },
+            "display": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "pastedText": {
+                  "type": "boolean"
+                },
+                "contextId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "mimeType",
+                "pastedText"
+              ]
             }
           },
           "required": [
@@ -1103,6 +1125,15 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "details": {
+          "type": "string"
+        },
+        "canAllowForSession": {
+          "type": "boolean"
+        },
+        "supportsRejectionFeedback": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1141,6 +1172,7 @@
       "type": "string",
       "enum": [
         "allowed-once",
+        "allowed-for-session",
         "rejected",
         "cancelled",
         "unavailable"

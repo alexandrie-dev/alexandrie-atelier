@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorSessionRestartResult",
+  "type": "object",
+  "properties": {
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "restarted"
+  ],
+  "x-method": "hoh/executor/session/restart"
+}

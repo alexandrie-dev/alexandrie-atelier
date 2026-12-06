@@ -7,7 +7,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +17,32 @@ const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_CHANGED_FILES: usize = 500;
 const MAX_COMMITS: usize = 100;
 
+pub(crate) fn ignored_content_paths(
+    directory: File,
+    root: &Path,
+) -> Result<BTreeSet<String>, String> {
+    let Some(repo) = Repository::discover(directory, root)? else {
+        return Ok(BTreeSet::new());
+    };
+    let (_, paths) = repo.run(
+        [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        None,
+    )?;
+    Ok(paths
+        .split('\0')
+        .map(|path| path.trim_end_matches('/'))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
 pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Value, String> {
     let cwd = root.to_str().ok_or("The project path is not UTF-8.")?;
     let Some(repo) = Repository::discover(directory, root)? else {
@@ -24,6 +50,7 @@ pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Val
     };
     match query {
         GitQuery::Status => repo.status(),
+        GitQuery::RepositoryRemotes { identity } => repo.repository_remotes(identity),
         GitQuery::ListRefs {
             query,
             cursor,
@@ -71,6 +98,34 @@ pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Val
     }
 }
 
+fn public_remote_url(raw: &str) -> Option<String> {
+    if raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let mut url = if raw.contains("://") {
+        url::Url::parse(raw).ok()?
+    } else {
+        let (authority, path) = raw.split_once(':')?;
+        let host = authority.rsplit('@').next()?;
+        if host.len() < 2
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+        {
+            return None;
+        }
+        url::Url::parse(&format!("ssh://{host}/{}", path.trim_start_matches('/'))).ok()?
+    };
+    if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") || url.host_str().is_none() {
+        return None;
+    }
+    url.set_password(None).ok()?;
+    url.set_username("").ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
+}
+
 struct Repository {
     directory: File,
     root: PathBuf,
@@ -79,6 +134,28 @@ struct Repository {
     git: PathBuf,
     deadline: Instant,
     disabled_filters: Vec<String>,
+}
+
+struct CheckoutPath {
+    path: String,
+    branch: Option<String>,
+    #[cfg(feature = "desktop")]
+    head: Option<String>,
+}
+
+#[cfg(feature = "desktop")]
+mod worktrees;
+#[cfg(feature = "desktop")]
+pub(crate) use worktrees::checkout_worktree;
+#[cfg(feature = "desktop")]
+mod mutations;
+#[cfg(feature = "desktop")]
+pub(crate) use mutations::mutate;
+
+struct GitOutput {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
 }
 
 #[derive(Default)]
@@ -119,7 +196,29 @@ struct Preview<'a> {
     file: Option<&'a DiffFile>,
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn require_checkout_identity(
+    directory: &File,
+    root: &Path,
+    expected: &CheckoutIdentity,
+) -> Result<(), String> {
+    let descriptor = directory.try_clone().map_err(|error| error.to_string())?;
+    Repository::discover(descriptor, root)?
+        .ok_or("The saved worktree is no longer a Git checkout.")?
+        .verify_identity(expected)
+}
+
 impl Repository {
+    #[cfg(feature = "desktop")]
+    fn verify_identity(&self, expected: &CheckoutIdentity) -> Result<(), String> {
+        if worktrees::common_id(self)? != expected.repository_id
+            || worktrees::file_id(&self.directory)? != expected.checkout_id
+        {
+            return Err("The saved worktree folder or repository has changed.".into());
+        }
+        Ok(())
+    }
+
     fn discover(directory: File, root: &Path) -> Result<Option<Self>, String> {
         // A linked worktree uses a .git pointer file. Accept that shared metadata only when
         // its per-worktree record points back to this exact selected root.
@@ -257,7 +356,7 @@ impl Repository {
                 "--null",
                 "--name-only",
                 "--get-regexp",
-                r"^filter\..*\.(clean|process|required)$",
+                r"^filter\..*\.(clean|smudge|process|required)$",
             ],
             None,
         )?;
@@ -280,6 +379,7 @@ impl Repository {
             for name in names {
                 repo.disabled_filters.extend([
                     format!("filter.{name}.clean="),
+                    format!("filter.{name}.smudge="),
                     format!("filter.{name}.process="),
                     format!("filter.{name}.required=false"),
                 ]);
@@ -288,14 +388,7 @@ impl Repository {
         Ok(Some(repo))
     }
 
-    fn run<I, S>(&self, args: I, stdin: Option<&[u8]>) -> Result<(bool, String), String>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<std::ffi::OsStr>,
-    {
-        if Instant::now() >= self.deadline {
-            return Err("Git did not finish in time.".into());
-        }
+    fn command(&self) -> Command {
         let mut command = Command::new(&self.git);
         let directory = self.directory.as_raw_fd();
         // SAFETY: The descriptor outlives spawn. fchdir is async-signal-safe and pins Git to
@@ -322,13 +415,18 @@ impl Repository {
                 // Git diff can refresh the real index even with optional locks disabled.
                 "-c",
                 "diff.autoRefreshIndex=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(
                 self.disabled_filters
                     .iter()
                     .flat_map(|config| ["-c", config]),
             )
-            .args(args)
             .env_clear()
             .env("LC_ALL", "C")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -343,14 +441,32 @@ impl Repository {
             )
             .env("GIT_DIR", &self.git_dir)
             .env("GIT_COMMON_DIR", &self.common_dir)
-            .env("GIT_WORK_TREE", &self.root)
+            .env("GIT_WORK_TREE", &self.root);
+        command.process_group(0);
+        command
+    }
+
+    fn execute(
+        &self,
+        mut command: Command,
+        stdin: Option<&[u8]>,
+        capture_stderr: bool,
+    ) -> Result<GitOutput, String> {
+        if Instant::now() >= self.deadline {
+            return Err("Git did not finish in time.".into());
+        }
+        command
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if capture_stderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         let mut child = command
             .spawn()
             .map_err(|_| "Git could not be started.".to_owned())?;
@@ -371,6 +487,16 @@ impl Repository {
                 .read_to_end(&mut bytes)?;
             Ok::<_, std::io::Error>(bytes)
         });
+        let error_reader = child.stderr.take().map(|mut stderr| {
+            thread::spawn(move || {
+                // Only classify a bounded fragment. Drain the remainder so writing diagnostics
+                // cannot interrupt an otherwise successful Git mutation.
+                let mut first = Vec::new();
+                let _ = stderr.by_ref().take(64 * 1024).read_to_end(&mut first);
+                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                String::from_utf8_lossy(&first).into_owned()
+            })
+        });
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
@@ -378,7 +504,11 @@ impl Repository {
                     thread::sleep(Duration::from_millis(5))
                 }
                 _ => {
-                    let _ = child.kill();
+                    // The worktree checkout can start Git child processes. Stop its own group.
+                    if let Ok(pid) = i32::try_from(child.id()) {
+                        // SAFETY: this PID is still reserved to our unreaped child.
+                        unsafe { libc::kill(-pid, libc::SIGKILL) };
+                    }
                     let _ = child.wait();
                     break Err("Git did not finish in time.".to_owned());
                 }
@@ -392,12 +522,33 @@ impl Repository {
             return Err("This Git result exceeds the size limit.".into());
         }
         let status = status?;
+        let stderr = error_reader
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default();
+        Ok(GitOutput {
+            status,
+            stdout: String::from_utf8_lossy(&bytes).into_owned(),
+            stderr,
+        })
+    }
+
+    fn run<I, S>(&self, args: I, stdin: Option<&[u8]>) -> Result<(bool, String), String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let mut command = self.command();
+        command.args(args);
+        let GitOutput {
+            status,
+            stdout,
+            stderr: _,
+        } = self.execute(command, stdin, false)?;
         // Git uses exit 1 for no-match queries and for --no-index when two files differ.
         if !status.success() && status.code() != Some(1) {
             return Err("Git could not inspect this checkout.".into());
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        Ok((status.success(), text))
+        Ok((status.success(), stdout))
     }
 
     fn required<I, S>(&self, args: I) -> Result<String, String>
@@ -502,6 +653,33 @@ impl Repository {
             .any(|name| name == "origin"))
     }
 
+    fn repository_remotes(&self, identity: Option<CheckoutIdentity>) -> Result<Value, String> {
+        #[cfg(feature = "desktop")]
+        if let Some(expected) = identity {
+            self.verify_identity(&expected)?;
+        }
+        #[cfg(not(feature = "desktop"))]
+        if identity.is_some() {
+            return Err("The worktree identity cannot be checked.".into());
+        }
+        let names = self.required(["remote"])?;
+        let mut remotes = Vec::new();
+        for name in names
+            .lines()
+            .filter(|name| !name.starts_with('-'))
+            .take(32)
+        {
+            let urls = self.required(["remote", "get-url", "--all", "--", name])?;
+            remotes.extend(
+                urls.lines()
+                    .take(8)
+                    .filter_map(public_remote_url)
+                    .map(|url| json!({ "name": name, "url": url })),
+            );
+        }
+        Ok(json!({ "remotes": remotes }))
+    }
+
     fn status(&self) -> Result<Value, String> {
         let status = self.worktree()?;
         let head = self.revision("HEAD")?;
@@ -514,13 +692,23 @@ impl Repository {
             .is_some_and(|(default, current)| {
                 default == current || default.strip_prefix("origin/") == Some(current)
             });
+        let remotes = self.required(["remote"])?;
+        #[cfg(feature = "desktop")]
+        let has_push_remote = mutations::has_push_remote(self, status.branch.as_deref(), &remotes);
+        #[cfg(not(feature = "desktop"))]
+        let has_push_remote = false;
         Ok(json!({
-            "isRepo": true, "hasPrimaryRemote": self.has_origin()?, "isDefaultRef": is_default,
+            "isRepo": true, "hasPrimaryRemote": remotes.lines().any(|name| name == "origin"),
+            "hasPushRemote": has_push_remote, "isDefaultRef": is_default,
             "refName": status.branch, "hasWorkingTreeChanges": status.dirty,
             "workingTree": {
-                "rootPath": self.root, "files": files.iter().map(|file|
-                    json!({ "path": file.path, "insertions": file.additions, "deletions": file.deletions })
-                ).collect::<Vec<_>>(),
+                "rootPath": self.root, "files": files.iter().map(|file| {
+                    let mut entry = json!({ "path": file.path, "insertions": file.additions, "deletions": file.deletions });
+                    if let Some(previous) = &file.previous_path {
+                        entry["previousPath"] = json!(previous);
+                    }
+                    entry
+                }).collect::<Vec<_>>(),
                 "insertions": files.iter().map(|file| file.additions).sum::<u64>(),
                 "deletions": files.iter().map(|file| file.deletions).sum::<u64>()
             },
@@ -537,6 +725,7 @@ impl Repository {
     ) -> Result<Value, String> {
         let status = self.worktree()?;
         let default = self.default_ref(&status)?;
+        let worktrees = self.checkout_paths()?;
         let refs = self.required([
             "for-each-ref",
             "--format=%(refname)%00%(upstream)%00%(symref)",
@@ -570,7 +759,9 @@ impl Repository {
             let current = !remote && status.branch.as_deref() == Some(name);
             let mut item = json!({
                 "name": name, "isRemote": remote, "current": current, "isDefault": default.as_deref() == Some(name),
-                "worktreePath": if current { self.root.to_str() } else { None }
+                "worktreePath": if current { self.root.to_str() } else if remote { None } else {
+                    worktrees.iter().find(|tree| tree.branch.as_deref() == Some(name)).map(|tree| tree.path.as_str())
+                }
             });
             if remote && let Some((remote_name, _)) = name.split_once('/') {
                 item["remoteName"] = json!(remote_name);
@@ -587,6 +778,43 @@ impl Repository {
             "nextCursor": (next < parsed.len()).then_some(next), "totalCount": parsed.len(),
             "refs": parsed.iter().skip(cursor).take(limit).collect::<Vec<_>>()
         }))
+    }
+
+    fn checkout_paths(&self) -> Result<Vec<CheckoutPath>, String> {
+        let output = self.required(["worktree", "list", "--porcelain", "-z"])?;
+        Ok(output
+            .split("\0\0")
+            .filter_map(|record| {
+                let mut fields = record.split_terminator('\0');
+                let path = fields.next()?.strip_prefix("worktree ")?;
+                if !Path::new(path).is_absolute() || path.contains(['\r', '\n']) {
+                    return None;
+                }
+                let mut branch = None;
+                #[cfg(feature = "desktop")]
+                let mut head = None;
+                for field in fields {
+                    if field.starts_with("prunable")
+                        || matches!(field, "bare" | "locked initializing")
+                    {
+                        return None;
+                    }
+                    if let Some(name) = field.strip_prefix("branch refs/heads/") {
+                        branch = Some(name.to_owned());
+                    }
+                    #[cfg(feature = "desktop")]
+                    if let Some(commit) = field.strip_prefix("HEAD ") {
+                        head = Some(commit.to_owned());
+                    }
+                }
+                Some(CheckoutPath {
+                    path: path.to_owned(),
+                    branch,
+                    #[cfg(feature = "desktop")]
+                    head,
+                })
+            })
+            .collect())
     }
 
     fn commits(&self, base_ref: Option<&str>) -> Result<Value, String> {
@@ -948,7 +1176,7 @@ impl Repository {
     }
 }
 
-fn find_git(root: &Path) -> Option<PathBuf> {
+pub(crate) fn find_git(root: &Path) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let paths = std::env::split_paths(&path);
     #[cfg(target_os = "macos")]
@@ -1227,6 +1455,411 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn repository_remotes_are_read_locally_and_scrubbed_for_pull_request_links() {
+        let project = Checkout::new();
+        project.init();
+        project.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://fixture:synthetic-token@github.com/example/project.git?token=synthetic-query#fragment",
+        ]);
+        project.git(&[
+            "remote",
+            "add",
+            "review",
+            "git@gitlab.example.invalid:team/group/project.git",
+        ]);
+        project.git(&["remote", "add", "local", "/tmp/private/repository.git"]);
+        let actual = project
+            .read(json!({"action":"repositoryRemotes"}))
+            .unwrap();
+        assert_eq!(
+            actual["remotes"],
+            json!([
+                { "name": "origin", "url": "https://github.com/example/project.git" },
+                { "name": "review", "url": "ssh://gitlab.example.invalid/team/group/project.git" },
+            ])
+        );
+        let replaced = project.read(json!({
+            "action":"repositoryRemotes", "identity": {"repositoryId":"1:2","checkoutId":"1:3"},
+        }));
+        assert!(
+            replaced
+                .unwrap_err()
+                .contains("worktree folder or repository has changed")
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn git_write_commits_selected_files_and_switches_only_the_verified_checkout() {
+        let project = Checkout::new();
+        let linked = Checkout::new();
+        let home = Checkout::new();
+        project.init();
+        fs::write(
+            home.0.join(".gitconfig"),
+            "[user]\nname = Atelier Test\nemail = test@example.invalid\n",
+        )
+        .unwrap();
+        project.git(&["worktree", "add", "-b", "topic", linked.0.to_str().unwrap()]);
+        linked.git(&["branch", "comparison"]);
+        fs::write(linked.0.join("chosen.txt"), "selected\n").unwrap();
+        fs::write(linked.0.join("other.txt"), "already staged\n").unwrap();
+        linked.git(&["add", "--", "other.txt"]);
+
+        let expected = checkout_worktree(
+            File::open(&project.0).unwrap(),
+            &project.0,
+            &home.0,
+            WorktreeRequest::Reuse {
+                worktree_path: linked.0.to_string_lossy().into(),
+                branch: Some("topic".into()),
+            },
+            &crate::project_files::PrivateDirectory::default(),
+        )
+        .unwrap();
+        let run = |mutation| {
+            mutate(
+                File::open(&linked.0).unwrap(),
+                &linked.0,
+                &home.0,
+                mutation,
+                Some(CheckoutIdentity {
+                    repository_id: expected.repository_id.clone(),
+                    checkout_id: expected.checkout_id.clone(),
+                }),
+            )
+        };
+        let committed = run(GitMutation::Commit {
+            message: "Selected work".into(),
+            file_paths: Some(vec!["chosen.txt".into()]),
+        })
+        .unwrap();
+        assert_eq!(committed["status"], "created");
+        assert_eq!(
+            linked
+                .git(&["show", "--format=", "--name-only", "HEAD"])
+                .trim(),
+            "chosen.txt"
+        );
+        assert_eq!(
+            linked.git(&["diff", "--cached", "--name-only"]).trim(),
+            "other.txt"
+        );
+        linked.git(&["mv", "tracked.txt", "renamed.txt"]);
+        let status = linked.read(json!({"action":"status"})).unwrap();
+        assert!(
+            status["workingTree"]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == "renamed.txt" && file["previousPath"] == "tracked.txt")
+        );
+        let rename = run(GitMutation::Commit {
+            message: "Selected rename".into(),
+            file_paths: Some(vec!["tracked.txt".into(), "renamed.txt".into()]),
+        })
+        .unwrap();
+        assert_eq!(rename["status"], "created");
+        assert!(
+            linked
+                .git(&["show", "--format=", "--name-status", "HEAD"])
+                .contains("R100\ttracked.txt\trenamed.txt")
+        );
+        assert_eq!(
+            linked.git(&["diff", "--cached", "--name-only"]).trim(),
+            "other.txt"
+        );
+        assert_eq!(project.git(&["log", "-1", "--format=%s"]).trim(), "Initial");
+        assert_eq!(
+            run(GitMutation::SwitchRef {
+                ref_name: "comparison".into()
+            })
+            .unwrap()["refName"],
+            "comparison"
+        );
+        assert_eq!(project.git(&["branch", "--show-current"]).trim(), "main");
+        let refused = run(GitMutation::SwitchRef {
+            ref_name: "main".into(),
+        })
+        .unwrap_err();
+        assert_eq!(refused.reason, Some("branch_checked_out_in_worktree"));
+        let replaced = mutate(
+            File::open(&linked.0).unwrap(),
+            &linked.0,
+            &home.0,
+            GitMutation::SwitchRef {
+                ref_name: "topic".into(),
+            },
+            Some(CheckoutIdentity {
+                repository_id: expected.repository_id,
+                checkout_id: "1:2".into(),
+            }),
+        );
+        assert!(replaced.unwrap_err().message.contains("has changed"));
+        assert_eq!(
+            linked.git(&["branch", "--show-current"]).trim(),
+            "comparison"
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn git_write_syncs_a_bare_file_remote_and_preserves_a_diverged_checkout() {
+        let project = Checkout::new();
+        let remote = Checkout::new();
+        let peer = Checkout::new();
+        let home = Checkout::new();
+        project.init();
+        remote.git(&["init", "--template=", "--bare", "-b", "main"]);
+        project.git(&["remote", "add", "upstream", remote.0.to_str().unwrap()]);
+        let run = |mutation| {
+            mutate(
+                File::open(&project.0).unwrap(),
+                &project.0,
+                &home.0,
+                mutation,
+                None,
+            )
+        };
+
+        let status = project.read(json!({"action":"status"})).unwrap();
+        assert_eq!(status["hasPrimaryRemote"], false);
+        assert_eq!(status["hasPushRemote"], true);
+        let initial = run(GitMutation::Push).unwrap();
+        assert_eq!(initial["status"], "pushed");
+        assert_eq!(initial["setUpstream"], true);
+        assert_eq!(initial["upstreamBranch"], "upstream/main");
+        assert_eq!(
+            run(GitMutation::Push).unwrap()["status"],
+            "skipped_up_to_date"
+        );
+        peer.git(&["clone", "--no-tags", remote.0.to_str().unwrap(), "."]);
+        fs::write(peer.0.join("tracked.txt"), "from the remote\n").unwrap();
+        peer.git(&["commit", "-am", "Remote update"]);
+        peer.git(&["push", "origin", "HEAD"]);
+        assert_eq!(run(GitMutation::Pull).unwrap()["status"], "pulled");
+        assert_eq!(
+            fs::read_to_string(project.0.join("tracked.txt")).unwrap(),
+            "from the remote\n"
+        );
+
+        fs::write(project.0.join("tracked.txt"), "local branch changes\n").unwrap();
+        project.git(&["commit", "-am", "Local update"]);
+        fs::write(peer.0.join("tracked.txt"), "another remote version\n").unwrap();
+        peer.git(&["commit", "-am", "Second remote update"]);
+        peer.git(&["push", "origin", "HEAD"]);
+        let push = run(GitMutation::Push).unwrap_err();
+        assert_eq!(push.reason, Some("push_rejected_non_fast_forward"));
+        let pull = run(GitMutation::Pull).unwrap_err();
+        assert!(pull.message.contains("diverged"));
+        assert_eq!(
+            project.git(&["log", "-1", "--format=%s"]).trim(),
+            "Local update"
+        );
+        assert_eq!(
+            fs::read_to_string(project.0.join("tracked.txt")).unwrap(),
+            "local branch changes\n"
+        );
+        assert!(!project.0.join(".git/MERGE_HEAD").exists());
+        assert!(project.git(&["stash", "list"]).is_empty());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn removes_only_the_clean_owned_worktree_and_keeps_its_branch() {
+        use crate::git_workspace::WorktreeRequest;
+        use crate::project_files::PrivateDirectory;
+
+        let project = Checkout::new();
+        let home = Checkout::new();
+        project.init();
+        fs::write(project.0.join(".gitignore"), "*.tmp\n").unwrap();
+        project.git(&["add", ".gitignore"]);
+        project.git(&["commit", "-m", "Ignore scratch files"]);
+        let project_head = project.git(&["rev-parse", "HEAD"]);
+        let run = |request| {
+            checkout_worktree(
+                File::open(&project.0).unwrap(),
+                &project.0,
+                &home.0,
+                request,
+                &PrivateDirectory::default(),
+            )
+        };
+        let created = run(WorktreeRequest::Create {
+            thread_id: "worktree-owner".into(),
+            base_ref: "main".into(),
+            branch: None,
+        })
+        .unwrap();
+        let path = Path::new(&created.path);
+        let remove = |id: &str, path: &str, checkout_id: &str| run(WorktreeRequest::Remove {
+            thread_id: id.into(),
+            worktree_path: path.into(),
+            identity: CheckoutIdentity {
+                repository_id: created.repository_id.clone(),
+                checkout_id: checkout_id.into(),
+            },
+        });
+        let selected = || remove("worktree-owner", &created.path, &created.checkout_id);
+        assert!(remove("another-chat", &created.path, &created.checkout_id).is_err());
+        assert!(remove("worktree-owner", project.0.to_str().unwrap(), &created.checkout_id).is_err());
+        assert!(remove("worktree-owner", &created.path, "1:9").is_err());
+
+        for extra in ["untracked.txt", "ignored.tmp"] {
+            fs::write(path.join(extra), "save me\n").unwrap();
+            assert!(selected().err().unwrap().contains("extra files"));
+            assert_eq!(fs::read_to_string(path.join(extra)).unwrap(), "save me\n");
+            fs::remove_file(path.join(extra)).unwrap();
+        }
+        fs::write(path.join("tracked.txt"), "changed\n").unwrap();
+        assert!(selected().err().unwrap().contains("has changes"));
+        fs::write(path.join("tracked.txt"), "first\n").unwrap();
+
+        let run_in_worktree = |args: &[&str]| {
+            let mut command = vec!["-C", created.path.as_str()];
+            command.extend(args);
+            project.git(&command);
+        };
+        run_in_worktree(&["update-index", "--assume-unchanged", "tracked.txt"]);
+        assert!(selected().err().unwrap().contains("excluded from Git's change checks"));
+        run_in_worktree(&["update-index", "--no-assume-unchanged", "tracked.txt"]);
+        run_in_worktree(&["switch", "--detach"]);
+        assert!(selected().err().unwrap().contains("Check out a branch"));
+        run_in_worktree(&["switch", created.branch.as_deref().unwrap()]);
+        project.git(&["worktree", "lock", "--", &created.path]);
+        assert!(selected().err().unwrap().contains("locked"));
+        project.git(&["worktree", "unlock", "--", &created.path]);
+
+        let removed = selected().unwrap();
+        assert!(!path.exists());
+        assert_eq!(removed.checkout_id, created.checkout_id);
+        assert_eq!(project.git(&["rev-parse", "HEAD"]), project_head);
+        assert_eq!(project.git(&["rev-parse", removed.branch.as_deref().unwrap()]), project_head);
+        assert!(!project.git(&["worktree", "list", "--porcelain"]).contains(&created.path));
+        assert_eq!(fs::read_to_string(project.0.join("tracked.txt")).unwrap(), "first\n");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn launches_and_reuses_local_worktrees_with_the_selected_commit() {
+        use crate::git_workspace::WorktreeRequest;
+        use crate::project_files::PrivateDirectory;
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = Checkout::new();
+        let home = Checkout::new();
+        project.init();
+        project.git(&["switch", "-c", "topic"]);
+        fs::write(project.0.join("tracked.txt"), "from topic\n").unwrap();
+        fs::write(project.0.join(".gitattributes"), "*.txt filter=external\n").unwrap();
+        project.git(&["add", ".gitattributes", "tracked.txt"]);
+        project.git(&["commit", "-m", "Topic"]);
+        project.git(&["switch", "main"]);
+        let marker = home.0.join("ran-local-program");
+        let hooks = project.0.join(".git/test-hooks");
+        fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        project.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        project.git(&[
+            "config",
+            "filter.external.smudge",
+            &format!("touch '{}'; cat", marker.display()),
+        ]);
+
+        let run = |request| {
+            checkout_worktree(
+                File::open(&project.0).unwrap(),
+                &project.0,
+                &home.0,
+                request,
+                &PrivateDirectory::default(),
+            )
+        };
+        let create = || WorktreeRequest::Create {
+            thread_id: "one-draft".into(),
+            base_ref: "topic".into(),
+            branch: None,
+        };
+        let attached = run(create()).unwrap();
+        assert_eq!(
+            fs::read_to_string(Path::new(&attached.path).join("tracked.txt")).unwrap(),
+            "from topic\n"
+        );
+        assert!(
+            attached
+                .branch
+                .as_deref()
+                .unwrap()
+                .starts_with("atelier-chat-")
+        );
+        assert_eq!(run(create()).unwrap().checkout_id, attached.checkout_id);
+        assert!(
+            run(WorktreeRequest::Create {
+                thread_id: "one-draft".into(),
+                base_ref: "main".into(),
+                branch: None
+            })
+            .is_err()
+        );
+        assert!(!marker.exists());
+        assert_eq!(project.git(&["branch", "--show-current"]).trim(), "main");
+        assert_eq!(
+            fs::read_to_string(project.0.join("tracked.txt")).unwrap(),
+            "first\n"
+        );
+
+        let existing_branch = run(WorktreeRequest::Create {
+            thread_id: "named-draft".into(),
+            base_ref: "topic".into(),
+            branch: Some("topic".into()),
+        })
+        .unwrap();
+        assert_eq!(existing_branch.branch.as_deref(), Some("topic"));
+        let refs = project
+            .read(json!({"action":"listRefs","query":"topic"}))
+            .unwrap();
+        assert_eq!(refs["refs"][0]["worktreePath"], json!(existing_branch.path));
+        let reuse = |path, branch| WorktreeRequest::Reuse {
+            worktree_path: path,
+            branch,
+        };
+        let reused = run(reuse(existing_branch.path, Some("topic".into()))).unwrap();
+        assert_eq!(reused.repository_id, attached.repository_id);
+        let parent_head = reused.head.as_deref().unwrap();
+        assert_eq!(parent_head, project.git(&["rev-parse", "topic"]).trim());
+        fs::write(
+            Path::new(&reused.path).join("tracked.txt"),
+            "parent draft\n",
+        )
+        .unwrap();
+        let delegated = run(WorktreeRequest::Create {
+            thread_id: "delegated-draft".into(),
+            base_ref: parent_head.into(),
+            branch: None,
+        })
+        .unwrap();
+        assert_ne!(delegated.checkout_id, reused.checkout_id);
+        assert_eq!(delegated.head.as_deref(), Some(parent_head));
+        assert_eq!(
+            fs::read_to_string(Path::new(&delegated.path).join("tracked.txt")).unwrap(),
+            "from topic\n"
+        );
+
+        let other = Checkout::new();
+        other.init();
+        assert!(run(reuse(other.0.to_string_lossy().into(), None)).is_err());
+        assert!(run(reuse(reused.path, Some("never-selected".into()))).is_err());
+        assert!(!marker.exists());
     }
 
     #[test]

@@ -57,6 +57,10 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
+mod attachments;
+mod delegate_task;
+pub use delegate_task::ModelDelegationRequest;
+mod merge_back;
 mod session_rpc;
 
 const HOH_PROTOCOL_VERSION: u32 = 1;
@@ -220,7 +224,10 @@ struct PromptCancellation {
     stops: HashMap<String, u64>,
     active_run_id: Option<String>,
     active_message_run_id: Option<String>,
+    run_aliases: HashMap<String, HashMap<String, MessageId>>,
     admitted_prompts: HashMap<MessageId, u64>,
+    queued_edits: HashMap<String, (MessageId, u64, String)>,
+    merge_back_claim: Option<(String, MessageId)>,
     stop_generation: u64,
     stop_source: Option<String>,
 }
@@ -245,9 +252,47 @@ impl PromptCancellation {
         self.active_run_id.as_deref() == Some(&stop.run_id)
             || self.active_message_run_id.as_deref() == Some(&stop.run_id)
     }
+
+    fn record_prompt_run(&mut self, message_id: &MessageId, stamp: Option<StopGeneration>) {
+        let canonical = format!("run-{message_id}");
+        self.active_run_id = stamp.map(|stamp| {
+            if stamp.run_id != canonical {
+                self.run_aliases
+                    .entry(stamp.source)
+                    .or_default()
+                    .insert(stamp.run_id.clone(), message_id.clone());
+            } else if let Some(aliases) = self.run_aliases.get_mut(&stamp.source) {
+                aliases.remove(&stamp.run_id);
+            }
+            stamp.run_id
+        });
+        self.active_message_run_id = Some(canonical);
+    }
+
+    fn message_for_run(&self, stop: &StopGeneration) -> Option<MessageId> {
+        self.run_aliases
+            .get(&stop.source)
+            .and_then(|runs| runs.get(&stop.run_id))
+            .cloned()
+            .or_else(|| {
+                stop.run_id
+                    .strip_prefix("run-")
+                    .filter(|id| !id.is_empty())
+                    .map(MessageId::from)
+            })
+    }
 }
 
 const PROMPT_CANCELLED: &str = "The prompt was cancelled before admission";
+
+fn prompt_fingerprint(content: &Value, presentation: Option<&Value>, fresh_context: bool) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher as _};
+    let mut digest = DefaultHasher::new();
+    content.to_string().hash(&mut digest);
+    presentation.map(Value::to_string).hash(&mut digest);
+    fresh_context.hash(&mut digest);
+    digest.finish()
+}
 
 type Creation = Shared<BoxFuture<'static, Result<Arc<SessionRecord>, SharedError>>>;
 type Shutdown = Shared<BoxFuture<'static, Result<Value, SharedError>>>;
@@ -353,6 +398,16 @@ impl HarnessSdkJsonRpcServer {
                 goal_lifetime: Mutex::new(None),
             }),
         };
+        if let Some(registry) = ctx.get::<HohRpcMethods>() {
+            let weak = Arc::downgrade(&this.inner);
+            registry.set_model_delegation(Arc::new(move |request| {
+                let inner = weak.upgrade();
+                Box::pin(async move {
+                    let server = Self { inner: inner.ok_or_else(|| error("SDK server is shutting down"))? };
+                    server.launch_model_delegation(request).await
+                })
+            }));
+        }
         let weak = Arc::downgrade(&this.inner);
         *lock(&this.inner.goal_lifetime) =
             Some(ctx.inject(move |ctx: Context, _deps: GoalDeps| {
@@ -474,6 +529,17 @@ impl HarnessSdkJsonRpcServer {
                         .is_some_and(|(_, offset)| event.event.seq().get() >= offset.get())
                     {
                         *failure = None;
+                    }
+                    drop(failure);
+                    if let Err(error) = (HarnessSdkJsonRpcServer {
+                        inner: inner.clone(),
+                    })
+                    .record_delegated_completion(&event.session, event.event.seq())
+                    {
+                        inner
+                            .ctx
+                            .logger()
+                            .warn(format_args!("cannot record delegated completion: {error}"));
                     }
                 }
                 inner.transport.notify(
@@ -724,6 +790,7 @@ impl HarnessSdkJsonRpcServer {
     ) -> Result<SessionPromptResult, BoxError> {
         self.assert_initialized()?;
         let requested_id = params.and_then(|params| params["messageId"].as_str());
+        let fresh_context = params.is_some_and(|params| params["freshContext"] == true);
         if requested_id.is_some_and(|id| {
             id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
         }) {
@@ -764,98 +831,203 @@ impl HarnessSdkJsonRpcServer {
         let rec = self.get_or_create_session(session_id.clone()).await?;
         self.inner.lifetime.signal().throw_if_aborted()?;
         self.assert_live_agent(&rec, &session_id)?;
+        if fresh_context && !rec.handle.agent.supports_fresh_context() {
+            return Err(error(
+                "This conversation's executor does not support Fresh context.",
+            ));
+        }
         let content = durable_prompt_content(&self.inner.ctx, blocks).await?;
         self.inner.lifetime.signal().throw_if_aborted()?;
         self.assert_live_agent(&rec, &session_id)?;
-        let mut cancellation = lock(&rec.prompt_cancellation);
-        let fingerprint = if requested_id.is_some() {
-            use std::hash::{DefaultHasher, Hash, Hasher as _};
-            let mut digest = DefaultHasher::new();
-            let content_value = serde_json::to_value(&content)?;
-            content_value.to_string().hash(&mut digest);
-            let fingerprint = digest.finish();
-            let existing = rec.handle.agent.session().own_events();
-            let journal_entry = existing.iter().rev().find(|event| {
-                event.event_type() == "user/message"
-                    && event.data()["source"]["kind"] == "user"
-                    && event.data()["id"] == message_id.as_ref()
-            });
-            let matches = if let Some(event) = journal_entry {
-                Some(event.data()["content"] == content_value)
-            } else {
-                cancellation
-                    .admitted_prompts
-                    .get(&message_id)
-                    .map(|admitted| *admitted == fingerprint)
-            };
-            match matches {
-                Some(true) => {
-                    return Ok(SessionPromptResult {
-                        message_id: message_id.to_string(),
-                    });
+        let flush_admission = hoh_stop.is_some() && requested_id.is_some();
+        let receipt = (|| -> Result<SessionPromptResult, BoxError> {
+            let mut cancellation = lock(&rec.prompt_cancellation);
+            let presentation = params.and_then(|params| params.get("promptPresentation"));
+            let own_events = rec.handle.agent.session().own_events();
+            let fingerprint = if requested_id.is_some() {
+                let content_value = serde_json::to_value(&content)?;
+                let fingerprint = prompt_fingerprint(&content_value, presentation, fresh_context);
+                let journal_entry = own_events.iter().rev().find(|event| {
+                    (event.event_type() == "user/message"
+                        && event.data()["source"]["kind"] == "user"
+                        && event.data()["id"] == message_id.as_ref())
+                        || (event.ignorable()
+                            && matches!(
+                                event.event_type(),
+                                hoh_agent::WINDOW_QUEUE_ADMITTED | hoh_agent::WINDOW_QUEUE_EDITED
+                            )
+                            && event.data()["sessionId"] == session_id.as_ref()
+                            && event.data()["message"]["id"] == message_id.as_ref())
+                        || merge_back::cancelled(event, message_id.as_ref())
+                });
+                let matches = if let Some(event) = journal_entry {
+                    if merge_back::cancelled(event, message_id.as_ref()) {
+                        return Err(error("This queued message was cancelled."));
+                    }
+                    let accepted = if event.event_type() == "user/message" {
+                        event.data()
+                    } else {
+                        &event.data()["message"]
+                    };
+                    Some(
+                        accepted["content"] == content_value
+                            && accepted["source"].get("promptPresentation") == presentation
+                            && (accepted["source"]["freshContext"] == true) == fresh_context,
+                    )
+                } else {
+                    cancellation
+                        .admitted_prompts
+                        .get(&message_id)
+                        .map(|admitted| *admitted == fingerprint)
+                };
+                match matches {
+                    Some(true) => {
+                        return Ok(SessionPromptResult {
+                            message_id: message_id.to_string(),
+                        });
+                    }
+                    Some(false) => {
+                        return Err(error(
+                            "This message ID was already accepted with different content. Refresh the chat before retrying.",
+                        ));
+                    }
+                    None => Some(fingerprint),
                 }
-                Some(false) => {
+            } else {
+                None
+            };
+            let pending_merge_back = merge_back::pending(&own_events);
+            if cancellation.merge_back_claim.is_none()
+                && let Some(transfer) = &pending_merge_back
+            {
+                cancellation.merge_back_claim = own_events.iter().rev().find_map(|event| {
+                    let data = event.data();
+                    if !event.ignorable()
+                        || !matches!(
+                            event.event_type(),
+                            hoh_agent::WINDOW_QUEUE_ADMITTED | hoh_agent::WINDOW_QUEUE_EDITED
+                        )
+                        || data["sessionId"] != session_id.as_ref()
+                        || data["message"]["source"]["mergeBack"]["commandId"]
+                            != transfer.command_id
+                    {
+                        return None;
+                    }
+                    let claimed = data["message"]["id"].as_str().map(MessageId::from)?;
+                    Some((transfer.command_id.clone(), claimed))
+                });
+            }
+            if let Some((command_id, claimed_id)) = &cancellation.merge_back_claim {
+                let still_pending = pending_merge_back
+                    .as_ref()
+                    .is_some_and(|transfer| &transfer.command_id == command_id);
+                if !still_pending
+                    || own_events
+                        .iter()
+                        .any(|event| merge_back::cancelled(event, claimed_id.as_ref()))
+                {
+                    cancellation.merge_back_claim = None;
+                } else {
                     return Err(error(
-                        "This message ID was already accepted with different content. Refresh the chat before retrying.",
+                        "Wait for the message that is using the prepared merge-back context.",
                     ));
                 }
-                None => Some(fingerprint),
             }
-        } else {
-            None
-        };
-        let message = UserMessage {
-            content,
-            source: MessageSource::new("user"),
-            id: message_id.clone(),
-        };
-        if admitted_generation.is_some_and(|generation| {
-            (cancellation.generation != generation && (hoh_stop.is_none() || stop.is_some()))
-                || !cancellation.admits(stop.as_ref())
-                || !cancellation.admits_stop(hoh_stop.as_ref())
-        }) {
-            return Err(error(PROMPT_CANCELLED));
-        }
-        {
-            let mut state = lock(&self.inner.state);
-            if state.deleting.contains(&session_id)
-                || !state
-                    .sessions
-                    .get(&session_id)
-                    .is_some_and(|live| Arc::ptr_eq(live, &rec))
+            let merge_back = pending_merge_back.filter(|_| merge_back::carries_context(&content));
+            let mut source = MessageSource::new("user");
+            if flush_admission {
+                source
+                    .data
+                    .insert(hoh_agent::WINDOW_QUEUED_PROMPT.into(), Value::Bool(true));
+            }
+            if fresh_context {
+                source.data.insert("freshContext".into(), Value::Bool(true));
+            }
+            if let Some(presentation) = presentation {
+                source
+                    .data
+                    .insert("promptPresentation".into(), presentation.clone());
+            }
+            if let Some(transfer) = &merge_back {
+                source
+                    .data
+                    .insert("mergeBack".into(), serde_json::to_value(transfer)?);
+            }
+            let message = UserMessage {
+                content,
+                source,
+                id: message_id.clone(),
+            };
+            if admitted_generation.is_some_and(|generation| {
+                (cancellation.generation != generation && (hoh_stop.is_none() || stop.is_some()))
+                    || !cancellation.admits(stop.as_ref())
+                    || !cancellation.admits_stop(hoh_stop.as_ref())
+            }) {
+                return Err(error(PROMPT_CANCELLED));
+            }
             {
-                return Err(error("Chat is being deleted"));
+                let mut state = lock(&self.inner.state);
+                if state.deleting.contains(&session_id)
+                    || !state
+                        .sessions
+                        .get(&session_id)
+                        .is_some_and(|live| Arc::ptr_eq(live, &rec))
+                {
+                    return Err(error("Chat is being deleted"));
+                }
+                *state
+                    .prompt_admissions
+                    .entry(session_id.clone())
+                    .or_default() += 1;
             }
-            *state
-                .prompt_admissions
-                .entry(session_id.clone())
-                .or_default() += 1;
-        }
-        // followup emits synchronous events that themselves need the server lock.
-        let sent = rec.handle.agent.followup(message);
-        if sent.is_ok() {
-            if let Some(fingerprint) = fingerprint {
-                cancellation
-                    .admitted_prompts
-                    .insert(message_id.clone(), fingerprint);
+            // followup emits synchronous events that themselves need the server lock.
+            let sent = rec.handle.agent.followup(message);
+            if sent.is_ok() {
+                if let Some(fingerprint) = fingerprint {
+                    cancellation
+                        .admitted_prompts
+                        .insert(message_id.clone(), fingerprint);
+                }
+                if let Some(transfer) = merge_back {
+                    cancellation.merge_back_claim = Some((transfer.command_id, message_id.clone()));
+                }
+                // Only a new prompt from the Atelier composer releases held work on admission.
+                if hoh_stop.is_some()
+                    && let Err(error) = rec.handle.agent.resume_prompt_queue(None, false)
+                {
+                    self.inner
+                        .ctx
+                        .logger()
+                        .warn(format_args!("cannot resume the prompt queue: {error}"));
+                }
+                cancellation.record_prompt_run(&message_id, hoh_stop);
             }
-            cancellation.active_run_id = hoh_stop.map(|stop| stop.run_id);
-            cancellation.active_message_run_id = Some(format!("run-{message_id}"));
-        }
-        drop(cancellation);
-        {
-            let mut state = lock(&self.inner.state);
-            if let Some(count) = state.prompt_admissions.get_mut(&session_id) {
-                *count -= 1;
-                if *count == 0 {
-                    state.prompt_admissions.remove(&session_id);
+            drop(cancellation);
+            {
+                let mut state = lock(&self.inner.state);
+                if let Some(count) = state.prompt_admissions.get_mut(&session_id) {
+                    *count -= 1;
+                    if *count == 0 {
+                        state.prompt_admissions.remove(&session_id);
+                    }
                 }
             }
+            sent?;
+            Ok(SessionPromptResult {
+                message_id: message_id.to_string(),
+            })
+        })()?;
+        if flush_admission {
+            self.flush_queue_change(&rec).await?;
         }
-        sent?;
-        Ok(SessionPromptResult {
-            message_id: message_id.to_string(),
-        })
+        Ok(receipt)
+    }
+
+    async fn flush_queue_change(&self, record: &SessionRecord) -> Result<(), BoxError> {
+        if let Some(sessions) = self.inner.ctx.get::<Sessions>() {
+            sessions.flush(record.handle.agent.session()).await?;
+        }
+        Ok(())
     }
     pub async fn query(&self, params: SessionQueryParams) -> Result<SessionQueryResult, BoxError> {
         self.query_blocks(
@@ -1732,10 +1904,48 @@ impl HarnessSdkJsonRpcServer {
             "session/recovery/restore" => self.session_recovery_restore(params).await,
             "session/events" => self.session_events(params).await,
             "session/fork-for-edit" => self.session_fork_for_edit(params).await,
+            "session/attachment/read" => {
+                self.assert_initialized()?;
+                attachments::read(&self.inner.ctx, serde_json::from_value(params)?).await
+            }
+            "session/question/attachments/prepare" => {
+                self.assert_initialized()?;
+                let params = serde_json::from_value(params)
+                    .map_err(|error| type_error(error.to_string()))?;
+                let pending = lock(&self.inner.questions)
+                    .as_ref()
+                    .ok_or_else(|| error("Questions are unavailable."))?
+                    .prepare_attachments(self.inner.ctx.clone(), params);
+                Ok(serde_json::to_value(pending.await?)?)
+            }
+            "session/question/attachments/status" => {
+                self.assert_initialized()?;
+                let params: hoh_protocol::SessionQuestionAttachmentsStatusParams =
+                    serde_json::from_value(params)
+                        .map_err(|error| type_error(error.to_string()))?;
+                let supported = lock(&self.inner.questions)
+                    .as_ref()
+                    .is_some_and(|questions| {
+                        questions.supports_attachments(&params.session_id, &params.request_id)
+                    });
+                Ok(serde_json::to_value(
+                    hoh_protocol::SessionQuestionAttachmentsStatusResult { supported },
+                )?)
+            }
             "session/fork-side-chat" => self.session_fork_side_chat(params).await,
+            "session/fork-at-turn" => self.session_fork_at_turn(params).await,
+            "session/delegate-task" => self.session_delegate_task(params).await,
+            "session/delegated-completion/wake" => {
+                self.session_delegated_completion_wake(params).await
+            }
+            "session/merge-back" => self.session_merge_back(params).await,
             "session/chat-title/set" => self.session_chat_title_set(params).await,
-            "session/cancel" => self.session_cancel(params),
-            "hoh/queued-message/cancel" => self.cancel_queued_message(params),
+            "session/cancel" => self.session_cancel(params).await,
+            "session/force-stop" => self.session_force_stop(params).await,
+            "session/queue/edit" => self.session_queue_edit(params).await,
+            "session/queue/steer" => self.session_queue_steer(params).await,
+            "session/queue/resume" => self.session_queue_resume(params),
+            "hoh/queued-message/cancel" => self.cancel_queued_message(params).await,
             "shutdown" => self.shutdown().await,
             method if method.starts_with("hoh/") => self.hoh_method(method, params).await,
             _ => Err(error(format!(
@@ -1822,17 +2032,21 @@ async fn durable_prompt_content(
         admit_encoded_images(&*attachments, &images).await?
     };
     let mut refs = refs.into_iter();
-    blocks
-        .into_iter()
-        .map(|block| {
-            let value = if block["type"] == "image" && block.get("data").is_some() {
-                json!({"type":"image", "attachment":refs.next()})
-            } else {
-                block
-            };
-            serde_json::from_value(value).map_err(Into::into)
-        })
-        .collect()
+    let mut total_file_bytes = 0;
+    let mut content = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let value = match block["type"].as_str() {
+            Some("image") if block.get("data").is_some() => {
+                json!({"type": "image", "attachment": refs.next()})
+            }
+            Some("file") if block.get("data").is_some() => {
+                attachments::admit(ctx, block, &mut total_file_bytes).await?
+            }
+            _ => block,
+        };
+        content.push(serde_json::from_value(value)?);
+    }
+    Ok(content)
 }
 
 fn node_path_resolve_argument_error(value: Option<&Value>) -> String {
@@ -1887,11 +2101,13 @@ mod stop_generation_tests {
             source: "window".into(),
             generation: 1,
             run_id: "run-old".into(),
+            hold_queue: false,
         };
         let next_prompt = StopGeneration {
             source: "window".into(),
             generation: 1,
             run_id: "run-next".into(),
+            hold_queue: false,
         };
         let old_prompt = StopGeneration {
             generation: 0,

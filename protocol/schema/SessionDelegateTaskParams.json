@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionDelegateTaskParams",
+  "type": "object",
+  "properties": {
+    "sessionId": {
+      "type": "string"
+    },
+    "targetSessionId": {
+      "type": "string"
+    },
+    "parentMessageSeq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "commandId": {
+      "type": "string"
+    },
+    "executor": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "cwd": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sessionId",
+    "targetSessionId",
+    "parentMessageSeq",
+    "commandId",
+    "executor",
+    "model",
+    "title",
+    "cwd"
+  ]
+}

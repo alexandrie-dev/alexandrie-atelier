@@ -3,8 +3,8 @@
 //! A credential request has a separate answer path that sends the engine only a private file path.
 use crate::chat_secrets::ChatSecrets;
 use hoh_protocol::{
-    AskUserQuestionAnswerItem, AskUserQuestionIntent, AskUserQuestionItem, SdkUserQuestionAnswer,
-    SdkUserQuestionRequest, SdkUserQuestionResult, SecretString,
+    AskUserQuestionIntent, AskUserQuestionItem, SdkUserQuestionAnswer, SdkUserQuestionRequest,
+    SdkUserQuestionResult, SecretString,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -126,11 +126,9 @@ impl QuestionBroker {
         {
             json!({"cancelled":true})
         } else {
-            let answers = validate(&entry.questions, answer)?;
-            serde_json::to_value(SdkUserQuestionResult::Answer(SdkUserQuestionAnswer {
-                answers,
-            }))
-            .map_err(|_| "Ответ не удалось подготовить".to_owned())?
+            let answer = validate(entry, expected_generation, answer)?;
+            serde_json::to_value(SdkUserQuestionResult::Answer(answer))
+                .map_err(|_| "Ответ не удалось подготовить".to_owned())?
         };
         if !self
             .answering
@@ -224,16 +222,24 @@ pub fn is_secret(question: &AskUserQuestionItem) -> bool {
 }
 
 fn validate(
-    questions: &[AskUserQuestionItem],
+    pending: &Pending,
+    expected_generation: Option<u64>,
     answer: &Value,
-) -> Result<Vec<AskUserQuestionAnswerItem>, String> {
+) -> Result<SdkUserQuestionAnswer, String> {
     let bad = || "Ответ не подходит к вопросу".to_owned();
     let answers: SdkUserQuestionAnswer =
         serde_json::from_value(answer.clone()).map_err(|_| bad())?;
-    if answers.answers.len() != questions.len() {
+    if answers.attachment_receipt.as_ref().is_some_and(|receipt| {
+        expected_generation.is_none()
+            || receipt.len() != 36
+            || !receipt
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    }) || answers.answers.len() != pending.questions.len()
+    {
         return Err(bad());
     }
-    for question in questions {
+    for question in &pending.questions {
         let given = answers
             .answers
             .iter()
@@ -265,7 +271,7 @@ fn validate(
             return Err(bad());
         }
     }
-    Ok(answers.answers)
+    Ok(answers)
 }
 
 #[cfg(test)]
@@ -323,6 +329,47 @@ mod tests {
             broker.answer("multiselect", &answer).unwrap().1["result"],
             answer
         );
+    }
+
+    #[test]
+    fn file_receipts_require_the_exact_native_question_generation() {
+        let broker = QuestionBroker::default();
+        broker
+            .begin(
+                7,
+                json!(11),
+                json!({
+                    "requestId":"attachments", "sessionId":"codex-chat",
+                    "questions":[{"id":"proof","question":"Which file?"}],
+                }),
+            )
+            .unwrap();
+        let reply = json!({
+            "answers":[{"id":"proof","selected":[]}],
+            "attachmentReceipt":"f4bca7e1-a6d2-48f5-9fbe-2fd670e71da3",
+        });
+        assert!(
+            broker
+                .answer_at_generation("attachments", Some(6), &reply)
+                .is_err()
+        );
+        let (_, frame) = broker
+            .answer_at_generation("attachments", Some(7), &reply)
+            .unwrap();
+        assert_eq!(frame["result"], reply);
+        broker.finish_answer("attachments");
+        assert!(
+            broker
+                .answer_at_generation("attachments", Some(7), &reply)
+                .is_err()
+        );
+
+        ask(&broker, "without-capability");
+        let reply = json!({
+            "answers":[{"id":"q1","selected":[]},{"id":"q2","selected":[]}],
+            "attachmentReceipt":"f4bca7e1-a6d2-48f5-9fbe-2fd670e71da3",
+        });
+        assert!(broker.answer("without-capability", &reply).is_err());
     }
 
     #[test]

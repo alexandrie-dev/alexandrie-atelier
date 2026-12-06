@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // A scriptable HoH engine for the host's tests: the methods and notifications of the real one
 // (ui/src/screens/chat/transport.ts), with per-session history that survives a "restart"
 // (a new FakeEngine over the same `store`). Tests drive the turn themselves: `emitEvent`,
@@ -112,6 +113,8 @@ export class FakeEngine {
       case 'session/list': return { sessions: [...this.store.entries()].filter(([id]) => !params.sessionId || id === params.sessionId).map(([id, s]) => ({
         id, title: s.title, employeeId: 'employee-1', updatedAt: s.updatedAt, chatTitleRead: true,
         ...(s.sideChat ? { sideChat: s.sideChat } : {}),
+        ...(s.forkOrigin ? { forkOrigin: s.forkOrigin } : {}),
+        ...(s.delegation ? { delegation: s.delegation } : {}),
         ...(s.chatTitle ? { chatTitle: s.chatTitle, chatTitleSeq: s.chatTitleSeq } : {}),
       })) };
       case 'session/chat-title/set': {
@@ -167,13 +170,77 @@ export class FakeEngine {
       }
       case 'session/fork-side-chat': {
         const source = this.store.get(params.sessionId);
-        const end = source.events.findLastIndex(event => event.type === 'turn/end');
-        const seed = source.events.slice(0, end + 1).map(({ type, data }) => [type, data]);
+        const completed = source.events.findLastIndex(event => event.type === 'turn/end');
+        const active = source.events.findIndex((event, index) => index > completed && event.type === 'turn/start');
+        const prompt = active < 0 || !params.includeActivePrompt ? -1 : source.events.findIndex((event, index) => index > active
+          && event.type === 'user/message' && event.data.source?.kind === 'user');
+        const boundary = prompt >= 0 ? prompt : Math.max(completed, active - 1);
+        const seed = source.events.slice(0, boundary + 1).map(({ type, data }) => [type, data]);
         const child = this.seed(params.targetSessionId, 'Side chat', [...seed, ['session/end-seed', { inherited: true }]]);
         const sideChat = { parentSessionId: params.sessionId, seedEndSeq: seed.length };
         Object.assign(child, { executor: source.executor, model: source.model ?? 'claude-sonnet', cwd: source.cwd, sideChat });
         this.open.add(params.targetSessionId);
         return { sessionId: params.targetSessionId, seedEndSeq: seed.length };
+      }
+      case 'session/fork-at-turn': {
+        const source = this.store.get(params.sessionId);
+        const existing = this.store.get(params.targetSessionId);
+        if (existing?.forkOrigin?.parentSessionId === params.sessionId && existing.forkOrigin.sourceTurnEndSeq === params.turnEndSeq) {
+          return { sessionId: params.targetSessionId, seedEndSeq: params.turnEndSeq + 1 };
+        }
+        const end = source?.events.findIndex(event => event.seq === params.turnEndSeq
+          && event.type === 'turn/end' && event.data.reason?.kind === 'completed');
+        if (!(end >= 0) || existing || source.sideChat) throw new Error('The selected completed turn is unavailable.');
+        const seed = source.events.slice(0, end + 1).map(({ type, data }) => [
+          type, type === 'plugin:external-harness/session' ? { ...data, nativeSessionId: null } : data,
+        ]);
+        const origin = { parentSessionId: params.sessionId, rootSessionId: source.forkOrigin?.rootSessionId ?? params.sessionId, sourceTurnEndSeq: params.turnEndSeq };
+        const child = this.seed(params.targetSessionId, 'Fork', [...seed,
+          ['session/end-seed', { inherited: true }],
+          ['plugin:hoh-window/fork-origin', { sessionId: params.targetSessionId, origin }],
+        ]);
+        Object.assign(child, { executor: source.executor, model: source.model ?? 'claude-sonnet', cwd: source.cwd, forkOrigin: origin });
+        child.chatTitle = { kind: 'manual', title: params.title };
+        child.chatTitleSeq = this.persist(params.targetSessionId, 'plugin:hoh-window/chat-title', {
+          sessionId: params.targetSessionId, ...child.chatTitle,
+        }).seq;
+        this.open.add(params.targetSessionId);
+        return { sessionId: params.targetSessionId, seedEndSeq: seed.length };
+      }
+      case 'session/delegate-task': {
+        const source = this.store.get(params.sessionId);
+        const existing = this.store.get(params.targetSessionId);
+        if (existing) {
+          if (JSON.stringify(existing.delegationRequest) !== JSON.stringify(params)) throw new Error('This delegation ID belongs to another request.');
+          return { sessionId: params.targetSessionId };
+        }
+        if (!source || (source.cwd ?? DEFAULT_FOLDER) !== params.cwd
+          || source.events[params.parentMessageSeq]?.type !== 'user/message') throw new Error('Invalid parent conversation.');
+        const delegation = { parentSessionId: params.sessionId, rootSessionId: source.delegation?.rootSessionId ?? params.sessionId };
+        const child = this.seed(params.targetSessionId, params.title, [
+          ['working-directory/change', { cwd: params.cwd }],
+          ['plugin:hoh-window/delegated-task', {
+            sessionId: params.targetSessionId, rootSessionId: delegation.rootSessionId, request: params,
+          }],
+        ]);
+        Object.assign(child, { executor: params.executor, model: params.model, cwd: params.cwd, delegation, delegationRequest: params });
+        child.chatTitle = { kind: 'manual', title: params.title };
+        child.chatTitleSeq = this.persist(params.targetSessionId, 'plugin:hoh-window/chat-title', {
+          sessionId: params.targetSessionId, ...child.chatTitle,
+        }).seq;
+        this.open.add(params.targetSessionId);
+        return { sessionId: params.targetSessionId };
+      }
+      case 'session/merge-back': {
+        const source = this.store.get(params.sourceSessionId);
+        const target = this.store.get(params.sessionId);
+        const prior = target.events.find(event => event.type === 'plugin:hoh-window/merge-back'
+          && event.data.commandId === params.commandId);
+        if (prior) return {};
+        const mergeBack = { ...params, sourceTitle: source.title };
+        target.pendingMergeBack = mergeBack;
+        this.emitEvent(params.sessionId, 'plugin:hoh-window/merge-back', mergeBack);
+        return {};
       }
       case 'session/fork-for-edit': {
         const source = this.store.get(params.sessionId);
@@ -187,13 +254,19 @@ export class FakeEngine {
           this.persist(params.targetSessionId, 'plugin:external-harness/session', { harness: 'kimi', model: source.model });
         }
         this.open.add(params.targetSessionId);
-        return { sessionId: params.targetSessionId, attachments: source.events[index].data.content.filter(block => block.type === 'image') };
+        return { sessionId: params.targetSessionId, attachments: source.events[index].data.content.filter(block => block.type === 'image' || block.type === 'file') };
+      }
+      case 'session/attachment/read': {
+        const { attachment, offset } = params;
+        const data = (this.fileAttachments ??= new Map()).get(attachment.attachmentId);
+        if (!data || offset < 0 || offset >= data.length) throw new Error('Invalid attachment range');
+        return { data: data.subarray(offset, offset + 1024 * 1024).toString('base64') };
       }
       case 'session/prompt': {
         if (!this.store.has(params.sessionId)) throw new Error('unknown SDK session');
         const session = this.store.get(params.sessionId);
         session.promptReceipts ??= new Map();
-        const content = JSON.stringify(params.contentBlocks);
+        const content = JSON.stringify([params.contentBlocks, params.promptPresentation, params.freshContext === true]);
         if (typeof params.messageId === 'string') {
           const prior = session.promptReceipts.get(params.messageId);
           if (prior !== undefined) {
@@ -207,13 +280,30 @@ export class FakeEngine {
         session.runningRuntimeMode = params.interactionMode === 'plan' ? 'plan' : session.runtimeMode ?? 'confirm';
         this.starts.push({ sessionId: params.sessionId, executor: session.executor, cwd: session.cwd ?? DEFAULT_FOLDER });
         const text = params.contentBlocks.map(block => block.text ?? '').join('');
+        const files = params.contentBlocks.filter(block => block.type === 'file').map(block => {
+          if (block.attachment) return block;
+          const bytes = Buffer.from(block.data, 'base64');
+          const attachmentId = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+          (this.fileAttachments ??= new Map()).set(attachmentId, bytes);
+          return {
+            type: 'file', attachment: { attachmentId, name: block.name, bytes: bytes.length },
+            display: block.display,
+          };
+        });
         const messageId = params.messageId ?? `engine-m-${++this.counter}`;
         // After answering, the engine starts the turn and then records its message (session.v4 order).
         setTimeout(() => {
+          const mergeBack = session.pendingMergeBack;
+          session.pendingMergeBack = undefined;
           this.emitEvent(params.sessionId, 'plugin:external-harness/launch', { runtimeMode: session.runningRuntimeMode, interactionMode: params.interactionMode === 'plan' ? 'plan' : 'default' });
           this.emitEvent(params.sessionId, 'turn/start', { turn: 1 });
           this.emitEvent(params.sessionId, 'step/start', { turn: 1, step: 1 });
-          this.emitEvent(params.sessionId, 'user/message', { id: messageId, source: { kind: 'user' }, content: [{ type: 'text', text }] });
+          this.emitEvent(params.sessionId, 'user/message', {
+            id: messageId,
+            source: { kind: 'user', ...(params.promptPresentation ? { promptPresentation: params.promptPresentation } : {}),
+              ...(mergeBack ? { mergeBack } : {}), ...(params.freshContext === true ? { freshContext: true } : {}) },
+            content: [...files, { type: 'text', text }],
+          });
           if (session.executor === 'kimi' && params.executorModel && session.model !== params.executorModel) {
             session.model = params.executorModel;
             this.emitEvent(params.sessionId, 'plugin:external-harness/session', { harness: 'kimi', model: session.model });
@@ -223,6 +313,11 @@ export class FakeEngine {
       }
       case 'session/delete': this.store.delete(params.sessionId); return {};
       case 'session/cancel': this.cancelled = (this.cancelled ?? 0) + 1; return {};
+      case 'session/force-stop': {
+        const prompt = this.store.get(params.sessionId)?.events.findLast(event =>
+          event.type === 'user/message' && event.data.source?.kind === 'user');
+        return { outcome: prompt?.data.id === params.messageId ? 'released' : 'superseded' };
+      }
       // HOH-41: the person's "Add project" (confirmed by that action in the main window): the engine resolves `~`
       // and keeps the folder as a project folder.
       case 'hoh/workspace/add': {

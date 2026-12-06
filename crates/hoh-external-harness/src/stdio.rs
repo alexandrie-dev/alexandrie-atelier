@@ -105,6 +105,7 @@ impl ExternalHarness for StdioHarness {
                             models: Vec::new(),
                             detail: Some(failure.message),
                             supported_access_modes: None,
+                            supports_plan_mode: None,
                             failure: None,
                         };
                         return Ok((discovery, VersionStatus::Unknown));

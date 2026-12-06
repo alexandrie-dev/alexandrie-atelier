@@ -276,7 +276,7 @@ pub async fn install_external_ui_plugin(
         let source = if prepared.is_some() {
             linux::prepared_path().ok_or("The prepared plugin folder is unavailable.")?
         } else {
-            let Some(folder) = crate::native::pick_folder(window).await? else {
+            let Some(folder) = crate::native::pick_folder(window, None).await? else {
                 return Ok(None);
             };
             std::path::PathBuf::from(folder)
@@ -316,7 +316,7 @@ pub async fn preview_external_ui_plugin(
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
     {
-        let Some(folder) = crate::native::pick_folder(window.clone()).await? else {
+        let Some(folder) = crate::native::pick_folder(window.clone(), None).await? else {
             return Ok(None);
         };
         let profile = window
