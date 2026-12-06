@@ -458,3 +458,32 @@ test('Plugin Creator binds the configured dictation shortcut to its request fiel
   assert.equal(h.nodes().find(node => node.props['aria-label'] === 'Send plugin request').disabled, true);
   h.unmount();
 });
+
+test('keeps the active managed Mem0 service visible beside an older setup page', async () => {
+  const listing = { id: 'mem0', name: 'Mem0 Memory', version: '0.1.0', digest: 'sha256:mem0-ui' };
+  const catalog = { packages: [{ id: listing.id, version: listing.version, digest: listing.digest }] };
+  const runtime = {
+    id: 'mem0',
+    manifest: { name: 'Mem0 Memory', version: '0.1.1', runtime: 'external-memory-provider',
+      panel: { title: 'Conversation memory', fields: [{ key: 'status', label: 'Last memory action' }] } },
+    status: 'configured',
+    data: { status: 'Saved a project fact' },
+  };
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './external-ui-sdk': {
+      useMarketplaceListings: () => ({ listings: [listing], status: 'ready' }),
+      useExternalUiCatalog: () => ({ desktop: true, catalog }),
+    },
+  }, { inventory: { list: async () => [runtime] }, session: 'chat-1' });
+  await h.settle();
+  const cards = h.nodes().filter(node => node.props['data-plugin-id'] === 'mem0');
+  assert.equal(cards.length, 2);
+  assert.match(textOf(cards[0]), /Mem0 Memory.*v0\.1\.1.*Service.*configured/);
+  assert.match(textOf(cards[1]), /Mem0 Memory setup page.*v0\.1\.0/);
+  cards[0].props.onClick();
+  await h.settle();
+  const detail = h.tree().props.children.find(node => node?.props.plugin === runtime);
+  assert.equal(detail?.props.session, 'chat-1');
+  h.unmount();
+});

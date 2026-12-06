@@ -304,18 +304,20 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
     const digest = plugin.manifestDigest ?? plugin.digest;
     const listing = listings.find(item => item.id === plugin.id &&
       (item.digest === digest || item.previousDigests?.includes(digest)));
-    const memoryProvider = plugins?.find(item => item.id === plugin.id &&
-      item.manifest.runtime === 'external-memory-provider' && item.manifest.version === plugin.version);
-    if (!listing && !memoryProvider) return [];
-    const name = listing?.name ?? memoryProvider?.manifest.name ?? plugin.name ?? plugin.id;
+    const activeProvider = plugins?.find(item => item.id === plugin.id &&
+      item.manifest.runtime === 'external-memory-provider');
+    const memoryProvider = activeProvider?.manifest.version === plugin.version ? activeProvider : undefined;
+    if (!listing && !activeProvider) return [];
+    const name = listing?.name ?? activeProvider?.manifest.name ?? plugin.name ?? plugin.id;
+    const title = activeProvider && !memoryProvider ? `${name} setup page` : name;
     return [{
       source: 'package' as const,
       official: !!listing,
       key: `package:${plugin.id}`,
       plugin,
       kind: 'extension' as const,
-      title: name,
-      description: listing?.description ?? memoryProvider?.manifest.description,
+      title,
+      description: listing?.description ?? activeProvider?.manifest.description,
       memoryProvider,
       artwork: <span className="hoh-plugin-artwork" aria-hidden="true"><Puzzle /></span>,
       name,
@@ -325,8 +327,9 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
   });
   const packageCardIds = new Set(packageCards.map(({ plugin }) => plugin.id));
   const externalPackages = packages.filter(plugin => !packageCardIds.has(plugin.id));
+  const pairedProviders = new Set(packageCards.map(({ memoryProvider }) => memoryProvider));
   const installed = [
-    ...(plugins ?? []).filter(plugin => plugin.manifest.runtime !== 'external-memory-provider' || !packageCardIds.has(plugin.id)).map(plugin => ({
+    ...(plugins ?? []).filter(plugin => !pairedProviders.has(plugin)).map(plugin => ({
       source: 'builtin' as const,
       official: false,
       key: `builtin:${plugin.id}`,
