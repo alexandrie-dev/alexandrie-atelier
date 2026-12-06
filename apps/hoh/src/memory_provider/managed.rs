@@ -20,6 +20,7 @@ use tokio::{
 };
 
 const VERSION: u32 = 1;
+const RELEASE: &str = include_str!("../../assets/managed-mem0-release.json");
 const MAX_REQUEST: usize = 96 * 1024;
 const MAX_REPLY: usize = 320 * 1024;
 const MAX_BINARY: u64 = 24 * 1024 * 1024;
@@ -31,8 +32,20 @@ pub(super) const SETTINGS: &str = "atelier-memory.json";
 pub(super) struct Install {
     pub version: String,
     pub executable_sha256: String,
+    pub settings_sha256: String,
     #[serde(rename = "activation")]
     _activation: String,
+}
+
+impl Install {
+    pub(super) fn verified_release(&self) -> bool {
+        let Ok(release) = serde_json::from_str::<Value>(RELEASE) else {
+            return false;
+        };
+        let platform = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+        release["version"] == self.version.as_str()
+            && release["targets"][platform]["executableSha256"] == self.executable_sha256.as_str()
+    }
 }
 
 #[derive(Deserialize)]
@@ -247,8 +260,10 @@ sys.stdin.read()
         let install = Install {
             version: "fixture".into(),
             _activation: "fixture".into(),
+            settings_sha256: String::new(),
             executable_sha256: hoh_protocol::approval::hex(&Sha256::digest(executable_bytes)),
         };
+        assert!(!install.verified_release());
         let bin = executable(home.path(), &install.executable_sha256);
         fs::write(&bin, executable_bytes).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();

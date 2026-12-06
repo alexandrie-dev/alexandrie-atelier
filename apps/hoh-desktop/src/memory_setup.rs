@@ -11,11 +11,14 @@ use std::{
 };
 use tauri::{Manager, WebviewWindow, ipc::Channel};
 
-const VERSION: &str = "0.1.1";
+const RELEASE: &str = include_str!("../../hoh/assets/managed-mem0-release.json");
 const PROJECT: &str = "alexandrie-dev/ah-plugins";
 const MARKER: &str = "atelier-memory-managed.json";
 const SETTINGS: &str = "atelier-memory.json";
+const JOURNAL: &str = "atelier-memory-setup-pending.json";
+const LOCK: &str = "atelier-memory-setup.lock";
 const MAX_SETTINGS: u64 = 64 * 1024;
+const MAX_JOURNAL: u64 = 8 * MAX_SETTINGS + 512;
 const MAX_ARCHIVE: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
@@ -28,8 +31,8 @@ pub struct Step {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    version: &'static str,
-    platform: &'static str,
+    version: String,
+    platform: String,
     endpoint: Option<String>,
     credential_ref: Option<String>,
     steps: Vec<Step>,
@@ -52,51 +55,44 @@ pub struct Connection {
 }
 
 struct Package {
-    target: &'static str,
+    version: String,
+    target: String,
     entry: String,
     size: u64,
-    digest: &'static str,
+    digest: String,
+    executable_digest: String,
     download_url: String,
 }
 
 impl Package {
     fn current() -> Result<Self, String> {
-        // Match the native smoke-tested artifacts published for this release.
-        let (target, size, digest) =
-            match (std::env::consts::OS, std::env::consts::ARCH) {
-                ("linux", "x86_64") => (
-                    "linux-x86_64",
-                    2_613_052,
-                    "01febdfd51f7355135351275df39088409f5ae08107c3329aeb544cae5197ae5",
-                ),
-                ("linux", "aarch64") => (
-                    "linux-aarch64",
-                    2_420_983,
-                    "02c9f16e3109cb2f4f4f0fcd326a49e8a35ef42cf29f939c1d18ced96891a42b",
-                ),
-                ("macos", "aarch64") => (
-                    "darwin-arm64",
-                    2_430_184,
-                    "b9ca3bc0e0a2c6b9713f35a66a21a349fb5bb88425a2b26ea8ee84657a7b7b35",
-                ),
-                ("windows", "x86_64") => (
-                    "windows-x86_64",
-                    2_106_712,
-                    "37bfd17ffddb5f39bc4123335796e142f42a9e8a533aa9c34a5b22b0a510d5a8",
-                ),
-                _ => return Err(
-                    "Mem0 supports Linux x86-64 and ARM64, macOS Apple Silicon, and Windows x64."
-                        .into(),
-                ),
-            };
-        let asset = format!("atelier-mem0-{VERSION}-{target}.tar.gz");
+        let manifest: Value = serde_json::from_str(RELEASE).map_err(|error| error.to_string())?;
+        let key = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+        let target = &manifest["targets"][key];
+        let name = target["name"]
+            .as_str()
+            .ok_or("Mem0 supports Linux x86-64 and ARM64, macOS Apple Silicon, and Windows x64.")?;
+        let version = manifest["version"]
+            .as_str()
+            .ok_or("Missing pinned Mem0 version.")?;
+        let asset = format!("atelier-mem0-{version}-{name}.tar.gz");
         Ok(Self {
-            target,
-            size,
-            digest,
+            version: version.into(),
+            target: name.into(),
+            size: target["size"]
+                .as_u64()
+                .ok_or("Missing pinned Mem0 archive size.")?,
+            digest: target["archiveSha256"]
+                .as_str()
+                .ok_or("Missing pinned Mem0 archive digest.")?
+                .into(),
+            executable_digest: target["executableSha256"]
+                .as_str()
+                .ok_or("Missing pinned Mem0 executable digest.")?
+                .into(),
             entry: format!("mem0/bin/atelier-mem0{}", std::env::consts::EXE_SUFFIX),
             download_url: format!(
-                "https://github.com/{PROJECT}/releases/download/mem0-v{VERSION}/{asset}"
+                "https://github.com/{PROJECT}/releases/download/mem0-v{version}/{asset}"
             ),
         })
     }
@@ -116,8 +112,8 @@ impl Package {
     fn plan(&self, home: &Path) -> Result<Plan, String> {
         let (_, settings) = read_settings(home)?;
         Ok(Plan {
-            version: VERSION,
-            platform: self.target,
+            version: self.version.clone(),
+            platform: self.target.clone(),
             endpoint: settings["endpoint"].as_str().map(str::to_owned),
             credential_ref: settings["credentialRef"].as_str().map(str::to_owned),
             steps: vec![
@@ -322,14 +318,73 @@ fn put_file(home: &Path, name: &str, content: &[u8], executable: bool) -> Result
         .map_err(|error| error.to_string())?;
     file.persist(home.join(name))
         .map_err(|error| error.to_string())?;
-    Ok(())
+    sync_directory(home)
 }
 
-fn restore(home: &Path, name: &str, saved: Option<Vec<u8>>) -> Result<(), String> {
-    match saved {
-        Some(content) => put_file(home, name, &content, false),
-        None => fs::remove_file(home.join(name)).map_err(|error| error.to_string()),
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousSetup {
+    settings: Option<Vec<u8>>,
+    marker: Option<Vec<u8>>,
+}
+
+fn lock_setup(home: &Path) -> Result<Option<fs::File>, String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join(LOCK))
+        .map_err(|error| error.to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error.to_string()),
     }
+}
+
+fn remove_file(home: &Path, name: &str) -> Result<(), String> {
+    match fs::remove_file(home.join(name)) {
+        Ok(()) => sync_directory(home),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn restore_file(home: &Path, name: &str, previous: Option<Vec<u8>>) -> Result<(), String> {
+    match previous {
+        Some(content) => put_file(home, name, &content, false),
+        None => remove_file(home, name),
+    }
+}
+
+fn restore_setup(home: &Path) -> Result<(), String> {
+    let Some(journal) = optional_bytes(&home.join(JOURNAL), MAX_JOURNAL)? else {
+        return Ok(());
+    };
+    let previous: PreviousSetup = serde_json::from_slice(&journal)
+        .map_err(|_| "The previous Mem0 setup journal is invalid.")?;
+    restore_file(home, SETTINGS, previous.settings)?;
+    restore_file(home, MARKER, previous.marker)?;
+    remove_file(home, JOURNAL)
+}
+
+pub(crate) fn recover_from_interrupted_setup(home: &Path) {
+    if home.join(JOURNAL).exists()
+        && let Ok(Some(_setup)) = lock_setup(home)
+    {
+        let _ = restore_setup(home);
+    }
+}
+
+fn sync_directory(home: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    fs::File::open(home)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(unix))]
+    let _ = home;
+    Ok(())
 }
 
 fn record_settings(value: &mut Value, connection: Connection) -> Result<Vec<u8>, String> {
@@ -417,17 +472,10 @@ fn install(
     progress: impl Fn(Progress),
     verify: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let setup = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join("atelier-memory-setup.lock"))
-        .map_err(|error| error.to_string())?;
-    setup.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => "Mem0 setup is already running for this profile.".into(),
-        fs::TryLockError::Error(error) => error.to_string(),
-    })?;
+    let Some(_setup) = lock_setup(home)? else {
+        return Err("Mem0 setup is already running for this profile.".into());
+    };
+    restore_setup(home)?;
     let package = Package::current()?;
     let (_, mut settings) = read_settings(home)?;
     record_settings(
@@ -465,6 +513,9 @@ fn install(
     }
 
     let digest = hoh_protocol::approval::hex(&Sha256::digest(&binary));
+    if digest != package.executable_digest {
+        return Err("The extracted Mem0 executable failed SHA-256 verification.".into());
+    }
     let name = format!("atelier-mem0-{digest}{}", std::env::consts::EXE_SUFFIX);
     let executable = home.join(&name);
     if optional_bytes(&executable, MAX_ARCHIVE)?.as_deref() != Some(&binary) {
@@ -476,8 +527,9 @@ fn install(
     let mut activation = [0; 16];
     getrandom::fill(&mut activation).map_err(|error| error.to_string())?;
     let marker = serde_json::to_vec(&json!({
-        "version": VERSION,
+        "version": package.version,
         "executable_sha256": digest,
+        "settings_sha256": hoh_protocol::approval::hex(&Sha256::digest(&settings)),
         "activation": hoh_protocol::approval::hex(&activation),
     }))
     .map_err(|error| error.to_string())?;
@@ -488,17 +540,19 @@ fn install(
         total_bytes: None,
     });
 
-    put_file(home, SETTINGS, &settings, false)?;
-    let activate = put_file(home, MARKER, &marker, false).and_then(|()| verify());
+    let journal = serde_json::to_vec(&PreviousSetup {
+        settings: old_settings,
+        marker: old_marker,
+    })
+    .map_err(|error| error.to_string())?;
+    put_file(home, JOURNAL, &journal, false)?;
+    let activate = put_file(home, SETTINGS, &settings, false)
+        .and_then(|()| put_file(home, MARKER, &marker, false))
+        .and_then(|()| verify())
+        .and_then(|()| remove_file(home, JOURNAL));
     if let Err(error) = activate {
-        let settings_result = restore(home, SETTINGS, old_settings);
-        let marker_result = if home.join(MARKER).exists() || old_marker.is_some() {
-            restore(home, MARKER, old_marker)
-        } else {
-            Ok(())
-        };
-        settings_result.and(marker_result).map_err(|restore| {
-            format!("{error} Could not restore the previous configuration ({restore}).")
+        restore_setup(home).map_err(|restore| {
+            format!("{error} Could not restore the previous Mem0 configuration ({restore}).")
         })?;
         return Err(error);
     }
@@ -530,12 +584,13 @@ pub async fn memory_setup(
     on_progress: Channel<Progress>,
 ) -> Result<(), String> {
     let home = engine_home(&window)?;
+    let version = Package::current()?.version;
     let engine = window.state::<Host>().engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
         install(&home, connection, |event| { let _ = on_progress.send(event); }, || {
             let result = engine.request("hoh/plugins/list", json!({}))?;
             if result.as_array().is_some_and(|plugins| plugins.iter().any(|plugin|
-                plugin["id"] == "mem0" && plugin["manifest"]["version"] == VERSION
+                plugin["id"] == "mem0" && plugin["manifest"]["version"] == version.as_str()
             )) {
                 Ok(())
             } else {
@@ -543,4 +598,45 @@ pub async fn memory_setup(
             }
         })
     }).await.map_err(|_| "Mem0 setup was interrupted.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovers_both_files_after_an_interrupted_activation() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let original = PreviousSetup {
+            settings: Some(br#"{"enabled":true,"endpoint":"https://old.example.com"}"#.to_vec()),
+            marker: Some(br#"{"version":"previous"}"#.to_vec()),
+        };
+        let journal = serde_json::to_vec(&original).unwrap();
+        put_file(home, JOURNAL, &journal, false).unwrap();
+        put_file(home, MARKER, original.marker.as_ref().unwrap(), false).unwrap();
+        put_file(
+            home,
+            SETTINGS,
+            br#"{"enabled":true,"endpoint":"https://new.example.com"}"#,
+            false,
+        )
+        .unwrap();
+
+        let setup = lock_setup(home).unwrap().unwrap();
+        recover_from_interrupted_setup(home);
+        assert!(home.join(JOURNAL).exists());
+
+        drop(setup);
+        recover_from_interrupted_setup(home);
+        assert_eq!(
+            optional_bytes(&home.join(SETTINGS), MAX_SETTINGS).unwrap(),
+            original.settings
+        );
+        assert_eq!(
+            optional_bytes(&home.join(MARKER), MAX_SETTINGS).unwrap(),
+            original.marker
+        );
+        assert!(!home.join(JOURNAL).exists());
+    }
 }

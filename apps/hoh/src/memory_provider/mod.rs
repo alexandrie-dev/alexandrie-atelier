@@ -16,7 +16,7 @@ use hoh_llm::UserMessage;
 use hoh_loader::ProfileContextKey;
 use hoh_session::SessionEventEmitted;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -109,9 +109,14 @@ impl ConversationMemory for MemoryService {
                 .iter()
                 .find_map(|block| block.text_value().filter(|text| !text.trim().is_empty()))
                 .map_or_else(String::new, |text| clean_text(text, QUERY_BYTES));
-            let provider = self.provider.current()?;
-            let context = provider.context(project_id, &query).await?;
-            render_context(context, project_id.is_some())
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let provider = self.provider.refresh().await?;
+                let context = provider.context(project_id, &query).await?;
+                render_context(context, project_id.is_some())
+            })
+            .await
+            .ok()
+            .flatten()
         })
     }
 

@@ -534,6 +534,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(not(windows))]
     create_private_dir(&engine_home)?;
+    crate::memory_setup::recover_from_interrupted_setup(&engine_home);
     let secret_directory = app.path().runtime_dir().map_or_else(
         |_| data_dir.join("chat-secrets"),
         |runtime| runtime.join(format!("{}-chat-secrets", app.config().identifier)),

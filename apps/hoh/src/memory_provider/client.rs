@@ -147,8 +147,14 @@ impl ProviderClient {
             return Err("The managed memory provider is disabled".into());
         }
         let install: managed::Install = serde_json::from_slice(marker)?;
-        if install.version.is_empty() || install.version.len() > 64 {
-            return Err("Invalid managed memory release version".into());
+        if !install.verified_release() {
+            return Err("The managed memory provider does not match the pinned release.".into());
+        }
+        let settings_digest = Sha256::digest(&settings);
+        if hoh_protocol::approval::hex(&settings_digest) != install.settings_sha256 {
+            return Err(
+                "The managed memory settings did not match their committed activation.".into(),
+            );
         }
         let (client, ready) = managed::Client::start(home, &install).await?;
         let credential = ready
@@ -177,7 +183,7 @@ impl ProviderClient {
             credentials,
             transport: Transport::Managed {
                 client,
-                settings: Sha256::digest(settings).into(),
+                settings: settings_digest.into(),
             },
         })
     }
