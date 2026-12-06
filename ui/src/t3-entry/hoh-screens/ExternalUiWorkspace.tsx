@@ -4,7 +4,7 @@ import { Button } from '~/components/ui/button';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { externalUiError, type PagePlugin } from './external-ui-sdk';
 import { pages } from './pages';
-import { readWorkspaceBackdrop } from './workspace-backdrop';
+import { readWorkspaceBackdrop, workspaceColorQueries } from './workspace-backdrop';
 import { useWorkspaceSecretaryChat, type SecretaryChatEvent } from './workspace-secretary-chat';
 
 // Serialize open, layout and hide across page changes. A package read can outlive its React page.
@@ -45,6 +45,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
     let previous = '';
     let mountFailed = false;
     const transparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
+    const appearance = [transparency, ...workspaceColorQueries.map(query => window.matchMedia(query))];
     setError('');
 
     const onError = (failure: unknown) => {
@@ -125,7 +126,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       if (!active) return;
       resize.observe(target);
       window.addEventListener('resize', schedule);
-      transparency.addEventListener('change', schedule);
+      for (const query of appearance) query.addEventListener('change', schedule);
       mutation.observe(document.body, {
         subtree: true, childList: true, attributes: true,
         attributeFilter: ['open', 'aria-hidden', 'hidden', 'data-open', 'data-closed', 'data-state'],
@@ -143,7 +144,7 @@ export function ExternalUiWorkspace({ item }: { item: PagePlugin }) {
       resize.disconnect();
       mutation.disconnect();
       window.removeEventListener('resize', schedule);
-      transparency.removeEventListener('change', schedule);
+      for (const query of appearance) query.removeEventListener('change', schedule);
       void updateWorkspace(() => invoke('layout_external_ui_workspace', { id, bounds: null })).catch(console.error);
     };
   }, [item, id, secretaryChat, attempt]);

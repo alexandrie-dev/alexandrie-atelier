@@ -1,7 +1,8 @@
 import { converter } from "culori/fn";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { readWorkspaceBackdrop } from "../../../src/t3-entry/hoh-screens/workspace-backdrop";
 import { getThemeSnapshot, refreshTheme, setAppearanceMode, setTheme } from "~/hooks/useTheme";
 import {
   createVividThemeColors,
@@ -59,6 +60,118 @@ describe("standard painted theme colors", () => {
       }
     } finally {
       root.classList.remove("dark");
+    }
+  });
+
+  it("exports the active workspace colors and transparency preference after a theme switch", () => {
+    const root = document.documentElement;
+    const previousStyle = root.getAttribute("style");
+    const previousDark = root.classList.contains("dark");
+    const surface = document.body.appendChild(document.createElement("div"));
+    try {
+      root.classList.remove("dark");
+      root.style.setProperty("--card", "#f0e2d4");
+      root.style.setProperty("--hoh-surface-raised", "#ffeddd");
+      root.style.setProperty("--primary", "#1a694a");
+      root.style.setProperty("--primary-foreground", "#ffffff");
+      const { theme: light } = readWorkspaceBackdrop(surface, false);
+      expect(light).toMatchObject({
+        mode: "light",
+        reduceTransparency: false,
+        surface: "#f0e2d4ff",
+        raised: "#ffedddff",
+        accent: "#1a694aff",
+        accentForeground: "#ffffffff",
+      });
+
+      root.classList.add("dark");
+      surface.style.color = "#181d2e";
+      surface.style.setProperty("--background", "#725238");
+      root.style.setProperty("--background", "currentColor");
+      root.style.setProperty("--card", "currentColor");
+      root.style.setProperty("--hoh-surface-raised", "light-dark(#ffeddd, #27324d)");
+      root.style.setProperty("--primary", "rgb(120 160 255)");
+      root.style.setProperty("--primary-foreground", "#081125");
+      const { color, theme: dark } = readWorkspaceBackdrop(surface, true);
+      expect(color).toBe("#181d2eff");
+      expect(dark).toMatchObject({
+        mode: "dark",
+        reduceTransparency: true,
+        surface: "#181d2eff",
+        raised: "#27324dff",
+        accent: "#78a0ffff",
+        accentForeground: "#081125ff",
+      });
+      for (const theme of [light, dark]) {
+        for (const [role, value] of Object.entries(theme)) {
+          if (role !== "mode" && role !== "reduceTransparency") {
+            expect(value, role).toMatch(/^#[0-9a-f]{8}$/);
+          }
+        }
+      }
+    } finally {
+      if (previousStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", previousStyle);
+      root.classList.toggle("dark", previousDark);
+      surface.remove();
+    }
+  });
+
+  it("reuses workspace colors until inherited tokens or their context change", () => {
+    const root = document.documentElement;
+    const body = document.body;
+    const rootStyle = root.getAttribute("style");
+    const bodyStyle = body.getAttribute("style");
+    const surface = body.appendChild(document.createElement("div"));
+    const scopedTheme = document.head.appendChild(document.createElement("style"));
+    const append = vi.spyOn(root, "append");
+    try {
+      const adaptiveColor = "light-dark(#ffeddd, #27324d)";
+      scopedTheme.textContent = "body:last-child { --primary: #78a0ff; }";
+      root.style.colorScheme = "light";
+      root.style.setProperty("--background", adaptiveColor);
+      root.style.setProperty("--primary", "#1a694a");
+      root.style.setProperty("--primary-foreground", "#ffffff");
+      body.style.setProperty("--primary-foreground", "#081125");
+      body.style.setProperty("--card", "currentColor");
+      body.style.setProperty("--hoh-surface-raised", adaptiveColor);
+      surface.style.color = "#181d2e";
+      surface.style.colorScheme = "dark";
+      const { color, theme } = readWorkspaceBackdrop(surface, false);
+      expect(color).toBe("#ffedddff");
+      expect(theme).toMatchObject({
+        accent: "#78a0ffff",
+        accentForeground: "#081125ff",
+        surface: "#181d2eff",
+        raised: "#27324dff",
+      });
+
+      append.mockClear();
+      expect(readWorkspaceBackdrop(surface, true)).toMatchObject({
+        color,
+        theme: { ...theme, reduceTransparency: true },
+      });
+      expect(append).not.toHaveBeenCalled();
+
+      root.style.colorScheme = "dark";
+      expect(readWorkspaceBackdrop(surface, false)).toMatchObject({ color: "#27324dff", theme });
+
+      body.style.setProperty("--primary", "#e7bb72");
+      expect(readWorkspaceBackdrop(surface, false).theme.accent).toBe("#e7bb72ff");
+
+      surface.style.colorScheme = "light";
+      expect(readWorkspaceBackdrop(surface, false).theme.raised).toBe("#ffedddff");
+
+      surface.style.color = "#283952";
+      expect(readWorkspaceBackdrop(surface, false).theme.surface).toBe("#283952ff");
+    } finally {
+      append.mockRestore();
+      scopedTheme.remove();
+      if (rootStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", rootStyle);
+      if (bodyStyle === null) body.removeAttribute("style");
+      else body.setAttribute("style", bodyStyle);
+      surface.remove();
     }
   });
 });
