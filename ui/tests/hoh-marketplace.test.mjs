@@ -33,6 +33,7 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
     './marketplace/cabinet.md?raw': '### Permissions\n- Secretary chat uses Atelier chat.',
     './marketplace/carousel.md?raw': '### Permissions\n- Review queue access.',
     './pages': { pages: { open() {} } },
+    './Mem0Setup': { Mem0Setup: 'mem0-setup' },
   };
 }
 
@@ -380,5 +381,53 @@ test('publishes the removed package catalog to Workspace and Marketplace subscri
   assert.deepEqual(catalog.packages, []);
   assert.equal(catalog.directory, before.directory);
   assert.deepEqual(calls, ['list_external_ui_plugins', 'remove_external_ui_plugin', 'list_external_ui_plugins']);
+  h.unmount();
+});
+
+test('Mem0 setup shows the actual download progress and waits for service readiness', async () => {
+  const panel = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/Mem0Setup.tsx');
+  const modules = mocks();
+  let end;
+  let progress;
+  let installs = 0;
+  modules['@tauri-apps/api/core'] = {
+    Channel: class { constructor(receive) { progress = receive; } },
+    invoke: async (method, args) => {
+      if (method === 'memory_setup_plan') {
+        return {
+          version: '0.1.1', platform: 'windows-x86_64', endpoint: 'http://127.0.0.1:8888',
+          credentialRef: null,
+          steps: [
+            { title: 'Download release', commands: ['curl.exe archive'] },
+            { title: 'Extract verified release', commands: ['tar.exe archive'] },
+            { title: 'Start Mem0', commands: ['atelier-mem0-<SHA256>.exe serve'] },
+          ],
+        };
+      }
+      assert.equal(method, 'memory_setup');
+      assert.equal(args.connection.endpoint, 'http://127.0.0.1:8888');
+      assert.equal(args.connection.credentialRef, null);
+      installs++;
+      await new Promise(resolve => { end = resolve; });
+    },
+  };
+  const h = componentHarness(panel, 'Mem0Setup', modules);
+  await h.settle();
+  assert.match(h.text(), /curl\.exe archive/);
+  const submit = h.nodes().find(node => node.type === 'form').props.onSubmit;
+  submit({ preventDefault() {} });
+  submit({ preventDefault() {} });
+  progress({ step: 0, command: 'curl.exe archive', totalBytes: 100, receivedBytes: 32 });
+  await h.settle();
+  assert.equal(installs, 1);
+  assert.equal(h.nodes().find(node => node.type === 'progress').props.value, 32);
+  progress({ step: 1, command: 'tar.exe archive' });
+  progress({ step: 2, command: 'atelier-mem0-verified.exe serve' });
+  await h.settle();
+  assert.match(h.text(), /atelier-mem0-verified\.exe serve/);
+  assert.doesNotMatch(h.text(), /Mem0 service started/);
+  end();
+  await h.settle();
+  assert.match(h.text(), /Mem0 service started/);
   h.unmount();
 });

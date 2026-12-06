@@ -262,3 +262,74 @@
   justify-self: start;
   margin-top: 4px;
 }
+
+.hoh-mem0-setup {
+  margin-bottom: 1rem;
+}
+
+.hoh-mem0-setup form,
+.hoh-mem0-setup label,
+.hoh-mem0-setup__steps {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.hoh-mem0-setup form {
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.hoh-mem0-setup input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 0.45rem 0.65rem;
+}
+
+.hoh-mem0-setup__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hoh-mem0-setup__steps li {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.hoh-mem0-setup__step-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.hoh-mem0-setup__step-header span {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.hoh-mem0-setup__steps [data-state='running'] {
+  border-color: var(--primary);
+}
+
+.hoh-mem0-setup__steps [data-state='failed'] {
+  border-color: var(--destructive);
+}
+
+.hoh-mem0-setup__steps code {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
+  user-select: text;
+}
+
+.hoh-mem0-setup progress {
+  display: block;
+  width: 100%;
+  margin-top: 0.5rem;
+}

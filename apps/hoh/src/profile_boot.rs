@@ -74,6 +74,9 @@ impl BundleSource for ShippedBundles {
             patch.push_str(
                 "\n- insert:\n    - id: plugin-inventory\n      name: 'hoh:plugin-inventory'\n",
             );
+            patch.push_str(
+                "    - id: external-memory-provider\n      name: 'hoh:external-memory-provider'\n",
+            );
             for (id, _) in hoh_authored_plugins::PLUGINS {
                 patch.push_str(&format!(
                     "    - id: author-{id}\n      name: 'hoh:plugin-{id}'\n"

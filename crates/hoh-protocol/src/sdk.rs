@@ -50,9 +50,12 @@ optional!(InitializeResult {
     #[schemars(required)]
     hoh: Option<HohInitializeResult>,
 });
-object!(HohInitializeResult {
+optional!(HohInitializeResult {
     protocol_version: u32,
-    approvals: ApprovalHost
+    approvals: ApprovalHost,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::present")]
+    #[schemars(required)]
+    prompt_memory_scope: Option<bool>,
 });
 choices!(SessionInteractionMode { Default => "default", Plan => "plan" });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +121,25 @@ pub struct SessionPromptParams {
     )]
     #[schemars(required)]
     pub prompt_presentation: Option<SessionPromptPresentation>,
+    /// Omit for conversations that don't participate in Atelier memory.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub memory_scope: Option<SessionMemoryScope>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionMemoryScope {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required)]
+    pub project_id: Option<String>,
 }
 optional!(SessionQueueEditParams {
     session_id: String,

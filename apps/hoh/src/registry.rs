@@ -60,6 +60,7 @@ pub fn registry() -> PluginRegistry {
     #[cfg(unix)]
     registry.add::<hoh_fs_local::FsLocalPlugin>("@deepseek-ai/dsh-fs-local");
     registry
+        .add::<crate::memory_provider::MemoryProviderPlugin>("hoh:external-memory-provider")
         .add::<hoh_persona::Persona>("@deepseek-ai/dsh-persona")
         .add::<hoh_system_prompt::SystemPrompt>("@deepseek-ai/dsh-system-prompt")
         .add::<hoh_skill::SkillRegistry>("@deepseek-ai/dsh-skill")

@@ -52,6 +52,8 @@ fn main() {
             "confirm_external_ui_replacement",
             "rollback_external_ui_plugin",
             "list_marketplace_plugins",
+            "memory_setup_plan",
+            "memory_setup",
             "install_marketplace_plugin",
             "remove_external_ui_plugin",
             "remove_rejected_external_ui_plugin",
