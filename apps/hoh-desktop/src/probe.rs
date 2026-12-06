@@ -12,7 +12,9 @@ pub(crate) fn mark_approval_window_closed() {
 
 pub fn approval_requested() -> bool {
     std::env::var_os("HOH_APPROVAL_PROBE").is_some()
-        || std::env::args().any(|argument| argument == "--approval-probe")
+        || std::env::args_os()
+            .skip(1)
+            .any(|argument| argument == "--approval-probe")
 }
 
 fn requested() -> bool {

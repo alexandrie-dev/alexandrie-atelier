@@ -1,6 +1,6 @@
 {
   "productName": "Atelier",
-  "version": "0.1.7",
+  "version": "0.1.6",
   "identifier": "local.hoh.desktop",
   "build": {
     "frontendDist": "../../ui/dist",

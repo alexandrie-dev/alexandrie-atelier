@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/force-stop","method":"session/force-stop","params":{"sessionId":"session-1","messageId":"active-prompt"}}

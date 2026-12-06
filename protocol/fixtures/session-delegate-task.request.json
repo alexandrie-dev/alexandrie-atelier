@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/delegate-task","method":"session/delegate-task","params":{"sessionId":"parent","targetSessionId":"hoh-task-command-a","parentMessageSeq":14,"commandId":"command-a","executor":"codex","model":"gpt-6-sol","title":"Review timing","cwd":"/tmp/project"}}

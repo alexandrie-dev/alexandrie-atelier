@@ -21,6 +21,15 @@ export function welcomeProviderActions(code: string, setupComponentPath: string)
       return <HohProviderWelcomeSetup provider={provider} environmentId={environmentId} />;
     }
     return settingsAction(state === "signIn" ? gt("Sign in") : gt("Details"));` + code.slice(to);
+  // Atelier launches terminals in saved chats; the provider wizard has its own setup flow.
+  const setupTerminalScope = 'useEnvironmentScope(environmentId, AuthTerminalOperateScope)';
+  if (next.split(setupTerminalScope).length !== 4) {
+    throw new Error('WelcomePage.tsx: expected three setup terminal controls');
+  }
+  next = next.replaceAll(
+    setupTerminalScope,
+    'useEnvironmentScope(environmentId === "hoh-local" ? null : environmentId, AuthTerminalOperateScope)',
+  );
   next = replaceOnce(next,
     '      <Collapsible open={showMore} onOpenChange={setMoreOpen}>',
     '      {available.length > 0 || acpAllowed ? <Collapsible open={showMore} onOpenChange={setMoreOpen}>',

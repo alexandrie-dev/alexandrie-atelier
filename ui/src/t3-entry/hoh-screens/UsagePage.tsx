@@ -3,13 +3,16 @@ import { Link } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
 import { ProviderInstanceIcon } from '~/components/chat/ProviderInstanceIcon';
 import { Button } from '~/components/ui/button';
+import { ResetCreditDialog } from '~/components/usage/UsageLimits';
+import { randomUUID } from '~/lib/utils';
+import { resetCreditChoices, type ResetCreditChoice } from '@t3tools/shared/usageLimitsCopy';
 import { useEnvironmentProviders, usePrimaryEnvironment } from '~/state/environments';
-import { ProviderDriverKind, type EnvironmentId, type ServerProvider } from '@t3tools/contracts';
+import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type ServerProvider } from '@t3tools/contracts';
 import { usePrimarySettings } from '~/hooks/useSettings';
-import { useGT, useLocale } from 'gt-react';
+import { useGT, useLocale, useMessages } from 'gt-react';
 import { useEffect, useState } from 'react';
 
-import type { ExecutorLimitsResult } from '../../protocol';
+import type { ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorLimitsResult } from '../../protocol';
 import { KimiUsageButton } from './KimiUsageButton';
 import { usageDateTimeFormat, usageLimitCheckExecutors, visibleUsageExecutors } from './usage.logic';
 import './usage.css';
@@ -23,9 +26,16 @@ const providers = [
 
 type Provider = typeof providers[number];
 type LimitWindow = ExecutorLimitsResult['windows'][number];
-type Snapshot = { windows: LimitWindow[]; checkedAt: number };
+type Snapshot = ExecutorLimitsResult & { checkedAt: number };
 type ProviderState = { status: ExecutorLimitsResult['state'] | 'loading'; snapshot?: Snapshot };
 type Translate = ReturnType<typeof useGT>;
+
+function stateAfterCheck(previous: ProviderState, result: ExecutorLimitsResult): ProviderState {
+  return {
+    status: result.state,
+    snapshot: result.state === 'available' ? { ...result, checkedAt: Date.now() } : previous.snapshot,
+  };
+}
 
 function text(locale: string, gt: Translate, english: string, russian: string) {
   return locale.toLowerCase().startsWith('ru') ? russian : gt(english);
@@ -48,6 +58,17 @@ function windowLabel(window: LimitWindow, gt: Translate, locale: string) {
 
 const inFlight = new Map<Provider['executor'], Promise<ExecutorLimitsResult>>();
 
+type ResetResult = { message: string; limits: ExecutorLimitsResult };
+let resetInFlight: Promise<ResetResult> | undefined;
+let retryReset: ExecutorLimitsResetParams | undefined;
+
+const resetMessages: Record<ExecutorLimitsResetResult['outcome'], string> = {
+  reset: 'Codex reset applied.',
+  alreadyRedeemed: 'Codex already applied this reset.',
+  nothingToReset: 'Codex has no eligible quota window to reset.',
+  noCredit: 'No Codex reset credits are available.',
+};
+
 function readLimits(executor: Provider['executor']) {
   const pending = inFlight.get(executor);
   if (pending) return pending;
@@ -60,11 +81,98 @@ function readLimits(executor: Provider['executor']) {
   return request;
 }
 
-function ProviderLimits({ provider, state, codexSetup, onRetry, dateTime }: {
+async function resetCodexLimits(creditId: string | undefined): Promise<ResetResult> {
+  const params = retryReset && retryReset.creditId === creditId
+    ? retryReset
+    : { executor: 'codex', idempotencyKey: randomUUID(), ...(creditId ? { creditId } : {}) };
+  let message: string;
+  try {
+    const result = await invoke<ExecutorLimitsResetResult>('engine_request', {
+      method: 'hoh/executor/limits/reset',
+      params,
+    });
+    retryReset = undefined;
+    message = resetMessages[result.outcome];
+  } catch {
+    // The provider may have applied the reset before the connection failed.
+    retryReset = params;
+    message = 'Could not confirm the Codex reset.';
+  }
+  // An earlier read can still contain the quota and credit balance from before the reset.
+  await inFlight.get('codex');
+  return { message, limits: await readLimits('codex') };
+}
+
+function CodexReset({ state, onRefresh }: {
+  state: ProviderState;
+  onRefresh: (limits: ExecutorLimitsResult) => void;
+}) {
+  const messages = useMessages();
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<ResetCreditChoice | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const credits = state.snapshot?.resetCredits;
+  const creditId = credits?.nextCreditId ?? undefined;
+  const [choice] = credits?.availableCount ? resetCreditChoices(
+    {
+      availableCount: credits.availableCount,
+      ...(credits.nextExpiresAt ? { nextExpiresAt: new Date(credits.nextExpiresAt * 1000).toISOString() } : {}),
+    },
+    { instanceId: ProviderInstanceId.make('codex'), ...(creditId ? { creditId } : {}) },
+    Date.now(),
+    true,
+    messages,
+  ) : [];
+  const enabled = !!choice && state.status === 'available' && !busy;
+  const canConfirm = dialogOpen && enabled && confirmation !== null && confirmation.input.creditId === creditId;
+
+  const redeem = async () => {
+    if (!canConfirm || resetInFlight) return;
+    setDialogOpen(false);
+    setBusy(true);
+    setStatus('');
+    resetInFlight = resetCodexLimits(creditId).finally(() => { resetInFlight = undefined; });
+    try {
+      const { message, limits } = await resetInFlight;
+      onRefresh(limits);
+      setStatus(message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {choice ? (
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <span>{choice.summary}</span>
+          <Button size="xs" variant="outline" disabled={!enabled} onClick={() => {
+            setConfirmation(choice);
+            setDialogOpen(true);
+          }}>
+            {busy ? 'Using…' : choice.actionLabel}
+          </Button>
+        </div>
+      ) : null}
+      {status ? <p role="status">{status}</p> : null}
+      <ResetCreditDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        choice={confirmation}
+        onConfirm={() => void redeem()}
+        disabled={!canConfirm}
+      />
+    </>
+  );
+}
+
+function ProviderLimits({ provider, state, codexSetup, onRetry, onRefreshCodex, dateTime }: {
   provider: Provider;
   state: ProviderState;
   codexSetup?: { environmentId: EnvironmentId; provider: ServerProvider };
   onRetry(): void;
+  onRefreshCodex(limits: ExecutorLimitsResult): void;
   dateTime: Intl.DateTimeFormat;
 }) {
   const gt = useGT();
@@ -165,6 +273,7 @@ function ProviderLimits({ provider, state, codexSetup, onRetry, dateTime }: {
           </div>
         );
       })}
+      {provider.executor === 'codex' ? <CodexReset state={state} onRefresh={onRefreshCodex} /> : null}
     </section>
   );
 }
@@ -204,15 +313,14 @@ export function UsageLimitsSection({ now, hiddenProviders }: { now: number; hidd
       return next;
     });
     for (const executor of requestExecutors) {
-      void readLimits(executor).then((result) => {
+      const request = executor === 'codex' && resetInFlight
+        ? resetInFlight.then(({ limits }) => limits)
+        : readLimits(executor);
+      void request.then((result) => {
         if (!current) return;
-        const snapshot = { windows: result.windows, checkedAt: Date.now() };
         setStates((previous) => ({
           ...previous,
-          [executor]: {
-            status: result.state,
-            snapshot: result.state === 'available' ? snapshot : previous[executor].snapshot,
-          },
+          [executor]: stateAfterCheck(previous[executor], result),
         }));
       });
     }
@@ -232,6 +340,10 @@ export function UsageLimitsSection({ now, hiddenProviders }: { now: number; hidd
             ? { codexSetup: { environmentId: environment.environmentId, provider: codex } }
             : {})}
           onRetry={() => setRecheck(value => value + 1)}
+          onRefreshCodex={result => setStates(previous => ({
+            ...previous,
+            codex: stateAfterCheck(previous.codex, result),
+          }))}
         />
       ))}
     </div>

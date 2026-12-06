@@ -6,6 +6,7 @@ pub mod error;
 pub mod types;
 
 use hoh_http_proxy::{ProxyInstallation, proxy_environment_for_child};
+use hoh_util_workspace_path::identity::DirectoryIdentity;
 use indexmap::IndexMap;
 use std::sync::Arc;
 
@@ -106,6 +107,17 @@ pub trait SubprocessRuntime: Send + Sync + 'static {
         &self,
         spec: SubprocessTerminalSpawnSpec,
     ) -> SubprocessFuture<'_, SubprocessTerminalHandle>;
+
+    /// Spawn only after confirming the opened directory matches the caller's workspace binding.
+    fn spawn_bound_terminal(
+        &self,
+        _spec: SubprocessTerminalSpawnSpec,
+        _identity: DirectoryIdentity,
+    ) -> SubprocessFuture<'_, SubprocessTerminalHandle> {
+        Box::pin(async {
+            Err("subprocess provider does not support bound terminal directories".into())
+        })
+    }
 }
 
 hoh_kernel::service!(pub Subprocess: dyn SubprocessRuntime = "subprocess");

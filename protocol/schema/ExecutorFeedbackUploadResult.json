@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecutorFeedbackUploadResult",
+  "type": "object",
+  "properties": {
+    "feedbackId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "feedbackId"
+  ],
+  "x-method": "hoh/executor/feedback/upload"
+}

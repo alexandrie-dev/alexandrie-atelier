@@ -3,21 +3,28 @@
 // `OrchestrationV2ThreadShell` (packages/contracts/src/orchestrationV2.ts), in their encoded JSON form.
 // One user message is one run; answers, tool steps, permission requests and questions are turn items.
 import { EXECUTOR_INSTANCES, runtimeModeOf, type HohAccessMode, type HohExecutor, type T3InteractionMode } from './config.ts';
-import { journalFiles, type ShownFile } from './composer.ts';
+import { journalFiles, journalQueuedPrompt, queuedJournalAttachments, type ShownFile } from './composer.ts';
+import { readPromptPresentation, type LocalContextRecord, type PromptContextExcerpt, type PromptPresentation } from './prompt-context.ts';
 import type { EngineQuestion } from './engine.ts';
 import { providerFailure } from './errors.ts';
 import { isAttachmentBootstrapTitle, selectTitleMessages, shortGeneratedTitle, titleSource, type ChatTitleMessage } from './chat-title.ts';
 import { isSecretaryThreadId, readSecretaryPromptPrefix } from './secretary-chat.ts';
-import { readThreadOrganization, type ThreadOrganization } from './thread-metadata.ts';
+import { readThreadOrganization, type ThreadOrganization, type ThreadWorktree } from './thread-metadata.ts';
 import type { SearchableMessage, SearchableTurnItem } from './thread-search.ts';
+import { nativeSubagentThreadId } from './native-subagents.ts';
+import { DELEGATED_COMPLETION_SOURCE, delegatedCompletionMessageId, delegatedParentNodeId } from './delegated-tasks.ts';
 import type { SessionListResult } from '../../../protocol/core.ts';
+import type { ProjectIconOverride, ThreadPullRequestLink } from '@t3tools/contracts';
 type SessionSideChat = NonNullable<SessionListResult['sessions'][number]['sideChat']>;
+type SessionForkOrigin = NonNullable<SessionListResult['sessions'][number]['forkOrigin']>;
+type SessionDelegation = NonNullable<SessionListResult['sessions'][number]['delegation']>;
 type ChatTitleKind = NonNullable<SessionListResult['sessions'][number]['chatTitle']>['kind'];
 
 export const HOH_PROJECT_ID = 'hoh-project';
 export const NO_PROJECT_TITLE = 'No project';
 const NODE_ID = 'hoh-node';
 const CLAUDE_SUBAGENT_PREFIX = 'subagent-claude-';
+const CODEX_SUBAGENT_PREFIX = 'subagent-codex-';
 const INLINE_TOOL_OUTPUT_LIMIT = 8_192;
 const TOOL_DETAIL_OUTPUT_LIMIT = 131_072;
 export const TOOL_OUTPUT_PAGE_SIZE = 16_384;
@@ -93,6 +100,8 @@ interface NativeSubagent {
   updatedAt: string;
 }
 
+type NativeSubagentDriver = 'claude' | 'codex';
+
 function codexHomeAgentName(agent: NativeSubagent): string {
   const title = agent.title;
   if (title && !title.startsWith('/root/')) return title;
@@ -126,7 +135,7 @@ function readGoal(value: unknown): Goal | null {
   const pauseReason = text(data.pauseReason).trim();
   return { objective, status, ...(pauseReason ? { pauseReason } : {}), tokensUsed: usage(data.tokensUsed), tokenBudget: usage(data.tokenBudget), timeUsedSeconds: usage(data.timeUsedSeconds) };
 }
-interface Run { id: string; ordinal: number; model?: string; userMessageId: string; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
+interface Run { id: string; ordinal: number; model?: string; userMessageId: string; explicitMessageId?: boolean; freshContext?: true; status: RunStatus; requestedAt: number; startedAt: number | null; completedAt: number | null; engineStartedAt?: number; useEngineStartOnStop?: boolean; lastJournalAt?: number; journalPromptSeq?: number; journalEndSeq?: number; tokenUsage?: TokenUsage; cacheCreationTokens?: number; interruptedOnShutdown?: boolean }
 export type Item = Record<string, any> & { id: string; type: string; status: Status; runId: string | null; ordinal: number };
 /** Items are appended in ordinal order. Removed transient rows can leave gaps. */
 function firstAtOrdinal(items: readonly Item[], ordinal: number) {
@@ -143,13 +152,15 @@ function firstAtOrdinal(items: readonly Item[], ordinal: number) {
 /** Attachment metadata used by the T3 timeline. */
 export type ShownAttachment = ShownFile | { readonly type: 'image'; readonly id: string; readonly name: string; readonly mimeType: string; readonly sizeBytes: number };
 
-function attachmentProjection(attachments: readonly ShownAttachment[]) {
-  const records = attachments.flatMap(attachment =>
+function attachmentProjection(attachments: readonly ShownAttachment[], context: readonly LocalContextRecord[] = []) {
+  const fileRecords = attachments.flatMap(attachment =>
     attachment.type === 'file' && attachment.contextId ? [{
       version: 1, kind: 'file', contextId: attachment.contextId, label: attachment.name.slice(0, 200),
       attachmentId: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
     }] : [],
   );
+  const fileIds = new Set(fileRecords.map(record => record.contextId));
+  const records = [...context.filter(record => !fileIds.has(record.contextId)), ...fileRecords];
   return {
     attachments: attachments.map(attachment => {
       if (attachment.type === 'image') return attachment;
@@ -159,7 +170,30 @@ function attachmentProjection(attachments: readonly ShownAttachment[]) {
     ...(records.length ? { context: { version: 1, records } } : {}),
   };
 }
-interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[] }
+interface Message { id: string; runId: string | null; role: 'user' | 'assistant' | 'system'; text: string; streaming: boolean; interrupted?: boolean; createdAt: number; updatedAt: number; attachments?: ShownAttachment[]; context?: readonly LocalContextRecord[] }
+interface DelegatedReport {
+  parentMessageSeq: number;
+  childTurnEndSeq: number;
+  title: string;
+  status: 'completed' | 'failed' | 'interrupted';
+  model: string | null;
+  result: string | null;
+  at: number;
+  steer?: 'sending' | 'idle-only' | 'applied' | 'unconfirmed';
+}
+interface MergeBack {
+  commandId: string;
+  sourceSessionId: string;
+  sourceTitle: string;
+}
+
+function readMergeBack(value: unknown): MergeBack | undefined {
+  const data = record(value);
+  const commandId = text(data.commandId);
+  const sourceSessionId = text(data.sourceSessionId);
+  const sourceTitle = text(data.sourceTitle).trim() || 'Related chat';
+  return commandId && sourceSessionId ? { commandId, sourceSessionId, sourceTitle } : undefined;
+}
 interface JournalTurn {
   id: unknown;
   runs: Run[];
@@ -170,6 +204,8 @@ interface MessageJournal { seq: number; turn: JournalTurn | null; hasImage?: boo
 interface Request {
   id: string; kind: string; status: 'pending' | 'resolved' | 'expired' | 'cancelled';
   createdAt: number; resolvedAt: number | null; decision?: string; answers?: Record<string, unknown>;
+  canAllowForSession?: boolean;
+  supportsRejectionFeedback?: boolean;
 }
 interface Live {
   attemptId: string;
@@ -337,6 +373,10 @@ export class ThreadModel {
   executor: HohExecutor;
   bindingKnown: boolean;
   sideChat: SessionSideChat | undefined;
+  forkOrigin: SessionForkOrigin | undefined;
+  delegation: SessionDelegation | undefined;
+  private inheritedThroughSeq = -1;
+  private pendingMergeBack: MergeBack | undefined;
   /** The engine explicitly reported a built-in agent rather than an external executor. */
   builtin = false;
   clearBinding() {
@@ -356,6 +396,8 @@ export class ThreadModel {
   pluginCreator?: boolean;
   /** The folder the chat works in, as its history records it (`working-directory/change`); null until known. */
   cwd: string | null = null;
+  worktree: ThreadWorktree | null = null;
+  pullRequests: readonly ThreadPullRequestLink[] = [];
   /** History was read from the engine (or the chat is new); until then only the shell row is known. */
   loaded = false;
   /** The model options the person chose for this chat (T3's reasoning level): shown in the chip and sent with every message. */
@@ -378,6 +420,14 @@ export class ThreadModel {
   private readonly seen = new Set<number>();
   private readonly runs: Run[] = [];
   private readonly runsById = new Map<string, Run>();
+  private readonly journalQueue = new Map<string, { firstSeq: number; lastSeq: number; attachments: ReturnType<typeof queuedJournalAttachments> }>();
+  private readonly steeringQueue = new Set<string>();
+  private readonly appliedSteers = new Map<string, { runId: string; targetRunId: string }>();
+  private steeringTarget?: { messageId: string; turn: number };
+  private readonly liveDelegatedWakes = new Map<string, number>();
+  private readonly delegatedReports = new Map<string, DelegatedReport>();
+  private queueHoldRevision = 0;
+  private queueHeld = false;
   private kimiJournalModel: string | undefined;
   private journalTurn: JournalTurn | null = null;
   private readonly journalTurnsById = new Map<unknown, JournalTurn>();
@@ -386,9 +436,13 @@ export class ThreadModel {
   private readonly itemsById = new Map<string, Item>();
   /** Full tool text is kept out of thread snapshots and fetched only by a scoped page request. */
   private readonly fullToolOutputs = new Map<string, string>();
+  private readonly commandOutputAddresses = new WeakMap<Item, { turn: number; callId: string }>();
   private readonly itemsByRun = new Map<string, Set<Item>>();
   private readonly childrenByParent = new Map<string, Set<Item>>();
   private readonly codexSubagents = new Map<string, NativeSubagent>();
+  private readonly nativeSubagentItems = new Map<string, Map<string, Item>>();
+  private readonly nativeSubagentRevisions = new Map<string, number>();
+  private readonly nativeSubagentTimelines = new Map<string, NativeSubagentTimeline>();
   /** Current-process Claude task identities observed in live typed telemetry. Replay never arms Stop. */
   private readonly claudeNativeTasks = new Map<string, { taskId: string; toolUseId: string; runId: string | null }>();
   private currentClaudeTaskLaunch: string | null = null;
@@ -410,6 +464,10 @@ export class ThreadModel {
   private readonly calls = new Map<string, string>();
   private readonly backgroundJobs = new Map<string, string>();
   private nativeSessionId: string | null = null;
+
+  codexFeedbackSessionId() {
+    return this.bindingKnown && !this.builtin && this.executor === 'codex' ? this.nativeSessionId : null;
+  }
   private goal: Goal | null = null;
   /** Name and input of each tool call by the engine's call id: a permission request names its call. */
   private readonly toolInputs = new Map<string, { name: string; args: Record<string, any>; itemId: string }>();
@@ -418,7 +476,7 @@ export class ThreadModel {
   /** Messages T3 sent that the engine has not echoed yet: T3's id is kept for the echo. */
   private readonly outgoing: { text: string; messageId: string; at: number }[] = [];
   private readonly echoed = new Map<string, string>();
-  private readonly kimiCancelledReceipts = new Set<string>();
+  private readonly cancelledReceipts = new Set<string>();
   private readonly editableMessages = new Map<string, { engineId: string; authoringPrefix?: string }>();
   private peakContextTokens?: number;
   private reportedCostUsd?: number;
@@ -457,6 +515,28 @@ export class ThreadModel {
     return true;
   }
   stopRunId(ordinal: number) { return this.runs.find(run => run.ordinal === ordinal)?.id; }
+  engineStopRunId(ordinal: number) {
+    const run = this.runs.find(candidate => candidate.ordinal === ordinal);
+    if (!run) return undefined;
+    const nativeId = this.engineMessageId(run);
+    return nativeId === undefined ? run.id : `run-${nativeId}`;
+  }
+  private engineMessageId(run: Run) {
+    const saved = this.editableMessages.get(run.userMessageId);
+    if (saved) return saved.engineId;
+    for (const [engineId, localId] of this.echoed) {
+      if (localId === run.userMessageId) return engineId;
+    }
+    return undefined;
+  }
+  forceStopMessageId(runId?: string): string | undefined {
+    if (this.builtin || this.archivedAt !== null) return undefined;
+    const last = this.runs.findLast(run => run.status !== 'queued'
+      && (run.journalPromptSeq === undefined || run.journalPromptSeq > this.inheritedThroughSeq));
+    if (!last || (runId !== undefined && last.id !== runId)) return undefined;
+    // The engine checks its claimed prompt, including when its receipt never reached the window.
+    return this.engineMessageId(last) ?? (last.explicitMessageId ? last.userMessageId : undefined);
+  }
   hasPendingStopRequest() {
     const run = this.stopRun();
     return !!run && this.item('item-stop-request-' + run.id)?.type === 'run_interrupt_request';
@@ -485,7 +565,7 @@ export class ThreadModel {
     this.executor = seed.executor ?? 'claude';
     this.bindingKnown = seed.bindingKnown ?? true;
     this.modelConfirmed = this.bindingKnown && seed.model !== 'unknown';
-    this.interactionMode = this.executor !== 'claude' ? 'default' : seed.interactionMode ?? 'default';
+    this.interactionMode = (this.executor === 'claude' || this.executor === 'codex') ? seed.interactionMode ?? 'default' : 'default';
     this.projectId = seed.projectId ?? HOH_PROJECT_ID;
   }
 
@@ -535,7 +615,7 @@ export class ThreadModel {
   private addItem(item: Item) {
     this.items.push(item);
     if (!this.itemsById.has(item.id)) this.itemsById.set(item.id, item);
-    if (itemIsOpen(item.status)) this.openItems.add(item);
+    if (itemIsOpen(item.status) && item.type !== 'subagent') this.openItems.add(item);
     if (item.parentItemId == null) {
       this.rootItems.push(item);
       if (isSubagentCall(item)) this.rootSubagents.add(item);
@@ -579,7 +659,15 @@ export class ThreadModel {
     if (message.role === 'user') this.userMessages++;
   }
 
-  private currentRun() { return this.runs.at(-1); }
+  private currentRun() {
+    const latest = this.runs.at(-1);
+    if (this.builtin || this.executor === 'kimi') return latest;
+    const claimed = this.journalTurn?.runs.at(-1);
+    if (claimed?.status === 'running' || claimed?.status === 'waiting') return claimed;
+    if (latest?.status !== 'queued' && latest?.status !== 'failed') return latest;
+    return this.runs.findLast(run => run.status === 'running' || run.status === 'waiting')
+      ?? (latest.status === 'queued' ? this.runs.findLast(run => run.status !== 'queued') : latest);
+  }
   latestKimiJournalModel() { return this.kimiJournalModel; }
   private isKimiJournal() {
     return this.executor === 'kimi' || this.kimiJournalModel !== undefined || this.journalTurn?.kimiRequestedModel !== undefined;
@@ -627,9 +715,14 @@ export class ThreadModel {
    * The person sent this from T3: shown at once, with its pictures; the engine's echo of it (same id, or `sent`: the text
    * as it went to the engine) is not shown again.
    */
-  sendLocal(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], sent = value) {
-    this.addUserMessage(messageId, value, at, attachments, this.executor === 'kimi');
-    this.currentRun()!.useEngineStartOnStop = true;
+  sendLocal(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], sent = value, explicitId = false, context?: readonly LocalContextRecord[], freshContext = false) {
+    const status = this.currentRun()?.status;
+    const queued = this.executor === 'kimi' || (!this.builtin
+      && (status === 'running' || status === 'waiting' || this.runs.at(-1)?.status === 'queued'));
+    this.addUserMessage(messageId, value, at, attachments, queued, context, freshContext);
+    const run = this.runs.at(-1)!;
+    run.useEngineStartOnStop = true;
+    run.explicitMessageId = explicitId;
     this.outgoing.push({ text: sent, messageId, at });
     this.touch(at);
   }
@@ -637,17 +730,15 @@ export class ThreadModel {
   /** The engine's id of a message sent from T3 (the `session/prompt` result). */
   receipt(engineId: string, messageId: string) {
     const index = this.outgoing.findIndex(entry => entry.messageId === messageId);
-    if (this.executor === 'kimi') {
-      if (this.kimiCancelledReceipts.delete(engineId)) {
-        this.discardKimiPrompt(messageId);
-        return false;
-      }
-      if (index < 0 && !this.runsById.has('run-' + messageId)) return false;
+    if (this.cancelledReceipts.delete(engineId)) {
+      this.discardPendingPrompts(new Set([messageId]));
+      return false;
     }
+    if (index < 0 && !this.runsById.has('run-' + messageId)) return false;
     this.echoed.set(engineId, messageId);
     this.clearKimiPromptUnconfirmed(messageId);
     if (index >= 0) this.outgoing.splice(index, 1);
-    if (!this.outgoing.length) this.kimiCancelledReceipts.clear();
+    if (!this.outgoing.length) this.cancelledReceipts.clear();
     return true;
   }
 
@@ -656,8 +747,25 @@ export class ThreadModel {
     return !!message && this.messageJournal.has(message);
   }
 
+  journalUserText(engineId: string) {
+    if (!this.hasJournalMessage(engineId)) return undefined;
+    return this.messagesById.get(this.echoed.get(engineId) ?? engineId)?.text;
+  }
+
   prepareSendRetry(messageId: string) {
     this.echoed.set(messageId, messageId);
+  }
+
+  restoreQueuedMessage(messageId: string, at: number) {
+    const run = this.runsById.get('run-' + messageId);
+    const error = this.item('item-error-' + messageId);
+    if (run?.status !== 'failed' || error?.failure?.code !== 'queue-recovery') return false;
+    this.removeItem(error);
+    run.status = 'queued';
+    run.completedAt = null;
+    const item = this.item('item-' + messageId);
+    if (item) this.settleItem(item, 'pending', at);
+    return true;
   }
 
   hasKimiPromptEcho(messageId: string) {
@@ -699,7 +807,7 @@ export class ThreadModel {
   sendFailed(messageId: string, at: number, error?: unknown, afterReplay = false) {
     const index = this.outgoing.findIndex(entry => entry.messageId === messageId);
     if (index >= 0) this.outgoing.splice(index, 1);
-    if (!this.outgoing.length) this.kimiCancelledReceipts.clear();
+    if (!this.outgoing.length) this.cancelledReceipts.clear();
     const run = this.runsById.get('run-' + messageId);
     if (this.executor === 'kimi' && !run && !afterReplay) return;
     if (run && (run.status === 'running' || run.status === 'queued')) { run.status = 'failed'; run.completedAt = at; }
@@ -709,38 +817,55 @@ export class ThreadModel {
     const uncertain = afterReplay || failure.code === null || ['connecting', 'reconnecting', 'connection-interrupted', 'failed', 'request-timeout'].includes(failure.code);
     this.addItem({
       ...this.base('item-error-' + messageId, 'error', 'failed', at, run?.id ?? null),
-      title: uncertain ? 'Delivery unconfirmed' : 'Message not sent',
+      title: uncertain || failure.code === 'queue-recovery' || failure.code === 'steer-unconfirmed' ? 'Delivery unconfirmed' : 'Message not sent',
       failure: uncertain
         ? { ...failure, message: 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.' }
         : failure,
     });
-    this.running = this.executor === 'kimi' && this.activeRunId() !== null;
+    this.running = this.activeRunId() !== null || (!this.queueHeld && this.runs.at(-1)?.status === 'queued');
     this.touch(at);
   }
 
   /** A user message from the engine: a new run starts with it, unless it is the echo of one sent from T3. */
-  private userMessage(engineId: string, value: string, at: number, startsTurn = false, files: ShownFile[] = []) {
+  private userMessage(engineId: string, value: string, at: number, startsTurn = false, files: ShownFile[] = [], presentation?: PromptPresentation, edit?: { text: string; hasImages: boolean }, freshContext = false, internal = false) {
     const start = this.pendingTurnStart;
     this.pendingTurnStart = null;
-    const known = this.echoed.get(engineId);
-    const pending = this.outgoing.findIndex(entry => known ? entry.messageId === known : entry.text === value);
+    const explicit = this.runsById.get('run-' + engineId)?.explicitMessageId === true;
+    const known = this.echoed.get(engineId) ?? (explicit || internal ? engineId : undefined);
+    let pending = internal ? -1 : this.outgoing.findIndex(entry => entry.messageId === (known ?? engineId));
+    if (!known && pending < 0) pending = this.outgoing.findIndex(entry => entry.text === value
+      && (this.executor === 'kimi' || this.runsById.get('run-' + entry.messageId)?.explicitMessageId !== true));
     if (known && pending >= 0) this.outgoing.splice(pending, 1);
     const messageId = known ?? (pending >= 0 ? this.outgoing.splice(pending, 1)[0].messageId : 'msg-' + engineId);
     this.clearKimiPromptUnconfirmed(messageId);
     this.echoed.set(engineId, messageId);
-    if (startsTurn) {
+    if (startsTurn && !internal) {
       const authoringPrefix = isSecretaryThreadId(this.id) ? readSecretaryPromptPrefix(value)
         : this.pluginAuthoringPrefixes.find(prefix => value.startsWith(prefix));
       this.editableMessages.set(messageId, { engineId, authoringPrefix });
     }
     const run = this.runsById.get('run-' + messageId);
     if (run) {
-      if (files.length) {
+      if (freshContext) {
+        run.freshContext = true;
+        const item = this.item('item-' + messageId);
+        if (item) item.freshContext = true;
+      }
+      // The new prompt owns this turn/start, so the prior run stays settled.
+      if (start !== null) this.reopened = null;
+      if (edit || files.length || presentation) {
         const message = this.messagesById.get(messageId);
         if (message) {
-          message.attachments = [...(message.attachments ?? []).filter(attachment => attachment.type === 'image'), ...files];
+          if (edit || files.length) {
+            const images = edit?.hasImages === false ? [] : (message.attachments ?? []).filter(attachment => attachment.type === 'image');
+            message.attachments = [...images, ...files];
+          }
+          if (edit || presentation) { message.text = edit?.text ?? presentation?.text ?? message.text; message.context = presentation?.records; }
           const item = this.item('item-' + messageId);
-          if (item) Object.assign(item, attachmentProjection(message.attachments));
+          if (item) {
+            const projection = attachmentProjection(message.attachments ?? [], message.context);
+            Object.assign(item, { text: message.text, context: projection.context }, projection);
+          }
         }
       }
       if (this.pendingStartJournal?.run === run) this.pendingStartJournal = null;
@@ -755,6 +880,14 @@ export class ThreadModel {
         }
       }
       if (run.status === 'queued') {
+        const previous = this.currentRun();
+        const message = previous && this.messagesById.get(previous.userMessageId);
+        if (previous?.status === 'running' && previous !== run && message && !this.messageJournal.has(message)) {
+          previous.status = 'queued';
+          previous.startedAt = null;
+          const item = this.item('item-' + previous.userMessageId);
+          if (item) { item.inputIntent = 'queued_turn'; this.settleItem(item, 'pending', at); }
+        }
         run.status = 'running';
         run.startedAt = run.requestedAt;
         const item = this.item('item-' + messageId);
@@ -774,7 +907,7 @@ export class ThreadModel {
     const hasSavedSend = typeof saved === 'number' && Number.isFinite(saved) && saved > 0 && saved <= at;
     // Legacy journals have no local send time. The user message event is the
     // earliest durable evidence of this particular prompt.
-    this.addUserMessage(messageId, value, hasSavedSend ? saved : at, files);
+    this.addUserMessage(messageId, edit?.text ?? presentation?.text ?? value, hasSavedSend ? saved : at, files, false, presentation?.records, freshContext, internal);
     const replayedRun = this.currentRun()!;
     replayedRun.lastJournalAt = at;
     if (hasSavedSend) {
@@ -784,13 +917,13 @@ export class ThreadModel {
     return replayedRun;
   }
 
-  private addUserMessage(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], queued = false) {
-    if (isSecretaryThreadId(this.id)) {
+  private addUserMessage(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], queued = false, context?: readonly LocalContextRecord[], freshContext = false, internal = false) {
+    if (!internal && isSecretaryThreadId(this.id)) {
       const prefix = readSecretaryPromptPrefix(value);
       if (prefix) value = value.slice(prefix.length);
     }
     // The journal keeps the full first prompt for the harness. The message bubble shows the user's words.
-    if (this.pluginAuthoringPrefixes.length && this.userMessageCount() === 0) {
+    if (!internal && this.pluginAuthoringPrefixes.length && this.userMessageCount() === 0) {
       const authoringPrefix = this.pluginAuthoringPrefixes.find(prefix => value.startsWith(prefix));
       this.pluginCreator = this.pluginCreator === true || authoringPrefix !== undefined;
       if (authoringPrefix) value = value.slice(authoringPrefix.length);
@@ -814,14 +947,16 @@ export class ThreadModel {
     const model = this.modelConfirmed ? this.model : undefined;
     if (model === undefined) this.runsWithoutModel = true;
     const run: Run = { id: 'run-' + messageId, ordinal: this.runs.length + 1, model, userMessageId: messageId, status: queued ? 'queued' : 'running', requestedAt: at, startedAt: queued ? null : at, completedAt: null };
+    if (freshContext) run.freshContext = true;
     this.runs.push(run);
     this.runsById.set(run.id, run);
     // A stream notification can precede the durable user message that creates its run.
     if (!this.isKimiJournal()) this.linkLiveItems(run, String(run.ordinal));
-    this.addMessage({ id: messageId, runId: run.id, role: 'user', text: value, streaming: false, createdAt: at, updatedAt: at, ...(attachments.length ? { attachments } : {}) });
-    this.addItem({
+    this.addMessage({ id: messageId, runId: run.id, role: internal ? 'system' : 'user', text: value, streaming: false, createdAt: at, updatedAt: at, ...(attachments.length ? { attachments } : {}), ...(context ? { context } : {}) });
+    if (!internal) this.addItem({
       ...this.base('item-' + messageId, 'user_message', queued ? 'pending' : 'completed', at, run.id),
-      createdBy: 'user', creationSource: 'web', messageId, inputIntent: queued ? 'queued_turn' : 'turn_start', text: value, ...attachmentProjection(attachments),
+      createdBy: 'user', creationSource: 'web', messageId, inputIntent: queued ? 'queued_turn' : 'turn_start', text: value,
+      ...(freshContext ? { freshContext: true } : {}), ...attachmentProjection(attachments, context),
     });
     this.running = true;
   }
@@ -879,6 +1014,7 @@ export class ThreadModel {
     const existing = this.item(id);
     if (!value) {
       if (existing) this.removeItem(existing);
+      if (parentItemId) this.markSubagentChanged(parentItemId);
       return;
     }
     if (existing) {
@@ -887,6 +1023,7 @@ export class ThreadModel {
     } else if (!this.item('item-r-' + messageId)) {
       this.addItem({ ...this.base(id, 'reasoning', 'completed', at, runId, parentItemId), text: value, streaming: false });
     }
+    if (parentItemId) this.markSubagentChanged(parentItemId);
   }
 
   private consumeLivePart(attempt: string, kind: 'text' | 'reasoning') {
@@ -919,7 +1056,9 @@ export class ThreadModel {
 
   private markSubagentChanged(parentItemId: string) {
     const parent = this.item(parentItemId);
-    if (!parent || !isSubagentCall(parent) || this.changedSubagents.has(parent)) return;
+    if (!parent || !isSubagentCall(parent)) return;
+    this.markNativeSubagentChanged(CLAUDE_SUBAGENT_PREFIX + parent.id);
+    if (this.changedSubagents.has(parent)) return;
     if (this.changedSubagents.size) {
       // A nested Task's output can be embedded in its parent's output. Fold either end of
       // that link in event order, even when nobody read a snapshot between the two changes.
@@ -930,6 +1069,10 @@ export class ThreadModel {
       }
     }
     this.changedSubagents.add(parent);
+  }
+
+  private markNativeSubagentChanged(id: string) {
+    this.nativeSubagentRevisions.set(id, (this.nativeSubagentRevisions.get(id) ?? 0) + 1);
   }
 
   /** Fold a burst of child events once, when a timeline reader needs their transcript. */
@@ -972,8 +1115,8 @@ export class ThreadModel {
     const time = iso(at);
     const reopened = previous !== undefined && !itemIsOpen(previous.status) && itemIsOpen(status);
     const prompt = text(update.prompt).trim().slice(0, 4_096) || previous?.prompt || '';
-    this.codexSubagents.set(id, {
-      id: 'subagent-codex-' + id,
+    const agent: NativeSubagent = {
+      id: CODEX_SUBAGENT_PREFIX + id,
       runId: reopened || !previous ? this.currentRun()?.id ?? null : previous.runId,
       status,
       title: text(update.title).trim().slice(0, 300) || previous?.title || prompt.split('\n')[0].slice(0, 100) || null,
@@ -983,8 +1126,82 @@ export class ThreadModel {
       startedAt: reopened || !previous ? time : previous.startedAt,
       completedAt: itemIsOpen(status) ? null : previous?.completedAt ?? time,
       updatedAt: time,
-    });
+    };
+    this.codexSubagents.set(id, agent);
+    this.updateNativeSubagentItem(agent.id, update.item, at);
+    this.markNativeSubagentChanged(agent.id);
+    const cardId = 'item-' + agent.id;
+    const card = this.item(cardId);
+    const detail = {
+      title: agent.title || codexHomeAgentName(agent), status: agent.status, prompt: agent.prompt, result: agent.result,
+      startedAt: agent.startedAt, updatedAt: agent.updatedAt, completedAt: agent.completedAt, runId: agent.runId,
+    };
+    if (card) {
+      if (agent.runId !== null && card.runId !== agent.runId) this.linkItemToRun(card, agent.runId);
+      Object.assign(card, detail);
+    } else {
+      this.addItem({
+        ...this.base(cardId, 'subagent', agent.status, at, agent.runId), ...detail,
+        subagentId: agent.id, origin: 'provider_native', driver: 'codex', providerInstanceId: EXECUTOR_INSTANCES.codex,
+        childThreadId: nativeSubagentThreadId(this.id, agent.id),
+      });
+    }
     return true;
+  }
+
+  private updateNativeSubagentItem(agentId: string, value: unknown, at: number): boolean {
+    const source = record(value);
+    const key = text(source.id);
+    const kind = source.kind;
+    if (!key || !['message', 'reasoning', 'tool'].includes(kind)) return false;
+    let items = this.nativeSubagentItems.get(agentId);
+    if (!items) this.nativeSubagentItems.set(agentId, items = new Map());
+    const previous = items.get(key);
+    const status = NATIVE_SUBAGENT_STATUSES.find(status => status === source.status);
+    if (!status || (previous && !itemIsOpen(previous.status) && itemIsOpen(status))) return false;
+    const id = 'native-item-' + key;
+    const type = kind === 'message' ? 'assistant_message' : kind === 'reasoning' ? 'reasoning' : 'dynamic_tool';
+    const item = previous ?? this.base(id, type, status, at, null);
+    Object.assign(item, {
+      status, updatedAt: iso(at), completedAt: itemIsOpen(status) ? null : iso(at),
+      ...(kind === 'tool'
+        ? { toolName: text(source.title).trim() || null, input: text(source.input), output: text(source.text) }
+        : { text: text(source.text), streaming: itemIsOpen(status), ...(kind === 'message' ? { messageId: id } : {}) }),
+    });
+    items.set(key, item);
+    this.markNativeSubagentChanged(agentId);
+    return true;
+  }
+
+  private updateLateClaudeSubagent(value: unknown, at: number): boolean {
+    const update = record(value);
+    const callId = this.toolInputs.get(text(update.id))?.itemId;
+    const call = callId ? this.item(callId) : undefined;
+    if (!call || !this.rootSubagents.has(call)) return false;
+    const source = record(update.item);
+    const toolId = source.kind === 'tool' ? this.toolInputs.get(text(source.id))?.itemId : undefined;
+    const tool = toolId ? this.item(toolId) : undefined;
+    if (tool && tool.parentItemId === call.id) {
+      const status = NATIVE_SUBAGENT_STATUSES.find(status => status === source.status);
+      if (!status) return false;
+      const output = text(source.text);
+      tool.subagentOutput = output;
+      this.fullToolOutputs.set(tool.id, output);
+      Object.assign(tool, boundedToolOutput(output, TOOL_DETAIL_OUTPUT_LIMIT));
+      this.settleItem(tool, status, at);
+      this.markSubagentChanged(call.id);
+      return true;
+    }
+    return this.updateNativeSubagentItem(CLAUDE_SUBAGENT_PREFIX + call.id, source, at);
+  }
+
+  private proposePlan(id: string, planId: string, markdown: string, at: number, runId: string | null, parentItemId?: string | null) {
+    if (this.item(id)) return;
+    for (const plan of this.plans) {
+      if (plan.status === 'active') plan.status = 'superseded';
+    }
+    this.plans.push({ id: planId, threadId: this.id, runId, nodeId: NODE_ID, kind: 'proposed_plan', status: 'active', markdown });
+    this.addItem({ ...this.base(id, 'proposed_plan', 'completed', at, runId, parentItemId), planId, markdown, streaming: false });
   }
 
   private toolCall(data: Record<string, any>, at: number, runId: string | null) {
@@ -992,16 +1209,11 @@ export class ThreadModel {
     const callId = String(data.turn ?? '') + ':' + rawId;
     if (this.calls.has(callId)) return;
     const name = text(data.name); const args = argumentsOf(data.arguments);
-    const id = 'item-tool-' + callId.replace(/[^A-Za-z0-9_.:-]/g, '_');
+    const id = 'item-tool-' + callId.replace(/[^A-Za-z0-9_.:-]/g, char => '%' + char.charCodeAt(0).toString(16).padStart(4, '0'));
     const parentItemId = this.parentItem(data);
     if (name === 'ExitPlanMode' && text(args.plan).trim()) {
-      const markdown = text(args.plan).trim();
       const planId = 'plan-' + callId.replace(/[^A-Za-z0-9_.:-]/g, '_');
-      for (const plan of this.plans) {
-        if (plan.status === 'active') plan.status = 'superseded';
-      }
-      this.plans.push({ id: planId, threadId: this.id, runId, nodeId: NODE_ID, kind: 'proposed_plan', status: 'active', markdown });
-      this.addItem({ ...this.base(id, 'proposed_plan', 'completed', at, runId, parentItemId), planId, markdown, streaming: false });
+      this.proposePlan(id, planId, text(args.plan).trim(), at, runId, parentItemId);
       return;
     }
     const path = text(args.file_path ?? args.path ?? args.filePath ?? args.notebook_path);
@@ -1026,6 +1238,9 @@ export class ThreadModel {
     }
     this.calls.set(callId, id);
     this.toolInputs.set(rawId, { name, args, itemId: id });
+    if (item.type === 'command_execution' && parentItemId === null && Number.isSafeInteger(data.turn) && data.turn > 0) {
+      this.commandOutputAddresses.set(item, { turn: data.turn, callId: rawId });
+    }
     this.addItem(item);
     if (parentItemId) this.markSubagentChanged(parentItemId);
   }
@@ -1132,18 +1347,25 @@ export class ThreadModel {
       let reportedCostUsd: number | undefined;
       // A live result can arrive before replay reaches older pages. Fold cumulative amounts
       // in journal order, counting each provider result once and treating a drop as a reset.
-      for (const [, { ledger, source, total }] of [...this.reportedCosts].sort(([a], [b]) => a - b)) {
+      for (const [seq, { ledger, source, total }] of [...this.reportedCosts].sort(([a], [b]) => a - b)) {
         const key = JSON.stringify([ledger, source]);
         if (source && sources.has(key)) continue;
         if (source) sources.add(key);
         const previous = ledgers.get(ledger) ?? 0;
-        reportedCostUsd = (reportedCostUsd ?? 0) + (total >= previous ? total - previous : total);
+        if (seq > this.inheritedThroughSeq) reportedCostUsd = (reportedCostUsd ?? 0) + (total >= previous ? total - previous : total);
         ledgers.set(ledger, total);
       }
       this.reportedCostUsd = reportedCostUsd;
       this.reportedCostChanged = false;
     }
-    return { prompts: this.echoed.size, peakContextTokens: this.peakContextTokens, reportedCostUsd: this.reportedCostUsd };
+    let prompts = this.echoed.size;
+    if (this.inheritedThroughSeq >= 0) {
+      for (const id of this.echoed.values()) {
+        const seq = this.runsById.get('run-' + id)?.journalPromptSeq;
+        if (seq !== undefined && seq <= this.inheritedThroughSeq) prompts--;
+      }
+    }
+    return { prompts, peakContextTokens: this.peakContextTokens, reportedCostUsd: this.reportedCostUsd };
   }
 
   private endTurn(reason: string, at: number, error?: unknown, cause?: unknown, rawUsage?: unknown, journalRun?: Run | null) {
@@ -1244,7 +1466,8 @@ export class ThreadModel {
         failure,
       });
     }
-    this.running = journalRun !== undefined && latest !== run && (latest?.status === 'queued' || latest?.status === 'running' || latest?.status === 'waiting');
+    this.running = journalRun !== undefined && latest !== run && (
+      (latest?.status === 'queued' && !this.queueHeld) || latest?.status === 'running' || latest?.status === 'waiting');
   }
 
   clearClaudeSubagentTasks() {
@@ -1307,7 +1530,14 @@ export class ThreadModel {
     for (const [itemId] of matches) {
       this.claudeNativeTasks.delete(itemId);
       const item = matches.length === 1 ? this.item(itemId) : undefined;
-      if (item && outcome) this.settleItem(item, outcome, at);
+      if (item && outcome) {
+        this.settleItem(item, outcome, at);
+        const children = [...(this.childrenByParent.get(itemId) ?? []), ...(this.nativeSubagentItems.get(CLAUDE_SUBAGENT_PREFIX + itemId)?.values() ?? [])];
+        for (const child of children) {
+          if (itemIsOpen(child.status)) this.settleItem(child, 'interrupted', at);
+        }
+        this.markSubagentChanged(itemId);
+      }
     }
     return matches.length > 0;
   }
@@ -1315,10 +1545,114 @@ export class ThreadModel {
   /** One durable session event of the engine (`session/events` or `session.event`). Returns whether it changed the thread. */
   applyEvent(event: { seq?: unknown; type?: unknown; time?: unknown; data?: unknown }, acceptEngineTitle = false, liveEvent = false): boolean {
     const seq = event?.seq as number;
-    if (!Number.isSafeInteger(seq) || this.seen.has(seq)) return false;
+    if (!Number.isSafeInteger(seq)) return false;
+    const queuedUser = !this.builtin && journalQueuedPrompt(this.id, event);
+    const cancelled = event.type === 'plugin:external-harness/inbox-cancelled' || event.type === 'plugin:external-harness/kimi-inbox-cancelled';
+    const queueHold = event.type === 'plugin:external-harness/queue-hold';
+    if (this.seen.has(seq) && !queuedUser && !cancelled && !queueHold) return false;
     this.seen.add(seq);
     const at = typeof event.time === 'number' && event.time > 0 ? event.time : Date.now();
     const data = record(event.data);
+    if (event.type === 'plugin:external-harness/steering-ready') {
+      const messageId = text(data.messageId);
+      if (this.executor !== 'codex' || data.sessionId !== this.id || !messageId
+        || !Number.isSafeInteger(data.turn) || this.journalTurn?.id !== data.turn) return false;
+      this.steeringTarget = { messageId, turn: data.turn };
+      return true;
+    }
+    if (event.type === 'plugin:external-harness/delegated-completion-steer') {
+      const childId = text(data.childSessionId);
+      const report = this.delegatedReports.get(childId);
+      if (data.sessionId !== this.id || !report || report.childTurnEndSeq !== data.childTurnEndSeq
+        || data.messageId !== delegatedCompletionMessageId(childId) || !text(data.targetMessageId)) return false;
+      const status = data.status === 'sending' && !liveEvent ? 'unconfirmed'
+        : data.status === 'rejected' ? 'idle-only' : data.status;
+      if (status !== 'sending' && status !== 'idle-only' && status !== 'applied' && status !== 'unconfirmed') return false;
+      report.steer = status;
+      const noticeId = 'item-delegated-completion-unconfirmed-' + childId;
+      const notice = this.item(noticeId);
+      if (status === 'applied' || status === 'unconfirmed') this.finishDelegatedWake(childId, report.childTurnEndSeq);
+      if (status === 'unconfirmed' && !notice) this.addItem({
+        ...this.base(noticeId, 'system_notice', 'completed', at, null),
+        message: 'Codex did not confirm delivery of the report from “' + report.title + '”.', level: 'warning',
+      });
+      if (status !== 'unconfirmed' && notice) this.removeItem(notice);
+      return true;
+    }
+    if (event.type === 'plugin:external-harness/queued-user-steer') {
+      if (data.sessionId !== this.id) return false;
+      const id = text(data.messageId);
+      const target = text(data.targetMessageId);
+      if (!id || !target) return false;
+      if (data.status === 'sending') {
+        this.steeringQueue.add(id);
+        return true;
+      }
+      this.steeringQueue.delete(id);
+      if (data.status === 'rejected') return true;
+      if (data.status === 'unconfirmed' && this.journalQueue.delete(id)) {
+        this.sendFailed(id, at, { code: 'steer-unconfirmed', message: 'Codex did not confirm delivery of this steer. Check this conversation before sending it again.' });
+        return true;
+      }
+      if (data.status !== 'applied') return false;
+      const run = this.runsById.get('run-' + (this.echoed.get(target) ?? target));
+      const source = journalQueuedPrompt(this.id, { type: 'plugin:external-harness/queued-user', data });
+      if (!run || source?.message.id !== id || source.message.source.kind !== 'user') return false;
+      const commandId = text(data.commandId);
+      if (commandId) this.appliedSteers.set(commandId, { runId: 'run-' + id, targetRunId: run.id });
+      const previous = this.messagesById.get(id);
+      const message = source.message;
+      const context = readPromptPresentation(message.source.promptPresentation);
+      const attachments = previous?.attachments ?? queuedJournalAttachments(message.content).map(entry => entry.attachment);
+      const value = typeof message.source.queuedEditText === 'string'
+        ? message.source.queuedEditText : context?.text ?? contentText(message.content);
+      this.discardPendingPrompts(new Set([id]));
+      this.addMessage({ id, runId: run.id, role: 'user', text: value, attachments, context: context?.records,
+        streaming: false, createdAt: at, updatedAt: at });
+      this.addItem({ ...this.base('item-' + id, 'user_message', 'completed', at, run.id),
+        createdBy: 'user', creationSource: 'web', messageId: id, inputIntent: 'promoted_queued_to_steer', text: value,
+        ...attachmentProjection(attachments, context?.records),
+      });
+      return true;
+    }
+    if (queuedUser) {
+      const { message, edited } = queuedUser;
+      const id: string = message.id;
+      const internal = message.source.kind === DELEGATED_COMPLETION_SOURCE;
+      if (internal && (edited || id !== delegatedCompletionMessageId(text(message.source.childSessionId)))) return false;
+      const admitted = this.journalQueue.get(id);
+      if (this.hasJournalMessage(id) || (edited && !admitted) || (admitted && seq <= admitted.lastSeq)) return false;
+      const attachments = queuedJournalAttachments(message.content);
+      this.journalQueue.set(id, { firstSeq: admitted?.firstSeq ?? seq, lastSeq: seq, attachments });
+      const run = this.runsById.get('run-' + id);
+      const presentation = readPromptPresentation(message.source.promptPresentation);
+      const value = typeof message.source.queuedEditText === 'string' ? message.source.queuedEditText
+        : presentation?.text ?? contentText(message.content);
+      const files = attachments.map(entry => entry.attachment);
+      if (!run) {
+        const saved = this.promptTimes[id];
+        const sentAt = typeof saved === 'number' && saved > 0 && saved <= at ? saved : at;
+        this.addUserMessage(id, value, sentAt, files, true, presentation?.records, message.source.freshContext === true, internal);
+        this.runsById.get('run-' + id)!.explicitMessageId = true;
+      } else if (edited || !liveEvent) {
+        const existing = this.messagesById.get(id)?.attachments ?? [];
+        const shown = attachments.map(({ attachment: file, block }, index) => {
+          const previous = existing[index];
+          const previousRef = record(admitted?.attachments[index]?.block.attachment).attachmentId;
+          return file.type === 'image' && previous?.type === 'image' && previousRef !== undefined
+            && previousRef === record(block.attachment).attachmentId ? previous : file;
+        });
+        this.updateEditedMessage(id, value, shown, presentation?.records, at);
+      }
+      if (run && liveEvent) {
+        this.echoed.set(id, id);
+        this.clearKimiPromptUnconfirmed(id);
+      } else {
+        this.receipt(id, id);
+      }
+      if (this.queueHeld) this.restoreHeldJournalQueue(at);
+      return true;
+    }
     if (event.type === 'plugin:hoh-external-harness/telemetry') {
       const taskChanged = this.applyClaudeTaskTelemetry(data, at, liveEvent);
       return this.recordReportedCost(data, seq) || taskChanged;
@@ -1330,18 +1664,68 @@ export class ThreadModel {
       return true;
     }
     if (event.type === 'plugin:hoh-external-harness/subagent') {
-      return data.harness === 'codex' && this.updateCodexSubagent(data.update, at);
+      if (data.harness === 'codex') return this.updateCodexSubagent(data.update, at);
+      return data.harness === 'claude' && this.updateLateClaudeSubagent(data.update, at);
     }
     if (event.type === 'session/end-seed' && data.inherited === true) {
+      const changed = seq > this.inheritedThroughSeq;
+      this.inheritedThroughSeq = Math.max(this.inheritedThroughSeq, seq);
+      this.reportedCostChanged ||= changed;
       // The seed describes work in the source chat. The new chat has no live child processes yet.
-      let changed = false;
-      for (const agent of this.codexSubagents.values()) {
+      let subagentsChanged = false;
+      for (const [id, agent] of this.codexSubagents) {
         if (!itemIsOpen(agent.status)) continue;
-        agent.status = 'interrupted';
-        agent.completedAt = agent.updatedAt = iso(at);
-        changed = true;
+        this.updateCodexSubagent({ id, status: 'interrupted' }, at);
+        subagentsChanged = true;
       }
-      return changed;
+      return changed || subagentsChanged;
+    }
+    if (event.type === 'plugin:hoh-window/delegated-task') {
+      return data.sessionId === this.id && this.setDelegation({ parentSessionId: data.request?.sessionId, rootSessionId: data.rootSessionId, modelInitiated: data.request?.modelInitiated });
+    }
+    if (event.type === 'plugin:hoh-window/delegated-completion') {
+      const childId = text(data.childSessionId);
+      const report = record(data.report);
+      const status = text(report.status);
+      const title = text(data.title).trim();
+      const end = data.childTurnEndSeq;
+      if (data.sessionId !== this.id || seq <= this.inheritedThroughSeq
+        || !/^hoh-task-codex-[A-Za-z0-9_-]{43}$/.test(childId) || report.childThreadId !== childId
+        || !Number.isSafeInteger(end) || end < 1 || !title
+        || (status !== 'completed' && status !== 'failed' && status !== 'interrupted')) return false;
+      const id = 'item-delegated-completion-' + childId;
+      if (this.item(id)) return false;
+      // History keeps the attributed report. Only a completion observed by this live
+      // host can begin a new wake. A recovered admission remains in its held queue.
+      if (liveEvent && this.archivedAt === null) this.liveDelegatedWakes.set(childId, end);
+      const result = typeof report.result === 'string' ? report.result.slice(0, 16_000) : null;
+      this.delegatedReports.set(childId, { parentMessageSeq: data.parentMessageSeq, childTurnEndSeq: end, title, status, model: text(data.model) || null, result, at });
+      this.addItem({
+        ...this.base(id, 'notification', 'completed', at, null),
+        source: { kind: 'delegated_task', childThreadId: childId, taskIds: [childId] },
+        outcome: status === 'interrupted' ? 'cancelled' : status,
+        summary: '“' + title + '” ' + status,
+        ...(result === null ? {} : { detail: result }),
+      });
+      this.touch(at);
+      return true;
+    }
+    if (event.type === 'plugin:hoh-window/fork-origin') {
+      return data.sessionId === this.id && this.setForkOrigin(data.origin);
+    }
+    if (event.type === 'plugin:hoh-window/merge-back') {
+      const transfer = readMergeBack(data);
+      if (data.sessionId !== this.id || !transfer) return false;
+      const prior = this.pendingMergeBack && this.item('item-merge-back-' + this.pendingMergeBack.commandId);
+      if (prior) this.removeItem(prior);
+      this.pendingMergeBack = transfer;
+      this.addItem({
+        ...this.base('item-merge-back-' + transfer.commandId, 'system_notice', 'completed', at, null),
+        message: 'Context from “' + transfer.sourceTitle + '” will be included with your next message.',
+        level: 'info',
+      });
+      this.touch(at);
+      return true;
     }
     if (event.type === 'plugin:external-harness/session') {
       const nativeSessionId = text(data.nativeSessionId) || null;
@@ -1367,22 +1751,33 @@ export class ThreadModel {
       for (const run of turn.runs) run.model = model;
       return turn.runs.length > 0;
     }
-    if (event.type === 'plugin:external-harness/kimi-inbox-cancelled') {
-      if (this.executor !== 'kimi' || !Array.isArray(data.messageIds)) return false;
+    if (queueHold) {
+      if (data.sessionId !== this.id || typeof data.held !== 'boolean'
+        || !Number.isSafeInteger(data.revision) || data.revision <= this.queueHoldRevision) return false;
+      this.queueHoldRevision = data.revision;
+      this.queueHeld = data.held;
+      if (data.held) this.restoreHeldJournalQueue(at);
+      return true;
+    }
+    if (cancelled) {
+      if (!Array.isArray(data.messageIds) || (event.type === 'plugin:external-harness/kimi-inbox-cancelled' && this.executor !== 'kimi')) return false;
       const discarded = new Set<string>();
       for (const id of data.messageIds) {
         const engineId = text(id);
-        const localId = this.echoed.get(engineId);
-        if (localId && this.runsById.get('run-' + localId)?.status === 'queued') discarded.add(localId);
+        const explicit = this.journalQueue.delete(engineId) || (event.type === 'plugin:external-harness/inbox-cancelled'
+          && this.runsById.get('run-' + engineId)?.explicitMessageId === true);
+        const localId = this.echoed.get(engineId) ?? (explicit ? engineId : undefined);
+        const run = localId === undefined ? undefined : this.runsById.get('run-' + localId);
+        if (localId && run && (run.status === 'queued' || !this.hasJournalMessage(engineId))) discarded.add(localId);
         else if (engineId && !localId && this.outgoing.length) {
-          this.kimiCancelledReceipts.add(engineId);
-          if (this.kimiCancelledReceipts.size > 64) {
-            const oldest = this.kimiCancelledReceipts.values().next().value;
-            if (oldest !== undefined) this.kimiCancelledReceipts.delete(oldest);
+          this.cancelledReceipts.add(engineId);
+          if (this.cancelledReceipts.size > 64) {
+            const oldest = this.cancelledReceipts.values().next().value;
+            if (oldest !== undefined) this.cancelledReceipts.delete(oldest);
           }
         }
       }
-      return this.discardKimiPrompts(discarded);
+      return this.discardPendingPrompts(discarded);
     }
     if (event.type === 'session/title') {
       if (!acceptEngineTitle || data.source?.kind === 'fallback') return false;
@@ -1429,17 +1824,36 @@ export class ThreadModel {
         for (const message of Array.isArray(data.inserted) ? data.inserted : []) {
           const inserted = record(message);
           if (inserted.source?.kind !== 'user' || !text(inserted.id)) continue;
-          this.userMessage(text(inserted.id), contentText(inserted.content), at, false, journalFiles(inserted.content).map(({ file }) => file));
+          const run = this.userMessage(text(inserted.id), contentText(inserted.content), at, false, journalFiles(inserted.content).map(({ file }) => file), readPromptPresentation(inserted.source.promptPresentation));
+          if (run) run.journalPromptSeq ??= seq;
         }
         break;
       case 'user/message': {
-        if (data.source?.kind !== 'user' || !text(data.id)) return false;
-        const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null, journalFiles(data.content).map(({ file }) => file));
+        const internal = data.source?.kind === DELEGATED_COMPLETION_SOURCE;
+        if (data.source?.kind !== 'user' && !internal || !text(data.id)
+          || internal && data.id !== delegatedCompletionMessageId(text(data.source.childSessionId))) return false;
+        this.journalQueue.delete(data.id);
+        const hasImages = Array.isArray(data.content) && data.content.some(block => block?.type === 'image');
+        const edit = typeof data.source.queuedEditText === 'string' ? { text: data.source.queuedEditText, hasImages } : undefined;
+        const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null, journalFiles(data.content).map(({ file }) => file), readPromptPresentation(data.source.promptPresentation), edit, data.source.freshContext === true, internal);
         if (run) {
+          if (!internal) run.journalPromptSeq ??= seq;
+          const transfer = readMergeBack(data.source.mergeBack);
+          if (transfer) {
+            const id = 'item-merge-back-' + transfer.commandId;
+            const notice = this.item(id);
+            const description = 'Context brought back from “' + transfer.sourceTitle + '”.';
+            if (notice) {
+              notice.message = description;
+              this.linkItemToRun(notice, run.id);
+            } else {
+              this.addItem({ ...this.base(id, 'system_notice', 'completed', at, run.id), message: description, level: 'info' });
+            }
+            if (this.pendingMergeBack?.commandId === transfer.commandId) this.pendingMergeBack = undefined;
+          }
           const message = this.messagesById.get(run.userMessageId);
           if (message) {
-            const hasImage = Array.isArray(data.content) && data.content.some(block => block?.type === 'image');
-            this.messageJournal.set(message, { seq, turn, hasImage });
+            this.messageJournal.set(message, { seq, turn, hasImage: hasImages });
           }
           turn?.runs.push(run);
           if (kimiJournal && turn) this.linkLiveItems(run, String(turn.id), true);
@@ -1466,17 +1880,27 @@ export class ThreadModel {
         this.running = true; this.settledByGuess = false;
         break;
       }
+      case 'plugin:external-harness/proposed-plan': {
+        const markdown = text(data.markdown).trim();
+        const itemId = text(data.itemId);
+        if (!markdown || !itemId || !outputRun || data.turn !== turn?.id) return false;
+        const id = 'codex-plan-' + encodeURIComponent(String(data.turn) + ':' + itemId);
+        this.proposePlan(id, id, markdown, at, outputRun.id);
+        break;
+      }
       case 'turn/usage':
       case 'plugin:hoh/context-usage': this.updateUsage(data.usage, at, outputRun); break;
       case 'turn/end': {
         this.pendingTurnStart = null;
         this.journalTurn = null;
         const reason = record(data.reason);
+        const endedRun = turn?.runs.at(-1) ?? outputRun;
+        if (endedRun) endedRun.journalEndSeq = seq;
         if (turn) turn.outcome = { seq, reason: text(reason.kind) };
         if (reason.kind === 'completed') {
           this.latestTitleCompletionSeq = Math.max(this.latestTitleCompletionSeq, seq);
         }
-        const run = kimiTurnEnd ? turn?.runs.at(-1) ?? null : undefined;
+        const run = kimiTurnEnd ? turn?.runs.at(-1) ?? null : this.builtin ? undefined : turn?.runs.at(-1);
         if (run && !(reason.kind === 'aborted' && record(reason.reason).kind === 'user')) this.clearStopTime(run.ordinal);
         this.endTurn(text(reason.kind), at, reason.error, reason.reason, data.usage, run);
         this.engineRunning = false; this.settledByGuess = false;
@@ -1638,53 +2062,154 @@ export class ThreadModel {
 
   stopRunOrdinal() { return this.stopRun()?.ordinal; }
   isKimiPromptQueued(ordinal: number) { return this.runs[ordinal - 1]?.status === 'queued'; }
+  isQueuedMessage(messageId: string) { return this.runsById.get('run-' + messageId)?.status === 'queued'; }
+  queuedMessageIds() { return this.runs.filter(run => run.status === 'queued').map(run => run.userMessageId); }
+  hasJournalQueuedMessage(messageId: string) { return this.journalQueue.has(messageId); }
 
-  /** Stable Kimi SDK message id for one still-queued local run; undefined after worker claim. */
-  kimiQueuedNativeMessageId(runId: string): string | undefined {
-    if (this.executor !== 'kimi') return undefined;
+  pendingDelegatedWake(targetMessageId?: string) {
+    if (!this.liveDelegatedWakes.size || this.queueHeld || (!targetMessageId && this.runs.some(run => run.status === 'queued'))) return undefined;
+    for (const [childSessionId, childTurnEndSeq] of this.liveDelegatedWakes) {
+      const messageId = delegatedCompletionMessageId(childSessionId);
+      const steer = this.delegatedReports.get(childSessionId)?.steer;
+      if (steer === 'applied' || steer === 'unconfirmed' || this.hasJournalMessage(messageId) || this.hasJournalQueuedMessage(messageId)) {
+        this.liveDelegatedWakes.delete(childSessionId);
+      } else if (steer !== 'sending' && !(targetMessageId && steer === 'idle-only')) {
+        return { childSessionId, childTurnEndSeq, ...(targetMessageId ? { targetMessageId } : {}) };
+      }
+    }
+  }
+
+  finishDelegatedWake(childSessionId: string, childTurnEndSeq: number) {
+    if (this.liveDelegatedWakes.get(childSessionId) === childTurnEndSeq) this.liveDelegatedWakes.delete(childSessionId);
+  }
+
+  deferDelegatedWakeToIdle(childSessionId: string, childTurnEndSeq: number) {
+    const report = this.delegatedReports.get(childSessionId);
+    if (report?.childTurnEndSeq === childTurnEndSeq && report.steer !== 'applied' && report.steer !== 'unconfirmed') report.steer = 'idle-only';
+  }
+
+  clearDelegatedWakes() { this.liveDelegatedWakes.clear(); }
+
+  restartQueueReplay() {
+    let first = Infinity;
+    for (const entry of this.journalQueue.values()) first = Math.min(first, entry.firstSeq);
+    this.journalQueue.clear();
+    if (!Number.isFinite(first)) return undefined;
+    this.queueHoldRevision = -1;
+    return first - 1;
+  }
+
+  private restoreHeldJournalQueue(at: number) {
+    for (const id of this.journalQueue.keys()) {
+      const run = this.runsById.get('run-' + id);
+      if (!run || run.status === 'queued') continue;
+      for (const itemId of ['item-error-' + id, 'item-interrupted-' + run.id]) {
+        const item = this.item(itemId);
+        if (item) this.removeItem(item);
+      }
+      run.status = 'queued';
+      run.startedAt = null;
+      run.completedAt = null;
+      const item = this.item('item-' + id);
+      if (item) { item.inputIntent = 'queued_turn'; this.settleItem(item, 'pending', at); }
+    }
+    this.running = this.engineRunning || this.activeRunId() !== null;
+  }
+
+  /** Stable SDK message id for a queued local run, available until worker claim. */
+  queuedNativeMessageId(runId: string): string | undefined {
+    if (this.builtin) return undefined;
     const run = this.runsById.get(runId);
     if (!run || run.status !== 'queued') return undefined;
-    for (const [nativeId, localId] of this.echoed) if (localId === run.userMessageId) return nativeId;
-    return undefined;
+    const id = this.engineMessageId(run);
+    return id !== undefined && !this.steeringQueue.has(id) ? id : undefined;
+  }
+
+  queuedSteeringTarget(runId: string, targetRunId: string) {
+    const queued = this.runsById.get(runId);
+    const targetMessageId = this.activeNativeSteeringTarget(targetRunId);
+    if (!queued || queued.freshContext || !targetMessageId) return undefined;
+    const message = this.queuedNativeMessageId(runId);
+    return message && this.journalQueue.has(message) ? { messageId: message, targetMessageId } : undefined;
+  }
+
+  activeNativeSteeringTarget(runId: string | null = this.activeRunId()) {
+    const target = runId === null ? undefined : this.runsById.get(runId);
+    const ready = this.steeringTarget;
+    if (!target || target.status !== 'running' || this.queueHeld
+      || this.executor !== 'codex' || !this.engineRunning || !ready || this.journalTurn?.id !== ready.turn
+      || this.activeRunId() !== runId || this.engineMessageId(target) !== ready.messageId) return undefined;
+    return ready.messageId;
+  }
+
+  confirmedQueuedSteer(commandId: string, runId: string, targetRunId: string) {
+    const stored = this.appliedSteers.get(commandId);
+    return stored !== undefined && stored.runId === runId && stored.targetRunId === targetRunId;
+  }
+
+  queuedMessage(runId: string) {
+    const run = this.runsById.get(runId);
+    const engineId = this.queuedNativeMessageId(runId);
+    const message = run && this.messagesById.get(run.userMessageId);
+    return engineId && message?.role === 'user' ? { engineId, message, savedAttachments: this.journalQueue.get(engineId)?.attachments } : undefined;
+  }
+
+  updateEditedMessage(messageId: string, value: string, attachments: ShownAttachment[], context: readonly LocalContextRecord[] | undefined, at: number) {
+    const message = this.messagesById.get(messageId);
+    if (!message) return;
+    Object.assign(message, { text: value, attachments, context, updatedAt: at });
+    const item = this.item('item-' + messageId);
+    if (item) {
+      const projection = attachmentProjection(attachments, context);
+      Object.assign(item, { text: value, updatedAt: iso(at), context: projection.context }, projection);
+    }
+    this.touch(at);
+  }
+
+  removeCancelledQueuedRun(runId: string) {
+    const run = this.runsById.get(runId);
+    return run?.status === 'queued' && this.discardPendingPrompts(new Set([run.userMessageId]));
   }
 
   discardLostKimiPrompts(): boolean {
-    return this.discardKimiPrompts(new Set(this.runs.filter(run => run.status === 'queued').map(run => run.userMessageId)), true);
+    return this.discardPendingPrompts(new Set(this.runs.filter(run => run.status === 'queued'
+      && !this.hasJournalQueuedMessage(run.userMessageId)).map(run => run.userMessageId)), true);
   }
 
-  discardKimiPrompt(messageId: string) { return this.discardKimiPrompts(new Set([messageId])); }
+  discardKimiPrompt(messageId: string) { return this.discardPendingPrompts(new Set([messageId])); }
 
   finishKimiRecovery() {
-    this.forgetKimiReceipts(messageId => !this.runsById.has('run-' + messageId));
+    this.forgetPromptReceipts(messageId => !this.runsById.has('run-' + messageId));
   }
 
-  private forgetKimiReceipts(discarded: (messageId: string) => boolean) {
+  private forgetPromptReceipts(discarded: (messageId: string) => boolean) {
     for (let index = this.outgoing.length - 1; index >= 0; index--) {
       if (discarded(this.outgoing[index].messageId)) this.outgoing.splice(index, 1);
     }
     for (const [engineId, localId] of this.echoed) {
       if (discarded(localId)) this.echoed.delete(engineId);
     }
-    if (!this.outgoing.length) this.kimiCancelledReceipts.clear();
+    if (!this.outgoing.length) this.cancelledReceipts.clear();
   }
 
-  private discardKimiPrompts(discarded: Set<string>, preserveReceipts = false): boolean {
+  private discardPendingPrompts(discarded: Set<string>, preserveReceipts = false): boolean {
     if (!discarded.size) return false;
-    if (!preserveReceipts) this.forgetKimiReceipts(messageId => discarded.has(messageId));
+    if (!preserveReceipts) this.forgetPromptReceipts(messageId => discarded.has(messageId));
     for (const messageId of discarded) {
       const run = this.runsById.get('run-' + messageId);
       const message = this.messagesById.get(messageId);
       if (!run || !message) continue;
+      this.journalQueue.delete(messageId);
       this.runs.splice(this.runs.indexOf(run), 1);
       this.runsById.delete(run.id);
       this.messages.splice(this.messages.indexOf(message), 1);
       this.messagesById.delete(messageId);
-      this.userMessages--;
+      if (message.role === 'user') this.userMessages--;
       for (const item of this.itemsByRun.get(run.id) ?? []) this.removeItem(item);
       this.itemsByRun.delete(run.id);
     }
     this.runs.forEach((run, index) => { run.ordinal = index + 1; });
-    this.running = this.activeRunId() !== null || this.currentRun()?.status === 'queued';
+    this.running = this.activeRunId() !== null || (!this.queueHeld && this.runs.at(-1)?.status === 'queued');
     return true;
   }
 
@@ -1700,10 +2225,13 @@ export class ThreadModel {
   }
 
   /**
-   * A permission request of the assistant (`approval.pending`), answered in the chat. Its visible text is
-   * the engine's `humanText` for this approval id; the durable `approval/asked` only supplies the card kind.
+   * A permission request of the assistant (`approval.pending`), answered in the chat. The engine
+   * supplies the visible text and the full details for a standing decision on this approval id.
    */
-  approvalPending(params: { approvalId: string; humanText?: string; risk?: string }, at = Date.now(), deferAttribution = false) {
+  approvalPending(params: {
+    approvalId: string; humanText?: string; risk?: string; details?: string;
+    canAllowForSession?: boolean; supportsRejectionFeedback?: boolean;
+  }, at = Date.now(), deferAttribution = false) {
     if (!text(params.approvalId) || this.requests.some(request => request.id === params.approvalId)) return false;
     if (deferAttribution) this.deferredRequestIds.add(params.approvalId);
     const run = deferAttribution ? undefined : this.currentRun();
@@ -1711,14 +2239,24 @@ export class ThreadModel {
     // user message exists. Such a request does not belong to the previous run.
     const runId = run && (run.status === 'running' || run.status === 'waiting') ? run.id : null;
     const request = this.approvalDetails.get(params.approvalId) ?? { requestKind: 'command' };
-    this.requests.push({ id: params.approvalId, kind: request.requestKind, status: 'pending', createdAt: at, resolvedAt: null });
+    const canAllowForSession = params.canAllowForSession === true;
+    const approvalText = [text(params.humanText), canAllowForSession && text(params.details)].filter(Boolean).join('\n');
+    const prompt = this.executor === 'codex' && request.requestKind === 'command' && request.itemId && request.prompt
+      ? request.prompt
+      : approvalText;
+    this.requests.push({
+      id: params.approvalId, kind: request.requestKind, status: 'pending', createdAt: at, resolvedAt: null,
+      canAllowForSession, supportsRejectionFeedback: params.supportsRejectionFeedback === true,
+    });
     this.addItem({
       ...this.base('item-approval-' + params.approvalId, 'approval_request', 'waiting', at, runId),
       requestId: params.approvalId, requestKind: request.requestKind,
-      ...((this.executor === 'codex' && request.requestKind === 'command' && request.itemId && request.prompt) ? { prompt: request.prompt } : text(params.humanText) ? { prompt: text(params.humanText) } : {}),
-      // T3's own set for a Claude request without a standing grant (apps/server ClaudeAdapterV2.ts
-      // `CLAUDE_NO_STANDING_GRANT_OPTIONS`): HoH allows one action at a time.
-      options: [{ decision: 'decline', label: 'Decline' }, { decision: 'accept', label: 'Allow once' }],
+      ...(prompt ? { prompt } : {}),
+      options: [
+        { decision: 'decline', label: 'Decline' },
+        { decision: 'accept', label: 'Allow once' },
+        ...(canAllowForSession ? [{ decision: 'acceptForSession', label: 'Allow for this session' }] : []),
+      ],
     });
     if (run && run.status === 'running') run.status = 'waiting';
     this.touch(at);
@@ -1728,11 +2266,12 @@ export class ThreadModel {
   approvalResolved(params: { approvalId: string; outcome?: string }, at = Date.now()) {
     const request = this.requests.find(entry => entry.id === params.approvalId);
     if (!request || request.status !== 'pending') return false;
-    const allowed = params.outcome === 'allowed-once';
+    const sessionGrant = params.outcome === 'allowed-for-session';
+    const allowed = sessionGrant || params.outcome === 'allowed-once';
     request.status = allowed || params.outcome === 'rejected' ? 'resolved' : 'cancelled';
     if (request.status === 'cancelled') this.deferredRequestIds.delete(params.approvalId);
     request.resolvedAt = at;
-    if (request.status === 'resolved') request.decision = allowed ? 'accept' : 'decline';
+    if (request.status === 'resolved') request.decision = sessionGrant ? 'acceptForSession' : allowed ? 'accept' : 'decline';
     const item = this.item('item-approval-' + params.approvalId);
     if (item?.runId === null && !this.deferredRequestIds.has(params.approvalId)) this.removeItem(item);
     else if (item) this.settleItem(item, request.status === 'resolved' ? 'completed' : 'cancelled', at);
@@ -1878,12 +2417,30 @@ export class ThreadModel {
   editableUserMessage(id: string) {
     const source = this.editableMessages.get(id);
     const message = this.messagesById.get(id);
-    return source && message?.role === 'user' ? { ...source, attachments: message.attachments ?? [] } : undefined;
+    return source && message?.role === 'user' ? { ...source, attachments: message.attachments ?? [], context: message.context } : undefined;
+  }
+
+  promptContextExcerpts(messageId: string | undefined, limit: number): readonly PromptContextExcerpt[] {
+    const excerpts: PromptContextExcerpt[] = [];
+    let remaining = limit;
+    for (let index = this.messages.length - 1; index >= 0 && remaining > 0; index--) {
+      const message = this.messages[index];
+      if (messageId !== undefined && (message.id !== messageId || message.role !== 'assistant')) continue;
+      if (message.role === 'system' || message.streaming || (messageId === undefined && message.interrupted)
+        || !this.messageJournal.has(message)) continue;
+      const bound = messageId === undefined ? Math.min(1_600, remaining) : remaining;
+      const excerpt = message.text.trim().slice(0, bound).replace(/[\uD800-\uDBFF]$/, '');
+      if (!excerpt) continue;
+      excerpts.push({ role: message.role, text: excerpt });
+      remaining -= excerpt.length;
+      if (messageId !== undefined || excerpts.length === 8) break;
+    }
+    return excerpts.reverse();
   }
   setInteractionMode(mode: T3InteractionMode) { this.interactionMode = mode; }
   setRunningInteractionMode(mode: T3InteractionMode | null) { this.runningInteractionMode = mode; }
   private projectedInteractionMode(): T3InteractionMode {
-    if (this.executor !== 'claude') return 'default';
+    if (this.executor !== 'claude' && this.executor !== 'codex') return 'default';
     return (this.running || this.engineRunning || this.activeRunId() !== null) && this.runningInteractionMode !== null
       ? this.runningInteractionMode : this.interactionMode;
   }
@@ -1973,6 +2530,18 @@ export class ThreadModel {
     return { ...item };
   }
 
+  commandOutput(itemId: string) {
+    const item = this.item(itemId);
+    if (!item || item.type !== 'command_execution') return;
+    const address = this.builtin ? undefined : this.commandOutputAddresses.get(item);
+    return {
+      address,
+      running: itemIsOpen(item.status),
+      text: text(item.output),
+      truncated: (item.outputTruncatedChars ?? 0) > 0,
+    };
+  }
+
   private wireTurnItem(item: Item): Item {
     if ((item.type === 'command_execution' || item.type === 'dynamic_tool' || item.type === 'file_search') && !isSubagentCall(item)
       && typeof item.output === 'string' && item.output.length > INLINE_TOOL_OUTPUT_LIMIT) {
@@ -1986,26 +2555,122 @@ export class ThreadModel {
   *usageTurns() {
     if (!this.bindingKnown) return;
     for (const run of this.runs) {
-      if (run.tokenUsage) yield { model: run.model ?? 'unknown', usage: run.tokenUsage, cacheCreationTokens: run.cacheCreationTokens ?? 0 };
+      if (run.tokenUsage && (run.journalEndSeq === undefined || run.journalEndSeq > this.inheritedThroughSeq)) {
+        yield { model: run.model ?? 'unknown', usage: run.tokenUsage, cacheCreationTokens: run.cacheCreationTokens ?? 0 };
+      }
     }
   }
 
+  completedRunEndSeq(runId: string) {
+    const run = this.runsById.get(runId);
+    return run?.status === 'completed' && run.journalEndSeq !== undefined ? run.journalEndSeq : undefined;
+  }
+
+  completedOwnRunEndSeq(runId: string) {
+    const seq = this.completedRunEndSeq(runId);
+    const seedEnd = this.sideChat?.seedEndSeq ?? this.inheritedThroughSeq;
+    return seq !== undefined && seq > seedEnd ? seq : undefined;
+  }
+
+  promptSuggestionTarget() {
+    if (!this.loaded || !this.bindingKnown || this.executor !== 'codex' || this.builtin || this.delegation
+      || this.archivedAt !== null || this.running || this.engineRunning || this.hasPendingStopRequest()) return undefined;
+    const run = this.runs.findLast(run => run.status !== 'cancelled' || run.startedAt !== null);
+    if (!run) return undefined;
+    const turnEndSeq = this.completedOwnRunEndSeq(run.id);
+    return turnEndSeq === undefined ? undefined : { runId: run.id, turnEndSeq };
+  }
+
+  pendingMergeBackSource() { return this.pendingMergeBack?.sourceSessionId; }
+
+  setForkOrigin(value: unknown) {
+    const data = record(value);
+    const parentSessionId = text(data.parentSessionId);
+    const rootSessionId = text(data.rootSessionId);
+    const sourceTurnEndSeq = data.sourceTurnEndSeq;
+    if (!parentSessionId || parentSessionId === this.id || !rootSessionId || rootSessionId === this.id
+      || !Number.isSafeInteger(sourceTurnEndSeq) || sourceTurnEndSeq < 0) return false;
+    if (this.forkOrigin?.parentSessionId === parentSessionId && this.forkOrigin.rootSessionId === rootSessionId
+      && this.forkOrigin.sourceTurnEndSeq === sourceTurnEndSeq) return false;
+    this.forkOrigin = { parentSessionId, rootSessionId, sourceTurnEndSeq };
+    return true;
+  }
+
+  delegationPoint(runId?: string) {
+    // The optimistic composer run id is different when this journal is replayed.
+    const journalRunId = (candidate: Run) => {
+      const messageId = this.engineMessageId(candidate);
+      return messageId === undefined ? undefined : 'run-msg-' + messageId;
+    };
+    const run = runId === undefined
+      ? this.runs.findLast(candidate => candidate.journalPromptSeq !== undefined)
+      : this.runs.find(candidate => candidate.journalPromptSeq !== undefined && journalRunId(candidate) === runId);
+    const seq = run?.journalPromptSeq;
+    if (!run || seq === undefined || seq <= (this.sideChat?.seedEndSeq ?? this.inheritedThroughSeq)) return undefined;
+    const id = journalRunId(run);
+    return id ? { runId: id, nodeId: delegatedParentNodeId(id), seq } : undefined;
+  }
+
+  setDelegation(value: unknown) {
+    const data = record(value);
+    const parentSessionId = text(data.parentSessionId);
+    const rootSessionId = text(data.rootSessionId);
+    if (!parentSessionId || !rootSessionId || parentSessionId === this.id || rootSessionId === this.id) return false;
+    const modelInitiated = data.modelInitiated === true || this.delegation?.modelInitiated === true;
+    if (this.delegation?.parentSessionId === parentSessionId && this.delegation.rootSessionId === rootSessionId
+      && (this.delegation.modelInitiated === true) === modelInitiated) return false;
+    this.delegation = { parentSessionId, rootSessionId, ...(modelInitiated ? { modelInitiated: true } : {}) };
+    return true;
+  }
+
+  mergeBackParentId() {
+    return this.sideChat?.parentSessionId ?? this.forkOrigin?.parentSessionId ?? this.delegation?.parentSessionId;
+  }
+
   private lineage() {
+    if (this.delegation) return {
+      parentThreadId: this.delegation.parentSessionId, relationshipToParent: 'subagent', rootThreadId: this.delegation.rootSessionId,
+    } as const;
     if (this.sideChat) {
       return {
         parentThreadId: this.sideChat.parentSessionId, relationshipToParent: 'fork',
         rootThreadId: this.sideChat.parentSessionId, sideChat: true,
       } as const;
     }
+    if (this.forkOrigin) return {
+      parentThreadId: this.forkOrigin.parentSessionId, relationshipToParent: 'fork', rootThreadId: this.forkOrigin.rootSessionId,
+    } as const;
     return { parentThreadId: null, relationshipToParent: null, rootThreadId: this.id };
   }
 
+  private describeClaudeSubagent(item: Item): NativeSubagent {
+    const input = record(item.input);
+    const prompt = text(input.prompt).trim().slice(0, 4_096);
+    const id = CLAUDE_SUBAGENT_PREFIX + item.id;
+    const children = [...(this.childrenByParent.get(item.id) ?? []), ...(this.nativeSubagentItems.get(id)?.values() ?? [])];
+    const task = this.claudeNativeTasks.get(item.id);
+    const status = task || (!itemIsOpen(item.status) && children.some(child => itemIsOpen(child.status)))
+      ? 'running' : item.status;
+    const updatedAt = children.reduce((latest, child) => child.updatedAt > latest ? child.updatedAt : latest, item.updatedAt);
+    return {
+      id,
+      runId: item.runId, status,
+      title: text(input.description).trim() || prompt.split('\n')[0].slice(0, 100) || text(input.subagent_type) || null,
+      model: text(input.model) || null,
+      prompt,
+      result: this.subagentReport(item) || null,
+      startedAt: item.startedAt,
+      completedAt: itemIsOpen(status) ? null : updatedAt,
+      updatedAt,
+    };
+  }
+
   private subagentProjection() {
-    const projectNative = (agent: NativeSubagent, harness: 'codex' | 'claude', sourceItemId?: string, nativeTask?: { taskId: string; toolUseId: string } | null) => ({
+    const projectNative = (agent: NativeSubagent, harness: NativeSubagentDriver, sourceItemId?: string, nativeTask?: { taskId: string; toolUseId: string } | null) => ({
       ...agent, threadId: this.id, parentNodeId: NODE_ID, origin: 'provider_native' as const,
       createdBy: 'agent' as const, driver: harness === 'codex' ? 'codex' as const : 'claudeAgent' as const,
       providerInstanceId: EXECUTOR_INSTANCES[harness],
-      providerThreadId: null, childThreadId: null,
+      providerThreadId: null, childThreadId: nativeSubagentThreadId(this.id, agent.id),
       nativeTaskRef: nativeTask ? {
         driver: 'claudeAgent' as const, nativeId: nativeTask.taskId, strength: 'strong' as const,
         fingerprint: nativeTask.toolUseId,
@@ -2013,31 +2678,51 @@ export class ThreadModel {
       ...(sourceItemId ? { sourceItemId } : {}),
     });
     const codex = [...this.codexSubagents.values()].map(agent => projectNative(agent, 'codex'));
-    if (this.executor !== 'claude') return codex;
-    const claude = [...this.rootSubagents].map(item => {
-      const input = record(item.input);
-      const prompt = text(input.prompt).trim().slice(0, 4_096);
-      const children = [...(this.childrenByParent.get(item.id) ?? [])];
-      const task = this.claudeNativeTasks.get(item.id);
-      const status = task || (!itemIsOpen(item.status) && children.some(child => itemIsOpen(child.status)))
-        ? 'running' : item.status;
-      const latestChild = children.at(-1);
-      const updatedAt = latestChild && latestChild.updatedAt > item.updatedAt ? latestChild.updatedAt : item.updatedAt;
-      return projectNative({
-        id: CLAUDE_SUBAGENT_PREFIX + item.id,
-        runId: item.runId,
-        status,
-        title: text(input.description).trim() || prompt.split('\n')[0].slice(0, 100) || text(input.subagent_type) || null,
-        model: text(input.model) || null,
-        prompt,
-        result: this.subagentReport(item) || null,
-        startedAt: item.startedAt,
-        completedAt: itemIsOpen(status) ? null : updatedAt,
-        updatedAt,
-      }, 'claude', item.id, task);
+    const managed = [...this.delegatedReports].map(([childThreadId, report]) => {
+      const run = this.runs.find(run => run.journalPromptSeq === report.parentMessageSeq);
+      const completedAt = iso(report.at);
+      return {
+        id: childThreadId, threadId: this.id, runId: run?.id ?? null,
+        parentNodeId: run ? delegatedParentNodeId(run.id) : NODE_ID,
+        origin: 'app_owned', createdBy: 'agent', driver: 'codex', providerInstanceId: EXECUTOR_INSTANCES.codex,
+        providerThreadId: null, childThreadId, nativeTaskRef: null, prompt: '', title: report.title, model: report.model,
+        status: report.status, result: report.result, startedAt: null, completedAt, updatedAt: completedAt,
+      };
     });
-    return [...codex, ...claude];
+    if (this.executor !== 'claude') return [...codex, ...managed];
+    const claude = [...this.rootSubagents].map(item => projectNative(
+      this.describeClaudeSubagent(item), 'claude', item.id, this.claudeNativeTasks.get(item.id),
+    ));
+    return [...codex, ...claude, ...managed];
   }
+
+  nativeSubagentTimeline(agentId: string): NativeSubagentTimeline | undefined {
+    const existing = this.nativeSubagentTimelines.get(agentId);
+    if (existing) return existing;
+    const codex = agentId.startsWith(CODEX_SUBAGENT_PREFIX);
+    const nativeId = agentId.slice(codex ? CODEX_SUBAGENT_PREFIX.length : CLAUDE_SUBAGENT_PREFIX.length);
+    const call = agentId.startsWith(CLAUDE_SUBAGENT_PREFIX) ? this.item(nativeId) : undefined;
+    if (codex ? !this.codexSubagents.has(nativeId) : !call || !this.rootSubagents.has(call)) return;
+    const driver = codex ? 'codex' : 'claude';
+    const read = () => {
+      const agent = codex ? this.codexSubagents.get(nativeId)! : {
+        ...this.describeClaudeSubagent(call!), result: visibleSubagentResult(call!.subagentResult) || null,
+      };
+      const calls = codex ? [] : this.childrenByParent.get(nativeId) ?? [];
+      const items = [...calls, ...(this.nativeSubagentItems.get(agentId)?.values() ?? [])].sort((a, b) => a.ordinal - b.ordinal);
+      return { agent, items };
+    };
+    const timeline = new NativeSubagentTimeline(
+      this, nativeSubagentThreadId(this.id, agentId), driver, read,
+      item => this.wireTurnItem(item),
+      (item, offset) => codex ? null : this.turnItemDetail(item.id, offset),
+      () => this.nativeSubagentRevisions.get(agentId) ?? 0,
+    );
+    this.nativeSubagentTimelines.set(agentId, timeline);
+    return timeline;
+  }
+
+  observedNativeSubagentTimelines() { return this.nativeSubagentTimelines.values(); }
 
   private timelineItems() {
     for (const parent of this.changedSubagents) this.refreshSubagent(parent);
@@ -2091,6 +2776,9 @@ export class ThreadModel {
       .sort((a, b) => a.ordinal - b.ordinal);
     const windowItems = retained.concat(items.slice(firstAtOrdinal(items, boundary)));
     const messageIds = new Set(windowItems.map(item => item.messageId));
+    for (const run of this.runs) {
+      if (run.status === 'queued' && this.messagesById.get(run.userMessageId)?.role === 'system') messageIds.add(run.userMessageId);
+    }
     const rows = retained.filter(item => item.parentItemId === null).map(item => this.timelineRow(item, firstAtOrdinal(roots, item.ordinal)));
     for (let index = start; index < roots.length; index++) rows.push(this.timelineRow(roots[index], index));
     return {
@@ -2104,10 +2792,14 @@ export class ThreadModel {
     const updatedAt = iso(this.updatedAt);
     return {
       thread: {
-        createdBy: 'user', creationSource: 'web',
+        createdBy: this.delegation?.modelInitiated ? 'agent' : 'user', creationSource: this.delegation?.modelInitiated ? 'server' : 'web',
         id: this.id, projectId: this.projectId, title: this.titleText(), providerInstanceId: this.instanceId(),
         modelSelection: this.modelSelection(), runtimeMode: this.projectedRuntimeMode(), interactionMode: this.projectedInteractionMode(),
-        branch: null, worktreePath: null, activeProviderThreadId: null,
+        branch: this.worktree?.branch ?? null, worktreePath: this.worktree?.path ?? null, activeProviderThreadId: null,
+        ...(this.worktree?.baseRef ? { localWorktree: {
+          state: this.worktree.removed ? 'removed' : 'managed', projectRoot: this.worktree.projectRoot,
+        } } : {}),
+        pullRequests: this.pullRequests,
         lineage: this.lineage(),
         forkedFrom: null, createdAt: iso(this.createdAt), updatedAt,
         pinnedAt: this.pinnedAt === null ? null : iso(this.pinnedAt), pinOrderKey: this.pinOrderKey,
@@ -2122,6 +2814,8 @@ export class ThreadModel {
         rootNodeId: null, activeAttemptId: null, status: run.status, requestedAt: iso(run.requestedAt),
         startedAt: run.startedAt === null ? null : iso(run.startedAt), completedAt: run.completedAt === null ? null : iso(run.completedAt),
         checkpointId: null, contextHandoffId: null,
+        ...(run.status === 'queued' && this.queueHeld ? { queueHeld: true } : {}),
+        ...(run.freshContext ? { freshContext: true } : {}),
       })),
       attempts: [], nodes: [], subagents: this.subagentProjection(), providerSessions: [], providerThreads: [],
       providerTurns: this.runs.filter(run => run.tokenUsage).map(run => ({
@@ -2131,14 +2825,17 @@ export class ThreadModel {
       })),
       runtimeRequests: this.requests.filter(request => request.kind !== 'secret').map(request => ({
         id: request.id, nodeId: NODE_ID, providerTurnId: null, nativeRequestRef: null, kind: request.kind, status: request.status,
-        responseCapability: { type: 'live', providerSessionId: 'hoh-' + this.id },
+        responseCapability: {
+          type: 'live', providerSessionId: 'hoh-' + this.id,
+          ...(request.status === 'pending' && request.supportsRejectionFeedback ? { supportsFeedback: true } : {}),
+        },
         createdAt: iso(request.createdAt), resolvedAt: request.resolvedAt === null ? null : iso(request.resolvedAt),
         ...(request.decision ? { decision: request.decision } : {}), ...(request.answers ? { answers: request.answers } : {}),
       })),
       messages: messages.map(message => ({
-        createdBy: message.role === 'user' ? 'user' : 'agent', creationSource: message.role === 'user' ? 'web' : 'provider',
+        createdBy: message.role === 'user' ? 'user' : 'agent', creationSource: message.role === 'system' ? 'server' : message.role === 'user' ? 'web' : 'provider',
         id: message.id, threadId: this.id, runId: message.runId, nodeId: null, role: message.role, text: message.text,
-        ...attachmentProjection(message.attachments ?? []), streaming: message.streaming, createdAt: iso(message.createdAt), updatedAt: iso(message.updatedAt),
+        ...attachmentProjection(message.attachments ?? [], message.context), streaming: message.streaming, createdAt: iso(message.createdAt), updatedAt: iso(message.updatedAt),
       })),
       plans: this.plans.map(plan => ({ ...plan })),
       turnItems: items.map(item => this.wireTurnItem(item)),
@@ -2229,7 +2926,7 @@ export class ThreadModel {
 
   /** `OrchestrationV2ThreadShell`, encoded: the row of the thread list. */
   shell() {
-    const run = this.currentRun();
+    const run = this.runs.at(-1);
     const active = this.activeRunId();
     const pending = this.requests.find(request => request.status === 'pending');
     const visible = this.messages.findLast(message => message.text.trim());
@@ -2238,7 +2935,8 @@ export class ThreadModel {
       createdBy: 'user', creationSource: 'web',
       id: this.id, projectId: this.projectId, title: this.titleText(), providerInstanceId: this.instanceId(),
       modelSelection: this.modelSelection(), runtimeMode: this.projectedRuntimeMode(), interactionMode: this.projectedInteractionMode(),
-      branch: null, worktreePath: null,
+      branch: this.worktree?.branch ?? null, worktreePath: this.worktree?.path ?? null,
+      pullRequests: this.pullRequests,
       lineage: this.lineage(),
       forkedFrom: null, activeProviderThreadId: null,
       latestRunId: run?.id ?? null, activeRunId: active,
@@ -2262,6 +2960,130 @@ export class ThreadModel {
       ...this.organizationProjection(),
       ...this.titleRegenerationProjection(),
     };
+  }
+}
+
+/** A provider child reads a subset of its parent's journal and owns no engine session. */
+export class NativeSubagentTimeline {
+  readonly loaded = true;
+
+  constructor(
+    readonly parent: ThreadModel,
+    readonly id: string,
+    private readonly driver: NativeSubagentDriver,
+    private readonly read: () => { agent: NativeSubagent; items: Item[] },
+    private readonly onWire: (item: Item) => Item,
+    private readonly itemDetail: (item: Item, offset?: number) => Item | null,
+    private readonly journalRevision: () => number,
+  ) {}
+
+  revision() {
+    const { agent, items } = this.read();
+    return JSON.stringify([
+      this.journalRevision(), agent.updatedAt, agent.status, items.length,
+      this.parent.projectId, this.parent.archivedAt, this.parent.model, this.parent.mode,
+    ]);
+  }
+
+  private scope(item: Item): Item {
+    const id = this.id + ':' + item.id;
+    return {
+      ...item, id, threadId: this.id, runId: null, parentItemId: null, ordinal: item.ordinal + 1,
+      ...(item.messageId ? { messageId: this.id + ':message:' + item.messageId } : {}),
+    };
+  }
+
+  private rows(agent: NativeSubagent, items: Item[]) {
+    const rows = items.filter(item => item.type !== 'approval_request' && item.type !== 'user_input_request' && item.type !== 'secret_request')
+      .map(item => this.scope(this.onWire(item)));
+    const message = (id: string, value: string, role: 'user' | 'assistant', ordinal: number, at: string): Item => ({
+      id: this.id + ':' + id, type: role + '_message', status: 'completed', ordinal,
+      threadId: this.id, runId: null, nodeId: null, providerThreadId: null, providerTurnId: null,
+      nativeItemRef: null, parentItemId: null, title: null, messageId: this.id + ':message:' + id,
+      startedAt: at, completedAt: at, updatedAt: at, text: value, streaming: false,
+      ...(role === 'user' ? { createdBy: 'agent', creationSource: 'provider', inputIntent: 'turn_start', attachments: [] } : {}),
+    });
+    if (agent.prompt) rows.unshift(message('assignment', agent.prompt, 'user', 0, agent.startedAt));
+    if (agent.result && !rows.some(item => item.type === 'assistant_message' && text(item.text).trim() === agent.result)) {
+      rows.push(message('result', agent.result, 'assistant', (rows.at(-1)?.ordinal ?? 0) + 1, agent.completedAt ?? agent.updatedAt));
+    }
+    return rows;
+  }
+
+  private row(item: Item, position: number) {
+    return { position, visibility: 'local', sourceThreadId: this.id, sourceItemId: item.id, item };
+  }
+
+  projection() { return this.timelineSnapshot().projection; }
+
+  timelineSnapshot(limit = Infinity, retainedOrdinal?: number) {
+    const { agent, items } = this.read();
+    const rows = this.rows(agent, items);
+    const start = retainedOrdinal === undefined ? Math.max(0, rows.length - limit) : firstAtOrdinal(rows, retainedOrdinal);
+    const window = rows.slice(start);
+    const providerInstanceId = EXECUTOR_INSTANCES[this.driver];
+    const nodeId = this.id + ':root';
+    const messages = window.filter(item => item.type === 'assistant_message' || item.type === 'user_message').map(item => ({
+      createdBy: 'agent', creationSource: 'provider', id: item.messageId, threadId: this.id,
+      runId: null, nodeId: null, role: item.type === 'user_message' ? 'user' : 'assistant', text: item.text,
+      attachments: [], streaming: item.streaming === true, createdAt: item.startedAt, updatedAt: item.updatedAt,
+    }));
+    return {
+      projection: {
+        thread: {
+          createdBy: 'agent', creationSource: 'provider', id: this.id, projectId: this.parent.projectId,
+          title: agent.title || (this.driver === 'codex' ? codexHomeAgentName(agent) : 'Claude agent'),
+          providerInstanceId, modelSelection: { instanceId: providerInstanceId, model: agent.model || this.parent.model || 'unknown' },
+          runtimeMode: runtimeModeOf(this.parent.mode), interactionMode: 'default', branch: null, worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { parentThreadId: this.parent.id, relationshipToParent: 'subagent', rootThreadId: this.parent.sideChat?.parentSessionId ?? this.parent.id },
+          forkedFrom: null, createdAt: agent.startedAt, updatedAt: agent.updatedAt, archivedAt: nullableIso(this.parent.archivedAt), deletedAt: null,
+        },
+        runs: [], attempts: [],
+        nodes: [{
+          id: nodeId, threadId: this.id, runId: null, parentNodeId: null, rootNodeId: nodeId,
+          kind: 'root_turn', status: agent.status, countsForRun: false, providerThreadId: null, providerTurnId: null,
+          nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: agent.startedAt, completedAt: agent.completedAt,
+        }],
+        subagents: [], providerSessions: [], providerThreads: [], providerTurns: [], runtimeRequests: [], plans: [],
+        messages, turnItems: window, visibleTurnItems: window.map((item, index) => this.row(item, start + index)),
+        checkpointScopes: [], checkpoints: [], contextHandoffs: [], contextTransfers: [], updatedAt: agent.updatedAt,
+      },
+      historyCursor: start > 0 && window.length ? String(window[0].ordinal) : null,
+      hasMoreHistory: start > 0 && window.length > 0,
+      latestLocalTurnOrdinal: rows.at(-1)?.ordinal ?? null,
+    };
+  }
+
+  earlierTimeline(beforeOrdinal: number, limit: number) {
+    const { agent, items } = this.read();
+    const rows = this.rows(agent, items);
+    const end = firstAtOrdinal(rows, beforeOrdinal);
+    const start = Math.max(0, end - limit);
+    return { items: rows.slice(start, end).map((item, index) => this.row(item, start + index)), nextCursor: start > 0 ? String(rows[start].ordinal) : null, hasMoreHistory: start > 0 };
+  }
+
+  searchableTimeline(): SearchableTurnItem[] {
+    const { agent, items } = this.read();
+    return this.rows(agent, items).flatMap(item => item.type === 'assistant_message' || item.type === 'user_message' ? [{
+      entryId: item.messageId, runId: null, role: item.type === 'user_message' ? 'user' : 'assistant',
+      text: text(item.text), streaming: item.streaming === true,
+    }] : []);
+  }
+
+  turnItemDetail(id: string, offset?: number) {
+    const { agent, items } = this.read();
+    const selected = this.rows(agent, items).find(item => item.id === id);
+    if (selected === undefined) return null;
+    const source = items.find(item => id === this.id + ':' + item.id);
+    if (!source) return selected;
+    const detail = this.itemDetail(source, offset);
+    if (detail) return this.scope(detail);
+    if (offset !== undefined && typeof source.output === 'string') {
+      const start = Math.min(Math.max(0, Math.floor(offset)), Math.max(0, source.output.length - 1));
+      return this.scope({ ...source, output: source.output.slice(start, start + TOOL_OUTPUT_PAGE_SIZE) });
+    }
+    return this.scope(source);
   }
 }
 
@@ -2289,6 +3111,8 @@ export interface FolderProject {
   updatedAt: number;
   pinnedAt: number | null;
   archivedAt: number | null;
+  faviconPath?: string | null;
+  projectIcon?: ProjectIconOverride | null;
 }
 
 /** A folder project as T3's `OrchestrationProjectShell`, encoded (no git identity: HoH reads no repository). */
@@ -2297,6 +3121,8 @@ export function folderProject(project: FolderProject) {
     id: project.id,
     title: project.title,
     workspaceRoot: project.workspaceRoot,
+    ...(project.faviconPath !== undefined ? { faviconPath: project.faviconPath } : {}),
+    ...(project.projectIcon !== undefined ? { projectIcon: project.projectIcon } : {}),
     repositoryIdentity: null,
     defaultModelSelection: null,
     scripts: [],

@@ -112,6 +112,12 @@ export interface MarketplaceListing extends MarketplaceRelease {
   previousDigests?: string[];
 }
 
+export async function readMarketplaceCover(id: string) {
+  const bytes = await invoke<ArrayBuffer | number[]>('read_marketplace_cover', { id });
+  const image = bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes);
+  return URL.createObjectURL(new Blob([image], { type: 'image/webp' }));
+}
+
 interface MarketplaceCatalog {
   listings: MarketplaceListing[];
   status: 'initial' | 'checking' | 'ready' | 'error';

@@ -404,9 +404,11 @@ test('T3 client: list, new chat, streamed answer, tool step, permission, questio
     const titles = await run(client['orchestration.getThreadTitles']({ threadIds: ['thread-1', 'nope'] }));
     assert.deepEqual({ ...titles }, { 'thread-1': 'Hello' });
     const cancels = engine.requests.filter(request => request.method === 'session/cancel').length;
-    const force = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
-    assert.equal(force._tag, 'Failure');
-    assert.equal(Cause.squash(force.cause)._tag, 'OrchestrationV2ForceStopThreadError');
+    const force = await run(client['orchestration.forceStopThread']({ threadId: 'thread-1' }));
+    assert.deepEqual(force, { outcome: 'released', sharedWithThreadIds: [] });
+    const stale = await runExit(client['orchestration.forceStopThread']({ threadId: 'thread-1', runId: 'earlier-run' }));
+    assert.equal(stale._tag, 'Failure');
+    assert.equal(Cause.squash(stale.cause).reason, 'superseded');
     assert.equal(engine.requests.filter(request => request.method === 'session/cancel').length, cancels);
     await run(client['orchestration.dispatchCommand']({ type: 'thread.runtime-mode.set', commandId: 'c-4', threadId: 'thread-1', runtimeMode: 'full-access' }));
     await run(client['orchestration.dispatchCommand']({ type: 'thread.model-selection.set', commandId: 'c-5', threadId: 'thread-1', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' } }));
@@ -550,7 +552,11 @@ test('T3 first run: an engine with a chat opens the app; Claude not found, or no
 });
 
 test('T3 client: Add project — folder list, its error, the project, the chat in it, a failed turn, a removed project — all decode', () => {
+  const projectName = 'лекции и всякое ';
+  const projectsDir = '/home/person/Projects';
+  const projectPath = projectsDir + '/' + projectName;
   const engine = new FakeEngine();
+  engine.folders.add(projectPath);
   engine.seed('chat-e', 'E', [
     ['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }], ['turn/start', { turn: 1 }],
     ['turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'Claude exited with code 1', code: 'UNKNOWN' } } }],
@@ -558,14 +564,18 @@ test('T3 client: Add project — folder list, its error, the project, the chat i
   return withClient(engine, async client => {
     const listing = await run(client['filesystem.browse']({ partialPath: '~/' }));
     assert.deepEqual(listing.entries.map(entry => entry.name), ['.config', 'Documents', 'Projects']);
+    const directories = await run(client['filesystem.browse']({ partialPath: projectPath }));
+    assert.deepEqual(directories.entries, [{ name: projectName, fullPath: projectPath }]);
+    const opened = await run(client['filesystem.browse']({ partialPath: projectPath + '/' }));
+    assert.equal(opened.parentPath, projectPath);
     const missing = Cause.squash((await runExit(client['filesystem.browse']({ partialPath: '/nowhere/' }))).cause);
     assert.deepEqual([missing._tag, missing.failure], ['FilesystemBrowseError', 'read_directory_failed']);
     const shell = await collect(client['orchestration.subscribeShell']({}));
     await shell.until(item => item.kind === 'snapshot');
-    const project = await run(client['projects.mutate']({ type: 'project.create', commandId: 'c-p', projectId: 'p-site', title: 'site', workspaceRoot: '/home/person/Projects/site', createWorkspaceRootIfMissing: true, defaultModelSelection: null }));
-    assert.deepEqual([project.id, project.workspaceRoot, project.deletedAt], ['p-site', '/home/person/Projects/site', null]);
-    assert.equal((await shell.until(item => item.kind === 'project.updated' && item.project.id === 'p-site')).project.title, 'site');
-    const taken = Cause.squash((await runExit(client['projects.mutate']({ type: 'project.create', commandId: 'c-q', projectId: 'p-q', title: 'q', workspaceRoot: '/home/person/Projects/site' }))).cause);
+    const project = await run(client['projects.mutate']({ type: 'project.create', commandId: 'c-p', projectId: 'p-site', title: 'site', workspaceRoot: projectPath, createWorkspaceRootIfMissing: true, defaultModelSelection: null }));
+    assert.deepEqual([project.id, project.workspaceRoot, project.deletedAt], ['p-site', projectPath, null]);
+    assert.equal((await shell.until(item => item.kind === 'project.updated' && item.project.id === 'p-site')).project.workspaceRoot, projectPath);
+    const taken = Cause.squash((await runExit(client['projects.mutate']({ type: 'project.create', commandId: 'c-q', projectId: 'p-q', title: 'q', workspaceRoot: projectPath }))).cause);
     assert.equal(taken._tag, 'ProjectMutationError');
     const launched = await run(client['orchestration.launchThread']({
       commandId: 'c-l', threadId: 'thread-site', projectId: 'p-site', title: 'Build', modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' },
@@ -573,6 +583,7 @@ test('T3 client: Add project — folder list, its error, the project, the chat i
       initialMessage: { messageId: 'm-1', text: 'Build it', attachments: [] },
     }));
     assert.equal(launched.projection.thread.projectId, 'p-site');
+    assert.equal(engine.starts.find(start => start.sessionId === 'thread-site')?.cwd, projectPath);
     const failed = await run(client['orchestration.getThreadProjection']({ threadId: 'chat-e' }));
     const error = failed.turnItems.find(item => item.type === 'error');
     assert.deepEqual([error.title, error.failure.class, error.failure.message], ['Provider error', 'provider_error', 'Claude exited with code 1']);

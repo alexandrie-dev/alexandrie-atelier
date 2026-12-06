@@ -13,6 +13,10 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<ExecutorLimitsResult>(value).unwrap())
                 .unwrap()
         }
+        "hoh/executor/limits/reset" => serde_json::to_value(
+            serde_json::from_value::<ExecutorLimitsResetResult>(value).unwrap(),
+        )
+        .unwrap(),
         "hoh/executor/discover" => {
             serde_json::to_value(serde_json::from_value::<ExecutorDiscoverResult>(value).unwrap())
                 .unwrap()
@@ -29,10 +33,25 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<ExecutorAccessSetResult>(value).unwrap())
                 .unwrap()
         }
+        "hoh/executor/session/restart" => serde_json::to_value(
+            serde_json::from_value::<ExecutorSessionRestartResult>(value).unwrap(),
+        )
+        .unwrap(),
+        "hoh/executor/feedback/upload" => serde_json::to_value(
+            serde_json::from_value::<ExecutorFeedbackUploadResult>(value).unwrap(),
+        )
+        .unwrap(),
         "hoh/executor/trust/get" | "hoh/executor/trust/set" => {
             serde_json::to_value(serde_json::from_value::<ExecutorTrustResult>(value).unwrap())
                 .unwrap()
         }
+        "hoh/executor/skill/read" => {
+            serde_json::to_value(serde_json::from_value::<ExecutorSkillReadResult>(value).unwrap())
+                .unwrap()
+        }
+        "hoh/executor/command-output" => serde_json::to_value(
+            serde_json::from_value::<ExecutorCommandOutputResult>(value).unwrap(),
+        ).unwrap(),
         "hoh/executor/commands" => {
             serde_json::to_value(serde_json::from_value::<ExecutorCommandsResult>(value).unwrap())
                 .unwrap()
@@ -49,12 +68,20 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::to_value(serde_json::from_value::<WorkspaceResolveResult>(value).unwrap())
                 .unwrap()
         }
+        "hoh/terminal" => {
+            serde_json::to_value(serde_json::from_value::<WindowTerminalResult>(value).unwrap())
+                .unwrap()
+        }
         "hoh/executor/title/generate" => serde_json::to_value(
             serde_json::from_value::<ExecutorTitleGenerateResult>(value).unwrap(),
         )
         .unwrap(),
         "hoh/executor/title/cancel" => serde_json::to_value(
             serde_json::from_value::<ExecutorTitleCancelResult>(value).unwrap(),
+        )
+        .unwrap(),
+        "hoh/executor/prompt-suggestion" => serde_json::to_value(
+            serde_json::from_value::<ExecutorPromptSuggestionResult>(value).unwrap(),
         )
         .unwrap(),
         "session/prompt" => {
@@ -102,6 +129,14 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::from_value::<SessionAttachmentReadResult>(value).unwrap(),
         )
         .unwrap(),
+        "session/question/attachments/prepare" => serde_json::to_value(
+            serde_json::from_value::<SessionQuestionAttachmentsPrepareResult>(value).unwrap(),
+        )
+        .unwrap(),
+        "session/question/attachments/status" => serde_json::to_value(
+            serde_json::from_value::<SessionQuestionAttachmentsStatusResult>(value).unwrap(),
+        )
+        .unwrap(),
         "session/fork-for-edit" => {
             serde_json::to_value(serde_json::from_value::<SessionForkForEditResult>(value).unwrap())
                 .unwrap()
@@ -110,6 +145,36 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::from_value::<SessionForkSideChatResult>(value).unwrap(),
         )
         .unwrap(),
+        "session/fork-at-turn" => {
+            serde_json::to_value(serde_json::from_value::<SessionForkAtTurnResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/force-stop" => {
+            serde_json::to_value(serde_json::from_value::<SessionForceStopResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/queue/resume" => {
+            serde_json::to_value(serde_json::from_value::<SessionQueueResumeResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/queue/edit" => {
+            serde_json::to_value(serde_json::from_value::<SessionQueueEditResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/queue/steer" => {
+            serde_json::to_value(serde_json::from_value::<SessionQueueSteerResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/delegate-task" => {
+            serde_json::to_value(serde_json::from_value::<SessionIdResult>(value).unwrap()).unwrap()
+        }
+        "session/delegated-completion/wake" => serde_json::to_value(
+            serde_json::from_value::<SessionDelegatedCompletionWakeResult>(value).unwrap(),
+        )
+        .unwrap(),
+        "session/merge-back" => {
+            serde_json::to_value(serde_json::from_value::<Empty>(value).unwrap()).unwrap()
+        }
         "session/recovery/restore" => serde_json::to_value(
             serde_json::from_value::<SessionRecoveryRestoreResult>(value).unwrap(),
         )

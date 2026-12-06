@@ -1,0 +1,5 @@
+--- a/contracts/orchestrationProject.ts
++++ b/contracts/orchestrationProject.ts
+@@ -14 +14 @@
+-  workspaceRoot: TrimmedNonEmptyString,
++  workspaceRoot: Schema.NonEmptyString,

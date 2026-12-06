@@ -944,6 +944,30 @@ impl Stub {
             }));
             self.say(&message_id, 0, &["shown"]);
             self.result("success", false, "done");
+        } else if text == "late-child-tools" {
+            write_line(&json!({
+                "type": "assistant", "session_id": self.session,
+                "message": { "id": "root-agents", "content": [
+                    { "type": "tool_use", "id": "toolu_a", "name": "Agent", "input": { "description": "Audit" } },
+                    { "type": "tool_use", "id": "toolu_b", "name": "Agent", "input": { "description": "Audit" } }
+                ] },
+            }));
+            for (parent, path) in [("toolu_a", "alpha.txt"), ("toolu_b", "beta.txt")] {
+                write_line(&json!({
+                    "type": "assistant", "session_id": self.session, "parent_tool_use_id": parent,
+                    "message": { "id": "same-message", "content": [
+                        { "type": "text", "text": path },
+                        { "type": "tool_use", "id": "toolu_same", "name": "Read", "input": { "file_path": path } }
+                    ] },
+                }));
+            }
+            self.result("success", false, "parent done");
+            for (parent, result) in [("toolu_a", "alpha result"), ("toolu_b", "beta result")] {
+                write_line(&json!({
+                    "type": "user", "session_id": self.session, "parent_tool_use_id": parent,
+                    "message": { "content": [ { "type": "tool_result", "tool_use_id": "toolu_same", "content": result } ] },
+                }));
+            }
         } else if matches!(text, "parallel-subagents" | "parallel-subagent-failure") {
             let beta_failed = text == "parallel-subagent-failure";
             write_line(&json!({

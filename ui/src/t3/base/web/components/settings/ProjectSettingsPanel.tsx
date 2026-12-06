@@ -5,7 +5,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import {
@@ -169,6 +169,9 @@ function sameProjectSelection(a: ProjectSelection | null, b: ProjectSelection): 
   );
 }
 
+const projectMemberKey = (member: SidebarProjectGroupMember) =>
+  scopedProjectKey(scopeProjectRef(member.environmentId, member.id));
+
 export function ProjectSettingsPanel({
   projectKey,
   environmentId = null,
@@ -199,7 +202,7 @@ export function ProjectSettingsPanel({
       key: selected.projectKey,
       environmentId,
       checkoutKey,
-      memberKeys: members.map((member) => member.physicalProjectKey),
+      memberKeys: members.map(projectMemberKey),
     };
     if (!sameProjectSelection(lastSelection, current)) setLastSelection(current);
   }
@@ -211,18 +214,21 @@ export function ProjectSettingsPanel({
     lastSelection.checkoutKey === checkoutKey
       ? groups.find((group) =>
           group.memberProjects.some((member) =>
-            lastSelection.memberKeys.includes(member.physicalProjectKey),
+            lastSelection.memberKeys.includes(projectMemberKey(member)),
           ),
         )
       : undefined;
   if (successor) {
+    const checkout = checkoutKey === null
+      ? undefined
+      : successor.memberProjects.find((member) => lastSelection?.memberKeys.includes(projectMemberKey(member)))?.physicalProjectKey;
     return (
       <Navigate
         to={pathname}
         search={{
           project: successor.projectKey,
           machine: environmentId ?? undefined,
-          checkout: checkoutKey ?? undefined,
+          checkout,
         }}
         replace
         hashScrollIntoView={false}

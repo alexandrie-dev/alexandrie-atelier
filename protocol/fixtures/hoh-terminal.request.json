@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/terminal","method":"hoh/terminal","params":{"sessionId":"chat-1","terminalId":"term-1","request":{"operation":"open","cols":80,"rows":24}}}

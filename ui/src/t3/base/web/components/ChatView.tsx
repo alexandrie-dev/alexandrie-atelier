@@ -64,6 +64,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   type AssistantCitation,
   type ResponseContextRecord,
   type ChatFileAttachment,
@@ -466,6 +467,7 @@ export default function ChatView(props: ChatViewProps) {
   const embedded = parentPanel !== undefined;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const canReadTerminal = useEnvironmentScope(environmentId, AuthTerminalReadScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -1169,6 +1171,17 @@ export default function ChatView(props: ChatViewProps) {
       ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
       : null;
   const activeProject = useProject(activeProjectRef);
+  const terminalThreadRef =
+    !embedded &&
+    isServerThread &&
+    serverThread.archivedAt === null &&
+    !isProviderSubagent &&
+    activeProject !== null &&
+    (environmentId !== "hoh-local" || activeProject.id !== "hoh-project")
+      ? activeThreadRef
+      : null;
+  const terminalAvailable = terminalThreadRef !== null && (canOperateTerminal || canReadTerminal);
+  const terminalDrawerOpen = terminalAvailable && terminalUiState.terminalOpen;
   const activeProjectSettings = resolveProjectSettings(
     settings,
     activeProject?.id ?? null,
@@ -1852,7 +1865,7 @@ export default function ChatView(props: ChatViewProps) {
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
-      terminalOpen: Boolean(terminalUiState.terminalOpen),
+      terminalOpen: terminalDrawerOpen,
     },
   };
   const splitTerminalShortcutLabel = shortcutLabelForCommand(
@@ -1991,7 +2004,7 @@ export default function ChatView(props: ChatViewProps) {
     terminalUiState,
     activeThread,
     activeThreadId,
-    activeThreadRef,
+    activeThreadRef: terminalThreadRef,
     activeProject,
     activeRightPanelSurface,
     runningTerminalIds,
@@ -2222,7 +2235,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadRef,
     workspaceLayoutElement,
     !embedded,
-    terminalUiState.terminalOpen,
+    terminalDrawerOpen,
     isCoarsePointer ? ignoreComposerFocus : focusComposerStable,
   );
 
@@ -2231,7 +2244,7 @@ export default function ChatView(props: ChatViewProps) {
     if (
       embedded ||
       !activeThread?.id ||
-      terminalUiState.terminalOpen ||
+      terminalDrawerOpen ||
       isMobileViewport ||
       isCoarsePointer
     ) {
@@ -2265,7 +2278,7 @@ export default function ChatView(props: ChatViewProps) {
     focusComposerStable,
     isCoarsePointer,
     isMobileViewport,
-    terminalUiState.terminalOpen,
+    terminalDrawerOpen,
   ]);
 
   // Promotion drops draftId while a send may still be dispatching, so key by thread.
@@ -2787,7 +2800,7 @@ export default function ChatView(props: ChatViewProps) {
   if (
     terminalUiLaunchContext !== null &&
     (terminalUiLaunchContext.threadId !== activeThreadId ||
-      !terminalUiState.terminalOpen ||
+      !terminalDrawerOpen ||
       (activeProjectCwd !== null &&
         projectScriptCwd({
           project: { cwd: activeProjectCwd },
@@ -2800,7 +2813,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const getShortcutContext = (eventTarget: EventTarget | null = document.activeElement) => ({
     terminalFocus: getTerminalFocusOwner() !== null,
-    terminalOpen: Boolean(terminalUiState.terminalOpen),
+    terminalOpen: terminalDrawerOpen,
     previewFocus: isPreviewFocused(),
     previewOpen: previewPanelOpen,
     rightPanelOpen,
@@ -3388,8 +3401,8 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    terminalAvailable: activeProject !== null,
-    terminalOpen: terminalUiState.terminalOpen,
+    terminalAvailable,
+    terminalOpen: terminalDrawerOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
     threadPanelOpen,
     threadPanelPresentation,
@@ -3405,6 +3418,7 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
+      showTerminalControl={terminalAvailable}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
     />
   );
@@ -3846,7 +3860,7 @@ export default function ChatView(props: ChatViewProps) {
                                 settings={settings}
                                 keybindings={keybindings}
                                 getShortcutContext={getShortcutContextStable}
-                                terminalOpen={Boolean(terminalUiState.terminalOpen)}
+                                terminalOpen={terminalDrawerOpen}
                                 gitCwd={gitCwd}
                                 pullRequestProjectId={
                                   supportsPullRequests ? (activeProject?.id ?? null) : null
@@ -3904,7 +3918,7 @@ export default function ChatView(props: ChatViewProps) {
                         </ComposerSurface.Host>
                         <div className="min-h-0">
                           <div
-                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
+                            data-terminal-open={terminalDrawerOpen ? "true" : undefined}
                             className="relative z-0"
                           >
                             {showComposerContextStrip && (
@@ -4077,10 +4091,10 @@ export default function ChatView(props: ChatViewProps) {
           </ThreadFindCanvas>
         </div>
 
-        {embedded ? null : (
+        {embedded || (!canOperateTerminal && !canReadTerminal) ? null : (
           <ChatTerminalDrawers
-            activeThreadKey={activeThreadKey}
-            activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
+            activeThreadKey={terminalThreadRef !== null ? activeThreadKey : null}
+            activeTerminalOpen={terminalDrawerOpen}
             composerHeight={composerReservedHeight}
             launchContext={activeTerminalLaunchContext ?? null}
             splitShortcutLabel={splitTerminalShortcutLabel ?? undefined}
@@ -4144,7 +4158,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={activeProject !== null && canOperateTerminal}
+          terminalAvailable={terminalThreadRef !== null && canOperateTerminal}
           diffAvailable={isServerThread && isGitRepo}
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}

@@ -51,6 +51,98 @@ async function siteProject(client) {
   await client.call('projects.mutate', { type: 'project.create', commandId: 'cp', projectId: 'p-site', title: 'site', workspaceRoot: SITE, createWorkspaceRootIfMissing: false, defaultModelSelection: null });
 }
 
+test('local chat references deliver journal excerpts and survive reopening as chips', async t => {
+  const engine = new FakeEngine();
+  const sourceId = 'previous-chat';
+  const targetId = 'chat-with-references';
+  const answer = 'A saved answer with the real release date. The earlier prompt mentioned $release-notes here.';
+  engine.seed(sourceId, 'Previous chat', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'release-question', source: { kind: 'user' }, content: [{ type: 'text', text: 'Which day is the release?' }] }],
+    ['tool/call', { turn: 1, callId: 'private-tool', name: 'shell', arguments: JSON.stringify({ command: 'internal tool output' }) }],
+    ['assistant/message', { turn: 1, step: 1, message: { id: 'release-reply', content: [{ type: 'text', text: answer }] } }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  const reference = { version: 1, kind: 'thread', contextId: 'source', label: 'Previous chat', environmentId: 'hoh-local', threadId: sourceId, title: 'Previous chat' };
+  const response = {
+    version: 1, kind: 'response', contextId: 'the-reply', label: 'Release response', itemId: 'item-live-reply',
+    citation: { version: 1, environmentId: 'hoh-local', threadId: sourceId, messageId: 'msg-a-release-reply', text: 'A saved answer', start: 0, end: 14, prefix: '', suffix: '' },
+  };
+  const display = `${mod.context.formatComposerContextReference(reference)} and ${mod.context.formatComposerContextReference(response)}. Summarize.`;
+  const first = connect(engine);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  await newThread(first.client, targetId);
+  const call = (messageId, records) => first.client.call('orchestration.dispatchCommand', { ...dispatch(targetId, messageId, display), context: { version: 1, records } });
+  await assert.rejects(call('foreign', [{ ...reference, environmentId: 'other-environment' }, response]), /this Atelier instance/);
+  await assert.rejects(call('missing', [reference, { ...response, citation: { ...response.citation, messageId: 'missing-reply' } }]), /attached response is unavailable/);
+  assert.equal(sent(engine, 'session/prompt').length, 0);
+
+  await call('send-references', [reference, response]);
+  const request = sent(engine, 'session/prompt').at(-1).params;
+  const body = request.contentBlocks.at(-1).text;
+  assert.match(body, /Which day is the release\?/);
+  assert.ok(JSON.parse(body.split('\n').at(-1))[1].messages.some(message => message.text === answer));
+  assert.doesNotMatch(body, /t3-context:|internal tool output|\$release-notes/);
+  assert.deepEqual(request.promptPresentation, { text: display, records: [reference, response] });
+  assert.equal(sent(engine, 'session/resume').some(request => request.params.sessionId === sourceId), false);
+
+  // The fake engine publishes the same source metadata it keeps in the stored user message.
+  await tick(8);
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const snapshot = await reopened.client.call('orchestration.getThreadProjection', { threadId: targetId });
+  const message = snapshot.messages.find(item => item.role === 'user');
+  assert.equal(message.text, display);
+  assert.deepEqual(message.context, { version: 1, records: [reference, response] });
+  assert.deepEqual(snapshot.turnItems.find(item => item.type === 'user_message').context, message.context);
+
+  engine.emitEvent(targetId, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  const edited = display.replace('Summarize.', 'Compare the excerpts.');
+  const branch = await first.host.editUserMessage(targetId, 'send-references', edited);
+  const branchPrompt = sent(engine, 'session/prompt').at(-1).params;
+  assert.equal(branchPrompt.sessionId, branch);
+  assert.deepEqual(branchPrompt.promptPresentation, { text: edited, records: [reference, response] });
+  assert.match(branchPrompt.contentBlocks.at(-1).text, /Compare the excerpts/);
+});
+
+test('a selected diff comment reaches the provider and reopens as a chat chip', async t => {
+  const engine = new FakeEngine();
+  const threadId = 'diff-comment-chat';
+  const comment = {
+    version: 1, kind: 'review-comment', contextId: 'review-comment-selected',
+    label: 'src/summary.ts:42–43', sectionId: 'branch', sectionTitle: 'Working tree',
+    filePath: 'src/summary.ts', startIndex: 41, endIndex: 42, rangeLabel: 'L42–43',
+    text: 'Keep the fallback for older records.', diff: '-return fallback;\n+return current;',
+  };
+  const unrelated = { ...comment, contextId: 'review-comment-other', text: 'Unattached comment.' };
+  const display = `Please address ${mod.context.formatComposerContextReference(comment)}.`;
+  const first = connect(engine);
+  t.after(() => { first.client.close(); first.host.stop(); });
+  await newThread(first.client, threadId);
+  await first.client.call('orchestration.dispatchCommand', {
+    ...dispatch(threadId, 'review-message', display),
+    context: { version: 1, records: [unrelated, comment] },
+  });
+  const { contentBlocks, promptPresentation } = sent(engine, 'session/prompt').at(-1).params;
+  const body = contentBlocks.at(-1).text;
+  assert.match(body, /\[Attached diff comment\]/);
+  assert.doesNotMatch(body, /t3-context:|Unattached comment/);
+  assert.deepEqual(JSON.parse(body.split('\n').at(-1)), [{
+    kind: comment.kind, filePath: comment.filePath, rangeLabel: comment.rangeLabel,
+    sectionTitle: comment.sectionTitle, comment: comment.text, diff: comment.diff,
+  }]);
+  assert.deepEqual(promptPresentation, { text: display, records: [comment] });
+
+  await tick(8);
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  t.after(() => { reopened.client.close(); reopened.host.stop(); });
+  const snapshot = await reopened.client.call('orchestration.getThreadProjection', { threadId });
+  assert.equal(snapshot.messages.find(message => message.role === 'user').text, display);
+  assert.deepEqual(snapshot.turnItems.find(item => item.type === 'user_message').context, {
+    version: 1, records: [comment],
+  });
+});
+
 test('Codex offers /goal before a workspace command lookup succeeds', async () => {
   const engine = new FakeEngine();
   const request = engine.request.bind(engine);
@@ -338,6 +430,41 @@ test('@ search errors stay distinct from empty results and a retry can return fi
   assert.deepEqual(await client.call('projects.searchEntries', input), {
     entries: [{ path: 'src/main.ts', kind: 'file' }], truncated: false,
   });
+});
+
+test('skill preview reads the exact provider catalog ID and reports an unavailable source', async t => {
+  const engine = new FakeEngine();
+  const previewId = 'c'.repeat(64);
+  const contents = '<img src="https://invalid.example/preview.png">\n$(touch no-tool)';
+  engine.commandCatalogs = {
+    codex: { skills: [{ name: 'review', previewId }] },
+    pi: { skills: [{ name: 'ship', previewId: 'd'.repeat(64) }] },
+    claude: { skills: [{ name: 'review' }] },
+  };
+  const previews = [];
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'hoh/executor/skill/read') {
+      previews.push(params);
+      return { contents };
+    }
+    return original(method, params);
+  };
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+
+  const catalogs = await client.call('server.refreshProviders', { cwd: DEFAULT_FOLDER, workspaceSnapshotsOnDemand: true });
+  const path = id => catalogs.providers.find(provider => provider.instanceId === id).workspaceSnapshots[0].skills[0].path;
+  assert.equal(await host.home.readSkillInstructions(path('codex')), contents);
+  assert.equal(await host.home.readSkillInstructions(path('pi')), contents);
+  assert.deepEqual(previews, [
+    { executor: 'codex', cwd: DEFAULT_FOLDER, skillId: previewId },
+    { executor: 'pi', cwd: DEFAULT_FOLDER, skillId: 'd'.repeat(64) },
+  ]);
+  await assert.rejects(host.home.readSkillInstructions(path('claudeAgent')), /did not report an instruction file/);
+  await assert.rejects(host.home.readSkillInstructions('/tmp/SKILL.md'), /did not report an instruction file/);
+  assert.equal(previews.length, 2);
+  assert.equal(sent(engine, 'session/prompt').length, 0);
 });
 
 test('/ and $ before the first turn: the folder\'s snapshot is what Claude declared; $skill goes as /skill', async () => {

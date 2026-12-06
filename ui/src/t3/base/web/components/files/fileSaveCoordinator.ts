@@ -48,6 +48,15 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     void this.persistLatest();
   }
 
+  discard(): boolean {
+    if (this.saving) return false;
+    this.clearTimer();
+    this.confirmedRevision = this.latestRevision;
+    this.options.onPendingChange(false);
+    this.settle();
+    return true;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.clearTimer();

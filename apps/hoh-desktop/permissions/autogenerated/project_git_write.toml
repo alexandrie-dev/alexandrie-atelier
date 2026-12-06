@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-git-write"
+description = "Enables the project_git_write command without any pre-configured scope."
+commands.allow = ["project_git_write"]
+
+[[permission]]
+identifier = "deny-project-git-write"
+description = "Denies the project_git_write command without any pre-configured scope."
+commands.deny = ["project_git_write"]

@@ -40,11 +40,11 @@
 ## Что уже выключено в основе (не дублировать или не мешает)
 
 Правками файлов T3 (`../base-patches`): маршруты скрытых частей не регистрируются (`web/routeTree.gen.ts`), разделы настроек — только
-общие, вид, чат, провайдеры, доступ (`web/components/settings/settingsSearch.ts`, `HOH_SETTINGS_PATHS`), терминал не открывается
-(`web/terminalUiStateStore.ts`, кнопки нет — `web/components/chat/PanelLayoutControls.tsx`), импорта тем нет
+общие, вид, чат, провайдеры, доступ (`web/components/settings/settingsSearch.ts`, `HOH_SETTINGS_PATHS`), импорта тем нет
 (`web/components/settings/ThemeSettings.tsx`), имя продукта HoH (`web/branding.ts`, `web/components/sidebar/SidebarChrome.tsx`),
 языки — английский и русский (`gt.config.json`). Подмена скрытых маршрутов при сборке (u4, `features.ts`) с этим совместима.
-Остальное прячет хост, не объявляя возможностей (`capabilities`) и областей (`AuthTerminalOperateScope` и т.п.).
+Остальное прячет хост, не объявляя возможностей (`capabilities`) и областей. Терминал в открытом проектном чате
+использует области `AuthTerminalReadScope` и `AuthTerminalOperateScope`.
 
 ## Наше в этой папке
 

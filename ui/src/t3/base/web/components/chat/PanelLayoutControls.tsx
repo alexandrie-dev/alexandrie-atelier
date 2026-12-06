@@ -41,7 +41,6 @@ export interface PanelLayoutControlsProps {
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
-  // HoH (ui/T3-MAP.md): терминал выключен — кнопки ящика терминала нет.
   showTerminalControl = false,
   showRightPanelControl = true,
   terminalAvailable,

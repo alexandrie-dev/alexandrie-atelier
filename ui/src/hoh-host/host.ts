@@ -18,30 +18,39 @@
 // (`assets.persistChatAttachments`) until their message goes to the engine with them (`session/prompt`).
 import { NEVER_CHECKED } from './provider-check-time.ts';
 import { addressedTurnEnd } from './history-window-range.ts';
-import { WorkspaceGit } from './workspace-git.ts';
+import { WorkspaceGit, type GitOwner, type WorkspaceGitMutation } from './workspace-git.ts';
+import { WorkspaceTerminals } from './workspace-terminals.ts';
 import {
-  accessModeOf, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, EXECUTOR_INSTANCES, FULL_ACCESS_EXECUTORS, FULL_ACCESS_LABELS, HOH_EXECUTORS,
+  accessModeOf, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, EXECUTOR_INSTANCES, FULL_ACCESS_EXECUTORS, FULL_ACCESS_LABELS, HOH_ENVIRONMENT_ID, HOH_EXECUTORS,
   claudeProvider, codexAccessMode, codexEffortOf, codexProvider, codexServiceTierOf, defaultClaudeModel, defaultCodexModel, effortOf,
   fullAccessModel, fullAccessProvider, isAccessMode, isFullAccessExecutor, isHohExecutor, KEYBINDINGS_LOCATION,
   listedClaudeModel, listedCodexModel, presentProvider, runtimeModeOf, serverConfig, serverSettings,
-  type EnvironmentPlatform, type FullAccessExecutor, type HarnessDiscovery,
+  RUNTIME_MODES, type EnvironmentPlatform, type FullAccessExecutor, type HarnessDiscovery,
   type HohAccessMode, type HohExecutor, type T3InteractionMode, type T3RuntimeMode,
 } from './config.ts';
 import { usagePricing, usageSummary, type UsageSummaryInput } from './usage.ts';
 import { ChatTitleContextUnavailable, generatedTitleCandidate, isPhotoOnlyTitleContext, openingChatTitle, photoChatFallbackTitle, supportsHarnessTitle, titleGenerationPrompt, titleSource, type ChatTitleMessage } from './chat-title.ts';
-import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset } from './engine.ts';
+import type { EngineNotification, EngineQuestion, EngineQuestionAnswer, HohEngine, LocalImageAsset, WorktreeRequest } from './engine.ts';
+import type { AssetResource, LaunchEditorInput, OrchestrationV2ThreadLaunchWorkspaceStrategy, TerminalOpenInput, ThreadPullRequestKey, VcsRemoveWorktreeInput } from '@t3tools/contracts';
 import {
-  attachmentIdPattern, base64Of, bytesOfBase64, FILE_CHUNK_BYTES, journalFiles, MAX_ATTACHMENTS,
-  MAX_TOTAL_FILE_BYTES, MAX_TOTAL_IMAGE_BYTES, readUploads, searchAnswer, skillsAsCommands,
+  pullRequestRepository, readPullRequestLinks, readRepositoryRemotes, samePullRequest, verifyPullRequest,
+} from './pull-request-links.ts';
+import {
+  attachmentIdPattern, base64Of, bytesOfBase64, FILE_CHUNK_BYTES, journalFiles, journalQueuedPrompt, MAX_ATTACHMENTS,
+  MAX_TOTAL_FILE_BYTES, MAX_TOTAL_IMAGE_BYTES, readUploads, searchAnswer, skillPreviewRequest, skillsAsCommands,
   stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot,
   type FileAttachmentReference, type KeptAttachment, type KeptImage, type ShownFile, type UploadSlot,
 } from './composer.ts';
 import { englishError, hostFailure } from './errors.ts';
 import { projectFileHandlers } from './project-files.ts';
-import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type ShownAttachment } from './threads.ts';
-import type { ExecutorAccessGetResult, SessionChatTitle, SessionChatTitleSetResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
+import { expandLocalPromptContext, type ChatContextReference } from './prompt-context.ts';
+import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type NativeSubagentTimeline, type ShownAttachment } from './threads.ts';
+import { readProjectFaviconPath, readProjectIcon } from './project-icon.ts';
+import { isNativeSubagentThreadId, nativeSubagentRoute } from './native-subagents.ts';
+import { delegatedMessageId, delegatedThreadId } from './delegated-tasks.ts';
+import type { ExecutorAccessGetResult, ExecutorPromptSuggestionResult, SessionChatTitle, SessionChatTitleSetResult, SessionDelegatedCompletionWakeResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
 import { RpcFailure, type Handlers, type StreamSink } from './wire.ts';
-import { readDurabilityWarning, ThreadMetadataStore, threadTag, type ThreadMetadata, type ThreadOrganization } from './thread-metadata.ts';
+import { readDurabilityWarning, readThreadWorktree, ThreadMetadataStore, threadTag, type ThreadMetadata, type ThreadOrganization, type ThreadWorktree } from './thread-metadata.ts';
 import { applyPendingWindowTransfer, mergeProjectSnapshots, STORAGE_CORRUPT_BACKUP_KEY, STORAGE_KEY, STORAGE_WARNING_EVENT } from './local-transfer.ts';
 import {
   isSecretaryThreadId, readSecretaryProposal, secretaryPromptPrefix, SECRETARY_THREAD_PREFIX,
@@ -79,6 +88,14 @@ export interface HohStorage {
 }
 
 const SEND_ATTEMPTS_KEY = 'hoh-host.send-attempts.v1';
+interface PromptSuggestion { runId: string; text: string }
+interface PromptSuggestionWatch { sinks: Set<StreamSink>; value: PromptSuggestion | null }
+interface PromptSuggestionSample {
+  runId: string;
+  turnEndSeq: number;
+  generation: number;
+  value: PromptSuggestion | null;
+}
 interface SendAttempt {
   threadId: string;
   messageId: string;
@@ -88,6 +105,13 @@ interface SendAttempt {
   request?: Record<string, unknown>;
   pending: boolean;
   visible: boolean;
+}
+
+interface PreparedMessageEdit {
+  blocks: unknown[];
+  shown: ShownAttachment[];
+  authoringPrefix?: string;
+  context: Awaited<ReturnType<typeof expandLocalPromptContext>>;
 }
 
 interface HomeDisposition {
@@ -115,6 +139,8 @@ export const CHAT_TITLE_SETTINGS_KEY = 'hoh-host.chat-titles.enabled.v1';
 const SIDE_CHAT_PLACEHOLDER = 'Side chat';
 const PLACEHOLDER_ROOT = '~/Documents/HoH';
 const LOCAL_IMAGE_BYTES = 20 * 1024 * 1024;
+const PROJECT_ICON_BYTES = 1024 * 1024;
+const PROJECT_ICON_URL_LIMIT = 64;
 const LOCAL_IMAGE_TYPES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
 const LOCAL_IMAGE_MAX_RETAINED_BYTES = 128 * 1024 * 1024;
 const LOCAL_IMAGE_MAX_RETAINED_ENTRIES = 64;
@@ -252,14 +278,13 @@ const executorOf = (instanceId: unknown): HohExecutor =>
   HOH_EXECUTORS.find(executor => EXECUTOR_INSTANCES[executor] === instanceId) ?? 'claude';
 const instanceOf = (executor: HohExecutor) => EXECUTOR_INSTANCES[executor];
 
-function requirePromptBinding(thread: ThreadModel) {
-  if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
+function runningInteractionMode(session: { runningInteractionMode?: unknown; runningRuntimeMode?: unknown }): T3InteractionMode | null {
+  if (isInteractionMode(session.runningInteractionMode)) return session.runningInteractionMode;
+  return session.runningRuntimeMode == null ? null : session.runningRuntimeMode === 'plan' ? 'plan' : 'default';
 }
 
-function requireInteraction(executor: HohExecutor, interaction: unknown) {
-  if (interaction !== 'plan') return;
-  if (executor === 'codex') throw new Error('Plan mode for Codex is coming soon.');
-  if (isFullAccessExecutor(executor)) throw new Error(`${FULL_ACCESS_LABELS[executor]} does not support Plan mode in HoH.`);
+function requirePromptBinding(thread: ThreadModel) {
+  if (!thread.bindingKnown && !thread.builtin) throw new Error('Conversation executor and access mode are unavailable.');
 }
 
 const fullAccessRequired = (executor: FullAccessExecutor) => `Choose Full access in the composer to use ${FULL_ACCESS_LABELS[executor]}.`;
@@ -335,12 +360,13 @@ function dispatchError(command: Record<string, any>, message: string) {
   });
 }
 const errorText = (error: unknown) => englishError(error);
+type WorktreeStrategy = Exclude<OrchestrationV2ThreadLaunchWorkspaceStrategy, { type: 'root' }>;
 const localImageContextUnknown = (error: unknown) =>
   !(error instanceof PersistentLocalImageContextError)
   && /conversation project folder is unknown/i.test(errorText(error));
 
 /** T3's answers (`{ [questionId]: value | values }`, values are option labels or typed text) in the engine's form. */
-export function questionAnswer(question: EngineQuestion | undefined, answers: Record<string, unknown>): EngineQuestionAnswer {
+export function questionAnswer(question: EngineQuestion | undefined, answers: Record<string, unknown>): Extract<EngineQuestionAnswer, { answers: unknown }> {
   return {
     answers: Object.entries(answers).map(([id, value]) => {
       const labels = new Set((question?.questions.find(entry => entry.id === id)?.options ?? []).map(option => option.label));
@@ -352,7 +378,13 @@ export function questionAnswer(question: EngineQuestion | undefined, answers: Re
   };
 }
 
+/** Same scoped draft key as T3's `questionAttachmentDraftId`. */
+function questionDraftKey(question: EngineQuestion, questionId: string) {
+  return `${encodeURIComponent(JSON.stringify(HOH_ENVIRONMENT_ID))}:question-${encodeURIComponent(JSON.stringify(question.sessionId))}-${encodeURIComponent(JSON.stringify([question.requestId, questionId]))}`;
+}
+
 export class HohHost {
+  private readonly projectIconUrls = new Map<string, { url: string; revision: string }>();
   private readonly engine: HohEngine;
   private readonly platform: EnvironmentPlatform | undefined;
   private readonly now: () => number;
@@ -394,19 +426,25 @@ export class HohHost {
   private readonly provisionalTailReads = new WeakMap<ThreadModel, Promise<ThreadModel | null>>();
   private readonly kimiHistoryRecovery = new WeakSet<ThreadModel>();
   private readonly kimiUnconfirmedSends = new WeakMap<ThreadModel, Map<string, unknown>>();
+  private readonly reconnectingQueues = new WeakMap<ThreadModel, Set<string>>();
   private readonly resumedSessions = new Set<string>();
   private readonly resumingSessions = new Map<string, Promise<void>>();
   private readonly sendAttempts = new Map<string, SendAttempt>();
+  private readonly delegatedRequests = new Map<string, { signature: string; sending: Promise<void> }>();
   private readonly questions = new Map<string, EngineQuestion>();
+  private readonly questionsWithAttachments = new WeakSet<EngineQuestion>();
   private readonly questionGenerations = new Map<string, number>();
   private readonly shellSinks = new Set<StreamSink>();
   private readonly shellCompletionSinks = new Set<StreamSink>();
   private readonly lifecycleSinks = new Set<StreamSink>();
   private readonly threadSinks = new Map<string, Set<StreamSink>>();
+  private readonly promptSuggestionWatches = new Map<string, PromptSuggestionWatch>();
+  private readonly promptSuggestionSamples = new WeakMap<ThreadModel, PromptSuggestionSample>();
   private readonly sinkSequences = new WeakMap<StreamSink, number>();
   private readonly boundedSinks = new WeakSet<StreamSink>();
-  private readonly timelineStarts = new WeakMap<ThreadModel, number>();
-  private readonly addressedHistoryCursors = new WeakMap<ThreadModel, Map<string, Set<number>>>();
+  private readonly timelineStarts = new WeakMap<ThreadModel | NativeSubagentTimeline, number>();
+  private readonly addressedHistoryCursors = new WeakMap<ThreadModel | NativeSubagentTimeline, Map<string, Set<number>>>();
+  private readonly nativeSubagentSequences = new WeakMap<NativeSubagentTimeline, { revision: string; sequence: number }>();
   private readonly threadSequences = new WeakMap<ThreadModel, number>();
   private readonly streamChanges = new Map<string, StreamChange>();
   private readonly configSinks = new Set<StreamSink>();
@@ -418,6 +456,7 @@ export class HohHost {
   private sessionsKnown = false;
   private readonly homeListeners = new Set<() => void>();
   private readonly git: WorkspaceGit;
+  private readonly terminals?: WorkspaceTerminals;
   private readonly discoveries: Record<HohExecutor, HarnessDiscovery | null> = { claude: null, codex: null, pi: null, kimi: null };
   private readonly discoveryFailures: Partial<Record<HohExecutor, string>> = {};
   private readonly checkedAt: Partial<Record<HohExecutor, string>> = {};
@@ -464,6 +503,7 @@ export class HohHost {
   private workspaceRoot: string;
   private workspaceKnown = false;
   private availableEditors: Awaited<ReturnType<NonNullable<HohEngine['availableProjectEditors']>>> = [];
+  private newProjectsRoot = '';
   /** Whether the "No project" project is in the list (see the head of this file). */
   private projectShown = false;
   private readonly storage: HohStorage | null;
@@ -535,6 +575,7 @@ export class HohHost {
   private readonly threadStopGenerations = new WeakMap<ThreadModel, number>();
   private readonly stopRequestTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly cancelInFlight = new Map<string, Promise<void>>();
+  private readonly delegatedWakesInFlight = new WeakMap<ThreadModel, { idleAnnounced: boolean }>();
   private stopGeneration = 0;
   private readonly kimiPromptSource = globalThis.crypto?.randomUUID?.() ?? `hoh-${Date.now()}-${Math.random()}`;
   private readonly modeGenerations = new Map<string, number>();
@@ -546,10 +587,14 @@ export class HohHost {
       if (!this.engine.projectGit) return null;
       await this.start();
       const cwd = folderPath(input);
-      if (!cwd || (!this.folderAt(cwd) && !(this.workspaceKnown && cwd === this.workspaceRoot))) return null;
+      const threadWorktree = [...this.threads.values()].some(thread => thread.worktree?.path === cwd && !thread.worktree.removed);
+      if (!cwd || (!threadWorktree && !this.folderAt(cwd) && !(this.workspaceKnown && cwd === this.workspaceRoot))) return null;
       return this.engine.projectGit({ cwd, query });
-    });
+    }, (cwd, mutation, owner) => this.mutateGit(cwd, mutation, owner));
     this.now = options.now ?? Date.now;
+    if (this.platform?.os === 'linux' && this.engine.windowTerminal) {
+      this.terminals = new WorkspaceTerminals(this.engine.windowTerminal.bind(this.engine), input => this.workspaceTerminalFolder(input), this.now);
+    }
     this.throttleMs = options.throttleMs ?? 40;
     this.loadRetryMs = options.loadRetryMs ?? 500;
     this.loadRetries = options.loadRetries ?? 60;
@@ -557,7 +602,7 @@ export class HohHost {
     this.workspaceRoot = options.workspaceRoot ?? PLACEHOLDER_ROOT;
     this.startedAt = this.now();
     this.storage = options.storage === undefined ? windowStorage() : options.storage;
-    this.localSettings = options.createLocalSettings?.(this.storage);
+    this.localSettings = options.createLocalSettings?.(this.storage, this.engine.keybindingsDisk);
     this.threadMetadata = new ThreadMetadataStore(this.storage);
     try {
       const previous = JSON.parse(this.storage?.getItem(SEND_ATTEMPTS_KEY) ?? '[]');
@@ -612,6 +657,8 @@ export class HohHost {
       this.folders.set(entry.id, {
         id: entry.id, title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : titleOf(root), workspaceRoot: root,
         createdAt, updatedAt: timeOf(entry.updatedAt) ?? createdAt, pinnedAt: timeOf(entry.pinnedAt), archivedAt: timeOf(entry.archivedAt),
+        faviconPath: readProjectFaviconPath(entry.faviconPath),
+        projectIcon: readProjectIcon(entry.projectIcon),
       });
     }
     const threads = saved?.threads && typeof saved.threads === 'object' ? saved.threads : {};
@@ -753,6 +800,16 @@ export class HohHost {
   private applyThreadMetadata(thread: ThreadModel) {
     thread.pluginAuthoringPrefixes = this.pluginAuthoringPrefixes;
     const metadata = this.threadMetadata.get(thread.id);
+    thread.pullRequests = readPullRequestLinks(metadata.pullRequests);
+    const worktree = readThreadWorktree(metadata.worktree);
+    if (worktree) {
+      thread.worktree = worktree;
+      thread.cwd ??= worktree.path;
+      if (this.folders.has(worktree.projectId)) {
+        thread.projectId = worktree.projectId;
+        this.homes.set(thread.id, worktree.projectId);
+      }
+    }
     if (!this.hydratedDurabilityWarnings.has(thread)) {
       this.hydratedDurabilityWarnings.add(thread);
       const savedDurabilityWarning = readDurabilityWarning(metadata.durabilityWarning);
@@ -943,7 +1000,7 @@ export class HohHost {
 
   /** A chat whose history names a project's folder belongs to that project. */
   private placeByFolder(thread: ThreadModel, inferWorkspace = true) {
-    if (!thread.cwd) return;
+    if (!thread.cwd || thread.worktree) return;
     const folder = this.folderAt(thread.cwd);
     if (folder && thread.projectId !== folder.id) {
       thread.projectId = folder.id;
@@ -1035,6 +1092,10 @@ export class HohHost {
 
   readonly home = {
     version: () => this.homeVersion,
+    canAttachToQuestion: (threadId: string, requestId: string) => {
+      const question = this.questions.get(requestId);
+      return question?.sessionId === threadId && this.questionsWithAttachments.has(question);
+    },
     subscribe: (listener: () => void) => { this.homeListeners.add(listener); return () => { this.homeListeners.delete(listener); }; },
     entry: (threadId: string): HomeEntry | null => {
       const thread = this.threads.get(threadId);
@@ -1067,6 +1128,11 @@ export class HohHost {
     projectTitle: (projectId: string) => this.folders.get(projectId)?.title ?? NO_PROJECT_TITLE,
     /** Stable private color key for Home folders: a title can change, the workspace path does not. */
     projectKey: (projectId: string) => projectId === HOH_PROJECT_ID ? this.workspaceRoot : this.folders.get(projectId)?.workspaceRoot ?? projectId,
+    pullRequestRepository: async (threadId: string) => {
+      await this.start();
+      const thread = this.threads.get(threadId);
+      return thread ? pullRequestRepository(await this.pullRequestRemotes(thread)) : null;
+    },
     /** Retry persistence of the current in-memory window state after a quota or availability failure. */
     retrySave: () => this.retryWindowSave(),
     refreshImportedSessions: async (ids: readonly string[]) => {
@@ -1077,6 +1143,89 @@ export class HohHost {
       .filter(attempt => attempt.threadId === threadId && attempt.visible)
       .map(({ messageId, text, request, pending }) => ({ messageId, text, canRetry: !!request, pending })),
     retrySend: (threadId: string, messageId: string) => this.retrySend(threadId, messageId),
+    canCancelQueuedMessage: (threadId: string, runId: string) =>
+      !this.engineReconnecting && this.threads.get(threadId)?.queuedNativeMessageId(runId) !== undefined,
+    canStartQueuedMessage: (threadId: string, runId: string) => {
+      const thread = this.threads.get(threadId);
+      return !this.engineReconnecting && !this.deletingThreads.has(threadId) && thread?.archivedAt === null
+        && !thread.engineRunning && thread.activeRunId() === null && thread.queuedNativeMessageId(runId) !== undefined;
+    },
+    canSteerQueuedMessage: (threadId: string, runId: string, targetRunId: string) => {
+      const thread = this.threads.get(threadId);
+      return !this.engineReconnecting && !this.deletingThreads.has(threadId) && thread?.archivedAt === null
+        && thread.queuedSteeringTarget(runId, targetRunId) !== undefined;
+    },
+    canEditQueuedMessage: (threadId: string, runId: string) => {
+      const thread = this.threads.get(threadId);
+      return !this.engineReconnecting && !this.deletingThreads.has(threadId) && thread?.archivedAt === null
+        && thread.queuedMessage(runId) !== undefined;
+    },
+    canForceStopFromRun: (threadId: string, runId: string) =>
+      !this.engineReconnecting && !this.deletingThreads.has(threadId)
+      && this.threads.get(threadId)?.forceStopMessageId(runId) !== undefined,
+    canForkFromRun: (threadId: string, runId: string) => {
+      const thread = this.threads.get(threadId);
+      return !this.engineReconnecting && thread?.bindingKnown === true && !thread.builtin && !thread.sideChat && thread.archivedAt === null
+        && !this.deletingThreads.has(threadId) && thread.completedRunEndSeq(runId) !== undefined;
+    },
+    delegationParentPoint: (threadId: string) => {
+      const thread = this.threads.get(threadId);
+      if (!thread?.bindingKnown || !thread.cwd || thread.builtin || thread.sideChat || thread.archivedAt !== null
+        || this.engineReconnecting || this.deletingThreads.has(threadId)) return undefined;
+      const point = thread.delegationPoint();
+      const gitProject = this.delegationWorktreeProject(thread);
+      return point ? { runId: point.runId, nodeId: point.nodeId, cwd: thread.cwd,
+        ...(gitProject ? { gitProjectRoot: gitProject.workspaceRoot } : {}) } : undefined;
+    },
+    canStopManagedChild: (parentId: string, childId: string, runId: string) => {
+      if (this.stopped || this.engineReconnecting || typeof runId !== 'string' || !runId
+        || this.deletingThreads.has(parentId) || this.deletingThreads.has(childId)) return false;
+      const parent = this.threads.get(parentId);
+      const child = this.threads.get(childId);
+      return parent?.archivedAt === null && child?.archivedAt === null && child.bindingKnown
+        && !child.builtin && child.delegation?.parentSessionId === parentId
+        && child.activeRunId() === runId && !child.hasPendingStopRequest();
+    },
+    stopManagedChild: async (parentId: string, childId: string, runId: string) => {
+      if (!this.home.canStopManagedChild(parentId, childId, runId)) {
+        throw new Error('This delegated turn is no longer available to stop.');
+      }
+      // The child's own Stop binds its active run to the engine message and cancellation fence.
+      await this.dispatch({ type: 'run.interrupt', commandId: `stop-managed-child-${childId}-${runId}`,
+        threadId: childId, runId, holdQueue: true });
+    },
+    mergeBackParentId: (threadId: string) => this.threads.get(threadId)?.mergeBackParentId(),
+    canMergeBack: (sourceId: string, targetId: string, runId: string) => {
+      const source = this.threads.get(sourceId);
+      const target = this.threads.get(targetId);
+      if (this.engineReconnecting || !source || !target || source.builtin || target.builtin
+        || source.archivedAt !== null || target.archivedAt !== null
+        || this.deletingThreads.has(sourceId) || this.deletingThreads.has(targetId)
+        || source.mergeBackParentId() !== targetId
+        || source.completedOwnRunEndSeq(runId) === undefined
+        || target.engineRunning || target.running || target.activeRunId()
+        || target.queuedMessageIds().length > 0) return false;
+      const pending = target.pendingMergeBackSource();
+      return pending === undefined || pending === sourceId;
+    },
+    restartAgentSession: async (threadId: string) => {
+      await this.start();
+      if (!this.threads.has(threadId) || this.deletingThreads.has(threadId)) {
+        throw new Error('This chat is no longer available.');
+      }
+      await this.engine.request('hoh/executor/session/restart', { sessionId: threadId });
+    },
+    readSkillInstructions: async (route: string): Promise<string> => {
+      const request = skillPreviewRequest(route);
+      if (!request) throw new Error('The provider did not report an instruction file for this skill.');
+      try {
+        const result = await this.engine.request('hoh/executor/skill/read', request);
+        if (typeof result?.contents === 'string') return result.contents;
+      } catch (error) {
+        throw new Error(englishError(error, 'The skill instructions are unavailable.').slice(0, 512));
+      }
+      throw new Error('The skill instructions are unavailable.');
+    },
     /** A portable, content-only snapshot assembled from every journal page, independent of T3's bounded view. */
     exportConversation: async (threadId: string) => {
       if (typeof threadId !== 'string' || !threadId || threadId.length > 256) throw new Error('Choose a valid chat to export.');
@@ -1278,11 +1427,13 @@ export class HohHost {
 
   stop() {
     this.stopped = true;
+    this.promptSuggestionWatches.clear();
     for (const timer of this.stopRequestTimers.values()) clearTimeout(timer);
     this.stopRequestTimers.clear();
     void this.cancelAutomaticTitleRequests().catch(() => {});
     for (const id of this.titleRequests.keys()) this.discardTitleRequest(id);
     this.git.stop();
+    this.terminals?.stop();
     this.releaseEngineSubscriptions();
     this.cancelDurabilityChecks();
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -1292,6 +1443,8 @@ export class HohHost {
     this.fileReferences.clear();
     this.uploads.clear();
     this.slots.clear();
+    for (const { url } of this.projectIconUrls.values()) URL.revokeObjectURL(url);
+    this.projectIconUrls.clear();
     for (const image of this.localImageUrls.values()) URL.revokeObjectURL(image.url);
     this.localImageUrls.clear();
     this.localImageFailures.clear();
@@ -1376,8 +1529,13 @@ export class HohHost {
   }
 
   private applyThreadEvent(thread: ThreadModel, event: any, acceptTitle: boolean, live = false) {
-    if (event?.type === 'user/message' && event.data?.source?.kind === 'user') {
-      for (const entry of journalFiles(event.data.content)) this.fileReferences.set(entry.file.id, entry);
+    this.clearCancelledSendAttempts(thread.id, event);
+    if (event?.type === 'plugin:external-harness/queued-user-steer' && event.data?.sessionId === thread.id
+      && (event.data.status === 'applied' || event.data.status === 'unconfirmed')
+      && this.sendAttempts.get(event.data.messageId)?.threadId === thread.id) this.forgetSendAttempt(event.data.messageId);
+    const queued = event && journalQueuedPrompt(thread.id, event);
+    if (queued || (event?.type === 'user/message' && event.data?.source?.kind === 'user')) {
+      for (const entry of journalFiles(queued?.message.content ?? event.data.content)) this.fileReferences.set(entry.file.id, entry);
     } else if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted)) {
       for (const message of event.data.inserted) {
         if (message?.source?.kind !== 'user') continue;
@@ -1803,6 +1961,20 @@ export class HohHost {
       this.availableEditors = editors;
       this.configChanged();
     }).catch(() => undefined);
+    if (this.engine.createNamedProject) {
+      void this.engine.newProjectsRoot?.().then(root => {
+        if (this.stopped || !root) return;
+        this.newProjectsRoot = root;
+        this.configChanged();
+      }).catch(() => undefined);
+    }
+    if (this.engine.keybindingsDisk && this.localSettings) {
+      this.unsubscribers.push(this.localSettings.watchKeybindings(pathChanged => {
+        if (pathChanged) this.configChanged();
+        const state = this.localSettings?.keybindingState();
+        if (state && (!pathChanged || state.issues.length)) this.emitKeybindings(state);
+      }));
+    }
     // Provider probes and settings are independent of the shell. In particular, a slow CLI health check must not
     // keep T3 from showing the window. Access remains fail-closed and alone gates the authoritative
     // session inventory and prompt traffic.
@@ -2004,7 +2176,8 @@ export class HohHost {
     });
     const recovery = [...this.threads.values()].filter(thread => {
       if (this.kimiUnconfirmedSends.has(thread)) this.kimiHistoryRecovery.add(thread);
-      return thread.loaded || this.kimiHistoryRecovery.has(thread);
+      return thread.loaded || this.kimiHistoryRecovery.has(thread)
+        || [...thread.observedNativeSubagentTimelines()].some(child => this.threadSinks.has(child.id));
     });
     await Promise.all([discovery, access, this.retrySessions(inventoryGeneration), ...recovery.map(thread => this.reconcileAfterReconnect(thread))]);
   }
@@ -2014,11 +2187,26 @@ export class HohHost {
     if (this.stopped || this.threads.get(thread.id) !== thread) return;
     const journal = this.journalFor(thread);
     try {
+      if (this.reconnectingQueues.has(thread)) await this.ensureSessionResumed(thread.id, true).catch(() => undefined);
       await this.replayJournal(thread, journal);
-      if (this.stopped || this.threads.get(thread.id) !== thread) return;
+      if (!this.currentJournal(thread, journal)) return;
+      this.reconcileQueuedPrompts(thread);
       if (thread.hasGappedStreams()) this.scheduleGapRecovery(thread);
       this.changed(thread.id);
     } catch { /* A later ready event or gap retry will reconcile the durable tail. */ }
+  }
+
+  private reconcileQueuedPrompts(thread: ThreadModel) {
+    const queued = this.reconnectingQueues.get(thread);
+    if (!queued) return;
+    this.reconnectingQueues.delete(thread);
+    for (const id of queued) {
+      if (!thread.isQueuedMessage(id) || thread.hasJournalQueuedMessage(id)) continue;
+      thread.sendFailed(id, this.now(), { code: 'queue-recovery', message: 'Atelier could not confirm this queued message after reconnecting.' });
+      const attempt = this.sendAttempts.get(id);
+      if (attempt?.threadId === thread.id) { attempt.pending = false; attempt.visible = true; }
+    }
+    this.saveSendAttempts();
   }
 
   private scheduleGapRecovery(thread: ThreadModel, delay = this.loadRetryMs) {
@@ -2101,13 +2289,15 @@ export class HohHost {
       if (existing) {
         existing.createdAt = createdAt;
         existing.sideChat = this.readSideChat(session.sideChat) ?? existing.sideChat;
+        const forkChanged = existing.setForkOrigin(session.forkOrigin);
+        const delegationChanged = existing.setDelegation(session.delegation);
         if (this.restored.delete(session.id)) {
           this.applyListedTitle(existing, session);
           this.applyThreadMetadata(existing);
           existing.updatedAt = Math.max(existing.updatedAt, at);
           inventoryChanged = true;
           if (this.sessionsKnown) this.changed(session.id);
-        } else if (this.applyListedTitle(existing, session, false)) {
+        } else if (this.applyListedTitle(existing, session, false) || forkChanged || delegationChanged) {
           inventoryChanged = true;
           this.changed(session.id);
         }
@@ -2119,6 +2309,8 @@ export class HohHost {
         projectId: this.homeOf(session.id),
       });
       provisional.sideChat = this.readSideChat(session.sideChat);
+      provisional.setForkOrigin(session.forkOrigin);
+      provisional.setDelegation(session.delegation);
       this.applyListedTitle(provisional, session);
       this.applyThreadMetadata(provisional);
       this.threads.set(session.id, provisional);
@@ -2132,6 +2324,7 @@ export class HohHost {
           || this.creatingThreads.has(id) || this.creatingEditBranches.has(id) || thread.running
           || thread.activeRunId() || thread.loaded && thread.userMessageCount() === 0) continue;
         this.threads.delete(id);
+        this.terminals?.forgetThread(id);
         this.resumedSessions.delete(id);
         this.sessionAccessKnown.delete(id);
         this.sequence++;
@@ -2288,7 +2481,7 @@ export class HohHost {
           if (!confirmedModel && executor !== 'kimi' && !this.discoveries[executor]) this.catalogPending.add(thread.id);
           else this.catalogPending.delete(thread.id);
           const mode = effectiveSessionMode(own, thread.mode);
-          const runningInteraction = own.runningRuntimeMode == null ? null : own.runningRuntimeMode === 'plan' ? 'plan' : 'default';
+          const runningInteraction = runningInteractionMode(own);
           check.confirmed = true;
           delete check.fallback;
           delete check.retryAfterFailure;
@@ -2367,6 +2560,7 @@ export class HohHost {
     try {
       await this.engine.request('session/quarantine', { sessionId: threadId });
       this.threads.delete(threadId);
+      this.terminals?.forgetThread(threadId);
       this.deletedThreads.add(threadId);
       this.deletingThreads.delete(threadId);
       this.save();
@@ -2528,6 +2722,7 @@ export class HohHost {
   /** Only a successful resume or a live engine notification proves a cached session is open. */
   private async ensureSessionResumed(threadId: string, preserveModel = false): Promise<void> {
     if (this.deletedThreads.has(threadId)) throw new Error('This chat is being deleted.');
+    this.requireWorktreeAvailable(this.threads.get(threadId)?.worktree);
     if (this.resumedSessions.has(threadId)) return;
     let pending = this.resumingSessions.get(threadId);
     if (!pending) {
@@ -2548,8 +2743,12 @@ export class HohHost {
   private journalFor(thread: ThreadModel) {
     let journal = this.journals.get(thread);
     if (!journal || journal.generation !== this.accessProcessGeneration) {
+      const queueStart = journal === undefined ? undefined : thread.restartQueueReplay();
+      const previousSeq = journal?.afterSeq ?? thread.sideChat?.seedEndSeq;
       journal = {
-        generation: this.accessProcessGeneration, afterSeq: journal?.afterSeq ?? thread.sideChat?.seedEndSeq, ready: false,
+        generation: this.accessProcessGeneration,
+        afterSeq: previousSeq !== undefined && queueStart !== undefined ? Math.min(previousSeq, queueStart) : previousSeq,
+        ready: false,
         legacyChatTitle: journal?.legacyChatTitle,
         notifications: [], watermarks: [], delivered: 0, watermark: 0,
       };
@@ -2632,7 +2831,8 @@ export class HohHost {
         journal.delivered = 0;
         journal.watermark = 0;
         for (const attempt of this.sendAttempts.values()) {
-          if (attempt.threadId === thread.id && thread.hasJournalMessage(attempt.messageId)) this.forgetSendAttempt(attempt.messageId);
+          if (attempt.threadId === thread.id && (thread.hasJournalMessage(attempt.messageId)
+            || thread.hasJournalQueuedMessage(attempt.messageId))) this.forgetSendAttempt(attempt.messageId);
         }
         return;
       }
@@ -2656,6 +2856,7 @@ export class HohHost {
     if (!this.kimiHistoryRecovery.has(thread) || this.engineReconnecting) return;
     const journal = this.journalFor(thread);
     try {
+      if (this.reconnectingQueues.has(thread)) await this.ensureSessionResumed(thread.id, true).catch(() => undefined);
       await this.replayJournal(thread, journal);
     } catch (error) {
       const { code } = hostFailure(error);
@@ -2666,7 +2867,8 @@ export class HohHost {
     }
     if (!this.currentJournal(thread, journal) || !this.kimiHistoryRecovery.has(thread)) return;
     const sends = this.kimiUnconfirmedSends.get(thread);
-    if ([...(sends?.keys() ?? [])].some(messageId => !thread.hasKimiPromptEcho(messageId))) {
+    if ([...(sends?.keys() ?? [])].some(messageId => !thread.hasKimiPromptEcho(messageId)
+      && !thread.hasJournalQueuedMessage(messageId))) {
       // A readable journal without this message may precede its durable write.
       this.scheduleKimiHistoryRecovery(thread, journal);
       return;
@@ -2677,6 +2879,7 @@ export class HohHost {
     journal.kimiRecoveryAttempts = undefined;
     this.kimiUnconfirmedSends.delete(thread);
     thread.finishKimiRecovery();
+    this.reconcileQueuedPrompts(thread);
     thread.settleUnfinished(this.now());
     this.changed(thread.id);
   }
@@ -2723,7 +2926,7 @@ export class HohHost {
     if (!thread) return;
     if (thread.loaded) {
       if (!this.engineReconnecting && this.kimiHistoryRecovery.has(thread)) await this.recoverKimiHistory(thread);
-      const checking = this.readSelectedBinding(thread);
+      const checking = thread.worktree?.removed ? undefined : this.readSelectedBinding(thread);
       // Showing a cached journal is independent of permission checks. Commands join the live read.
       if (checking && !allowCachedTimeline) await checking;
       return thread;
@@ -2735,7 +2938,7 @@ export class HohHost {
         if (!this.currentJournal(thread, journal)) return undefined;
         if (thread.loaded) return thread;
         thread.settleUnfinished(this.now());
-        await this.readSelectedBinding(thread, true);
+        if (!thread.worktree?.removed) await this.readSelectedBinding(thread, true);
         if (!this.currentJournal(thread, journal)) return undefined;
         if (thread.executor === 'kimi' && !this.sessionInventory.checks.get(thread)?.confirmed) {
           const knownModel = this.preferredKimiModel(threadId, thread.executor) ?? thread.latestKimiJournalModel();
@@ -2969,7 +3172,10 @@ export class HohHost {
           this.changed(thread.id);
           if (!replaying && params.status !== 'running') this.flush();
         }
-        if (!replaying && thread && params.status === 'idle') this.checkSessionDurability(thread);
+        if (!replaying && thread && params.status === 'idle') {
+          this.checkSessionDurability(thread);
+          this.offerDelegatedWake(thread, true);
+        }
         if (thread && !replaying) void this.refreshThreadMode(thread);
         return;
       }
@@ -3049,6 +3255,8 @@ export class HohHost {
     const previousGeneration = this.questionGenerations.get(question.requestId);
     if (question.generation !== undefined && previousGeneration !== undefined && question.generation < previousGeneration) return;
     if (question.generation !== undefined) this.questionGenerations.set(question.requestId, question.generation);
+    const previous = this.questions.get(question.requestId);
+    if (question.generation !== undefined && previous?.generation === question.generation && previous.sessionId === question.sessionId) return;
     this.questions.set(question.requestId, question);
     const thread = this.threadFor(question.sessionId);
     if (!thread) return;
@@ -3057,11 +3265,22 @@ export class HohHost {
       journal?.notifications.push({ requestId: question.requestId });
       this.changed(thread.id);
     }
+    if (question.generation === undefined || question.questions.some(item => item.intent)) return;
+    // Older engines still serve text questions and simply lack this request.
+    void this.engine.request('session/question/attachments/status', {
+      sessionId: question.sessionId, requestId: question.requestId,
+    }).then(result => {
+      if (result?.supported !== true || this.stopped || this.questions.get(question.requestId) !== question) return;
+      this.questionsWithAttachments.add(question);
+      this.changed(thread.id);
+    }, () => {});
   }
 
   /** The engine process ended: no turn of it is still running. */
   private onEngineLost() {
     this.engineReconnecting = true;
+    this.terminals?.reset();
+    for (const id of this.promptSuggestionWatches.keys()) this.refreshPromptSuggestion(id);
     this.resetSessionInventory();
     for (const executor of HOH_EXECUTORS) {
       this.discoveryGeneration[executor]++;
@@ -3091,6 +3310,7 @@ export class HohHost {
     // replacement engine has not answered access/get yet.
     this.configChanged();
     for (const thread of this.threads.values()) {
+      thread.clearDelegatedWakes();
       if (thread.cancelDeferredRequests(this.now())) this.changed(thread.id);
       if (thread.updatePersistenceWarning('interrupted', this.now())) {
         this.changed(thread.id);
@@ -3101,6 +3321,10 @@ export class HohHost {
       }
       thread.savedChatTitleSeq = -1;
       if (thread.loaded && thread.executor === 'kimi') this.kimiHistoryRecovery.add(thread);
+      if (thread.loaded && !thread.builtin) {
+        const queued = thread.queuedMessageIds().filter(id => thread.executor !== 'kimi' || thread.hasJournalQueuedMessage(id));
+        if (queued.length) this.reconnectingQueues.set(thread, new Set([...(this.reconnectingQueues.get(thread) ?? []), ...queued]));
+      }
       const hadBinding = thread.bindingKnown || thread.builtin;
       thread.clearBinding();
       const hadNativeTasks = thread.clearClaudeSubagentTasks();
@@ -3157,6 +3381,99 @@ export class HohHost {
     return this.threads.has(threadId);
   }
 
+  private offerDelegatedWake(thread: ThreadModel, idleAnnounced = false) {
+    const inFlight = this.delegatedWakesInFlight.get(thread);
+    if (inFlight) { inFlight.idleAnnounced ||= idleAnnounced; return; }
+    const ready = () => !this.stopped && !this.engineReconnecting && this.threads.get(thread.id) === thread
+      && !this.deletingThreads.has(thread.id) && thread.archivedAt === null && thread.bindingKnown
+      && !thread.builtin && thread.executor === 'codex' && !!thread.cwd && this.resumedSessions.has(thread.id)
+      && !thread.hasPendingStopRequest() && !this.cancelInFlight.has(thread.id);
+    const availableWake = () => {
+      if (!ready()) return undefined;
+      const active = thread.activeNativeSteeringTarget();
+      const idle = !thread.engineRunning && !thread.running && !thread.activeRunId();
+      return active || idle ? thread.pendingDelegatedWake(active) : undefined;
+    };
+    const wake = availableWake();
+    if (!wake) return;
+    const generation = this.accessProcessGeneration;
+    const state = { idleAnnounced: false };
+    this.delegatedWakesInFlight.set(thread, state);
+    const isSameWake = (next: ReturnType<typeof availableWake>) => next?.childSessionId === wake.childSessionId
+      && next.childTurnEndSeq === wake.childTurnEndSeq && next.targetMessageId === wake.targetMessageId;
+    void Promise.resolve().then(async () => {
+      if (generation !== this.accessProcessGeneration || !isSameWake(availableWake())) return;
+      try {
+        const result: SessionDelegatedCompletionWakeResult = await this.engine.request('session/delegated-completion/wake', {
+          sessionId: thread.id, ...wake,
+        });
+        if (generation !== this.accessProcessGeneration) return;
+        if (['queued', 'steered', 'disposed', 'unconfirmed'].includes(result.status)) {
+          thread.finishDelegatedWake(wake.childSessionId, wake.childTurnEndSeq);
+        } else if (result.status === 'idle-only') {
+          thread.deferDelegatedWakeToIdle(wake.childSessionId, wake.childTurnEndSeq);
+        }
+        // A busy native agent defers the same key until its next state change.
+      } catch {
+        // The journal can still confirm a lost receipt. A later idle event offers
+        // the same child and terminal sequence if the admission was never visible.
+      }
+    }).finally(() => {
+      this.delegatedWakesInFlight.delete(thread);
+      if (generation !== this.accessProcessGeneration) return;
+      const next = availableWake();
+      if (next && (state.idleAnnounced || !isSameWake(next))) this.changed(thread.id);
+    });
+  }
+
+  private promptSuggestionTarget(thread: ThreadModel) {
+    const enabled = this.localSettings?.windowPreferences().promptSuggestionsEnabled ?? this.settingsOverrides.promptSuggestionsEnabled;
+    return !this.stopped && !this.engineReconnecting && this.threads.get(thread.id) === thread
+      && !this.deletingThreads.has(thread.id) && enabled === true
+      ? thread.promptSuggestionTarget() : undefined;
+  }
+
+  private refreshPromptSuggestion(threadId: string) {
+    const watch = this.promptSuggestionWatches.get(threadId);
+    if (!watch) return;
+    const publish = (value: PromptSuggestion | null) => {
+      if (watch.value === value) return;
+      watch.value = value;
+      for (const sink of watch.sinks) sink.emit(value);
+    };
+    const thread = this.threads.get(threadId);
+    const target = thread && this.promptSuggestionTarget(thread);
+    if (!thread || !target) { publish(null); return; }
+    const generation = this.accessProcessGeneration;
+    const known = this.promptSuggestionSamples.get(thread);
+    if (known?.turnEndSeq === target.turnEndSeq && known.generation === generation) {
+      publish(known.value);
+      return;
+    }
+    const sample: PromptSuggestionSample = { ...target, generation, value: null };
+    this.promptSuggestionSamples.set(thread, sample);
+    publish(null);
+    const current = () => generation === this.accessProcessGeneration
+      && this.promptSuggestionSamples.get(thread) === sample
+      && this.promptSuggestionTarget(thread)?.turnEndSeq === sample.turnEndSeq;
+    void Promise.resolve().then(async () => {
+      if (!current() || !this.promptSuggestionWatches.has(threadId)) {
+        if (this.promptSuggestionSamples.get(thread) === sample) this.promptSuggestionSamples.delete(thread);
+        return;
+      }
+      try {
+        const reply: ExecutorPromptSuggestionResult = await this.engine.request('hoh/executor/prompt-suggestion', {
+          sessionId: threadId, turnEndSeq: sample.turnEndSeq,
+        });
+        if (!current()) return;
+        if (typeof reply.text === 'string' && reply.text.trim()) {
+          sample.value = { runId: sample.runId, text: reply.text };
+          this.refreshPromptSuggestion(threadId);
+        }
+      } catch { /* Older engines can leave the composer at its default placeholder. */ }
+    });
+  }
+
   /** Send every pending change now (tests call it; the timer calls it otherwise). */
   flush() {
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -3174,6 +3491,7 @@ export class HohHost {
     if (this.homeDirty) { this.homeDirty = false; this.homeVersion++; for (const listener of this.homeListeners) listener(); }
     for (const id of ids) {
       const thread = this.threads.get(id);
+      this.refreshPromptSuggestion(id);
       if (!thread || !this.accessVisible(id)) continue;
       this.sequence++;
       if (this.shellSinks.size) {
@@ -3181,6 +3499,8 @@ export class HohHost {
         for (const sink of this.shellSinks) sink.emit(update);
       }
       this.publishThread(thread);
+      this.offerDelegatedWake(thread);
+      for (const child of thread.observedNativeSubagentTimelines()) this.publishThread(child);
     }
     for (const [id, change] of this.streamChanges) {
       const thread = this.threads.get(id);
@@ -3189,9 +3509,17 @@ export class HohHost {
     this.streamChanges.clear();
   }
 
-  private projectionSequence(thread: ThreadModel) {
+  private projectionSequence(thread: ThreadModel | NativeSubagentTimeline) {
     // A provisional snapshot can paint but cannot serve as a resume baseline.
     if (!thread.loaded) return 0;
+    if (!(thread instanceof ThreadModel)) {
+      const revision = thread.revision();
+      const previous = this.nativeSubagentSequences.get(thread);
+      if (previous?.revision === revision) return previous.sequence;
+      const sequence = ++threadSequence;
+      this.nativeSubagentSequences.set(thread, { revision, sequence });
+      return sequence;
+    }
     const existing = this.threadSequences.get(thread);
     if (existing !== undefined) return existing;
     const sequence = ++threadSequence;
@@ -3199,11 +3527,58 @@ export class HohHost {
     return sequence;
   }
 
-  private threadSnapshot(thread: ThreadModel, snapshotSequence = this.projectionSequence(thread), bounded = false) {
+  private threadSnapshot(thread: ThreadModel | NativeSubagentTimeline, snapshotSequence = this.projectionSequence(thread), bounded = false) {
     if (!bounded || !thread.loaded) return { kind: 'snapshot', snapshotSequence, projection: thread.projection() };
     const window = thread.timelineSnapshot(TIMELINE_ROWS, this.timelineStarts.get(thread));
     if (window.historyCursor !== null) this.timelineStarts.set(thread, Number(window.historyCursor));
     return { kind: 'snapshot', snapshotSequence, ...window };
+  }
+
+  private async uploadCodexFeedback(input: { threadId?: unknown; reason?: unknown } | undefined) {
+    const threadId = typeof input?.threadId === 'string' ? input.threadId : '';
+    try {
+      await this.start();
+      const thread = this.threads.get(threadId);
+      const current = () => thread && this.threads.get(threadId) === thread && !this.deletingThreads.has(threadId);
+      if (!thread || !current() || thread.archivedAt !== null || isNativeSubagentThreadId(threadId)) {
+        throw new Error('This chat is unavailable for feedback.');
+      }
+      const journal = this.journalFor(thread);
+      if (!journal.ready) await this.replayJournal(thread, journal);
+      const nativeSessionId = thread.codexFeedbackSessionId();
+      if (!this.currentJournal(thread, journal) || !current() || thread.archivedAt !== null || !nativeSessionId) {
+        throw new Error('Send a message in this Codex chat before submitting feedback.');
+      }
+      if (input?.reason !== undefined && typeof input.reason !== 'string') throw new Error('Invalid feedback comment.');
+      const reason = input?.reason?.trim();
+      const result = await this.engine.request('hoh/executor/feedback/upload', {
+        sessionId: threadId, nativeSessionId, ...(reason ? { reason } : {}),
+      });
+      if (typeof result?.feedbackId !== 'string' || !result.feedbackId.trim()) throw new Error('Codex returned no feedback ID.');
+      return { feedbackId: result.feedbackId };
+    } catch (error) {
+      throw new RpcFailure({
+        _tag: 'ProviderUploadFeedbackError', threadId,
+        cause: { name: 'AtelierFeedbackError', message: errorText(error) },
+      });
+    }
+  }
+
+  private async readNativeSubagent(threadId: string): Promise<NativeSubagentTimeline | undefined> {
+    const route = nativeSubagentRoute(threadId);
+    if (!route) return;
+    const { parentId, agentId } = route;
+    if (!this.threads.has(parentId) && !this.sessionsKnown) await this.sessionRetryInFlight.get(this.sessionInventoryGeneration);
+    const parent = this.threads.get(parentId);
+    if (!parent || this.deletingThreads.has(parentId)) return;
+    // Inspect the persisted conversation without asking the provider to resume it.
+    if (!parent.loaded) {
+      const journal = this.journalFor(parent);
+      if (!journal.ready) await this.replayJournal(parent, journal);
+      if (!this.currentJournal(parent, journal)) return;
+    }
+    if (this.deletingThreads.has(parentId) || this.threads.get(parentId) !== parent) return;
+    return parent.nativeSubagentTimeline(agentId);
   }
 
   /** Paint a bounded cold-start tail while the authoritative ordered replay continues in the background. */
@@ -3247,8 +3622,10 @@ export class HohHost {
   async readTimeline(threadId: string, beforeOrdinal?: number, throughEntryId?: string, view?: string) {
     await this.start();
     const cached = this.threads.get(threadId);
-    const thread = beforeOrdinal !== undefined && cached?.loaded && !this.kimiHistoryRecovery.has(cached)
-      ? cached : await this.loaded(threadId, false, true);
+    const thread = isNativeSubagentThreadId(threadId)
+      ? await this.readNativeSubagent(threadId)
+      : beforeOrdinal !== undefined && cached?.loaded && !this.kimiHistoryRecovery.has(cached)
+        ? cached : await this.loaded(threadId, false, true);
     if (!thread) return undefined;
     if (beforeOrdinal === undefined) {
       const { kind: _kind, ...snapshot } = this.threadSnapshot(thread, this.projectionSequence(thread), true);
@@ -3295,12 +3672,15 @@ export class HohHost {
     try {
       await this.start();
       signal?.throwIfAborted();
-      const [thread, search] = await Promise.all([this.loaded(payload?.threadId, false, true), loadThreadSearch()]);
+      const readThread = isNativeSubagentThreadId(payload.threadId)
+        ? this.readNativeSubagent(payload.threadId) : this.loaded(payload.threadId, false, true);
+      const [thread, search] = await Promise.all([readThread, loadThreadSearch()]);
       signal?.throwIfAborted();
-      if (!thread || this.threads.get(thread.id) !== thread || this.deletingThreads.has(thread.id)) {
+      const owner = thread instanceof ThreadModel ? thread : thread?.parent;
+      if (!thread || !owner || this.threads.get(owner.id) !== owner || this.deletingThreads.has(owner.id)) {
         throw new Error('This chat does not exist.');
       }
-      const cwd = thread.cwd ?? this.folders.get(thread.projectId)?.workspaceRoot ?? this.workspaceRoot;
+      const cwd = owner.cwd ?? this.folders.get(owner.projectId)?.workspaceRoot ?? this.workspaceRoot;
       return await search.findInThread(thread.searchableTimeline(), cwd, this.projectionSequence(thread), payload, onProgress, signal);
     } catch (error) {
       throw new RpcFailure({ _tag: 'OrchestrationV2SearchThreadError', cause: { name: 'Error', message: errorText(error) } });
@@ -3365,7 +3745,7 @@ export class HohHost {
     }
   }
 
-  private publishThread(thread: ThreadModel, change?: StreamChange) {
+  private publishThread(thread: ThreadModel | NativeSubagentTimeline, change?: StreamChange) {
     const sinks = this.threadSinks.get(thread.id);
     if (!sinks?.size) return;
     const sequence = this.projectionSequence(thread);
@@ -3394,8 +3774,14 @@ export class HohHost {
 
   private config() {
     const defaultExecutor = this.defaultExecutor();
+    const bindings = this.localSettings?.keybindingState();
     return serverConfig({
       cwd: this.workspaceRoot,
+      localWorktrees: this.supportsWorktrees(),
+      localGitWrite: this.supportsGitWrite(),
+      localPullRequestLinks: this.supportsPullRequestLinks(),
+      localProjectIcons: this.supportsProjectIcons(),
+      newProjectsRoot: this.newProjectsRoot,
       platform: this.platform,
       availableEditors: this.availableEditors,
       claudeDiscovery: this.discoveries.claude,
@@ -3409,7 +3795,9 @@ export class HohHost {
       accessKnown: this.mode !== null,
       settingsOverrides: this.settingsOverrides,
       windowPreferences: this.localSettings?.windowPreferences(),
-      keybindings: this.localSettings?.keybindings(),
+      keybindings: bindings?.keybindings,
+      keybindingsConfigPath: bindings?.path,
+      issues: bindings?.issues,
       sessionDiagnostics: this.sessionDiagnostics,
       ...(this.sessionListFailure ? { sessionListFailure: this.sessionListFailure } : {}),
       now: this.iso(),
@@ -3453,21 +3841,36 @@ export class HohHost {
     for (const sink of this.configSinks) sink.emit({ version: 1, type: 'snapshot', config: this.config() });
   }
 
-  private editKeybinding(payload: unknown, operation: 'upsertKeybinding' | 'removeKeybinding') {
+  private emitKeybindings({ keybindings, issues }: ReturnType<NonNullable<HohHost['localSettings']>['keybindingState']>) {
+    for (const sink of this.configSinks) {
+      sink.emit({ version: 1, type: 'keybindingsUpdated', payload: { keybindings, issues } });
+    }
+  }
+
+  private async editKeybinding(payload: unknown, operation: 'upsertKeybinding' | 'removeKeybinding') {
+    await this.start();
+    const previousPath = this.localSettings?.keybindingState().path;
     try {
       if (!this.localSettings) throw new Error('Local preferences storage is unavailable.');
-      const result = this.localSettings[operation](payload);
-      for (const sink of this.configSinks) {
-        sink.emit({ version: 1, type: 'keybindingsUpdated', payload: result });
-      }
+      const result = await this.localSettings[operation](payload);
+      const state = this.localSettings.keybindingState();
+      if (state.path !== previousPath) this.configChanged();
+      this.emitKeybindings(state);
       return result;
     } catch (error) {
       throw new RpcFailure({
         _tag: 'KeybindingsConfigParseError',
-        configPath: KEYBINDINGS_LOCATION,
-        detail: error instanceof Error ? error.message : 'Could not change this shortcut.',
+        configPath: previousPath ?? KEYBINDINGS_LOCATION,
+        detail: englishError(error, 'Could not change this shortcut.'),
       });
     }
+  }
+
+  private async openKeybindingsInEditor(input: LaunchEditorInput) {
+    if (!this.engine.keybindingsDisk || !this.localSettings || input.cwd !== this.localSettings.keybindingState().path) return false;
+    await this.localSettings.prepareKeybindingsFile();
+    await this.engine.keybindingsDisk.open(input.editor);
+    return true;
   }
 
   private lifecycleWelcome(bootstrapStatus: 'pending' | 'complete') {
@@ -3491,6 +3894,272 @@ export class HohHost {
 
   // ---- engine actions ----
 
+  private supportsWorktrees() {
+    return !!this.engine.projectWorktree && (this.platform?.os === 'linux' || this.platform?.os === 'darwin');
+  }
+
+  supportsGitWrite() {
+    return !!this.engine.projectGitWrite && (this.platform?.os === 'linux' || this.platform?.os === 'darwin');
+  }
+
+  private supportsPullRequestLinks() {
+    return !!this.engine.projectGit && (this.platform?.os === 'linux' || this.platform?.os === 'darwin');
+  }
+
+  private async pullRequestRemotes(thread: ThreadModel) {
+    if (!this.supportsPullRequestLinks() || !this.engine.projectGit) {
+      throw new Error('Linking pull requests is unavailable in this window.');
+    }
+    const project = this.folders.get(thread.projectId);
+    if (!project || this.deletingThreads.has(thread.id)) throw new Error('Open a chat in a Git project to link a pull request.');
+    const worktree = thread.worktree;
+    this.requireWorktreeAvailable(worktree);
+    const cwd = worktree?.path ?? thread.cwd ?? project.workspaceRoot;
+    const selected = await this.engine.request('session/working-directory/get', { sessionId: thread.id });
+    if (folderPath(selected?.cwd) !== cwd) throw new Error('The chat is attached to a different Git checkout.');
+    const identity = worktree ? { repositoryId: worktree.repositoryId, checkoutId: worktree.checkoutId } : undefined;
+    const remotes = await this.engine.projectGit({ cwd, query: { action: 'repositoryRemotes', ...(identity ? { identity } : {}) } });
+    this.requireWorktreeAvailable(thread.worktree);
+    if (this.threads.get(thread.id) !== thread || this.deletingThreads.has(thread.id)
+      || (thread.worktree?.path ?? thread.cwd ?? this.folders.get(thread.projectId)?.workspaceRoot) !== cwd
+      || thread.worktree?.checkoutId !== worktree?.checkoutId) {
+      throw new Error('The chat changed its Git checkout while checking the pull request.');
+    }
+    return readRepositoryRemotes(remotes);
+  }
+
+  supportsWorkspaceTerminals() { return this.terminals !== undefined; }
+
+  private async workspaceTerminalFolder(input: TerminalOpenInput) {
+    await this.start();
+    const { threadId } = input;
+    const thread = this.threads.get(threadId);
+    const available = () => !this.stopped && !this.engineReconnecting && this.threads.get(threadId) === thread
+      && !this.deletingThreads.has(threadId);
+    if (!thread || thread.builtin || isNativeSubagentThreadId(threadId) || !available()) {
+      throw new Error('Open a saved project chat before opening its terminal.');
+    }
+    if (await this.loaded(threadId, true) !== thread) throw new Error('This chat is unavailable.');
+    const project = this.folders.get(thread.projectId);
+    const worktree = thread.worktree;
+    this.requireWorktreeAvailable(worktree);
+    const displayed = folderPath(input.worktreePath ?? input.cwd);
+    if (!project || !available() || (displayed !== (worktree?.path ?? project.workspaceRoot) && displayed !== thread.cwd)) {
+      throw new Error('Open the terminal from the chat’s current project.');
+    }
+    await this.ensureSessionResumed(threadId, true);
+    const cwd = folderPath((await this.engine.request('session/working-directory/get', { sessionId: threadId }))?.cwd);
+    this.requireWorktreeAvailable(thread.worktree);
+    if (!available() || thread.worktree?.checkoutId !== worktree?.checkoutId
+      || this.folders.get(thread.projectId)?.workspaceRoot !== project.workspaceRoot
+      || cwd !== (worktree?.path ?? thread.cwd ?? project.workspaceRoot)) {
+      throw new Error('The chat’s terminal folder changed. Reopen the terminal from the current project.');
+    }
+    return { cwd, worktreePath: worktree?.path ?? null };
+  }
+
+  private async changePullRequestLink(thread: ThreadModel, command: Record<string, unknown>) {
+    const { host, repository, number } = command;
+    if (typeof host !== 'string' || typeof repository !== 'string' || typeof number !== 'number'
+      || !Number.isSafeInteger(number) || number < 1) throw new Error('Choose a valid pull request.');
+    const key: ThreadPullRequestKey = { host, repository, number };
+    const link = command.type === 'thread.pull-request.link'
+      ? verifyPullRequest({ ...key, url: typeof command.url === 'string' ? command.url : '' }, await this.pullRequestRemotes(thread), new Date(this.now()).toISOString())
+      : null;
+    const current = thread.pullRequests;
+    const without = current.filter(entry => !samePullRequest(entry, key));
+    if (link ? without.length !== current.length : without.length === current.length) return;
+    const pullRequests = link ? [...without, link] : without;
+    this.threadMetadata.update(thread.id, { pullRequests });
+    thread.pullRequests = pullRequests;
+    this.changed(thread.id);
+  }
+
+  private async mutateGit(cwd: string, mutation: WorkspaceGitMutation, owner?: GitOwner) {
+    await this.start();
+    if (!this.supportsGitWrite() || !this.engine.projectGitWrite) throw new Error('Git actions are unavailable in this window.');
+    const root = folderPath(cwd);
+    const project = root ? this.folderAt(root) : undefined;
+    const thread = owner?.threadId ? this.threads.get(owner.threadId) : undefined;
+    if (owner?.threadId && (!thread || thread.archivedAt !== null || this.deletingThreads.has(thread.id))) {
+      throw new Error('Open the active chat before changing its Git checkout.');
+    }
+    if (thread && (thread.worktree?.path ?? thread.cwd ?? this.folders.get(thread.projectId)?.workspaceRoot) !== root) {
+      throw new Error('The chat is attached to a different Git checkout.');
+    }
+    const attached = thread?.worktree ?? [...this.threads.values()]
+      .find(candidate => candidate.worktree?.path === root && !candidate.worktree.removed)?.worktree;
+    this.requireWorktreeAvailable(attached);
+    if ((!project && !attached) || (owner?.projectId && (attached?.projectId ?? project?.id) !== owner.projectId)) {
+      throw new Error('Open this folder as a project before changing its Git checkout.');
+    }
+    const identity = attached ? { repositoryId: attached.repositoryId, checkoutId: attached.checkoutId } : undefined;
+    const output = await this.engine.projectGitWrite({ cwd: root, mutation, ...(identity ? { identity } : {}) });
+    if (mutation.type === 'switchRef') {
+      const branch = output && typeof output === 'object' && 'refName' in output && typeof output.refName === 'string'
+        ? output.refName : null;
+      for (const candidate of this.threads.values()) {
+        if (candidate.worktree?.path !== root || candidate.worktree.branch === branch) continue;
+        candidate.worktree = { ...candidate.worktree, branch };
+        try { this.threadMetadata.update(candidate.id, { worktree: candidate.worktree }); } catch { /* The storage warning offers an explicit retry. */ }
+        this.changed(candidate.id);
+      }
+    }
+    return output;
+  }
+
+  private removeThreadWorktree({ cwd, path, threadId, force }: VcsRemoveWorktreeInput) {
+    return this.git.runMutation(path, 'removeWorktree', async () => {
+      await this.start();
+      await this.withSelectionMutation(async () => {
+        if (!this.supportsWorktrees() || !this.engine.projectWorktree) throw new Error('Worktree removal is unavailable in this window.');
+        if (!threadId || force) throw new Error('Confirm removal of a worktree from its chat.');
+        const thread = this.threads.get(threadId);
+        const worktree = thread?.worktree;
+        if (!thread || this.deletingThreads.has(threadId)
+          || !worktree?.baseRef || worktree.removed || worktree.path !== path || worktree.projectRoot !== cwd
+          || this.folders.get(worktree.projectId)?.workspaceRoot !== cwd) {
+          throw new Error('This chat has no removable worktree in the selected project.');
+        }
+        if (!this.sessionsKnown || this.sessionListFailure || this.engineReconnecting) {
+          throw new Error('Atelier is still checking which chats use this worktree. Try again when it is ready.');
+        }
+        if (thread.running || thread.engineRunning || thread.activeRunId() || thread.hasPendingApproval()
+          || this.homePrompts.has(threadId) || this.resumingSessions.has(threadId)
+          || [...this.sendAttempts.values()].some(attempt => attempt.threadId === threadId && attempt.pending)) {
+          throw new Error('Wait for the current turn to finish before removing its worktree.');
+        }
+        if (this.folderAt(path) || this.threadMetadata.hasOtherWorktree(path, threadId)
+          || [...this.threads.values()].some(candidate => candidate.id !== threadId
+            && (candidate.worktree ? candidate.worktree.path === path && !candidate.worktree.removed : candidate.cwd === path))) {
+          throw new Error('Another chat or project still uses this worktree.');
+        }
+        const action = await this.engine.projectActionStatus?.(threadId);
+        if (action?.status === 'running' || action?.status === 'stopping') {
+          throw new Error('Stop the project action before removing this worktree.');
+        }
+        const { repositoryId, checkoutId } = worktree;
+        await this.engine.projectWorktree({ cwd, request: {
+          type: 'remove', threadId, worktreePath: path, identity: { repositoryId, checkoutId },
+        } });
+        const removed: ThreadWorktree = { ...worktree, removed: true };
+        thread.worktree = removed;
+        try { this.threadMetadata.update(threadId, { worktree: removed }); } catch { /* File removal succeeded; storage offers retry. */ }
+        this.changed(threadId);
+        void this.git.refresh({ cwd }).catch(() => undefined);
+      });
+    });
+  }
+
+  private requireWorktreeAvailable(worktree: ThreadWorktree | null | undefined) {
+    if (worktree?.removed) throw new Error('This worktree was removed. Start a new chat to continue.');
+    if (worktree && this.git.isRemoving(worktree.path)) throw new Error('This worktree is being removed.');
+  }
+
+  private async confirmWorktree(worktree: ThreadWorktree) {
+    this.requireWorktreeAvailable(worktree);
+    if (!this.supportsWorktrees() || !this.engine.projectWorktree) throw new Error('Worktrees are unavailable in this window.');
+    const confirmed = await this.engine.projectWorktree({
+      cwd: worktree.projectRoot,
+      request: { type: 'reuse', worktreePath: worktree.path },
+    });
+    if (confirmed.path !== worktree.path || confirmed.repositoryId !== worktree.repositoryId || confirmed.checkoutId !== worktree.checkoutId) {
+      throw new Error('The saved worktree folder or repository has changed. Open the correct worktree before starting a new chat.');
+    }
+    this.requireWorktreeAvailable(worktree);
+    return confirmed;
+  }
+
+  private async prepareThreadWorktree(threadId: string, folder: FolderProject | undefined, strategy: WorktreeStrategy) {
+    if (!folder || !this.supportsWorktrees() || !this.engine.projectWorktree) {
+      throw new Error('Open a local Git project before choosing a worktree.');
+    }
+    if (!this.storage) throw new Error('Atelier cannot save a worktree for this chat.');
+    if (strategy.type === 'worktree' && strategy.startFromOrigin) throw new Error('Choose a branch already available locally.');
+    const previous = readThreadWorktree(this.threadMetadata.get(threadId).worktree);
+    if (previous) {
+      const sameChoice = strategy.type === 'existing_worktree'
+        ? previous.path === strategy.worktreePath
+        : previous.baseRef === strategy.baseRef;
+      if (previous.projectId !== folder.id || previous.projectRoot !== folder.workspaceRoot
+        || !sameChoice || (strategy.branch && previous.branch !== strategy.branch)) {
+        throw new Error('This chat already has a worktree. Start a new chat to change it.');
+      }
+      await this.confirmWorktree(previous);
+      return previous;
+    }
+    const request: WorktreeRequest = strategy.type === 'worktree'
+      ? { type: 'create', threadId, baseRef: strategy.baseRef, branch: strategy.branch }
+      : { type: 'reuse', worktreePath: strategy.worktreePath, branch: strategy.branch };
+    const checkout = await this.engine.projectWorktree({ cwd: folder.workspaceRoot, request });
+    const worktree = readThreadWorktree({
+      ...checkout, projectId: folder.id, projectRoot: folder.workspaceRoot,
+      ...(strategy.type === 'worktree' ? { baseRef: strategy.baseRef, ownerThreadId: threadId } : {}),
+    });
+    if (!worktree || (strategy.type === 'existing_worktree' && worktree.path !== strategy.worktreePath)) {
+      throw new Error('The Git worktree could not be confirmed.');
+    }
+    try { this.threadMetadata.update(threadId, { worktree }); }
+    catch { throw new Error(`The worktree is at ${worktree.path}. Atelier could not save the chat's worktree. Retry saving window data before sending.`); }
+    return worktree;
+  }
+
+  private async bindThreadWorktree(threadId: string, worktree: ThreadWorktree) {
+    const registered = await this.engine.request('hoh/workspace/add', { cwd: worktree.path });
+    if (folderPath(registered?.cwd) !== worktree.path) throw new Error('The worktree folder changed before Atelier could register it.');
+    const bound = await this.engine.request('session/working-directory/set', { sessionId: threadId, path: worktree.path });
+    if (folderPath(bound?.cwd) !== worktree.path) throw new Error('The worktree folder changed before Atelier could open it.');
+  }
+
+  private async requireThreadWorktree(thread: ThreadModel) {
+    const worktree = thread.worktree;
+    if (!worktree) return;
+    const confirmed = await this.confirmWorktree(worktree);
+    const bound = await this.engine.request('session/working-directory/get', { sessionId: thread.id });
+    if (folderPath(bound?.cwd) !== worktree.path) throw new Error('The chat is no longer bound to its saved worktree folder.');
+    this.requireWorktreeAvailable(thread.worktree);
+    return confirmed;
+  }
+
+  private async inheritThreadWorktree(source: ThreadModel, targetId: string): Promise<ThreadWorktree | null> {
+    const worktree = source.worktree;
+    if (!worktree) return null;
+    await this.requireThreadWorktree(source);
+    // Keep the association if the engine commits the branch but its receipt is lost.
+    this.threadMetadata.update(targetId, { worktree });
+    return worktree;
+  }
+
+  private delegationWorktreeProject(source: ThreadModel) {
+    const folder = this.folders.get(source.projectId);
+    if (!folder || !this.storage || !this.supportsWorktrees()) return undefined;
+    if (!source.worktree) return source.cwd === folder.workspaceRoot ? folder : undefined;
+    return source.cwd === source.worktree.path && source.worktree.projectRoot === folder.workspaceRoot
+      && source.worktree.projectId === folder.id ? folder : undefined;
+  }
+
+  private async prepareDelegatedWorkspace(parent: ThreadModel, childId: string, isolated: boolean) {
+    const saved = readThreadWorktree(this.threadMetadata.get(childId).worktree);
+    const ownsCheckout = saved?.ownerThreadId === childId;
+    if (!isolated) {
+      if (ownsCheckout) throw new Error('This delegated chat already has its own worktree.');
+      return await this.inheritThreadWorktree(parent, childId);
+    }
+    const folder = this.delegationWorktreeProject(parent);
+    if (!folder) throw new Error('Open the parent chat in its local Git project before choosing a new worktree.');
+    if (!ownsCheckout && (saved || await this.readSessionSummary(childId))) {
+      throw new Error('This delegated chat already uses a different working folder.');
+    }
+    const parentCheckout = await this.requireThreadWorktree(parent);
+    const parentCommit = parentCheckout?.head;
+    if (parent.worktree && (!parentCommit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(parentCommit))) {
+      throw new Error('The parent worktree has no confirmed Git commit.');
+    }
+    // Retry the same selected checkout even if the parent's branch has advanced.
+    const baseRef = saved?.baseRef ?? parentCommit ?? 'HEAD';
+    return await this.prepareThreadWorktree(childId, folder, { type: 'worktree', baseRef, startFromOrigin: false });
+  }
+
   /**
    * A new chat in the engine: a session id it has not seen is created by asking for its folder (the
    * engine's default one, "No project"). A chat in a folder project is moved to that folder before its
@@ -3506,6 +4175,7 @@ export class HohHost {
     providerInstanceId?: unknown,
     interactionMode?: unknown,
     automaticTitle?: boolean,
+    workspaceStrategy?: WorktreeStrategy,
   ) {
     const interaction = interactionModeOf(interactionMode);
     this.requireReadyProviderForNewChat();
@@ -3517,7 +4187,7 @@ export class HohHost {
     try {
       return await this.withSelectionMutation(async () => {
         const executor = executorOf(providerInstanceId ?? instanceOf(this.defaultExecutor()));
-        requireInteraction(executor, interaction);
+        this.requireInteraction(executor, interaction);
         if (isFullAccessExecutor(executor) && mode !== 'full-access') throw new Error(fullAccessRequired(executor));
         const chosenModel = model ?? this.model(executor);
         const requestedMode = accessModeOf(mode ?? runtimeModeOf(this.defaultMode));
@@ -3531,11 +4201,16 @@ export class HohHost {
           if (already.executor !== executor || already.model !== chosenModel || already.mode !== chosenMode) {
             throw new Error('Concurrent creation requested a different executor, model, or access mode for this conversation.');
           }
+          if (workspaceStrategy || already.worktree) throw new Error('This chat has already opened a workspace. Reopen it before retrying.');
           if (already.cwd) this.settleLocalImageContext(threadId, already);
           return already;
         }
         const folder = typeof projectId === 'string' && projectId !== HOH_PROJECT_ID ? this.folders.get(projectId) : undefined;
         if (typeof projectId === 'string' && projectId !== HOH_PROJECT_ID && !folder) throw new Error('This project does not exist.');
+        if (!workspaceStrategy && readThreadWorktree(this.threadMetadata.get(threadId).worktree)) {
+          throw new Error('This draft already has a worktree. Select it before resuming the draft.');
+        }
+        const worktree = workspaceStrategy ? await this.prepareThreadWorktree(threadId, folder, workspaceStrategy) : null;
         await this.applyModelLocked(executor, chosenModel);
         // working-directory/get creates the SDK session. Keep select → create → binding check →
         // per-session access under this lock: the engine's global selection must not be changed by
@@ -3547,7 +4222,9 @@ export class HohHost {
         if (bound?.session?.executor !== executor || bound?.session?.model !== chosenModel) {
           throw new Error('The engine bound the new conversation to a different executor or model. The message was not sent.');
         }
-        if (folder) {
+        if (worktree) {
+          await this.bindThreadWorktree(threadId, worktree);
+        } else if (folder) {
           const set = await this.engine.request('session/working-directory/set', { sessionId: threadId, path: folder.workspaceRoot });
           // A typed `~/…` root becomes the folder the engine resolved, so chats' recorded folders match it.
           const resolved = folderPath(set?.cwd);
@@ -3570,7 +4247,8 @@ export class HohHost {
         thread.pluginAuthoringPrefixes = this.pluginAuthoringPrefixes;
         thread.setInteractionMode(interaction);
         this.interactions.set(threadId, interaction);
-        thread.cwd = folder ? folder.workspaceRoot : folderPath(directory?.cwd) || null;
+        thread.worktree = worktree;
+        thread.cwd = worktree?.path ?? (folder ? folder.workspaceRoot : folderPath(directory?.cwd) || null);
         thread.loaded = true;
         await this.requireAccess();
         await this.setSessionMode(thread, chosenMode, processGeneration);
@@ -3601,7 +4279,7 @@ export class HohHost {
    * launch as the authoritative choice, before the first prompt reaches Claude. */
   private validateLaunchProject(thread: ThreadModel, projectId: unknown): FolderProject | null {
     if (typeof projectId !== 'string' || projectId === thread.projectId) return null;
-    if (thread.userMessageCount() > 0) throw new Error('A conversation cannot change its project folder. Start a new chat.');
+    if (thread.worktree || thread.userMessageCount() > 0) throw new Error('A conversation cannot change its project folder. Start a new chat.');
     if (projectId === HOH_PROJECT_ID) {
       // Moving an existing engine session back to its implicit startup folder has no safe typed
       // operation. T3 creates scratch drafts in scratch already, so never guess a broader path.
@@ -3648,6 +4326,134 @@ export class HohHost {
     catch (error) { throw fail(`The folder ${root} cannot be opened: ${englishError(error, 'it does not exist or cannot be read.')}`); }
   }
 
+  private async selectLaunchWorktree(thread: ThreadModel, projectId: string, strategy: WorktreeStrategy) {
+    if (!thread.loaded || thread.archivedAt !== null) throw new Error('Open the chat before changing its working folder.');
+    await this.requireAccess();
+    await this.withSelectionMutation(async () => {
+      const binding = readThreadWorktree(this.threadMetadata.get(thread.id).worktree);
+      if ((!binding || thread.cwd !== binding.path) && (thread.running || thread.engineRunning || thread.userMessageCount() > 0)) {
+        throw new Error('A started chat cannot change its working folder. Start a new chat for this worktree.');
+      }
+      const worktree = await this.prepareThreadWorktree(thread.id, this.folders.get(projectId), strategy);
+      if (!thread.worktree || thread.cwd !== worktree.path) await this.bindThreadWorktree(thread.id, worktree);
+      thread.worktree = worktree;
+      thread.cwd = worktree.path;
+      thread.projectId = worktree.projectId;
+      this.homes.set(thread.id, worktree.projectId);
+      this.save();
+      this.changed(thread.id);
+    });
+  }
+
+  private async addFolderProject(input: {
+    projectId: string; root: string; title: string; requireSaved?: true;
+  }, fail: (message: string) => RpcFailure) {
+    const { projectId, root } = input;
+    if (!isProjectFolderPath(root, this.platform?.os === 'windows')) throw fail('Use the full path of the folder.');
+    if (this.folderAt(root)) throw fail(`${root} is already a project.`);
+    if (!projectId || projectId === HOH_PROJECT_ID || this.folders.has(projectId)) throw fail('This project id is taken.');
+    await this.checkFolder(root, fail);
+    // The person's action in the main window confirms this folder in the engine, even before its first chat.
+    let added: string;
+    try {
+      const resolved = folderPath((await this.engine.request('hoh/workspace/add', { cwd: root }))?.cwd);
+      if (input.requireSaved && resolved !== root) throw new Error('The project folder changed.');
+      added = resolved || root;
+    } catch (error) {
+      throw fail(`The folder ${root} cannot be a project: ${englishError(error, 'HoH refused it.')}`);
+    }
+    if (this.folderAt(added)) throw fail(`${added} is already a project.`);
+    if (this.folders.has(projectId)) throw fail('This project id is taken.');
+    const at = this.now();
+    const project: FolderProject = {
+      id: projectId, title: input.title || titleOf(root), workspaceRoot: added,
+      createdAt: at, updatedAt: at, pinnedAt: null, archivedAt: null,
+    };
+    this.folders.set(projectId, project);
+    if (input.requireSaved && !this.save()) {
+      this.folders.delete(projectId);
+      throw fail('Atelier could not save the project in the sidebar.');
+    }
+    let movedThread = false;
+    for (const thread of this.threads.values()) {
+      if (folderPath(thread.cwd) !== added) continue;
+      this.placeByFolder(thread, false);
+      movedThread = true;
+    }
+    if (!input.requireSaved || movedThread) this.save();
+    this.emitProject(folderProject(project));
+    return project;
+  }
+
+  private async createNamedProject(payload: { name?: unknown }) {
+    await this.start();
+    const fail = (message: string) => new RpcFailure({ _tag: 'OrchestrationDispatchCommandError', message });
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+    if (!name || name.length > 200) throw fail('Enter a project name of 1 to 200 characters.');
+    if (!this.newProjectsRoot || !this.engine.createNamedProject) throw fail('New Project is unavailable in this window.');
+    if (!this.storage) throw fail('Atelier cannot save a project in this window.');
+    let created: Awaited<ReturnType<NonNullable<HohEngine['createNamedProject']>>>;
+    try { created = await this.engine.createNamedProject(name); }
+    catch (error) { throw fail(englishError(error, 'Could not create the project folder.')); }
+    const projectId = `project-${globalThis.crypto?.randomUUID?.() ?? `${this.now()}-${Math.random().toString(36).slice(2)}`}`;
+    const root = folderPath(created.workspaceRoot);
+    try {
+      const project = await this.addFolderProject({ projectId, root, title: name, requireSaved: true }, fail);
+      return { projectId, workspaceRoot: project.workspaceRoot, ...(created.commitError ? { commitError: created.commitError } : {}) };
+    } catch (error) {
+      throw fail(`${englishError(error, 'Could not add the new project.')} The folder is in ${root}. Use Add Project → Local folder to open it again.`);
+    }
+  }
+
+  private supportsProjectIcons() {
+    return !!this.engine.readProjectIcon && (this.platform?.os === 'linux' || this.platform?.os === 'darwin');
+  }
+
+  private async projectIconAsset(resource: Extract<AssetResource, { _tag: 'project-favicon' | 'draft-workspace-file' }>) {
+    await this.start();
+    const project = this.folderAt(resource.cwd);
+    const fallback = () => ({
+      relativeUrl: '/api/assets/project/project-favicon-missing',
+      expiresAt: this.now() + UPLOAD_TTL_MS,
+    });
+    const saved = resource._tag === 'project-favicon';
+    const missing = () => new RpcFailure({ _tag: 'AssetWorkspaceAssetNotFoundError', resource });
+    const path = saved ? project?.faviconPath ?? null : readProjectFaviconPath(resource.path);
+    if (!project || project.workspaceRoot !== resource.cwd || (!saved && !path) || !this.supportsProjectIcons()) {
+      if (saved) return fallback();
+      throw missing();
+    }
+    let image: LocalImageAsset | null;
+    try { image = await this.engine.readProjectIcon!({ cwd: resource.cwd, path: path ?? null }); }
+    catch {
+      if (saved) return fallback();
+      throw missing();
+    }
+    if (this.stopped || this.folderAt(resource.cwd) !== project || (saved && path !== (project.faviconPath ?? null))
+      || !image || !LOCAL_IMAGE_TYPES.has(image.mimeType) || image.sizeBytes < 1 || image.sizeBytes > PROJECT_ICON_BYTES) {
+      if (saved) return fallback();
+      throw missing();
+    }
+    const key = `${resource.cwd}\0${path ?? ''}`;
+    const previous = lruGet(this.projectIconUrls, key);
+    if (previous?.revision === image.fileRevision) {
+      return { relativeUrl: previous.url, expiresAt: this.now() + UPLOAD_TTL_MS };
+    }
+    const bytes = bytesOfBase64(image.dataBase64);
+    if (bytes.length !== image.sizeBytes) throw missing();
+    const url = URL.createObjectURL(new Blob([bytes], { type: image.mimeType }));
+    if (previous) URL.revokeObjectURL(previous.url);
+    else if (this.projectIconUrls.size >= PROJECT_ICON_URL_LIMIT) {
+      const oldest = this.projectIconUrls.entries().next().value;
+      if (oldest) {
+        URL.revokeObjectURL(oldest[1].url);
+        this.projectIconUrls.delete(oldest[0]);
+      }
+    }
+    this.projectIconUrls.set(key, { url, revision: image.fileRevision });
+    return { relativeUrl: url, expiresAt: this.now() + UPLOAD_TTL_MS };
+  }
+
   /** T3's `projects.mutate` (packages/contracts/src/project.ts `ProjectMutation`); answers T3's `Project`. */
   private async mutateProject(mutation: Record<string, any>) {
     await this.start();
@@ -3656,30 +4462,28 @@ export class HohHost {
     const answer = (project: FolderProject, deletedAt: string | null = null) => ({ ...folderProject(project), deletedAt });
     switch (mutation.type) {
       case 'project.create': {
-        const root = folderPath(mutation.workspaceRoot);
-        if (!isProjectFolderPath(root, this.platform?.os === 'windows')) throw fail('Use the full path of the folder.');
-        if (this.folderAt(root)) throw fail(`${root} is already a project.`);
-        if (!projectId || projectId === HOH_PROJECT_ID || this.folders.has(projectId)) throw fail('This project id is taken.');
-        await this.checkFolder(root, fail);
-        // The engine learns the folder (the person's "Add project" in the main window confirms it), so `@`, `/` and `$`
-        // answer for it before its first chat; the engine names the folder as it resolved it.
-        let added: string;
-        try { added = folderPath((await this.engine.request('hoh/workspace/add', { cwd: root }))?.cwd) || root; }
-        catch (error) { throw fail(`The folder ${root} cannot be a project: ${englishError(error, 'HoH refused it.')}`); }
-        if (added !== root && this.folderAt(added)) throw fail(`${added} is already a project.`);
-        const at = this.now();
-        const title = typeof mutation.title === 'string' && mutation.title.trim() ? mutation.title.trim() : titleOf(root);
-        const project: FolderProject = { id: projectId, title, workspaceRoot: added, createdAt: at, updatedAt: at, pinnedAt: null, archivedAt: null };
-        this.folders.set(projectId, project);
-        for (const thread of this.threads.values()) if (folderPath(thread.cwd) === added) this.placeByFolder(thread, false);
-        this.save();
-        this.emitProject(folderProject(project));
-        return answer(project);
+        const title = typeof mutation.title === 'string' ? mutation.title.trim() : '';
+        return answer(await this.addFolderProject({ projectId, root: folderPath(mutation.workspaceRoot), title }, fail));
       }
       case 'project.update': {
         if (projectId === HOH_PROJECT_ID) return { ...hohProject(this.workspaceRoot, this.startedAt), deletedAt: null };
         const project = this.folders.get(projectId);
         if (!project) throw fail('This project does not exist.');
+        const icon = readProjectIcon(mutation.projectIcon);
+        if (mutation.projectIcon !== undefined && icon === undefined) throw fail('Choose a valid project icon.');
+        const favicon = readProjectFaviconPath(mutation.faviconPath);
+        if (mutation.faviconPath !== undefined && favicon === undefined) {
+          throw fail('Choose a PNG, JPEG, GIF, or WebP file inside the project.');
+        }
+        const validateFavicon = async (cwd: string) => {
+          if (!favicon) return;
+          if (!this.supportsProjectIcons()) throw fail('Project image icons are unavailable in this window.');
+          try {
+            if (!await this.engine.readProjectIcon!({ cwd, path: favicon })) throw new Error('The image could not be read.');
+          } catch (error) {
+            throw fail(englishError(error, 'Could not read the project icon.'));
+          }
+        };
         if (mutation.workspaceRoot !== undefined && folderPath(mutation.workspaceRoot) !== project.workspaceRoot) {
           const requestedRoot = folderPath(mutation.workspaceRoot);
           if (!isProjectFolderPath(requestedRoot, this.platform?.os === 'windows')) throw fail('Use the full path of the folder.');
@@ -3701,6 +4505,7 @@ export class HohHost {
           let movedRoot: string;
           try { movedRoot = folderPath((await this.engine.request('hoh/workspace/add', { cwd: requestedRoot }))?.cwd) || requestedRoot; }
           catch (error) { throw fail(`The folder ${requestedRoot} cannot be a project: ${englishError(error, 'HoH refused it.')}`); }
+          if (favicon) await validateFavicon(movedRoot);
           verifyCurrentProject();
           const movedDuplicate = this.folderAt(movedRoot);
           if (movedDuplicate && movedDuplicate.id !== projectId) throw fail(`${movedRoot} is already a project.`);
@@ -3713,8 +4518,17 @@ export class HohHost {
           }
           project.workspaceRoot = movedRoot;
           if (project.title === titleOf(previousRoot)) project.title = titleOf(movedRoot);
+        } else if (favicon) {
+          const root = project.workspaceRoot;
+          const previousFavicon = project.faviconPath;
+          await validateFavicon(root);
+          if (this.folders.get(projectId) !== project || project.workspaceRoot !== root || project.faviconPath !== previousFavicon) {
+            throw fail('The project changed. Choose the icon again.');
+          }
         }
         if (typeof mutation.title === 'string' && mutation.title.trim()) project.title = mutation.title.trim();
+        if (icon !== undefined) project.projectIcon = icon;
+        if (favicon !== undefined) project.faviconPath = favicon;
         if (typeof mutation.pinned === 'boolean') project.pinnedAt = mutation.pinned ? project.pinnedAt ?? this.now() : null;
         if (typeof mutation.archived === 'boolean') project.archivedAt = mutation.archived ? project.archivedAt ?? this.now() : null;
         project.updatedAt = this.now();
@@ -3859,7 +4673,7 @@ export class HohHost {
       }
       this.sessionAccessKnown.add(thread.id);
       const actual = effectiveSessionMode(own, fallback);
-      const runningInteraction = own.runningRuntimeMode == null ? null : own.runningRuntimeMode === 'plan' ? 'plan' : 'default';
+      const runningInteraction = runningInteractionMode(own);
       const planChanged = thread.runningInteractionMode !== runningInteraction;
       thread.setRunningInteractionMode(runningInteraction);
       if (thread.mode !== actual || planChanged || bindingChanged) { thread.mode = actual; this.changed(thread.id); }
@@ -3918,6 +4732,7 @@ export class HohHost {
         if (!this.threads.has(sessionId)) throw new Error('Atelier could not open the saved edit. Reconnect and try again.');
         return sessionId;
       }
+      const context = await expandLocalPromptContext(prompt, prompt, original.context, (reference, limit) => this.promptContext(reference, limit));
       await this.requireAccess();
       let inheritedModel = source.model;
       if (source.executor === 'kimi') {
@@ -3927,6 +4742,7 @@ export class HohHost {
         }
         inheritedModel = session.model;
       }
+      const worktree = await this.inheritThreadWorktree(source, sessionId);
       this.creatingEditBranches.add(sessionId);
       let fork: SessionForkForEditResult;
       try {
@@ -3953,6 +4769,7 @@ export class HohHost {
         projectId: source.projectId, interactionMode: source.interactionMode,
       });
       branch.cwd = source.cwd;
+      branch.worktree = worktree;
       branch.pluginCreator = source.pluginCreator;
       branch.pluginAuthoringPrefixes = this.pluginAuthoringPrefixes;
       this.threads.set(sessionId, branch);
@@ -3977,7 +4794,7 @@ export class HohHost {
         else this.setLevel(branch, source.options);
         sending = true;
         await this.send(branch, stopGeneration, 'msg-' + sessionId, prompt, [], branch.interactionMode, undefined, {
-          blocks: fork.attachments, shown: original.attachments, authoringPrefix: original.authoringPrefix,
+          blocks: fork.attachments, shown: original.attachments, authoringPrefix: original.authoringPrefix, context,
         });
       } catch (error) {
         const { code } = hostFailure(error);
@@ -3998,22 +4815,45 @@ export class HohHost {
    * Send the staged attachments and prompt. The engine admits the bytes to its attachment store
    * before giving the prompt to the selected harness.
    */
-  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: { blocks: unknown[]; shown: ShownAttachment[]; authoringPrefix?: string }, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }) {
+  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false) {
     if (!thread.builtin) await this.requireAccess();
     if (!this.sessionAccessKnown.has(thread.id)) await this.notificationAccess.get(thread.id);
     if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) {
       throw new Error('The prompt was cancelled before sending.');
     }
-    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection);
+    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext);
   }
 
-  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: { blocks: unknown[]; shown: ShownAttachment[]; authoringPrefix?: string }, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }) {
-    if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
-      throw new Error('This chat is being deleted or was deleted.');
+  private async promptContext(reference: ChatContextReference, limit: number) {
+    const ref = reference.kind === 'thread' ? reference : reference.citation;
+    if (ref.environmentId !== HOH_ENVIRONMENT_ID) throw new Error('Choose a chat on this Atelier instance to attach it.');
+    const source = this.threads.get(ref.threadId);
+    if (!source || this.deletingThreads.has(ref.threadId)) throw new Error('The attached chat is unavailable.');
+    const journal = this.journalFor(source);
+    if (!journal.ready || !source.loaded) await this.replayJournal(source, journal);
+    if (!this.currentJournal(source, journal) || this.deletingThreads.has(ref.threadId)) throw new Error('The attached chat changed while it was being read.');
+    const excerpts = source.promptContextExcerpts(reference.kind === 'response' ? reference.citation.messageId : undefined, limit);
+    if (!excerpts.length) throw new Error(reference.kind === 'response' ? 'The attached response is unavailable.' : 'The attached chat has no saved messages to include.');
+    return { label: source.titleText(), excerpts };
+  }
+
+  private requireInteraction(executor: HohExecutor, interaction: unknown) {
+    if (interaction !== 'plan') return;
+    if (executor === 'codex' && this.discoveries.codex?.supportsPlanMode !== true) {
+      throw new Error('This Codex App Server did not offer Plan mode. Check the provider and try again.');
+    }
+    if (isFullAccessExecutor(executor)) throw new Error(FULL_ACCESS_LABELS[executor] + ' does not support Plan mode in Atelier.');
+  }
+
+  private requireFreshContext(thread: ThreadModel) {
     requirePromptBinding(thread);
-    const uploads = this.keptAttachments(attachments);
-    const imageIds = uploads.flatMap(({ kept }) => kept.type === 'image' ? [kept.id] : []);
-    const records = Array.isArray(context?.records) ? context.records : [];
+    if (thread.builtin || (thread.executor !== 'codex' && thread.executor !== 'claude')
+      || this.discoveries[thread.executor]?.supportsFreshContext !== true) {
+      throw new Error('This conversation’s executor does not support Fresh context.');
+    }
+  }
+
+  private async encodePromptUploads(uploads: ReturnType<HohHost['keptAttachments']>, records: readonly any[]) {
     const shown: ShownAttachment[] = [];
     const encoded = [];
     for (const { kept, pastedText } of uploads) {
@@ -4035,9 +4875,99 @@ export class HohHost {
         if (!this.filePreviews.has(id)) this.cacheFilePreview(id, kept.blob, mimeType);
       }
     }
+    return { shown, encoded };
+  }
+
+  private async editQueuedMessage(thread: ThreadModel, command: Record<string, any>) {
+    const queued = thread.queuedMessage(String(command.runId ?? ''));
+    if (!queued || !this.home.canEditQueuedMessage(thread.id, command.runId)) {
+      throw new Error('This message has already started or is no longer queued.');
+    }
+    const { message, engineId, savedAttachments } = queued;
+    const previous = message.attachments ?? [];
+    const requested = command.attachments === undefined ? previous : command.attachments;
+    if (!Array.isArray(requested) || requested.length > MAX_ATTACHMENTS) {
+      throw new Error(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
+    }
+    const attempt = this.sendAttempts.get(message.id);
+    const blocks = attempt?.request?.contentBlocks;
+    const savedBlocks = savedAttachments?.map(entry => entry.block)
+      ?? (Array.isArray(blocks) ? blocks.filter(block => block?.type === 'image' || block?.type === 'file') : []);
+    const oldById = new Map(previous.map((attachment, index) => [attachment.id, { attachment, block: savedBlocks[index] }]));
+    const uploads = this.keptAttachments(requested.filter(attachment => !oldById.has(attachment?.id)));
+    const context = command.context ?? { records: message.context };
+    const records = Array.isArray(context.records) ? context.records : [];
+    const { shown, encoded } = await this.encodePromptUploads(uploads, records);
+    const byId = new Map(oldById);
+    shown.forEach((attachment, index) => byId.set(attachment.id, { attachment, block: encoded[index] }));
+    const used = new Set<string>();
+    const selected = requested.map(attachment => {
+      const current = byId.get(attachment?.id);
+      if (!current?.block || current.block.type !== attachment?.type) {
+        throw new Error(`Attach ${String(attachment?.name ?? 'the file')} again before saving this message.`);
+      }
+      if (used.has(current.attachment.id)) throw new Error('An attachment may appear only once in a message.');
+      used.add(current.attachment.id);
+      return current;
+    });
+    const displayedAttachments = selected.map(({ attachment }) => attachment);
+    const imageIds = displayedAttachments.filter(attachment => attachment.type === 'image').map(attachment => attachment.id);
+    const total = (type: 'file' | 'image') => displayedAttachments.filter(attachment => attachment.type === type)
+      .reduce((bytes, attachment) => bytes + attachment.sizeBytes, 0);
+    if (total('image') > MAX_TOTAL_IMAGE_BYTES || total('file') > MAX_TOTAL_FILE_BYTES) {
+      throw new Error('Files and images can total up to 80 MiB each per message.');
+    }
+    const value = typeof command.text === 'string' ? command.text : '';
+    const userText = stripAttachedImageReferences(value, imageIds, context);
+    const expanded = await expandLocalPromptContext(userText, value, records, (reference, limit) => this.promptContext(reference, limit));
+    const folder = folderPath(thread.cwd) || (thread.projectId === HOH_PROJECT_ID ? this.workspaceRoot : '');
+    const text = (this.secretaryContexts.get(thread.id)?.prefix ?? '') + skillsAsCommands(
+      expanded.text, this.skillsByFolder.get(`${thread.executor}\0${folder}`) ?? new Set(), thread.executor,
+    );
+    const contentBlocks = [...selected.map(({ block }) => block), ...(text ? [{ type: 'text', text }] : [])];
+    if (!contentBlocks.length) throw new Error('Enter a message or attach a file.');
+    if (this.threads.get(thread.id) !== thread || !this.home.canEditQueuedMessage(thread.id, command.runId)) {
+      throw new Error('This message has already started or is no longer queued.');
+    }
+    await this.ensureSessionResumed(thread.id, true);
+    const result = await this.engine.request('session/queue/edit', {
+      sessionId: thread.id, messageId: engineId, commandId: command.commandId,
+      displayedText: value, contentBlocks, ...(expanded.presentation ? { promptPresentation: expanded.presentation } : {}),
+    });
+    if (result?.updated !== true) throw new Error('This message has already started or is no longer queued.');
+    if (attempt?.request && this.sendAttempts.get(message.id) === attempt) {
+      attempt.text = value;
+      attempt.hasAttachments = displayedAttachments.length > 0;
+      const { promptPresentation: _old, ...request } = attempt.request;
+      attempt.request = { ...request, contentBlocks, ...(expanded.presentation ? { promptPresentation: expanded.presentation } : {}) };
+      this.saveSendAttempts();
+    }
+    for (const { kept } of uploads) {
+      this.sentPreviewIds.add(kept.id);
+      this.uploads.delete(kept.id);
+    }
+    thread.updateEditedMessage(message.id, value, displayedAttachments, expanded.presentation?.records, this.now());
+    this.changed(thread.id);
+  }
+
+  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false) {
+    if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
+      throw new Error('This chat is being deleted or was deleted.');
+    this.requireWorktreeAvailable(thread.worktree);
+    requirePromptBinding(thread);
+    const requestedInteraction = interactionMode ?? thread.interactionMode;
+    this.requireInteraction(thread.executor, requestedInteraction);
+    const uploads = this.keptAttachments(attachments);
+    const imageIds = uploads.flatMap(({ kept }) => kept.type === 'image' ? [kept.id] : []);
+    const records = Array.isArray(context?.records) ? context.records : [];
+    const { shown, encoded } = await this.encodePromptUploads(uploads, records);
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
     const userText = stripAttachedImageReferences(text, imageIds, context);
+    const expanded = edit?.context ?? await expandLocalPromptContext(userText, text, context?.records, (reference, limit) => this.promptContext(reference, limit));
+    if (thread.worktree) await this.requireThreadWorktree(thread);
+    if (this.deletingThreads.has(thread.id) || this.threads.get(thread.id) !== thread) throw new Error('This chat is no longer available.');
+    if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) throw new Error('The prompt was cancelled before sending.');
     const titleInput = !edit && thread.automaticTitlePending && this.canApplyEngineTitle(thread)
       ? titleSource(userText) : '';
     const firstPrompt = !thread.hasAcceptedPrompt();
@@ -4048,7 +4978,7 @@ export class HohHost {
     const openingTitle = edit ? undefined : this.persistOpeningChatTitle(thread);
     const commandFolder = folderPath(thread.cwd) || (thread.projectId === HOH_PROJECT_ID ? this.workspaceRoot : '');
     const prompt = (edit?.authoringPrefix ?? this.secretaryContexts.get(thread.id)?.prefix ?? '') + skillsAsCommands(
-      userText,
+      expanded.text,
       this.skillsByFolder.get(`${thread.executor}\0${commandFolder}`) ?? new Set(),
       thread.executor,
     );
@@ -4071,7 +5001,7 @@ export class HohHost {
       thread.applyOrganization(wake);
     }
     this.homePrompts.add(thread.id);
-    thread.sendLocal(messageId, text, sentAt, edit?.shown ?? shown, prompt);
+    thread.sendLocal(messageId, text, sentAt, edit?.shown ?? shown, prompt, edit === undefined, expanded.presentation?.records, freshContext);
     const kimi = thread.executor === 'kimi';
     if (kimi) thread.markKimiPromptPending(messageId, sentAt);
     this.changed(thread.id);
@@ -4091,9 +5021,11 @@ export class HohHost {
         sessionId: thread.id,
         ...(retryable ? { messageId } : {}),
         contentBlocks,
+        ...(expanded.presentation ? { promptPresentation: expanded.presentation } : {}),
+        ...(freshContext ? { freshContext: true } : {}),
         ...(!thread.builtin ? { executorModel: selection.model } : {}),
         hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
-        interactionMode: thread.executor !== 'claude' ? 'default' : interactionMode ?? thread.interactionMode,
+        interactionMode: requestedInteraction,
         ...(kimi ? {
           kimiStopGeneration: { source: this.kimiPromptSource, generation: this.threadStopGenerations.get(thread) ?? 0 },
         } : {}),
@@ -4108,7 +5040,12 @@ export class HohHost {
       const result = await this.engine.request('session/prompt', request);
       if (retryable) {
         if (result?.messageId !== messageId) throw new Error('The engine did not confirm the original message ID.');
-        this.forgetSendAttempt(messageId);
+        const attempt = this.sendAttempts.get(messageId);
+        if (attempt && !kimi && !thread.builtin && (thread.isQueuedMessage(messageId)
+          || this.reconnectingQueues.get(thread)?.has(messageId)
+          || (processGeneration !== this.accessProcessGeneration && attempt.visible))) {
+          attempt.pending = false;
+        } else this.forgetSendAttempt(messageId);
       }
       this.homePrompts.delete(thread.id);
       this.failedHomePrompts.delete(thread.id);
@@ -4126,6 +5063,8 @@ export class HohHost {
       if (!stoppedDuringSend && this.homeDispositions.delete(thread.id)) this.save();
       if (typeof result?.messageId === 'string') {
         if (!kimi) thread.receipt(result.messageId, messageId);
+        if (thread.hasJournalQueuedMessage(result.messageId)) this.forgetSendAttempt(messageId);
+        if (thread.isQueuedMessage(messageId)) this.changed(thread.id);
         const startedAt = thread.promptTime(messageId);
         if (startedAt !== undefined) {
           try {
@@ -4206,6 +5145,14 @@ export class HohHost {
     this.homeChanged();
   }
 
+  private clearCancelledSendAttempts(threadId: string, event: { type?: string; data?: any } | undefined) {
+    if (event?.type !== 'plugin:external-harness/inbox-cancelled' && event?.type !== 'plugin:external-harness/kimi-inbox-cancelled') return;
+    if (!Array.isArray(event.data?.messageIds)) return;
+    for (const id of event.data.messageIds) {
+      if (typeof id === 'string' && this.sendAttempts.get(id)?.threadId === threadId) this.forgetSendAttempt(id);
+    }
+  }
+
   private async retrySend(threadId: string, messageId: string) {
     const attempt = this.sendAttempts.get(messageId);
     if (!attempt || attempt.threadId !== threadId || attempt.pending) return;
@@ -4219,17 +5166,22 @@ export class HohHost {
       if (!thread || thread.archivedAt !== null || thread.executor !== attempt.executor) throw new Error('Open the original chat before retrying.');
       if (!this.sendAttempts.has(messageId)) return;
       if (!thread.hasJournalMessage(messageId)) {
-        const { interactionMode, effort, serviceTier, contentBlocks, executorModel } = attempt.request;
+        const { interactionMode, effort, serviceTier, contentBlocks, executorModel, promptPresentation, freshContext } = attempt.request;
         if (!Array.isArray(contentBlocks)) throw new Error('The saved message could not be read.');
         if (!thread.builtin) await this.requireAccess();
+        if (thread.worktree) await this.requireThreadWorktree(thread);
         if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) {
           this.forgetSendAttempt(messageId);
           return;
         }
         requirePromptBinding(thread);
+        if (freshContext === true) this.requireFreshContext(thread);
+        const generation = this.accessProcessGeneration;
         thread.prepareSendRetry(messageId);
         const result = await this.engine.request('session/prompt', {
           sessionId: threadId, messageId, contentBlocks, interactionMode, effort, serviceTier,
+          ...(promptPresentation ? { promptPresentation } : {}),
+          ...(freshContext === true ? { freshContext: true } : {}),
           ...(typeof thread.model === 'string' && thread.model.length > 0 ? { executorModel: thread.model }
             : typeof executorModel === 'string' ? { executorModel } : {}),
           ...(attempt.executor === 'kimi' ? {
@@ -4238,6 +5190,13 @@ export class HohHost {
           hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
         });
         if (result?.messageId !== messageId) throw new Error('Atelier could not confirm delivery. Try again when the engine is ready.');
+        if (generation !== this.accessProcessGeneration) throw new Error('The engine changed while retrying. Check this chat before trying again.');
+        if (this.sendAttempts.get(messageId) === attempt && thread.restoreQueuedMessage(messageId, this.now())) {
+          attempt.visible = false;
+          this.saveSendAttempts();
+          this.changed(threadId);
+          return;
+        }
       }
       this.forgetSendAttempt(messageId);
       this.changed(threadId);
@@ -4248,7 +5207,7 @@ export class HohHost {
     }
   }
 
-  private keptAttachments(attachments: unknown) {
+  private keptAttachments(attachments: unknown, scopedDraftKey?: string) {
     const list = Array.isArray(attachments) ? attachments : [];
     if (list.length > MAX_ATTACHMENTS) throw new Error(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
     const used = new Set<string>();
@@ -4256,7 +5215,7 @@ export class HohHost {
     let fileBytes = 0;
     return list.map((attachment: any) => {
       const kept = typeof attachment?.id === 'string' ? this.uploads.get(attachment.id) : undefined;
-      if (!kept || kept.type !== attachment?.type) throw new Error(`The attachment ${String(attachment?.name ?? '')} is no longer here. Attach it again.`);
+      if (!kept || kept.type !== attachment?.type || kept.questionDraftKey !== scopedDraftKey) throw new Error(`The attachment ${String(attachment?.name ?? '')} is no longer here. Attach it again.`);
       if (used.has(kept.id)) throw new Error('An attachment may appear only once in a message.');
       used.add(kept.id);
       if (kept.type === 'image') imageBytes += kept.sizeBytes;
@@ -4280,9 +5239,14 @@ export class HohHost {
     for (const [id, slot] of this.slots) if (slot.expiresAt <= now) this.slots.delete(id);
     const minted = uploadSlot(payload, this.keptSize(), now + UPLOAD_TTL_MS);
     if ('error' in minted) throw new RpcFailure({ _tag: 'EnvironmentAuthorizationError', message: minted.error, requiredScope: 'orchestration:operate' });
+    const scopedDraftKey = payload.questionDraftKey;
+    if (scopedDraftKey !== undefined && ![...this.questions.values()].some(question =>
+      this.questionsWithAttachments.has(question) && question.questions.some(item => questionDraftKey(question, item.id) === scopedDraftKey))) {
+      throw new RpcFailure({ _tag: 'EnvironmentAuthorizationError', message: 'This question is no longer waiting for attachments.', requiredScope: 'orchestration:operate' });
+    }
     const prefix = minted.slot.type === 'file' ? 'file-' : 'img-';
     const attachmentId = prefix + (globalThis.crypto?.randomUUID?.() ?? `${now.toString(36)}-${++this.uploadSequence}`);
-    this.slots.set(attachmentId, minted.slot);
+    this.slots.set(attachmentId, { ...minted.slot, questionDraftKey: scopedDraftKey });
     return { attachmentId, relativeUrl: `/api/attachments/upload/${attachmentId}`, expiresAt: minted.slot.expiresAt };
   }
 
@@ -4295,16 +5259,16 @@ export class HohHost {
     if (mime(contentType) !== mime(slot.mimeType)) { this.slots.delete(id); return { status: 415 }; }
     const blob = body instanceof Blob ? body : null;
     if (!blob || blob.size !== slot.sizeBytes) { this.slots.delete(id); return { status: 400 }; }
-    const { name, mimeType, sizeBytes } = slot;
+    const { name, mimeType, sizeBytes, questionDraftKey } = slot;
     if (slot.type === 'file') {
-      this.uploads.set(id, { type: 'file', id, name, mimeType, sizeBytes, blob });
+      this.uploads.set(id, { type: 'file', id, name, mimeType, sizeBytes, blob, questionDraftKey });
     } else {
       slot.receiving = true;
       try {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (this.slots.get(id) !== slot) return { status: 404 };
         if (bytes.length !== sizeBytes) return { status: 400 };
-        this.uploads.set(id, { type: 'image', id, name, mimeType, sizeBytes, data: base64Of(bytes) });
+        this.uploads.set(id, { type: 'image', id, name, mimeType, sizeBytes, data: base64Of(bytes), questionDraftKey });
       } finally {
         if (this.slots.get(id) === slot) this.slots.delete(id);
       }
@@ -4322,14 +5286,14 @@ export class HohHost {
   }
 
   /**
-   * T3's `@` (`projects.searchEntries`): the files of a folder project, by relative path, from the engine (which answers
-   * only for a folder of its conversations). "No project" gives an empty list; an engine search failure stays an error.
+   * Quick Open and `@` search project and attached-worktree paths through the engine.
+   * "No project" gives an empty list; an engine search failure stays an error.
    */
   private async searchEntries(payload: Record<string, any>) {
     await this.start();
     const empty = { entries: [], truncated: false };
     const cwd = folderPath(payload.cwd);
-    if (!cwd || !this.folderAt(cwd)) return empty;
+    if (!cwd || (!this.folderAt(cwd) && !this.attachedProjectCheckout(cwd))) return empty;
     const limit = Math.min(Math.max(Math.trunc(Number(payload.limit) || 1), 1), 200);
     const query = typeof payload.query === 'string' ? payload.query.trim().slice(0, 256) : '';
     try { return searchAnswer(await this.engine.request('hoh/workspace/entries', { cwd, query, limit }), payload.kind, payload.imageOnly); }
@@ -4350,7 +5314,7 @@ export class HohHost {
     try {
       const noProject = !this.folderAt(cwd) && folderPath(cwd) === this.workspaceRoot && !this.workspaceKnown;
       const found = await this.engine.request('hoh/executor/commands', noProject ? { executor } : { executor, cwd });
-      const snapshot = workspaceSnapshot(cwd, this.iso(), found);
+      const snapshot = workspaceSnapshot(cwd, this.iso(), found, executor);
       const skills = new Set(snapshot.skills.map(skill => skill.name));
       for (const folder of [folderPath(cwd), folderPath(found?.cwd)]) if (folder) this.skillsByFolder.set(`${executor}\0${folder}`, skills);
       if (noProject) this.setWorkspaceRoot(found?.cwd);
@@ -4714,7 +5678,7 @@ export class HohHost {
   }
 
   /** «Стоп»: the same cancel as the current window; the engine ends Claude and its commands. */
-  private cancel(thread: ThreadModel, requestedRunId?: string) {
+  private cancel(thread: ThreadModel, requestedRunId?: string, holdQueue = false) {
     const activeOrdinal = thread.stopRunOrdinal();
     const activeRunId = activeOrdinal === undefined ? undefined : thread.stopRunId(activeOrdinal);
     if (requestedRunId !== undefined && requestedRunId !== activeRunId) return Promise.resolve();
@@ -4726,14 +5690,15 @@ export class HohHost {
     const stopAt = this.now();
     const generation = ++this.stopGeneration;
     this.threadStopGenerations.set(thread, generation);
-    const request = this.cancelSession(thread, stopAt, generation, activeRunId).finally(() => {
+    const engineRunId = activeOrdinal === undefined ? undefined : thread.engineStopRunId(activeOrdinal);
+    const request = this.cancelSession(thread, stopAt, generation, engineRunId, holdQueue && !thread.builtin).finally(() => {
       if (this.cancelInFlight.get(thread.id) === request) this.cancelInFlight.delete(thread.id);
     });
     this.cancelInFlight.set(thread.id, request);
     return request;
   }
 
-  private async cancelSession(thread: ThreadModel, stopAt: number, generation: number, runId?: string) {
+  private async cancelSession(thread: ThreadModel, stopAt: number, generation: number, runId?: string, holdQueue = false) {
     const kimi = thread.executor === 'kimi';
     const stoppedOrdinal = thread.stopRunOrdinal();
     const disposition = this.homeDispositions.get(thread.id);
@@ -4762,7 +5727,7 @@ export class HohHost {
     try {
       await this.engine.request('session/cancel', {
         sessionId: thread.id,
-        ...(runId ? { hohStopGeneration: { source: this.kimiPromptSource, generation, runId } } : {}),
+        ...(runId ? { hohStopGeneration: { source: this.kimiPromptSource, generation, runId, ...(holdQueue ? { holdQueue } : {}) } } : {}),
         ...(kimi ? { kimiStopGeneration: { source: this.kimiPromptSource, generation } } : {}),
       });
     } catch (error) {
@@ -4790,48 +5755,65 @@ export class HohHost {
     if (replacedCrashDisposition || stoppedOrdinal !== undefined) { this.changed(thread.id); this.flush(); }
   }
 
-  private async startSideChat(command: Record<string, any>) {
+  private async forkThread(command: Record<string, any>) {
     const sourceId = typeof command.sourceThreadId === 'string' ? command.sourceThreadId : '';
     const targetId = typeof command.targetThreadId === 'string' ? command.targetThreadId : '';
-    if (command.sideChat !== true || command.sourcePoint?.type !== 'latest_stable') {
-      throw new Error('Only side chats can be opened from this command.');
-    }
-    if (!targetId || targetId === sourceId || this.threads.has(targetId) || this.creatingEditBranches.has(targetId)) {
-      throw new Error('This side chat id is already in use.');
+    const side = command.sideChat === true && command.sourcePoint?.type === 'latest_stable';
+    const runId = command.sideChat !== true && command.sourcePoint?.type === 'run' ? command.sourcePoint.runId : undefined;
+    if (!side && (typeof runId !== 'string' || !runId)) throw new Error('Choose a completed response to fork from.');
+    if (!targetId || targetId === sourceId || this.threads.has(targetId) || this.deletedThreads.has(targetId)
+      || this.creatingEditBranches.has(targetId)) {
+      throw new Error('This branch id is already in use.');
     }
     this.creatingEditBranches.add(targetId);
-    let created = false;
+    let createdSideChat = false;
     try {
       const source = await this.loaded(sourceId);
       if (!source || !source.bindingKnown || source.builtin || source.sideChat || source.archivedAt !== null
-        || source.userMessageCount() === 0 || this.deletingThreads.has(sourceId)) {
-        throw new Error('Open a side chat from a started main conversation.');
+        || this.deletingThreads.has(sourceId) || (side && source.userMessageCount() === 0)) {
+        throw new Error(side ? 'Open a side chat from a started main conversation.' : 'The source chat is unavailable to fork.');
       }
-      if (source.running || source.activeRunId()) {
-        // The engine forks at the last durable turn boundary. Wait for the
-        // current answer before forking so a side chat opened during the first
-        // response inherits the task the user just sent.
-        await this.engine.request('session/wait', { sessionId: source.id });
-        if (this.deletingThreads.has(sourceId) || this.threads.get(sourceId) !== source) {
-          throw new Error('The main chat changed while waiting. Open the side chat again.');
+      const turnEndSeq = side ? undefined : source.completedRunEndSeq(runId);
+      if (!side && turnEndSeq === undefined) throw new Error('The selected completed response is unavailable.');
+      const title = typeof command.title === 'string' && command.title.trim() ? command.title.trim()
+        : side ? SIDE_CHAT_PLACEHOLDER : `${source.titleText()} fork`;
+      await this.ensureSessionResumed(source.id, !side);
+      const worktree = await this.inheritThreadWorktree(source, targetId);
+      const sourceParams = { sessionId: source.id, targetSessionId: targetId };
+      let sideChat: ThreadModel['sideChat'] = undefined;
+      let recovered: SessionSummary | undefined;
+      if (side) {
+        const result = await this.engine.request('session/fork-side-chat', { ...sourceParams, includeActivePrompt: true });
+        createdSideChat = result?.sessionId === targetId;
+        sideChat = this.readSideChat({ parentSessionId: source.id, seedEndSeq: result?.seedEndSeq });
+        if (!createdSideChat || !sideChat) throw new Error('The engine did not confirm the side chat.');
+      } else {
+        try {
+          const result = await this.engine.request('session/fork-at-turn', { ...sourceParams, turnEndSeq, title });
+          if (result?.sessionId !== targetId || result?.seedEndSeq !== Number(turnEndSeq) + 1) {
+            throw new Error('The engine did not confirm the branch.');
+          }
+        } catch (error) {
+          recovered = await this.readSessionSummary(targetId).catch(() => undefined);
+          const origin = recovered?.forkOrigin;
+          if (!origin || origin.parentSessionId !== source.id || origin.sourceTurnEndSeq !== turnEndSeq) throw error;
         }
-        await this.replayJournal(source, this.journalFor(source));
+        await this.ensureSessionResumed(targetId, true);
       }
-      await this.ensureSessionResumed(source.id);
-      // The engine snapshots its own stable boundary, even while the parent is streaming.
-      const result = await this.engine.request('session/fork-side-chat', { sessionId: source.id, targetSessionId: targetId });
-      created = result?.sessionId === targetId;
-      const sideChat = this.readSideChat({ parentSessionId: source.id, seedEndSeq: result?.seedEndSeq });
-      if (!created || !sideChat) throw new Error('The engine did not confirm the side chat.');
-
-      const title = typeof command.title === 'string' ? command.title : SIDE_CHAT_PLACEHOLDER;
       const child = new ThreadModel({
         id: targetId, title, automaticTitle: title === SIDE_CHAT_PLACEHOLDER ? true : undefined,
         createdAt: this.now(), model: source.model, executor: source.executor, mode: 'confirm', projectId: source.projectId,
       });
       child.sideChat = sideChat;
+      if (!side) child.setForkOrigin(recovered?.forkOrigin ?? {
+        parentSessionId: source.id, rootSessionId: source.forkOrigin?.rootSessionId ?? source.id,
+        sourceTurnEndSeq: turnEndSeq,
+      });
+      if (recovered) this.applyListedTitle(child, recovered);
       child.cwd = source.cwd;
-      child.loaded = true;
+      child.worktree = worktree;
+      if (worktree) await this.requireThreadWorktree(child);
+      child.loaded = side;
       this.resumedSessions.add(targetId);
       await this.withSelectionMutation(async () => {
         await this.applyMode(child, runtimeModeOf(source.mode));
@@ -4839,19 +5821,21 @@ export class HohHost {
           executor: child.executor, sessionId: child.id,
         }))?.session;
         if (own?.executor !== source.executor || typeof own.model !== 'string' || own.runtimeMode !== child.mode) {
-          throw new Error('The side chat did not retain the main chat’s harness and permissions.');
+          throw new Error(side ? 'The side chat did not retain the main chat’s harness and permissions.' : 'The branch could not verify the source chat’s harness and permissions.');
         }
         child.model = own.model;
         this.setLevel(child, source.executor !== 'kimi' || child.model === source.model ? source.options : undefined);
       });
-      try { this.threadMetadata.update(child.id, { sideChat }); } catch { /* Engine inventory also carries the lineage. */ }
+      if (sideChat) {
+        try { this.threadMetadata.update(child.id, { sideChat }); } catch { /* Engine inventory also carries the lineage. */ }
+      }
       this.homes.set(child.id, child.projectId);
       this.threads.set(child.id, child);
       void this.persistOpeningChatTitle(child);
       this.save();
       this.changed(child.id);
     } catch (error) {
-      if (created) {
+      if (createdSideChat) {
         this.resumedSessions.delete(targetId);
         await this.engine.request('session/delete', { sessionId: targetId }).catch(() => {});
       }
@@ -4861,32 +5845,198 @@ export class HohHost {
     }
   }
 
+  private async delegateTask(command: Record<string, any>, stopGeneration: number) {
+    const { commandId, parentThreadId, parentRunId, parentNodeId, modelSelection, runtimeMode, workspaceStrategy } = command;
+    const isolated = workspaceStrategy !== undefined;
+    if (typeof commandId !== 'string' || !/^[a-zA-Z0-9._:-]{1,112}$/.test(commandId)
+      || typeof parentThreadId !== 'string' || typeof parentRunId !== 'string' || typeof parentNodeId !== 'string'
+      || command.createdBy !== 'user' || command.creationSource !== 'web' || command.completionWake !== undefined) {
+      throw new Error('Delegate a task from a local chat.');
+    }
+    if (isolated && (workspaceStrategy?.type !== 'worktree' || workspaceStrategy.baseRef !== 'HEAD'
+      || workspaceStrategy.branch !== undefined || workspaceStrategy.startFromOrigin === true)) {
+      throw new Error('Choose the parent folder or a worktree from its current Git commit.');
+    }
+    const task = typeof command.task === 'string' ? command.task.trim() : '';
+    if (!task || task.length > 32_000) throw new Error('Enter a task of up to 32,000 characters.');
+    const title = Array.from((typeof command.title === 'string' ? command.title.trim() : '') || task.split('\n')[0]).slice(0, 80).join('');
+    const executor = executorOf(modelSelection?.instanceId);
+    const model = modelSelection?.model;
+    const interaction = interactionModeOf(command.interactionMode);
+    if (instanceOf(executor) !== modelSelection?.instanceId || typeof model !== 'string' || !model.trim() || !RUNTIME_MODES.includes(runtimeMode)) {
+      throw new Error('Choose a local executor, model and access mode.');
+    }
+    this.requireInteraction(executor, interaction);
+    if (isFullAccessExecutor(executor) && runtimeMode !== 'full-access') throw new Error(fullAccessRequired(executor));
+    const childId = delegatedThreadId(commandId);
+    const signature = JSON.stringify([parentThreadId, parentRunId, parentNodeId, modelSelection, runtimeMode, interaction, title, task, isolated]);
+    const pending = this.delegatedRequests.get(childId);
+    if (pending) {
+      if (pending.signature !== signature) throw new Error('This delegation ID belongs to another request.');
+      return pending.sending;
+    }
+    const sending = (async () => {
+      const parent = await this.loaded(parentThreadId, true);
+      const point = parent?.delegationPoint(parentRunId);
+      if (!parent?.bindingKnown || !parent.cwd || parent.builtin || parent.sideChat || parent.archivedAt !== null
+        || this.deletingThreads.has(parent.id) || !point || point.nodeId !== parentNodeId) {
+        throw new Error('Choose a started turn in an available parent chat.');
+      }
+      const parentCwd = parent.cwd;
+      await this.requireAccess();
+      await this.ensureSessionResumed(parent.id, true);
+      const worktree = await this.prepareDelegatedWorkspace(parent, childId, isolated);
+      const cwd = worktree?.path ?? parentCwd;
+      const result = await this.engine.request('session/delegate-task', {
+        sessionId: parent.id, targetSessionId: childId, parentMessageSeq: point.seq, commandId, executor, model, title, cwd: parentCwd,
+      });
+      if (result?.sessionId !== childId) throw new Error('The engine did not confirm the delegated chat.');
+      const summary = await this.readSessionSummary(childId);
+      if (summary?.delegation?.parentSessionId !== parent.id || this.deletingThreads.has(childId)) {
+        throw new Error('The engine could not verify the delegated chat’s parent.');
+      }
+      let child = this.threads.get(childId);
+      if (!child) {
+        child = new ThreadModel({ id: childId, title, automaticTitle: false, createdAt: this.now(), model, executor, mode: 'confirm', projectId: parent.projectId, bindingKnown: false });
+        this.applyThreadMetadata(child);
+        this.threads.set(childId, child);
+      }
+      child.setDelegation(summary.delegation);
+      this.applyListedTitle(child, summary);
+      child.cwd ??= parentCwd;
+      child.projectId = parent.projectId;
+      child.worktree = worktree;
+      this.homes.set(childId, parent.projectId);
+      this.changed(childId);
+      const target = await this.loaded(childId, true);
+      if (!target || target.archivedAt !== null || target.builtin || target.executor !== executor) {
+        throw new Error('The delegated chat’s model provider or working folder changed.');
+      }
+      if (isolated && worktree && target.cwd === parentCwd && target.userMessageCount() === 0) {
+        await this.confirmWorktree(worktree);
+        await this.bindThreadWorktree(target.id, worktree);
+        target.cwd = worktree.path;
+      }
+      if (target.cwd !== cwd) {
+        throw new Error('The delegated chat’s model provider or working folder changed.');
+      }
+      const messageId = delegatedMessageId(commandId);
+      const original = target.journalUserText(messageId);
+      if (original !== undefined) {
+        if (original !== task) throw new Error('This delegation ID belongs to another task.');
+        return;
+      }
+      await this.withSelectionMutation(async () => {
+        await this.applyMode(target, runtimeMode);
+        const bound = (await this.engine.request('hoh/executor/access/get', { executor, sessionId: target.id }))?.session;
+        if (bound?.executor !== executor || bound.model !== model || bound.runtimeMode !== target.mode) {
+          throw new Error('The engine did not retain the chosen delegated model and access.');
+        }
+        target.setInteractionMode(interaction);
+        this.setLevel(target, modelSelection.options);
+      });
+      this.interactions.set(target.id, interaction);
+      await this.send(target, stopGeneration, messageId, task, [], interaction, undefined, undefined, { model, options: target.options });
+    })();
+    this.delegatedRequests.set(childId, { signature, sending });
+    try { await sending; } finally { this.delegatedRequests.delete(childId); }
+  }
+
+  private async mergeThreadBack(command: Record<string, any>) {
+    const sourceId = command.sourceThreadId;
+    const targetId = command.targetThreadId;
+    const runId = command.sourcePoint?.type === 'run' ? command.sourcePoint.runId : undefined;
+    if (typeof sourceId !== 'string' || typeof targetId !== 'string' || sourceId === targetId
+      || typeof runId !== 'string' || typeof command.commandId !== 'string') {
+      throw new Error('Choose a completed response to bring back to its parent.');
+    }
+    const [source, target] = await Promise.all([this.loaded(sourceId), this.loaded(targetId)]);
+    if (!source || !target || source.builtin || target.builtin || source.archivedAt !== null || target.archivedAt !== null
+      || this.deletingThreads.has(sourceId) || this.deletingThreads.has(targetId)
+      || source.mergeBackParentId() !== targetId) {
+      throw new Error('Bring the result back to its original parent chat.');
+    }
+    const sourceTurnEndSeq = source.completedOwnRunEndSeq(runId);
+    if (sourceTurnEndSeq === undefined) throw new Error('Choose a completed response in this branch.');
+    await Promise.all([this.ensureSessionResumed(sourceId, true), this.ensureSessionResumed(targetId, true)]);
+    await this.engine.request('session/merge-back', {
+      sessionId: targetId, sourceSessionId: sourceId, sourceTurnEndSeq, commandId: command.commandId,
+    });
+  }
+
   private async respond(thread: ThreadModel, command: Record<string, any>) {
     const requestId = String(command.requestId ?? '');
     const request = thread.pendingRequest(requestId);
     if (!request) throw dispatchError(command, 'This request is no longer waiting for an answer.');
     if (request.kind === 'secret') throw dispatchError(command, 'Use the private credential form.');
     if (request.kind === 'user_input') {
-      const attachments = command.attachmentsByQuestionId;
-      if (attachments && typeof attachments === 'object' && Object.values(attachments).some(value =>
-        Array.isArray(value) && value.length > 0)) {
-        throw dispatchError(command, 'Remove the attachments to submit this answer.');
-      }
       const answers = command.answers && typeof command.answers === 'object' ? command.answers as Record<string, unknown> : {};
-      if (!this.engine.answerQuestion) throw dispatchError(command, 'Questions cannot be answered here.');
-      await this.engine.answerQuestion(requestId, questionAnswer(this.questions.get(requestId), answers), this.questions.get(requestId)?.generation);
-      this.questions.delete(requestId);
-      this.questionGenerations.delete(requestId);
+      await this.answerUserQuestion(thread.id, requestId, command, answers);
       thread.questionClosed(requestId, answers, this.now());
       this.changed(thread.id);
       return;
     }
     if (!this.engine.decideApproval) throw dispatchError(command, 'Permission requests cannot be answered here.');
     const decision = command.decision;
-    const allowed = decision === 'accept' || decision === 'acceptForSession' || decision === 'acceptAlways';
-    await this.engine.decideApproval(requestId, allowed ? 'allowed-once' : 'rejected');
-    thread.approvalResolved({ approvalId: requestId, outcome: allowed ? 'allowed-once' : 'rejected' }, this.now());
+    const sessionGrant = decision === 'acceptForSession';
+    if (decision === 'acceptAlways' || (sessionGrant && !request.canAllowForSession)) {
+      throw dispatchError(command, 'This approval scope is unavailable for the request.');
+    }
+    const feedback = typeof command.feedback === 'string' ? command.feedback.trim() : '';
+    if (feedback && (decision !== 'decline' || !request.supportsRejectionFeedback)) {
+      throw dispatchError(command, 'Rejection feedback is unavailable for the request.');
+    }
+    const outcome = sessionGrant ? 'allowed-for-session' : decision === 'accept' ? 'allowed-once' : 'rejected';
+    await this.engine.decideApproval(requestId, outcome, sessionGrant || feedback ? thread.id : undefined, feedback || undefined);
+    thread.approvalResolved({ approvalId: requestId, outcome }, this.now());
     this.changed(thread.id);
+  }
+
+  private async answerUserQuestion(threadId: string, requestId: string, command: Record<string, any>, answers: Record<string, unknown>) {
+    if (!this.engine.answerQuestion) throw dispatchError(command, 'Questions cannot be answered here.');
+    const question = this.questions.get(requestId);
+    if (question && question.sessionId !== threadId) throw dispatchError(command, 'This question belongs to another chat.');
+    const answerValues: Record<string, unknown> = Object.assign(Object.create(null), answers);
+    const grouped = command.attachmentsByQuestionId;
+    const used = new Set<string>();
+    let receipt: string | undefined;
+    if (grouped !== undefined) {
+      if (!grouped || typeof grouped !== 'object' || Array.isArray(grouped)) throw dispatchError(command, 'Invalid question attachments.');
+      const prepared = new Map<string, { type: 'file' | 'image'; name: string; data: string; mimeType?: string }[]>();
+      for (const [questionId, attachments] of Object.entries(grouped)) {
+        if (!Array.isArray(attachments)) throw dispatchError(command, 'Invalid question attachments.');
+        if (!attachments.length) continue;
+        if (!question || !this.questionsWithAttachments.has(question)) throw dispatchError(command, 'Remove the attachments to submit this answer.');
+        if (!question.questions.some(item => item.id === questionId && !item.intent)) throw dispatchError(command, 'These attachments do not belong to this question.');
+        if (!Object.hasOwn(answerValues, questionId)) answerValues[questionId] = '';
+        const uploads = [];
+        for (const { kept } of this.keptAttachments(attachments, questionDraftKey(question, questionId))) {
+          if (used.has(kept.id)) throw dispatchError(command, 'An attachment may appear only once in an answer.');
+          used.add(kept.id);
+          if (used.size > MAX_ATTACHMENTS) throw dispatchError(command, `You can attach up to ${MAX_ATTACHMENTS} files per question response.`);
+          uploads.push(kept.type === 'image'
+            ? { type: kept.type, name: kept.name, data: kept.data, mimeType: kept.mimeType }
+            : { type: kept.type, name: kept.name, data: base64Of(new Uint8Array(await kept.blob.arrayBuffer())) });
+        }
+        prepared.set(questionId, uploads);
+      }
+      if (prepared.size) {
+        if (this.questions.get(requestId) !== question) throw dispatchError(command, 'This request is no longer waiting for an answer.');
+        const result = await this.engine.request('session/question/attachments/prepare', {
+          sessionId: threadId, requestId, attachmentsByQuestionId: Object.fromEntries(prepared),
+        });
+        if (typeof result?.receipt !== 'string' || result.receipt.length !== 36 || this.questions.get(requestId) !== question) {
+          throw dispatchError(command, 'This request is no longer waiting for an answer.');
+        }
+        receipt = result.receipt;
+      }
+    }
+    await this.engine.answerQuestion(requestId, { ...questionAnswer(question, answerValues), ...(receipt ? { attachmentReceipt: receipt } : {}) }, question?.generation);
+    for (const id of used) this.uploads.delete(id);
+    if (this.questions.get(requestId) === question) {
+      this.questions.delete(requestId);
+      this.questionGenerations.delete(requestId);
+    }
   }
 
   private async respondToSecret(input: Record<string, any>) {
@@ -4914,23 +6064,20 @@ export class HohHost {
     const requestId = String(command.requestId ?? '');
     if (thread?.pendingRequest(requestId)) return this.respond(thread, command);
     const question = this.questions.get(requestId);
-    if (command.answers) {
+    if (command.answers || command.attachmentsByQuestionId) {
       if (!question) throw dispatchError(command, 'This request is no longer waiting for an answer.');
       if (question.questions.some(entry => entry.intent?.kind === 'secret-file'))
         throw dispatchError(command, 'Use the private credential form.');
-      const attachments = command.attachmentsByQuestionId;
-      if (attachments && typeof attachments === 'object' && Object.values(attachments).some(value =>
-        Array.isArray(value) && value.length > 0)) {
-        throw dispatchError(command, 'Remove the attachments to submit this answer.');
-      }
-      if (!this.engine.answerQuestion) throw dispatchError(command, 'Questions cannot be answered here.');
-      await this.engine.answerQuestion(requestId, questionAnswer(question, command.answers), question.generation);
-      this.questions.delete(requestId);
-      this.questionGenerations.delete(requestId);
-      if (thread?.questionClosed(requestId, command.answers, this.now())) this.changed(thread.id);
+      await this.answerUserQuestion(threadId, requestId, command, command.answers ?? {});
+      if (thread?.questionClosed(requestId, command.answers ?? {}, this.now())) this.changed(thread.id);
     } else if (this.engine.decideApproval) {
-      const allowed = ['accept', 'acceptForSession', 'acceptAlways'].includes(command.decision);
-      await this.engine.decideApproval(requestId, allowed ? 'allowed-once' : 'rejected');
+      if (command.decision === 'acceptForSession' || command.decision === 'acceptAlways') {
+        throw dispatchError(command, 'This approval scope is unavailable for the request.');
+      }
+      if (typeof command.feedback === 'string' && command.feedback.trim()) {
+        throw dispatchError(command, 'Rejection feedback is unavailable for the request.');
+      }
+      await this.engine.decideApproval(requestId, command.decision === 'accept' ? 'allowed-once' : 'rejected');
     } else throw dispatchError(command, 'This request is no longer available.');
   }
 
@@ -5051,12 +6198,15 @@ export class HohHost {
     const stopGeneration = this.stopGeneration;
     const type = String(command.type ?? '');
     const directId = typeof command.threadId === 'string' ? command.threadId : '';
+    if ([directId, command.sourceThreadId, command.targetThreadId, command.parentThreadId].some(id => typeof id === 'string' && isNativeSubagentThreadId(id))) {
+      throw dispatchError(command, 'This provider subagent chat is read-only.');
+    }
     if ((type === 'thread.stop' || type === 'run.interrupt') && directId) {
       try {
         const existing = this.threads.get(directId);
         // Never issue an unbound native cancel for an unloaded chat: the host cannot prove
         // which turn the visible Stop belonged to.
-        if (existing) await this.cancel(existing, typeof command.runId === 'string' ? command.runId : undefined);
+        if (existing) await this.cancel(existing, typeof command.runId === 'string' ? command.runId : undefined, command.holdQueue === true);
         this.flush(); return { sequence: this.sequence };
       } catch (error) {
         throw error instanceof RpcFailure ? error : dispatchError(command, errorText(error));
@@ -5072,23 +6222,38 @@ export class HohHost {
     }
     await this.start();
     // List actions use shell metadata. A native child Stop uses the current process's live task handle.
-    const useInMemoryThread = type === 'subagent.stop' || THREAD_ORGANIZATION_COMMANDS.has(type)
-      || ['thread.metadata.update', 'thread.pin', 'thread.unpin', 'thread.pin.reorder', 'thread.archive', 'thread.unarchive', 'thread.delete'].includes(type);
+    const changesWorktree = type === 'thread.metadata.update' && typeof command.worktreePath === 'string';
+    const useInMemoryThread = !changesWorktree && (type === 'subagent.stop' || THREAD_ORGANIZATION_COMMANDS.has(type)
+      || ['thread.metadata.update', 'thread.pin', 'thread.unpin', 'thread.pin.reorder', 'thread.archive', 'thread.unarchive', 'thread.delete',
+        'thread.pull-request.link', 'thread.pull-request.unlink'].includes(type));
     try {
       const thread = typeof command.threadId === 'string'
         ? useInMemoryThread ? this.threads.get(command.threadId) : await this.loaded(command.threadId)
         : undefined;
       const needThread = () => { if (!thread) throw dispatchError(command, 'This chat does not exist.'); return thread; };
       switch (type) {
-        case 'thread.fork': await this.startSideChat(command); break;
-        case 'thread.create':
+        case 'thread.fork': await this.forkThread(command); break;
+        case 'thread.merge_back': await this.mergeThreadBack(command); break;
+        case 'delegated_task.request': await this.delegateTask(command, stopGeneration); break;
+        case 'thread.create': {
           if (thread && typeof command.projectId === 'string' && command.projectId !== thread.projectId) throw new Error('A conversation cannot change its project folder. Start a new chat.');
-          if (!thread) await this.createThread(command.threadId, command.title, command.modelSelection?.model, command.runtimeMode, command.projectId, command.modelSelection?.instanceId, command.interactionMode);
+          const workspace: WorktreeStrategy | undefined = typeof command.worktreePath === 'string' ? {
+            type: 'existing_worktree', worktreePath: command.worktreePath,
+            ...(typeof command.branch === 'string' ? { branch: command.branch } : {}),
+          } : undefined;
+          if (thread && workspace && thread.worktree?.path !== workspace.worktreePath) throw new Error('This chat already has a working folder.');
+          if (!thread) await this.createThread(command.threadId, command.title, command.modelSelection?.model, command.runtimeMode, command.projectId, command.modelSelection?.instanceId, command.interactionMode, undefined, workspace);
           break;
+        }
         case 'message.dispatch': {
           const target = needThread();
+          if (command.freshContext === true && target.pendingMergeBackSource() !== undefined) {
+            throw new Error('Send a message without /clear to apply the brought-back context first.');
+          }
           const interaction = command.interactionMode === undefined ? undefined : interactionModeOf(command.interactionMode);
-          requireInteraction(target.executor, interaction);
+          const freshContext = command.freshContext === true;
+          if (freshContext) this.requireFreshContext(target);
+          this.requireInteraction(target.executor, interaction);
           if (command.modelSelection?.instanceId && executorOf(command.modelSelection.instanceId) !== target.executor) throw dispatchError(command, 'A conversation cannot change its executor. Start a new chat.');
           const selection = await this.withSelectionMutation(async () => {
             if (!target.builtin && command.modelSelection?.model) {
@@ -5103,19 +6268,53 @@ export class HohHost {
           });
           // The global selection is atomic with the session's saved choices above. Never hold it
           // while waiting for this session's potentially slow prompt RPC: another chat can send.
-          await this.send(target, stopGeneration, String(command.messageId), String(command.text ?? ''), command.attachments, interaction, command.context, undefined, selection);
+          await this.send(target, stopGeneration, String(command.messageId), String(command.text ?? ''), command.attachments, interaction, command.context, undefined, selection, freshContext);
           break;
         }
         case 'queued-run.cancel': {
           const target = needThread();
           const runId = typeof command.runId === 'string' ? command.runId : '';
-          const messageId = target.kimiQueuedNativeMessageId(runId);
-          if (!messageId) throw new Error('This Kimi message has already started or is no longer queued.');
+          const messageId = target.queuedNativeMessageId(runId);
+          if (!messageId) throw new Error('This message has already started or is no longer queued.');
+          await this.ensureSessionResumed(target.id, true);
           const result = await this.engine.request('hoh/queued-message/cancel', { sessionId: target.id, messageId });
-          if (result?.cancelled !== true) throw new Error('This Kimi message has already started and cannot be cancelled by itself.');
+          if (result?.cancelled !== true) throw new Error('This message has already started and cannot be cancelled by itself.');
+          if (this.sendAttempts.get(messageId)?.threadId === target.id) this.forgetSendAttempt(messageId);
+          if (this.threads.get(target.id) === target && target.removeCancelledQueuedRun(runId)) this.changed(target.id);
           break;
         }
-        case 'thread.stop': case 'run.interrupt': await this.cancel(needThread(), typeof command.runId === 'string' ? command.runId : undefined); break;
+        case 'queued-run.edit': await this.editQueuedMessage(needThread(), command); break;
+        case 'queued-message.promote-to-steer': {
+          const target = needThread();
+          const unavailable = 'This queued message can no longer steer the selected turn.';
+          const runId = String(command.queuedRunId ?? '');
+          const targetRunId = String(command.targetRunId ?? '');
+          if (target.confirmedQueuedSteer(String(command.commandId ?? ''), runId, targetRunId)) break;
+          if (!this.home.canSteerQueuedMessage(target.id, runId, targetRunId)) throw new Error(unavailable);
+          if (target.worktree) await this.requireThreadWorktree(target);
+          const intent = target.queuedSteeringTarget(runId, targetRunId);
+          if (!intent) throw new Error(unavailable);
+          const result = await this.engine.request('session/queue/steer', { sessionId: target.id, commandId: command.commandId, ...intent });
+          if (result?.steered !== true) throw new Error(unavailable);
+          break;
+        }
+        case 'queue.resume': case 'queued-run.start': {
+          const target = needThread();
+          if (target.builtin || target.archivedAt !== null || this.deletingThreads.has(target.id)) {
+            throw new Error('This chat cannot resume queued messages.');
+          }
+          const selected = type === 'queued-run.start';
+          const runId = typeof command.runId === 'string' ? command.runId : '';
+          const messageId = selected ? target.queuedNativeMessageId(runId) : undefined;
+          const unavailable = 'This queued message can only be sent now while the chat is stopped.';
+          if (selected && (!messageId || !this.home.canStartQueuedMessage(target.id, runId))) throw new Error(unavailable);
+          if (target.worktree) await this.requireThreadWorktree(target);
+          await this.ensureSessionResumed(target.id, true);
+          const result = await this.engine.request('session/queue/resume', { sessionId: target.id, ...(messageId ? { messageId } : {}) });
+          if (selected && result?.resumed !== true) throw new Error(unavailable);
+          break;
+        }
+        case 'thread.stop': case 'run.interrupt': await this.cancel(needThread(), typeof command.runId === 'string' ? command.runId : undefined, command.holdQueue === true); break;
         case 'subagent.stop': {
           const target = needThread();
           const task = target.liveClaudeSubagentTask(command.subagentId, command.runId);
@@ -5153,7 +6352,7 @@ export class HohHost {
         case 'thread.interaction-mode.set': {
           const target = needThread();
           const interaction = interactionModeOf(command.interactionMode);
-          requireInteraction(target.executor, interaction);
+          this.requireInteraction(target.executor, interaction);
           target.setInteractionMode(interaction);
           this.interactions.set(target.id, interaction); this.save(); this.changed(target.id);
           break;
@@ -5169,8 +6368,19 @@ export class HohHost {
           });
           break;
         }
+        case 'thread.pull-request.link':
+        case 'thread.pull-request.unlink':
+          await this.changePullRequestLink(needThread(), command);
+          break;
         case 'thread.metadata.update': {
           const target = needThread();
+          if (typeof command.worktreePath === 'string') {
+            await this.selectLaunchWorktree(target, target.projectId, {
+              type: 'existing_worktree',
+              worktreePath: command.worktreePath,
+              ...(typeof command.branch === 'string' ? { branch: command.branch } : {}),
+            });
+          }
           if (typeof command.title === 'string' && command.title.trim()) {
             await this.setManualTitle(target, command.title.trim());
           } else if (command.regenerateTitle === true) {
@@ -5233,6 +6443,7 @@ export class HohHost {
           if (durabilityCheck?.timer) clearTimeout(durabilityCheck.timer);
           this.durabilityChecks.delete(target.id);
           this.threads.delete(target.id);
+          this.terminals?.forgetThread(target.id);
           this.secretaryContexts.delete(target.id);
           this.discardTitleRequest(target.id);
           this.wakeLocalImageReaders();
@@ -5255,6 +6466,7 @@ export class HohHost {
           this.threadMetadata.update(target.id, { archivedAt });
           target.archivedAt = archivedAt;
           if (archivedAt !== null) {
+            target.clearDelegatedWakes();
             await this.discardTitleRequest(target.id, true)?.catch(() => {});
             target.titleRegeneration = null;
           }
@@ -5279,14 +6491,19 @@ export class HohHost {
     // Validate the restrictive interaction choice before startup/loading can read or mutate the
     // engine. In particular, an invalid mode must not widen global access on an existing thread.
     const interactionMode = input.interactionMode === undefined ? undefined : interactionModeOf(input.interactionMode);
-    await this.start();
     const threadId = typeof input.threadId === 'string' && input.threadId ? input.threadId : 'thread-' + (globalThis.crypto?.randomUUID?.() ?? this.now().toString(36));
-    const existing = await this.loaded(threadId);
     try {
+      if (isNativeSubagentThreadId(threadId)) throw new Error('This provider subagent chat is read-only.');
+      await this.start();
+      const existing = await this.loaded(threadId);
       if (!existing) this.requireReadyProviderForNewChat();
       const requestedExecutor = executorOf(input.modelSelection?.instanceId ?? instanceOf(this.defaultExecutor()));
-      requireInteraction(requestedExecutor, interactionMode);
+      this.requireInteraction(requestedExecutor, interactionMode);
       if (existing && requestedExecutor !== existing.executor) throw new Error('A conversation cannot change its executor. Start a new chat.');
+      const workspaceType = input.workspaceStrategy?.type;
+      if (workspaceType !== undefined && !['root', 'existing_worktree', 'worktree'].includes(workspaceType)) throw new Error('Choose a supported working folder for this chat.');
+      const workspaceStrategy = workspaceType === 'existing_worktree' || workspaceType === 'worktree'
+        ? input.workspaceStrategy as WorktreeStrategy : undefined;
       const launchProject = existing ? this.validateLaunchProject(existing, input.projectId) : null;
       const message = input.initialMessage;
       const automaticTitle = input.generateTitle === true ? supportsHarnessTitle(requestedExecutor) : undefined;
@@ -5295,8 +6512,9 @@ export class HohHost {
         if (this.autoTitlesEnabled) title = openingChatTitle(title) || openingChatTitle(message.text) || undefined;
         else if (typeof title !== 'string' || !title.trim()) title = titleSource(message.text).split('\n', 1)[0].slice(0, 80);
       }
-      const thread = existing ?? await this.createThread(threadId, title, input.modelSelection?.model, input.runtimeMode, input.projectId, input.modelSelection?.instanceId, interactionMode, automaticTitle);
-      if (existing) await this.selectLaunchProject(existing, launchProject);
+      const thread = existing ?? await this.createThread(threadId, title, input.modelSelection?.model, input.runtimeMode, input.projectId, input.modelSelection?.instanceId, interactionMode, automaticTitle, workspaceStrategy);
+      if (existing && workspaceStrategy) await this.selectLaunchWorktree(existing, input.projectId, workspaceStrategy);
+      else if (existing) await this.selectLaunchProject(existing, launchProject);
       if (existing && interactionMode !== undefined) { thread.setInteractionMode(interactionMode); this.interactions.set(thread.id, interactionMode); this.save(); }
       if (message && typeof message.text === 'string') {
         const messageId = typeof message.messageId === 'string' && message.messageId ? message.messageId : 'msg-' + String(input.commandId);
@@ -5325,6 +6543,65 @@ export class HohHost {
 
   // ---- the methods T3 calls ----
 
+  supportsProjectActions() {
+    return !!this.engine.projectActionRun && !!this.engine.projectActionStatus
+      && (this.platform?.os === 'linux' || this.platform?.os === 'darwin');
+  }
+
+  readonly projectActions = {
+    run: async (threadId: string, projectId: string, scriptId: string) => {
+      await this.start();
+      return this.withSelectionMutation(async () => {
+        if (!this.supportsProjectActions() || !this.engine.projectActionRun) throw new Error('Project actions are unavailable in this window.');
+        const project = this.folders.get(projectId);
+        if (!project || project.archivedAt !== null) throw new Error('Open the action from an active project.');
+        const thread = this.threads.get(threadId);
+        if (thread && (!thread.loaded || thread.projectId !== projectId || thread.archivedAt !== null || this.deletingThreads.has(threadId))) {
+          throw new Error('Open an active chat in this project before running an action.');
+        }
+        const worktree = thread?.worktree;
+        if (worktree) {
+          if (worktree.projectId !== projectId || worktree.projectRoot !== project.workspaceRoot || thread?.cwd !== worktree.path) {
+            throw new Error('The saved worktree is no longer attached to this chat and project.');
+          }
+          await this.confirmWorktree(worktree);
+        } else if (thread?.cwd && thread.cwd !== project.workspaceRoot) {
+          throw new Error('The chat is attached to a different project folder.');
+        }
+        const script = this.localSettings?.projectActions(projectId).find(action => action.id === scriptId);
+        if (!script) throw new Error('This project action is no longer configured.');
+        return this.engine.projectActionRun({
+          threadId, name: script.name, command: script.command, projectRoot: project.workspaceRoot,
+          cwd: worktree?.path ?? project.workspaceRoot,
+          ...(worktree ? { identity: { repositoryId: worktree.repositoryId, checkoutId: worktree.checkoutId } } : {}),
+        });
+      });
+    },
+    status: (threadId: string, stop?: number) => this.engine.projectActionStatus?.(threadId, stop) ?? Promise.resolve(null),
+  };
+
+  private attachedProjectCheckout(cwd: string) {
+    const linked = [...this.threads.values()].filter(thread => thread.worktree?.path === cwd);
+    if (!linked.length) return undefined;
+    const confirmed = linked.find(thread => thread.cwd === cwd && thread.archivedAt === null
+      && thread.worktree && !thread.worktree.removed && !this.deletingThreads.has(thread.id))?.worktree;
+    if (!confirmed || this.folders.get(confirmed.projectId)?.workspaceRoot !== confirmed.projectRoot
+      || linked.some(thread => thread.worktree?.checkoutId !== confirmed.checkoutId
+        || thread.worktree.repositoryId !== confirmed.repositoryId)) {
+      return null;
+    }
+    return { repositoryId: confirmed.repositoryId, checkoutId: confirmed.checkoutId };
+  }
+
+  private projectFileWriteIdentity(cwd: string) {
+    const checkout = this.attachedProjectCheckout(cwd);
+    if (checkout === null) throw new Error('This worktree is no longer attached to an active project chat.');
+    if (checkout) return checkout;
+    const project = this.folderAt(cwd);
+    if (project?.archivedAt === null || (this.workspaceKnown && this.workspaceRoot === cwd)) return undefined;
+    throw new Error('Open the working folder as a project before editing a file.');
+  }
+
   private projectFileRoots(): readonly string[] {
     const roots = new Set([...this.folders.values()].map(project => project.workspaceRoot));
     if (this.workspaceKnown) roots.add(this.workspaceRoot);
@@ -5332,10 +6609,68 @@ export class HohHost {
     return [...roots];
   }
 
+  private streamCommandOutput(input: { threadId: string; itemId: string }, sink: StreamSink) {
+    const { threadId, itemId } = input;
+    let open = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let previous: { kind: 'replace'; text: string; truncated: boolean; running: boolean } | undefined;
+    const emit = (text: string, truncated: boolean, running: boolean) => {
+      if (!open || (previous?.text === text && previous.truncated === truncated && previous.running === running)) return;
+      previous = { kind: 'replace', text, truncated, running };
+      sink.emit(previous);
+      if (!running) { open = false; sink.end(); }
+    };
+    const fail = (error: unknown) => {
+      if (!open) return;
+      open = false;
+      sink.fail(new RpcFailure({ _tag: 'OrchestrationV2CommandOutputError', threadId, message: errorText(error) }));
+    };
+    const unavailable = () => new Error('This command is unavailable in this chat.');
+    const start = async () => {
+      if (isNativeSubagentThreadId(threadId)) {
+        const child = await this.readNativeSubagent(threadId);
+        const item = child?.turnItemDetail(itemId);
+        if (item?.type !== 'command_execution') throw unavailable();
+        emit(typeof item.output === 'string' ? item.output : '', (item.outputTruncatedChars ?? 0) > 0, false);
+        return;
+      }
+      const thread = await this.loaded(threadId, false, true);
+      if (!thread) throw unavailable();
+      const read = () => {
+        const command = this.threads.get(threadId) === thread && !this.deletingThreads.has(threadId) && thread.commandOutput(itemId);
+        if (!command) throw unavailable();
+        return command;
+      };
+      const poll = async () => {
+        if (!open) return;
+        const { address, running } = read();
+        const result = address && running && !this.engineReconnecting
+          ? await this.engine.request('hoh/executor/command-output', { sessionId: threadId, ...address }).catch(() => undefined)
+          : undefined;
+        if (!open) return;
+        const command = read();
+        if (!command.running) {
+          emit(command.text, command.truncated, false);
+          return;
+        }
+        const output = result?.output;
+        if (typeof output?.text === 'string') emit(output.text, output.truncated === true, true);
+        else if (!previous) emit(command.text, command.truncated, true);
+        timer = setTimeout(() => { void poll().catch(fail); }, 250);
+      };
+      await poll();
+    };
+    void start().catch(fail);
+    return () => { open = false; if (timer !== undefined) clearTimeout(timer); };
+  }
+
   handlers(): Handlers {
+    const terminals = this.terminals?.handlers();
     return {
       unary: {
-        ...projectFileHandlers(this.engine, () => this.start(), () => this.projectFileRoots()),
+        ...terminals?.unary,
+        ...projectFileHandlers(this.engine, () => this.start(), () => this.projectFileRoots(), this.platform,
+          input => this.openKeybindingsInEditor(input), cwd => this.projectFileWriteIdentity(cwd)),
         'server.probe': () => ({}),
         // Focus and typing reports of the window: nothing to schedule here, accepted and dropped.
         'server.reportClientActivity': () => undefined,
@@ -5344,7 +6679,12 @@ export class HohHost {
         'server.getUsageSummary': async (input: UsageSummaryInput) => {
           await this.start();
           await this.peekInFlight;
-          return usageSummary(input, [...this.threads.values()].filter(thread => this.accessVisible(thread.id)), this.peeked);
+          return usageSummary(
+            input,
+            [...this.threads.values()].filter(thread => this.accessVisible(thread.id)),
+            this.peeked,
+            this.localSettings?.windowPreferences(),
+          );
         },
         'server.getSettings': async () => { await this.start(); return this.settings(); },
         'server.upsertKeybinding': payload => this.editKeybinding(payload, 'upsertKeybinding'),
@@ -5354,6 +6694,10 @@ export class HohHost {
           const patch = payload?.patch && typeof payload.patch === 'object' ? { ...payload.patch } : {};
           let windowPreferencesChanged = false;
           try {
+            if (!this.localSettings && (patch.usagePriceOverrides !== undefined || patch.usageModelAliases !== undefined
+              || patch.defaultProjectScripts !== undefined || patch.projectScriptOverrides !== undefined || patch.projectSettingsOverrides !== undefined)) {
+              throw new Error('Local preferences storage is unavailable.');
+            }
             windowPreferencesChanged = this.localSettings?.updateWindowPreferences(patch, payload?.providerInstanceMutation) ?? false;
           } catch {
             throw new RpcFailure({
@@ -5377,6 +6721,9 @@ export class HohHost {
           }
           if (windowPreferencesChanged) this.configChanged();
           else for (const sink of this.configSinks) sink.emit({ version: 1, type: 'settingsUpdated', payload: { settings: this.settings() } });
+          if (typeof patch.promptSuggestionsEnabled === 'boolean') {
+            for (const id of this.promptSuggestionWatches.keys()) this.refreshPromptSuggestion(id);
+          }
           return this.settings();
         },
         // T3's "Start without a project": the chats' folder is that project.
@@ -5386,6 +6733,7 @@ export class HohHost {
           return { projectId: HOH_PROJECT_ID };
         },
         'projects.mutate': (mutation: any) => this.mutateProject(mutation ?? {}),
+        'projects.createNew': (payload: any) => this.createNamedProject(payload ?? {}),
         'projects.searchEntries': (payload: any) => this.searchEntries(payload ?? {}),
         'assets.persistChatAttachments': (payload: any) => this.persistAttachments(payload ?? {}),
         'secrets.answerRequest': (payload: any) => this.respondToSecret(payload ?? {}),
@@ -5393,6 +6741,9 @@ export class HohHost {
         // The composer verifies staged uploads here. The timeline resolves saved attachments here too.
         'assets.createUrl': async (payload: any) => {
           const resource = payload?.resource;
+          if (resource?._tag === 'project-favicon' || resource?._tag === 'draft-workspace-file') {
+            return this.projectIconAsset(resource);
+          }
           if (resource?._tag === 'attachment') {
             const id = String(resource.attachmentId ?? '');
             if (!attachmentIdPattern.test(id)) throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
@@ -5509,6 +6860,7 @@ export class HohHost {
           }
           return { providers: targets.map(snapshot) };
         },
+        'provider.uploadFeedback': input => this.uploadCodexFeedback(input),
         'orchestration.dispatchCommand': (command: any) => this.dispatch(command ?? {}),
         'orchestration.launchThread': (input: any) => this.launch(input ?? {}),
         'orchestration.searchThread': (input: FindInput & { threadId: string }) => this.findInChat(input),
@@ -5546,7 +6898,8 @@ export class HohHost {
         },
         'orchestration.getThreadProjection': async (payload: any) => {
           await this.start();
-          const thread = await this.loaded(String(payload?.threadId ?? ''));
+          const id = String(payload?.threadId ?? '');
+          const thread = isNativeSubagentThreadId(id) ? await this.readNativeSubagent(id) : await this.loaded(id);
           if (!thread) throw new RpcFailure({ _tag: 'OrchestrationV2GetThreadProjectionError', threadId: String(payload?.threadId ?? 'unknown'), message: 'This chat does not exist.' });
           return thread.projection();
         },
@@ -5554,10 +6907,15 @@ export class HohHost {
           const threadId = String(payload?.threadId ?? '');
           try {
             await this.start();
-            const thread = await this.loaded(threadId, false, true);
             const outputPage = /^full-output:(\d+)$/.exec(String(payload?.revision ?? ''));
+            const offset = outputPage ? Number(outputPage[1]) : undefined;
+            if (isNativeSubagentThreadId(threadId)) {
+              const child = await this.readNativeSubagent(threadId);
+              return { item: child?.turnItemDetail(String(payload?.itemId ?? ''), offset) ?? null };
+            }
+            const thread = await this.loaded(threadId, false, true);
             const item = thread && this.threads.get(threadId) === thread && !this.deletingThreads.has(threadId)
-              ? thread.turnItemDetail(String(payload?.itemId ?? ''), outputPage ? Number(outputPage[1]) : undefined) : null;
+              ? thread.turnItemDetail(String(payload?.itemId ?? ''), offset) : null;
             return { item };
           } catch (error) {
             throw new RpcFailure({ _tag: 'OrchestrationV2GetThreadProjectionError', threadId, message: errorText(error) });
@@ -5565,11 +6923,29 @@ export class HohHost {
         },
         'orchestration.forceStopThread': async (payload: any) => {
           const id = String(payload?.threadId ?? '');
-          throw new RpcFailure({ _tag: 'OrchestrationV2ForceStopThreadError', threadId: id, message: 'Native process ownership is not available for this chat; use Stop to request cancellation.' });
+          let outcome: unknown;
+          try {
+            // Stopping a live process must not wait on history, capability reads or provider discovery.
+            const thread = this.threads.get(id);
+            if (!thread || this.engineReconnecting || this.deletingThreads.has(id)) throw new Error('This chat is unavailable.');
+            const runId = typeof payload?.runId === 'string' ? payload.runId : undefined;
+            const messageId = thread.forceStopMessageId(runId);
+            outcome = messageId === undefined ? 'superseded'
+              : (await this.engine.request('session/force-stop', { sessionId: id, messageId }))?.outcome;
+          } catch (error) {
+            throw new RpcFailure({ _tag: 'OrchestrationV2ForceStopThreadError', threadId: id, cause: { name: 'Error', message: errorText(error) } });
+          }
+          if (outcome === 'released' || outcome === 'releasing') return { outcome, sharedWithThreadIds: [] };
+          throw new RpcFailure({ _tag: 'OrchestrationV2ForceStopThreadError', threadId: id,
+            ...(outcome === 'superseded' ? { reason: 'superseded' } : {}),
+          });
         },
         'vcs.refreshStatus': payload => this.git.refresh(payload),
         'vcs.refreshBranch': async payload => { await this.git.refresh(payload); },
         'vcs.listRefs': payload => this.git.listRefs(payload),
+        'vcs.removeWorktree': payload => this.removeThreadWorktree(payload),
+        'vcs.switchRef': payload => this.git.switchRef(payload),
+        'vcs.pull': payload => this.git.pull(payload),
         'review.getDiffPreview': payload => this.git.diffPreview(payload),
         'review.getBranchCommits': payload => this.git.branchCommits(payload),
         'review.getDiffFileContents': payload => this.git.fileContents(payload),
@@ -5584,6 +6960,8 @@ export class HohHost {
         },
       },
       stream: {
+        ...terminals?.stream,
+        'orchestration.subscribeCommandOutput': (input, sink) => this.streamCommandOutput(input, sink),
         'orchestration.searchThreadStream': (input: FindInput & { threadId: string }, sink) => {
           const controller = new AbortController();
           void this.findInChat(input, result => sink.emit(result), controller.signal).then(result => {
@@ -5620,6 +6998,7 @@ export class HohHost {
         },
         subscribeVcsStatus: (payload, sink) => this.git.subscribe(payload, sink),
         subscribeVcsBranch: (payload, sink) => this.git.subscribe(payload, sink, true),
+        'git.runStackedAction': (payload, sink) => this.git.runAction(payload, sink),
         'orchestration.subscribeShell': (payload: any, sink) => {
           let open = true;
           void this.start().then(() => {
@@ -5637,18 +7016,38 @@ export class HohHost {
           });
           return () => { open = false; this.shellSinks.delete(sink); this.shellCompletionSinks.delete(sink); };
         },
+        'orchestration.subscribePromptSuggestion': (payload: any, sink) => {
+          const threadId = typeof payload?.threadId === 'string' ? payload.threadId : '';
+          let watch = this.promptSuggestionWatches.get(threadId);
+          if (!watch) this.promptSuggestionWatches.set(threadId, watch = { sinks: new Set(), value: null });
+          const own = watch;
+          // Revalidate a cached result before offering it to a new composer.
+          this.refreshPromptSuggestion(threadId);
+          own.sinks.add(sink);
+          sink.emit(own.value);
+          return () => {
+            own.sinks.delete(sink);
+            if (!own.sinks.size && this.promptSuggestionWatches.get(threadId) === own) this.promptSuggestionWatches.delete(threadId);
+          };
+        },
         'orchestration.subscribeThread': (payload: any, sink) => {
           const threadId = String(payload?.threadId ?? '');
+          const nativeChild = isNativeSubagentThreadId(threadId);
           let open = true;
           let sinks = this.threadSinks.get(threadId);
           if (!sinks) this.threadSinks.set(threadId, sinks = new Set());
-          this.registerLocalImageContext(threadId);
+          if (!nativeChild) this.registerLocalImageContext(threadId);
           const own = sinks;
           own.add(sink);
           if (payload?.acceptBoundedSnapshot) this.boundedSinks.add(sink);
-          void this.start().then(() => {
-            const provisional = this.threads.get(threadId);
+          void this.start().then(async () => {
             if (!open) return undefined;
+            if (nativeChild) {
+              const child = await this.readNativeSubagent(threadId);
+              if (!child) throw new Error('This subagent chat does not exist.');
+              return child;
+            }
+            const provisional = this.threads.get(threadId);
             if (provisional && !provisional.loaded && !provisional.bindingKnown) {
               this.sinkSequences.set(sink, 0);
               sink.emit(this.threadSnapshot(provisional));

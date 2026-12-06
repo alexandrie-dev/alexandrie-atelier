@@ -659,16 +659,25 @@ fn filtered_calls_notifications_restart_and_shutdown_use_replaceable_transport()
         "unconfirmed privileged method never reaches engine"
     );
     let gate_before = frames.lock().unwrap().len();
-    assert!(
-        bridge::request_with_approval(
-            &engine,
-            "main",
+    for (method, params) in [
+        (
             "hoh/model/probe",
             json!({"baseUrl":"https://example.invalid","model":"m"}),
-            |_| Err("rejected by native preflight".into()),
-        )
-        .is_err()
-    );
+        ),
+        (
+            "hoh/executor/feedback/upload",
+            json!({"sessionId":"chat-a","nativeSessionId":"native-a","reason":"A test comment"}),
+        ),
+    ] {
+        assert!(bridge::check_main("main", method, &params).is_ok());
+        assert!(bridge::needs_approval(method, &params));
+        assert!(
+            bridge::request_with_approval(&engine, "main", method, params, |_| {
+                Err("rejected by native preflight".into())
+            })
+            .is_err()
+        );
+    }
     assert_eq!(
         frames.lock().unwrap().len(),
         gate_before,
@@ -821,7 +830,7 @@ fn real_stub_child_accepts_host_handshake_serves_settings_and_stops() {
 }
 
 #[test]
-fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
+fn window_may_call_only_the_listed_executor_methods() {
     let mut executor: Vec<&str> = bridge::WINDOW_METHODS
         .iter()
         .copied()
@@ -833,17 +842,96 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
         [
             "hoh/executor/access/get",
             "hoh/executor/access/set",
+            "hoh/executor/command-output",
             "hoh/executor/commands",
             "hoh/executor/discover",
+            "hoh/executor/feedback/upload",
             "hoh/executor/limits",
+            "hoh/executor/limits/reset",
+            "hoh/executor/prompt-suggestion",
             "hoh/executor/select",
+            "hoh/executor/session/restart",
+            "hoh/executor/skill/read",
             "hoh/executor/title/cancel",
             "hoh/executor/title/generate",
             "hoh/executor/trust/get",
             "hoh/executor/trust/set"
         ]
     );
-    assert_eq!(bridge::WINDOW_METHODS.len(), 75);
+    assert_eq!(bridge::WINDOW_METHODS.len(), 92);
+    let reset = "hoh/executor/limits/reset";
+    let params = json!({"executor":"codex","idempotencyKey":"reset-attempt"});
+    assert!(bridge::check_main("main", reset, &params).is_ok());
+    assert!(bridge::check_main("approval-1", reset, &params).is_err());
+    assert!(bridge::check_main("main", reset, &json!({"executor":"codex"})).is_err());
+    for (method, params) in [
+        (
+            "session/delegated-completion/wake",
+            json!({"sessionId":"parent","childSessionId":"child","childTurnEndSeq":14}),
+        ),
+        (
+            "session/question/attachments/status",
+            json!({"sessionId":"chat","requestId":"ask"}),
+        ),
+        (
+            "session/question/attachments/prepare",
+            json!({"sessionId":"chat","requestId":"ask","attachmentsByQuestionId":{
+                "q":[{"type":"file","name":"notes.txt","data":"aGVsbG8="}]
+            }}),
+        ),
+        (
+            "hoh/executor/prompt-suggestion",
+            json!({"sessionId":"chat","turnEndSeq":14}),
+        ),
+    ] {
+        assert!(bridge::check_main("main", method, &params).is_ok(), "{method}");
+        assert!(bridge::check_main("secondary", method, &params).is_err(), "{method}");
+        assert!(bridge::check_main("main", method, &json!({"sessionId":"chat"})).is_err(), "{method}");
+    }
+    let output = "hoh/executor/command-output";
+    let command = json!({"sessionId": "chat", "turn": 1, "callId": "command-1"});
+    assert!(bridge::check_main("main", output, &command).is_ok());
+    assert!(bridge::check_main("secondary", output, &command).is_err());
+    let force = "session/force-stop";
+    assert!(
+        bridge::check_main(
+            "main",
+            force,
+            &json!({"sessionId":"chat","messageId":"prompt"})
+        )
+        .is_ok()
+    );
+    assert!(
+        bridge::check_main(
+            "secondary",
+            force,
+            &json!({"sessionId":"chat","messageId":"prompt"})
+        )
+        .is_err()
+    );
+    assert!(bridge::check_main("main", force, &json!({"sessionId":"chat","pid":1})).is_err());
+    let resume = "session/queue/resume";
+    assert!(bridge::check_main("main", resume, &json!({"sessionId": "chat"})).is_ok());
+    let selected = json!({"sessionId": "chat", "messageId": "queued-prompt"});
+    assert!(bridge::check_main("main", resume, &selected).is_ok());
+    assert!(bridge::check_main("secondary", resume, &selected).is_err());
+    let edit = "session/queue/edit";
+    let edited = json!({"sessionId": "chat", "messageId": "queued-prompt", "commandId": "edit-1", "displayedText": "Edited", "contentBlocks": [{"type": "text", "text": "Edited"}]});
+    assert!(bridge::check_main("main", edit, &edited).is_ok());
+    assert!(bridge::check_main("secondary", edit, &edited).is_err());
+    let steer = "session/queue/steer";
+    let steer_request = json!({
+        "sessionId":"chat", "messageId":"queued-prompt", "targetMessageId":"active-prompt", "commandId":"steer-1"
+    });
+    assert!(bridge::check_main("main", steer, &steer_request).is_ok());
+    assert!(bridge::check_main("secondary", steer, &steer_request).is_err());
+    assert!(bridge::check_main("main", steer, &selected).is_err());
+    let restart = "hoh/executor/session/restart";
+    let target = json!({"sessionId": "chat"});
+    assert!(bridge::check_main("main", restart, &target).is_ok());
+    assert!(bridge::check_main("secondary", restart, &target).is_err());
+    assert!(bridge::check_main("main", restart, &json!({"sessionId": 1})).is_err());
+    assert!(!bridge::needs_approval(restart, &target));
     let title_method = "session/chat-title/set";
     let title = json!({"sessionId":"chat","chatTitle":{"kind":"manual","title":"Notes"}});
     assert!(bridge::check_main("main", title_method, &title).is_ok());
@@ -865,6 +953,8 @@ fn window_may_call_exactly_the_ten_executor_methods_and_no_new_ones() {
         .is_err()
     );
     assert!(bridge::WINDOW_METHODS.contains(&"session/fork-side-chat"));
+    assert!(bridge::WINDOW_METHODS.contains(&"session/delegate-task"));
+    assert!(bridge::WINDOW_METHODS.contains(&"session/merge-back"));
     for (method, invalid) in [
         ("session/recovery/restore", json!({"sessionId":"existing"})),
         ("session/trash/list", json!({"entries":[]})),
@@ -1108,6 +1198,10 @@ fn commands_and_folder_entries_go_only_from_the_main_window() {
             "hoh/executor/commands",
             json!({"executor":"claude","cwd":"/home/u/work"}),
         ),
+        (
+            "hoh/executor/skill/read",
+            json!({"executor":"codex","cwd":"/home/u/work","skillId":"f76eee97eaf815281cb6621df56417169cfccc968e8d0575b30052d3159a132f"}),
+        ),
     ];
     let sent = |method: &str| {
         frames
@@ -1145,6 +1239,10 @@ fn commands_and_folder_entries_go_only_from_the_main_window() {
             json!({"cwd":"/w","query":"src","limit":-1}),
         ),
         ("hoh/executor/commands", json!({"cwd":"/home/u/work"})),
+        (
+            "hoh/executor/skill/read",
+            json!({"executor":"codex","cwd":"/home/u/work","skillId":"known","path":"/private/SKILL.md"}),
+        ),
     ] {
         assert!(
             bridge::request(&engine, "main", method, params.clone()).is_err(),

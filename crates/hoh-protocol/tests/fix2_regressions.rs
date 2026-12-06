@@ -52,7 +52,7 @@ fn weak_keys_are_rejected_and_all_secret_debug_paths_are_redacted() {
 }
 #[test]
 fn privileged_filter_and_predicate_cannot_drift_and_cover_rights_expansion() {
-    let triggering = json!({"decision":"yes","baseUrl":"http://example.test",
+    let triggering = json!({"decision":"yes","baseUrl":"http://example.test","request":{"operation":"open"},
         "patch":{"permissions":{},"taskIds":["task-1"]},"security":{},"model":{"baseUrl":"http://example.test"}});
     let listed: BTreeSet<_> = PRIVILEGED_METHODS.iter().copied().collect();
     let triggered: BTreeSet<_> = REQUEST_METHODS
@@ -160,6 +160,7 @@ fn dialog_text_and_expiry_admission_prevent_spoofing_and_unbounded_grants() {
     let decision = HostApprovalDecision {
         approval_id: req.approval_id.clone(),
         outcome: ApprovalOutcome::AllowedOnce,
+        feedback: None,
         mac: mac(&key, &req, "allowed-once"),
     };
     assert!(verify_decision(&key, &req, &decision, now).is_err());

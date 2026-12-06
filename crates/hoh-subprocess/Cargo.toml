@@ -15,6 +15,7 @@ hoh-http-proxy = { path = "../hoh-http-proxy" }
 hoh-kernel = { path = "../hoh-kernel" }
 hoh-timeout = { path = "../hoh-timeout" }
 hoh-util-values = { path = "../hoh-util-values" }
+hoh-util-workspace-path = { path = "../hoh-util-workspace-path" }
 futures-util.workspace = true
 indexmap.workspace = true
 serde.workspace = true

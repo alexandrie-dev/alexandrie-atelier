@@ -2081,6 +2081,7 @@ async fn goal_driver_rechecks_controls_and_reconciles_stop() {
                     models: vec![],
                     detail: None,
                     supported_access_modes: None,
+                    supports_plan_mode: None,
                     failure: None,
                 })
             })
@@ -3296,6 +3297,791 @@ fn full_access_args(config: &mut StdioHarnessConfig) {
 const CONFIRM_TEXT: &str =
     "Supervised: Stub asks before running commands, editing files, or using the network";
 const FULL_TEXT: &str = "Full access: Stub runs commands without asking";
+
+#[tokio::test]
+async fn restart_retires_only_the_requested_idle_provider_and_preserves_its_binding() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Absent, |_| {}).await;
+    let chat = window.base.create("restart-chat").await;
+    let sibling = window.base.create("restart-sibling").await;
+    let method = "hoh/executor/session/restart";
+    let target = json!({"sessionId": "restart-chat"});
+
+    assert_eq!(
+        window.call(method, target.clone()).await.unwrap(),
+        json!({"restarted": false})
+    );
+    turn(&chat, "hello").await;
+    turn(&sibling, "hello").await;
+    let original_binding = bindings(&chat);
+    assert_eq!(counter(&dirs, "starts"), 2);
+
+    assert_eq!(
+        window.call(method, target.clone()).await.unwrap(),
+        json!({"restarted": true})
+    );
+    assert_eq!(
+        window.call(method, target.clone()).await.unwrap(),
+        json!({"restarted": false})
+    );
+    assert_eq!(
+        counter(&dirs, "starts"),
+        2,
+        "restart leaves the provider detached until a message arrives"
+    );
+    turn(&sibling, "hello again").await;
+    assert_eq!(
+        counter(&dirs, "starts"),
+        2,
+        "the sibling reuses its own process"
+    );
+    turn(&chat, "hello again").await;
+    assert_eq!(last_answer(&chat), "Hello from native-1 turn 2");
+    assert_eq!(bindings(&chat), original_binding);
+    assert_eq!(counter(&dirs, "starts"), 3);
+
+    turn(&chat, "start background subagent").await;
+    assert_eq!(last_turn_end(&chat)["kind"], "completed");
+    assert_eq!(chat.status(), hoh_agent::AgentStatus::Idle);
+    let error = window.call(method, target.clone()).await.unwrap_err();
+    assert!(error.contains("subagents to finish"), "{error}");
+    turn(&chat, "complete background subagent").await;
+    assert_eq!(
+        window.call(method, target.clone()).await.unwrap(),
+        json!({"restarted": true})
+    );
+
+    say(&chat, "stubborn command");
+    until_event(&chat, "tool/call").await;
+    let error = window.call(method, target).await.unwrap_err();
+    assert!(error.contains("Wait for the current agent turn"), "{error}");
+    assert_eq!(chat.status(), hoh_agent::AgentStatus::Running);
+    window.close().await;
+}
+
+#[tokio::test]
+async fn sdk_stop_targets_the_claimed_prompt_even_after_new_queue_receipts() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let session_id = "scoped-stop";
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor": HARNESS, "model": "stub-small"}),
+        )
+        .await
+        .unwrap();
+    let prompt = |message_id: &str, run_id: &str, generation, text: &str| {
+        window.call("session/prompt", json!({
+            "sessionId": session_id, "messageId": message_id,
+            "hohStopGeneration": {"source": "window-a", "generation": generation, "runId": run_id},
+            "contentBlocks": [{"type": "text", "text": text}]
+        }))
+    };
+    let stop = |run_id: &str, generation| {
+        window.call("session/cancel", json!({
+            "sessionId": session_id,
+            "hohStopGeneration": {"source": "window-a", "generation": generation, "runId": run_id}
+        }))
+    };
+    prompt("first", "run-local-first", 0, "long command")
+        .await
+        .unwrap();
+    let agent = window
+        .base
+        .agents
+        .get(&SessionId::from(session_id))
+        .unwrap();
+    until_event(&agent, "tool/call").await;
+    let cancel_queued = |message_id: &str| {
+        window.call(
+            "hoh/queued-message/cancel",
+            json!({"sessionId": session_id, "messageId": message_id}),
+        )
+    };
+    assert_eq!(
+        cancel_queued("first").await.unwrap(),
+        json!({"cancelled": false})
+    );
+    prompt("removed", "run-removed", 0, "Remove in the queue")
+        .await
+        .unwrap();
+    assert_eq!(
+        cancel_queued("removed").await.unwrap(),
+        json!({"cancelled": true})
+    );
+    prompt("discarded", "run-discarded", 0, "Discard only this draft")
+        .await
+        .unwrap();
+    prompt(
+        "queued",
+        "run-queued",
+        0,
+        "Waiting behind the active command",
+    )
+    .await
+    .unwrap();
+    stop("run-discarded", 1).await.unwrap();
+    assert_eq!(
+        agent
+            .inbox()
+            .next_turn()
+            .iter()
+            .map(|message| message.id.as_ref())
+            .collect::<Vec<_>>(),
+        ["queued"]
+    );
+    assert!(
+        of_type(&agent, "turn/end").is_empty(),
+        "cancelling a queued message leaves the active prompt alone"
+    );
+
+    stop("run-local-first", 2).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .expect("the active turn must stop");
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    assert_eq!(of_type(&agent, "user/message").len(), 1);
+    assert_eq!(
+        of_type(&agent, "plugin:external-harness/inbox-cancelled"),
+        [
+            json!({"messageIds": ["removed"]}),
+            json!({"messageIds": ["discarded"]}),
+            json!({"messageIds": ["queued"]})
+        ]
+    );
+    let replay_error = prompt("removed", "run-removed", 2, "Remove in the queue")
+        .await
+        .unwrap_err();
+    assert!(
+        replay_error.contains("queued message was cancelled"),
+        "{replay_error}"
+    );
+
+    prompt("new-active", "run-new-active", 2, "long command")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while of_type(&agent, "tool/call").len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the newer turn must start");
+    prompt(
+        "new-queued",
+        "run-new-queued",
+        2,
+        "Keep this queue after a late Stop",
+    )
+    .await
+    .unwrap();
+    stop("run-local-first", 3).await.unwrap();
+    assert_eq!(of_type(&agent, "turn/end").len(), 1);
+    assert_eq!(
+        agent.inbox().next_turn().len(),
+        1,
+        "a stale Stop must preserve the newer turn's queue"
+    );
+    stop("run-new-active", 4).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle())
+        .await
+        .expect("the newer turn must stop on its own request");
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    window.close().await;
+}
+
+#[tokio::test]
+async fn window_reads_only_the_selected_commands_redacted_live_output() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    window
+        .call("hoh/executor/select", json!({"executor": HARNESS, "model": "stub-small"}))
+        .await
+        .unwrap();
+    let id = "streaming-output";
+    window.call("session/prompt", json!({
+        "sessionId": id, "contentBlocks": [{"type": "text", "text": "stream command output"}],
+    })).await.unwrap();
+    let agent = window.base.agents.get(&SessionId::from(id)).unwrap();
+    let read = |session: &str, turn, call: &str| {
+        window.call("hoh/executor/command-output", json!({
+            "sessionId": session, "turn": turn, "callId": call,
+        }))
+    };
+    let preview = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = read(id, 1, "streamed-command").await.unwrap();
+            if let Some(text) = result["output"]["text"].as_str()
+                && text.contains("[redacted]")
+            {
+                break text.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(preview.contains("First output line"));
+    assert!(!preview.contains("synthetic-value"));
+    assert_eq!(agent.status(), hoh_agent::AgentStatus::Running);
+    assert!(of_type(&agent, "tool/result").is_empty());
+    for (chat, turn, call) in [("other-chat", 1, "streamed-command"), (id, 2, "streamed-command"), (id, 1, "other-command")] {
+        assert_eq!(read(chat, turn, call).await.unwrap(), json!({"output": null}));
+    }
+    window.call("session/cancel", json!({"sessionId": id})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), agent.when_idle()).await.unwrap();
+    assert_eq!(of_type(&agent, "tool/result").len(), 1);
+    assert_eq!(read(id, 1, "streamed-command").await.unwrap(), json!({"output": null}));
+    window.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn window_terminal_scopes_a_real_pty_to_the_chat_and_lease() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    async fn terminal(window: &Window, chat: &str, request: Value) -> Result<Value, String> {
+        window
+            .call(
+                "hoh/terminal",
+                json!({"sessionId": chat, "terminalId": "term-1", "request": request}),
+            )
+            .await
+    }
+
+    async fn read_until(window: &Window, chat: &str, lease: &Value, want: &str) -> String {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut chunks = Vec::new();
+            let mut after = 0;
+            loop {
+                let part = terminal(
+                    window,
+                    chat,
+                    json!({"operation":"read", "lease":lease, "after":after}),
+                )
+                .await
+                .unwrap();
+                let bytes = STANDARD
+                    .decode(part["outputBase64"].as_str().unwrap())
+                    .unwrap();
+                assert!(bytes.len() <= 32 * 1024);
+                assert_eq!(part["fromByte"], after);
+                chunks.extend(bytes);
+                if String::from_utf8_lossy(&chunks).contains(want) {
+                    break String::from_utf8(chunks).unwrap();
+                }
+                assert!(part["exit"].is_null(), "{part}");
+                after = part["nextByte"].as_u64().unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let ctx = &window.base.ctx;
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext":false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory":dirs.work}))
+        .await;
+    let runtime = hoh_subprocess_local::LocalSubprocessRuntime::new(ctx.clone()).unwrap();
+    hoh_subprocess::provide_subprocess(ctx, Arc::new(runtime))
+        .await
+        .unwrap();
+
+    let left = dirs.work.join("left project");
+    let right = dirs.work.join("right project");
+    let working = ctx
+        .get::<hoh_working_directory::WorkingDirectoryKey>()
+        .unwrap();
+    for (chat, path) in [("terminal-left", &left), ("terminal-right", &right)] {
+        std::fs::create_dir(path).unwrap();
+        let agent = window.base.create(chat).await;
+        working
+            .set(&agent, path.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    }
+    drop(working);
+
+    let open = json!({"operation":"open", "cols":80, "rows":24});
+    assert!(
+        terminal(&window, "missing-chat", open.clone())
+            .await
+            .is_err()
+    );
+    let mut stale = open.clone();
+    stale["expectedCwd"] = json!(right.canonicalize().unwrap());
+    assert!(terminal(&window, "terminal-left", stale).await.is_err());
+    let mut exact = open.clone();
+    exact["expectedCwd"] = json!(left.canonicalize().unwrap());
+    let first = terminal(&window, "terminal-left", exact)
+        .await
+        .unwrap();
+    let second = terminal(&window, "terminal-right", open.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["cwd"], json!(left.canonicalize().unwrap()));
+    assert_eq!(second["cwd"], json!(right.canonicalize().unwrap()));
+    assert_ne!(first["lease"], second["lease"]);
+    assert_eq!(
+        terminal(&window, "terminal-left", open.clone()).await.unwrap(),
+        first
+    );
+    let first_lease = &first["lease"];
+    let second_lease = &second["lease"];
+    let close_first = json!({"operation":"close", "lease":first_lease});
+    assert!(
+        terminal(&window, "terminal-right", close_first.clone())
+            .await
+            .is_err()
+    );
+
+    assert!(
+        terminal(
+            &window,
+            "terminal-left",
+            json!({"operation":"resize", "lease":first_lease, "cols":1001, "rows":24})
+        )
+        .await
+        .is_err()
+    );
+    terminal(
+        &window,
+        "terminal-left",
+        json!({"operation":"resize", "lease":first_lease, "cols":96, "rows":37}),
+    )
+    .await
+    .unwrap();
+    let command = STANDARD.encode("printf 'cwd=%s\n' \"$(pwd -P)\"; stty size\r");
+    terminal(
+        &window,
+        "terminal-left",
+        json!({"operation":"write", "lease":first_lease, "inputBase64":command}),
+    )
+    .await
+    .unwrap();
+    let text = read_until(&window, "terminal-left", first_lease, "37 96\r\n").await;
+    assert!(text.contains(&format!("cwd={}", left.canonicalize().unwrap().display())));
+    terminal(&window, "terminal-left", close_first.clone())
+        .await
+        .unwrap();
+    terminal(&window, "terminal-left", close_first)
+        .await
+        .unwrap();
+    assert!(
+        terminal(
+            &window,
+            "terminal-left",
+            json!({"operation":"read", "lease":first_lease, "after":0})
+        )
+        .await
+        .is_err()
+    );
+    std::fs::rename(&left, dirs.work.join("previous left project")).unwrap();
+    std::fs::create_dir(&left).unwrap();
+    assert!(terminal(&window, "terminal-left", open).await.is_err());
+
+    let command = STANDARD.encode("printf 'alive:%s\n' beta\r");
+    terminal(
+        &window,
+        "terminal-right",
+        json!({"operation":"write", "lease":second_lease, "inputBase64":command}),
+    )
+    .await
+    .unwrap();
+    read_until(&window, "terminal-right", second_lease, "alive:beta").await;
+    terminal(
+        &window,
+        "terminal-right",
+        json!({"operation":"close", "lease":second_lease}),
+    )
+    .await
+    .unwrap();
+    window.close().await;
+}
+
+#[tokio::test]
+async fn window_stop_holds_followups_and_can_start_a_selected_message_first() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let session_id = "held-followups";
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor": HARNESS, "model": "stub-small"}),
+        )
+        .await
+        .unwrap();
+    let prompt = |id: &str, generation, text: &str| {
+        window.call("session/prompt", json!({
+            "sessionId": session_id, "messageId": id,
+            "hohStopGeneration": {"source": "window-a", "generation": generation, "runId": format!("run-{id}")},
+            "contentBlocks": [{"type": "text", "text": text}]
+        }))
+    };
+    let stop = |id: &str, generation| {
+        window.call("session/cancel", json!({
+            "sessionId": session_id,
+            "hohStopGeneration": {"source": "window-a", "generation": generation, "runId": format!("run-{id}"), "holdQueue": true}
+        }))
+    };
+    let resume = |id: Option<&str>| {
+        let mut params = json!({"sessionId": session_id});
+        if let Some(id) = id {
+            params["messageId"] = json!(id);
+        }
+        window.call("session/queue/resume", params)
+    };
+    prompt("active", 0, "long command").await.unwrap();
+    let agent = window.base.agents.get(&SessionId::from(session_id)).unwrap();
+    until_event(&agent, "tool/call").await;
+    prompt("waiting-a", 0, "First queued message").await.unwrap();
+    prompt("waiting-b", 0, "Second queued message").await.unwrap();
+    let edit = |id: &str, command: &str, text: &str| {
+        window.call("session/queue/edit", json!({
+            "sessionId": session_id, "messageId": id, "commandId": command,
+            "displayedText": text, "contentBlocks": [{"type": "text", "text": text}]
+        }))
+    };
+    assert_eq!(edit("active", "edit-active", "No change").await.unwrap(), json!({"updated": false}));
+    assert_eq!(edit("waiting-b", "edit-first", "First edit").await.unwrap(), json!({"updated": true}));
+    assert_eq!(edit("waiting-b", "edit-second", "Edited queued message").await.unwrap(), json!({"updated": true}));
+    assert_eq!(edit("waiting-b", "edit-second", "Edited queued message").await.unwrap(), json!({"updated": true}));
+    assert_eq!(edit("waiting-b", "edit-first", "First edit").await.unwrap(), json!({"updated": false}));
+    assert!(edit("waiting-b", "edit-first", "Changed replay").await.is_err());
+    assert_eq!(resume(Some("waiting-b")).await.unwrap(), json!({"resumed": false}));
+    stop("waiting-b", 1).await.unwrap();
+    assert!(of_type(&agent, "turn/end").is_empty());
+    stop("active", 2).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), agent.when_idle()).await.unwrap();
+    assert_eq!(last_turn_end(&agent)["kind"], "aborted");
+    assert_eq!(of_type(&agent, "user/message").len(), 1);
+    assert_eq!(agent.inbox().next_turn().len(), 2);
+    assert_eq!(resume(Some("missing")).await.unwrap(), json!({"resumed": false}));
+    assert_eq!(resume(Some("waiting-b")).await.unwrap(), json!({"resumed": true}));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while of_type(&agent, "turn/end").len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let executed = of_type(&agent, "user/message");
+    assert_eq!(
+        executed.iter().map(|message| message["id"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["active", "waiting-b", "waiting-a"],
+    );
+    assert_eq!(executed[1]["content"][0]["text"], "Edited queued message");
+    assert_eq!(resume(None).await.unwrap(), json!({"resumed": false}));
+    assert_eq!(
+        of_type(&agent, "plugin:external-harness/queue-hold"),
+        [
+            json!({"sessionId": session_id, "revision": 1, "held": true}),
+            json!({"sessionId": session_id, "revision": 2, "held": false}),
+        ],
+    );
+    window.close().await;
+}
+
+#[tokio::test]
+async fn window_restores_admitted_queue_on_hold_without_repeating_claimed_or_cancelled_messages() {
+    let dirs = dirs();
+    let first = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let session_id = "durable-window-queue";
+    let id = SessionId::from(session_id);
+    first
+        .call(
+            "hoh/executor/select",
+            json!({"executor": HARNESS, "model": "stub-small"}),
+        )
+        .await
+        .unwrap();
+    let prompt = |source: &str, message: &str, value: &str| {
+        json!({
+            "sessionId": session_id, "messageId": message,
+            "hohStopGeneration": {"source": source, "generation": 0, "runId": format!("run-{message}")},
+            "contentBlocks": [{"type": "text", "text": value}],
+        })
+    };
+    let edit = |command: &str, value: &str| {
+        json!({
+            "sessionId": session_id, "messageId": "retained", "commandId": command,
+            "displayedText": value, "contentBlocks": [{"type": "text", "text": value}],
+        })
+    };
+    let active = prompt("before", "active", "long command");
+    first.call("session/prompt", active.clone()).await.unwrap();
+    let agent = first.base.agents.get(&id).unwrap();
+    until_event(&agent, "tool/call").await;
+
+    let retained = prompt("before", "retained", "echo original");
+    let cancelled = prompt("before", "cancelled", "echo cancelled");
+    for params in [&retained, &cancelled] {
+        assert_eq!(
+            first.call("session/prompt", params.clone()).await.unwrap()["messageId"],
+            params["messageId"]
+        );
+    }
+    let initial_edit = edit("old-edit", "echo superseded");
+    let final_edit = edit("latest-edit", "echo recovered content");
+    for params in [&initial_edit, &final_edit] {
+        assert_eq!(
+            first
+                .call("session/queue/edit", params.clone())
+                .await
+                .unwrap(),
+            json!({"updated": true})
+        );
+    }
+    assert_eq!(
+        first
+            .call(
+                "hoh/queued-message/cancel",
+                json!({"sessionId":session_id,"messageId":"cancelled"})
+            )
+            .await
+            .unwrap(),
+        json!({"cancelled": true})
+    );
+    let storage = first.base.ctx.get::<SessionPersistenceService>().unwrap();
+    let saved = storage.stat(&id, None).await.unwrap().unwrap();
+    let before_shutdown = std::fs::read_to_string(&saved.location.unwrap().path).unwrap();
+    assert!(
+        before_shutdown
+            .lines()
+            .any(|line| line.contains(hoh_agent::WINDOW_QUEUE_ADMITTED)
+                && line.contains("echo original"))
+    );
+    assert!(
+        before_shutdown
+            .lines()
+            .any(|line| line.contains(hoh_agent::WINDOW_QUEUE_EDITED)
+                && line.contains("echo recovered content"))
+    );
+    assert!(
+        before_shutdown
+            .lines()
+            .any(|line| line.contains("inbox-cancelled")
+                && line.contains("\"messageIds\":[\"cancelled\"]"))
+    );
+
+    first.close().await;
+    let restarted = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    restarted
+        .call(
+            "session/resume",
+            json!({"sessionId":session_id,"preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    let agent = restarted.base.agents.get(&id).unwrap();
+    assert_eq!(
+        agent
+            .inbox()
+            .next_turn()
+            .iter()
+            .map(|message| message.id.as_ref())
+            .collect::<Vec<_>>(),
+        ["retained"]
+    );
+    assert_eq!(
+        restarted
+            .call("session/queue/edit", initial_edit)
+            .await
+            .unwrap(),
+        json!({"updated": false})
+    );
+    assert_eq!(
+        restarted
+            .call("session/queue/edit", final_edit)
+            .await
+            .unwrap(),
+        json!({"updated": true})
+    );
+    assert!(
+        restarted
+            .call(
+                "session/queue/edit",
+                edit("latest-edit", "echo changed replay")
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        restarted
+            .call("session/prompt", cancelled)
+            .await
+            .unwrap_err()
+            .contains("cancelled")
+    );
+    assert!(
+        restarted
+            .call("session/prompt", retained)
+            .await
+            .unwrap_err()
+            .contains("different content")
+    );
+    assert_eq!(
+        restarted.call("session/prompt", active).await.unwrap(),
+        json!({"messageId":"active"})
+    );
+    assert_eq!(
+        restarted
+            .call(
+                "session/prompt",
+                prompt("after", "retained", "echo recovered content")
+            )
+            .await
+            .unwrap(),
+        json!({"messageId":"retained"})
+    );
+    restarted
+        .call("session/prompt", prompt("after", "later", "echo later"))
+        .await
+        .unwrap();
+    assert_eq!(agent.status(), hoh_agent::AgentStatus::Idle);
+    assert_eq!(of_type(&agent, "user/message").len(), 1);
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(
+        restarted
+            .call(
+                "session/queue/resume",
+                json!({"sessionId":session_id,"messageId":"retained"})
+            )
+            .await
+            .unwrap(),
+        json!({"resumed":true})
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while of_type(&agent, "turn/end").len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let executed = of_type(&agent, "user/message");
+    assert_eq!(
+        executed
+            .iter()
+            .map(|message| message["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["active", "retained", "later"]
+    );
+    assert!(
+        answers(&agent)
+            .iter()
+            .any(|answer| answer == "echo recovered content")
+    );
+    assert_eq!(last_answer(&agent), "echo later");
+    assert!(agent.inbox().next_turn().is_empty());
+    restarted.close().await;
+}
+
+#[tokio::test]
+async fn force_stop_releases_only_the_selected_provider_and_keeps_followups() {
+    let dirs = dirs();
+    let window = window(
+        &dirs,
+        json!({"interruptGraceMs": 20000, "terminateGraceMs": 500}),
+        Host::Allows,
+        |_| {},
+    )
+    .await;
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor": HARNESS, "model": "stub-small"}),
+        )
+        .await
+        .unwrap();
+    let prompt = |session, id, text| {
+        window.call("session/prompt", json!({
+        "sessionId": session, "messageId": id, "contentBlocks": [{"type":"text","text":text}],
+    }))
+    };
+    let force = |session, id| {
+        window.call(
+            "session/force-stop",
+            json!({"sessionId":session,"messageId":id}),
+        )
+    };
+    let child_file = dirs.state.join("grandchild");
+    prompt(
+        "force-target",
+        "force-first",
+        "stubborn command with subagent",
+    )
+    .await
+    .unwrap();
+    until_file(&child_file).await;
+    let first_pid = grandchild(&dirs);
+    std::fs::remove_file(&child_file).unwrap();
+    prompt("neighbor", "neighbor-first", "stubborn command")
+        .await
+        .unwrap();
+    until_file(&child_file).await;
+    let neighbor_pid = grandchild(&dirs);
+    assert!(alive(first_pid) && alive(neighbor_pid));
+    let first = window
+        .base
+        .agents
+        .get(&SessionId::from("force-target"))
+        .unwrap();
+    let neighbor = window
+        .base
+        .agents
+        .get(&SessionId::from("neighbor"))
+        .unwrap();
+    prompt("force-target", "force-next", "echo queued after force stop")
+        .await
+        .unwrap();
+    assert_eq!(
+        force("force-target", "force-next").await.unwrap()["outcome"],
+        "superseded"
+    );
+    assert_eq!(
+        force("neighbor", "force-first").await.unwrap()["outcome"],
+        "superseded"
+    );
+    first
+        .cancel_prompt(
+            &hoh_llm::MessageId::from("force-first"),
+            AgentCancelCause::User,
+            CancelOptions { keep_inbox: true },
+        )
+        .unwrap();
+    let result = force("force-target", "force-first").await.unwrap();
+    assert_eq!(result["outcome"], "released");
+    assert!(
+        until_dead(first_pid).await,
+        "the process group survived Force stop"
+    );
+    assert!(alive(neighbor_pid));
+    assert_eq!(neighbor.status(), hoh_agent::AgentStatus::Running);
+    tokio::time::timeout(Duration::from_secs(8), first.when_idle())
+        .await
+        .unwrap();
+    assert!(
+        answers(&first)
+            .iter()
+            .any(|text| text.contains("queued after force stop"))
+    );
+    assert_eq!(
+        of_type(&first, "turn/end").first().unwrap()["reason"]["kind"],
+        "aborted"
+    );
+    assert_eq!(last_turn_end(&first)["kind"], "completed");
+    assert_eq!(
+        force("force-target", "force-first").await.unwrap()["outcome"],
+        "superseded"
+    );
+    assert_eq!(
+        force("neighbor", "neighbor-first").await.unwrap()["outcome"],
+        "released"
+    );
+    assert!(until_dead(neighbor_pid).await);
+    window.close().await;
+}
 
 #[tokio::test]
 async fn sdk_subagent_stop_requires_a_loaded_claude_session_and_never_resumes() {
@@ -4985,7 +5771,7 @@ async fn del3_failed_close_tail_rejects_delete_and_retry_until_saved() {
 // boundary and independent fork history. Atelier creates a seeded conversation and starts a
 // fresh native session on its first turn, rather than asking the provider to clone its thread.
 #[tokio::test]
-async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets() {
+async fn t3_chat_forks_keep_boundaries_and_reject_invalid_targets() {
     let dirs = dirs();
     let window = window(&dirs, quick(), Host::Allows, full_access_args).await;
     let ctx = &window.base.ctx;
@@ -5030,6 +5816,50 @@ async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets(
             receipt
         }
     };
+    window
+        .call("session/prompt", json!({
+            "sessionId":"first-active", "contentBlocks":[{"type":"text","text":"stubborn command"}],
+        }))
+        .await
+        .unwrap();
+    let active = window
+        .base
+        .agents
+        .get(&SessionId::from("first-active"))
+        .unwrap();
+    until_event(&active, "tool/call").await;
+    window
+        .call(
+            "session/fork-side-chat",
+            json!({
+            "sessionId":"first-active", "targetSessionId":"side-first-active", "includeActivePrompt":true,
+            }),
+        )
+        .await
+        .unwrap();
+    let side_active = window
+        .base
+        .agents
+        .get(&SessionId::from("side-first-active"))
+        .unwrap();
+    assert!(
+        of_type(&side_active, "user/message")
+            .iter()
+            .any(|message| message["content"][0]["text"] == "stubborn command")
+    );
+    assert!(of_type(&side_active, "tool/call").is_empty());
+    send("side-first-active", "echo independent side").await;
+    assert!(
+        answers(&side_active)
+            .iter()
+            .any(|text| text.contains("independent side"))
+    );
+    assert_eq!(active.status(), hoh_agent::AgentStatus::Running);
+    window
+        .call("session/cancel", json!({"sessionId":"first-active"}))
+        .await
+        .unwrap();
+
     send("source", "echo first context").await;
     let edited = send("source", "echo edit boundary").await;
     send("source", "echo later source").await;
@@ -5092,6 +5922,81 @@ async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets(
     assert!(pages[2].contains("echo side continuation"));
     assert!(!pages[2].contains("echo newest source"));
     assert!(!pages[2].contains("echo edited continuation"));
+    let source = window.base.agents.get(&SessionId::from("source")).unwrap();
+    let history = source.session().snapshot_events(None, None);
+    let boundary = history
+        .iter()
+        .find(|event| event.event_type() == "turn/end")
+        .unwrap()
+        .seq()
+        .get();
+    let invalid_boundary = history
+        .iter()
+        .find(|event| event.event_type() == "user/message")
+        .unwrap()
+        .seq()
+        .get();
+    let fork = |source, target, seq| {
+        window.call(
+            "session/fork-at-turn",
+            json!({"sessionId": source, "targetSessionId": target, "turnEndSeq": seq, "title": "Selected response fork"}),
+        )
+    };
+    assert!(
+        fork("source", "bad-boundary", invalid_boundary)
+            .await
+            .is_err()
+    );
+    window
+        .call(
+            "session/prompt",
+            json!({"sessionId":"source","contentBlocks":[{"type":"text","text":"stubborn command"}]}),
+        )
+        .await
+        .unwrap();
+    until_event(&source, "tool/call").await;
+    assert_eq!(source.status(), hoh_agent::AgentStatus::Running);
+    assert_eq!(
+        fork("source", "response-fork", boundary).await.unwrap(),
+        json!({"sessionId":"response-fork","seedEndSeq":boundary + 1}),
+    );
+    assert_eq!(
+        fork("source", "response-fork", boundary).await.unwrap(),
+        json!({"sessionId":"response-fork","seedEndSeq":boundary + 1}),
+    );
+    assert!(
+        fork("source", "response-fork", invalid_boundary)
+            .await
+            .is_err()
+    );
+    assert!(fork("side", "private-side-fork", boundary).await.is_err());
+    assert_eq!(source.status(), hoh_agent::AgentStatus::Running);
+    let forked = window
+        .call(
+            "session/events",
+            json!({"sessionId":"response-fork","limit":1000}),
+        )
+        .await
+        .unwrap();
+    let forked_log = forked.to_string();
+    assert!(forked_log.contains("echo first context"));
+    assert!(!forked_log.contains("echo edit boundary"));
+    assert!(!forked_log.contains("stubborn command"));
+    assert!(forked["events"].as_array().unwrap().iter().all(|event| {
+        event["type"] != "plugin:external-harness/session"
+            || event["data"]["nativeSessionId"].is_null()
+    }));
+    send("response-fork", "echo fork continuation").await;
+    assert_eq!(
+        fork("response-fork", "nested-response-fork", boundary)
+            .await
+            .unwrap(),
+        json!({"sessionId":"nested-response-fork","seedEndSeq":boundary + 1}),
+    );
+    window
+        .call("session/cancel", json!({"sessionId":"source"}))
+        .await
+        .unwrap();
     window.close().await;
 
     let reopened = crate::window(&dirs, quick(), Host::Allows, full_access_args).await;
@@ -5099,6 +6004,11 @@ async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets(
         ("source", "echo newest source", "echo edited continuation"),
         ("edited", "echo edited continuation", "echo later source"),
         ("side", "echo side continuation", "echo newest source"),
+        (
+            "response-fork",
+            "echo fork continuation",
+            "echo edit boundary",
+        ),
     ] {
         let history = reopened
             .call("session/events", json!({"sessionId":id,"limit":1000}))
@@ -5109,7 +6019,904 @@ async fn t3_edit_and_side_chat_forks_keep_boundaries_and_reject_invalid_targets(
         assert!(history.contains(must_include), "{id}");
         assert!(!history.contains(must_exclude), "{id}");
     }
+    for (id, parent) in [
+        ("response-fork", "source"),
+        ("nested-response-fork", "response-fork"),
+    ] {
+        let inventory = reopened
+            .call("session/list", json!({"sessionId":id}))
+            .await
+            .unwrap();
+        assert_eq!(inventory["sessions"][0]["id"], id);
+        assert_eq!(
+            inventory["sessions"][0]["forkOrigin"],
+            json!({
+                "parentSessionId": parent, "rootSessionId": "source", "sourceTurnEndSeq": boundary,
+            })
+        );
+        assert!(inventory["sessions"][0]["sideChat"].is_null());
+        assert_eq!(
+            inventory["sessions"][0]["chatTitle"]["title"],
+            "Selected response fork"
+        );
+    }
+    let restored = reopened.call("session/fork-at-turn", json!({
+        "sessionId":"source", "targetSessionId":"response-fork", "turnEndSeq":boundary, "title":"Stale retry title",
+    })).await.unwrap();
+    assert_eq!(
+        restored,
+        json!({"sessionId":"response-fork","seedEndSeq":boundary + 1})
+    );
+    let ctx = &reopened.base.ctx;
+    let _claude = reopened
+        .base
+        .harnesses
+        .register(
+            ctx,
+            "claude",
+            Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                program: PathBuf::from(STUB),
+                args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                ..ProcessSpec::default()
+            }))),
+        )
+        .unwrap();
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory": dirs.work}))
+        .await;
+    reopened
+        .call(
+            "session/resume",
+            json!({"sessionId":"response-fork","preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    let live_inventory = reopened
+        .call("session/list", json!({"sessionId":"response-fork"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        live_inventory["sessions"][0]["forkOrigin"]["rootSessionId"],
+        "source"
+    );
     reopened.close().await;
+}
+
+#[tokio::test]
+async fn merge_back_delivers_own_branch_context_once_after_restart() {
+    async fn open(dirs: &Dirs) -> (Window, Disposer) {
+        let window = window(dirs, quick(), Host::Allows, full_access_args).await;
+        let ctx = &window.base.ctx;
+        let claude = window
+            .base
+            .harnesses
+            .register(
+                ctx,
+                "claude",
+                Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                    program: PathBuf::from(STUB),
+                    args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                    ..ProcessSpec::default()
+                }))),
+            )
+            .unwrap();
+        mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+        mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext": false}))
+            .await;
+        mount::<hoh_working_directory::WorkingDirectory>(
+            ctx,
+            json!({"defaultDirectory": dirs.work}),
+        )
+        .await;
+        (window, claude)
+    }
+
+    async fn send(window: &Window, chat: &str, id: &str, text: &str) -> u64 {
+        window
+            .call(
+                "session/prompt",
+                json!({
+                    "sessionId": chat, "messageId": id,
+                    "contentBlocks": [{"type": "text", "text": text}]
+                }),
+            )
+            .await
+            .unwrap();
+        window
+            .call("session/wait", json!({"sessionId": chat}))
+            .await
+            .unwrap();
+        let agent = window.base.agents.get(&SessionId::from(chat)).unwrap();
+        agent
+            .session()
+            .own_events()
+            .iter()
+            .rfind(|event| event.event_type() == "turn/end")
+            .unwrap()
+            .seq()
+            .get()
+    }
+
+    let dirs = dirs();
+    let (window, _claude) = open(&dirs).await;
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor":"claude","model":"stub-small"}),
+        )
+        .await
+        .unwrap();
+    let base = send(&window, "parent", "base", "private inherited seed").await;
+    window
+        .call(
+            "session/fork-side-chat",
+            json!({"sessionId":"parent","targetSessionId":"side"}),
+        )
+        .await
+        .unwrap();
+    window.call("session/fork-at-turn", json!({
+        "sessionId":"parent", "targetSessionId":"fork", "turnEndSeq":base, "title":"Response branch"
+    })).await.unwrap();
+    let side_end = send(&window, "side", "selected", "selected side material").await;
+    send(&window, "side", "later", "later side material").await;
+    let fork_end = send(&window, "fork", "fork-own", "selected fork material").await;
+    let merge = |source, end, command_id| {
+        json!({
+            "sessionId":"parent", "sourceSessionId":source, "sourceTurnEndSeq":end, "commandId":command_id,
+        })
+    };
+    assert!(
+        window
+            .call("session/merge-back", merge("fork", base, "inherited"))
+            .await
+            .is_err()
+    );
+    assert!(window.call("session/merge-back", json!({
+        "sessionId":"side", "sourceSessionId":"fork", "sourceTurnEndSeq":fork_end, "commandId":"sibling",
+    })).await.is_err());
+    let staged = merge("side", side_end, "stage-side");
+    let starts = counter(&dirs, "starts");
+    assert_eq!(
+        window
+            .call("session/merge-back", staged.clone())
+            .await
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        window
+            .call("session/merge-back", staged.clone())
+            .await
+            .unwrap(),
+        json!({})
+    );
+    assert!(
+        window
+            .call("session/merge-back", merge("fork", fork_end, "blocked"))
+            .await
+            .is_err()
+    );
+    assert_eq!(counter(&dirs, "starts"), starts);
+    let parent = window.base.agents.get(&SessionId::from("parent")).unwrap();
+    assert_eq!(of_type(&parent, "user/message").len(), 1);
+    assert_eq!(of_type(&parent, "plugin:hoh-window/merge-back").len(), 1);
+    window.close().await;
+
+    let (window, _claude) = open(&dirs).await;
+    window
+        .call(
+            "session/resume",
+            json!({"sessionId":"parent","preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    // The durable receipt can be replayed even while the source chat is unloaded.
+    assert_eq!(
+        window
+            .call("session/merge-back", staged.clone())
+            .await
+            .unwrap(),
+        json!({})
+    );
+    send(&window, "parent", "use-side", "echo parent follow-up").await;
+    let parent = window.base.agents.get(&SessionId::from("parent")).unwrap();
+    let messages = of_type(&parent, "user/message");
+    let saved = messages.last().unwrap();
+    assert_eq!(saved["content"][0]["text"], "echo parent follow-up");
+    assert_eq!(saved["source"]["mergeBack"]["commandId"], "stage-side");
+    let replies = of_type(&parent, "assistant/message");
+    let delivered = replies.last().unwrap().to_string();
+    assert!(delivered.contains("selected side material"), "{delivered}");
+    assert!(!delivered.contains("private inherited seed"), "{delivered}");
+    assert!(!delivered.contains("later side material"), "{delivered}");
+    assert_eq!(
+        window.call("session/merge-back", staged).await.unwrap(),
+        json!({})
+    );
+    send(&window, "parent", "plain", "echo second parent follow-up").await;
+    let next = of_type(&parent, "assistant/message")
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(!next.contains("selected side material"), "{next}");
+    window
+        .call(
+            "session/resume",
+            json!({"sessionId":"fork","preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    window
+        .call("session/merge-back", merge("fork", fork_end, "stage-fork"))
+        .await
+        .unwrap();
+    send(
+        &window,
+        "parent",
+        "use-fork",
+        "echo ordinary branch follow-up",
+    )
+    .await;
+    let next = of_type(&parent, "assistant/message")
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(next.contains("selected fork material"), "{next}");
+    assert!(!next.contains("selected side material"), "{next}");
+    window.close().await;
+}
+
+#[tokio::test]
+async fn delegated_chat_is_independent_and_keeps_its_binding_and_parent_after_restart() {
+    async fn open(dirs: &Dirs) -> (Window, Vec<Disposer>) {
+        let window = window(dirs, quick(), Host::Allows, full_access_args).await;
+        let ctx = &window.base.ctx;
+        let registrations = ["claude", "codex"]
+            .into_iter()
+            .map(|name| {
+                window
+                    .base
+                    .harnesses
+                    .register(
+                        ctx,
+                        name,
+                        Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                            program: PathBuf::from(STUB),
+                            args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                            ..ProcessSpec::default()
+                        }))),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+        mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext": false}))
+            .await;
+        mount::<hoh_working_directory::WorkingDirectory>(
+            ctx,
+            json!({"defaultDirectory": dirs.work}),
+        )
+        .await;
+        (window, registrations)
+    }
+
+    let dirs = dirs();
+    let (window, _registrations) = open(&dirs).await;
+    window
+        .call(
+            "hoh/executor/select",
+            json!({"executor":"claude","model":"stub-small"}),
+        )
+        .await
+        .unwrap();
+    window
+        .call(
+            "session/prompt",
+            json!({"sessionId":"parent","messageId":"parent-prompt",
+        "contentBlocks":[{"type":"text","text":"stubborn command"}]}),
+        )
+        .await
+        .unwrap();
+    let parent = window.base.agents.get(&SessionId::from("parent")).unwrap();
+    until_event(&parent, "tool/call").await;
+    let seq = parent
+        .session()
+        .own_events()
+        .iter()
+        .find(|event| event.event_type() == "user/message")
+        .unwrap()
+        .seq()
+        .get();
+    let request = json!({
+        "sessionId":"parent", "targetSessionId":"hoh-task-child", "parentMessageSeq":seq,
+        "commandId":"child", "executor":"codex", "model":"stub-small", "title":"独立したレビュー", "cwd":dirs.work,
+    });
+    let mut wrong_cwd = request.clone();
+    wrong_cwd["cwd"] = json!(dirs.store);
+    assert!(
+        window
+            .call("session/delegate-task", wrong_cwd)
+            .await
+            .is_err()
+    );
+    let starts = counter(&dirs, "starts");
+    let (first, retry) = tokio::join!(
+        window.call("session/delegate-task", request.clone()),
+        window.call("session/delegate-task", request.clone()),
+    );
+    assert_eq!(first.unwrap(), json!({"sessionId":"hoh-task-child"}));
+    assert_eq!(retry.unwrap(), json!({"sessionId":"hoh-task-child"}));
+    assert_eq!(counter(&dirs, "starts"), starts);
+    let child = window
+        .base
+        .agents
+        .get(&SessionId::from("hoh-task-child"))
+        .unwrap();
+    assert_eq!(child.model().current().unwrap().provider, "codex");
+    assert_eq!(child.session().header()["cwd"], json!(dirs.work));
+    assert!(of_type(&child, "user/message").is_empty());
+    window.call("hoh/executor/access/set", json!({"sessionId":"hoh-task-child","executor":"codex","mode":"confirm","runtimeMode":"confirm"})).await.unwrap();
+    let prompt = json!({"sessionId":"hoh-task-child", "messageId":"task-child", "contentBlocks":[{"type":"text","text":"echo delegated child-only task"}]});
+    window.call("session/prompt", prompt.clone()).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"hoh-task-child"}))
+        .await
+        .unwrap();
+    assert_eq!(parent.status(), hoh_agent::AgentStatus::Running);
+    assert_eq!(of_type(&parent, "user/message").len(), 1);
+    let journal = window
+        .call(
+            "session/events",
+            json!({"sessionId":"hoh-task-child","limit":1000}),
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(
+        journal.contains("echo delegated child-only task"),
+        "{journal}"
+    );
+    assert!(!journal.contains("stubborn command"), "{journal}");
+    let completed = child
+        .session()
+        .own_events()
+        .iter()
+        .rfind(|event| event.event_type() == "turn/end")
+        .unwrap()
+        .seq()
+        .get();
+
+    let mut sibling_request = request.clone();
+    sibling_request["targetSessionId"] = json!("hoh-task-sibling");
+    sibling_request["commandId"] = json!("sibling");
+    window
+        .call("session/delegate-task", sibling_request)
+        .await
+        .unwrap();
+    for (session_id, message_id) in [
+        ("hoh-task-child", "child-active"),
+        ("hoh-task-sibling", "sibling-active"),
+    ] {
+        window.call("session/prompt", json!({
+            "sessionId": session_id, "messageId": message_id,
+            "hohStopGeneration": {"source": "window-a", "generation": 0, "runId": format!("run-{message_id}")},
+            "contentBlocks": [{"type": "text", "text": "long command"}]
+        })).await.unwrap();
+    }
+    let sibling = window
+        .base
+        .agents
+        .get(&SessionId::from("hoh-task-sibling"))
+        .unwrap();
+    until_event(&child, "tool/call").await;
+    until_event(&sibling, "tool/call").await;
+    window.call("session/cancel", json!({
+        "sessionId": "hoh-task-child",
+        "hohStopGeneration": {"source": "window-a", "generation": 1, "runId": "run-child-active"},
+    })).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), child.when_idle())
+        .await
+        .unwrap();
+    assert_eq!(last_turn_end(&child)["kind"], "aborted");
+    for unaffected in [&parent, &sibling] {
+        assert_eq!(unaffected.status(), hoh_agent::AgentStatus::Running);
+        assert!(of_type(unaffected, "turn/end").is_empty());
+    }
+
+    window
+        .call("session/cancel", json!({"sessionId":"parent"}))
+        .await
+        .unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"parent"}))
+        .await
+        .unwrap();
+    window
+        .call(
+            "session/merge-back",
+            json!({"sessionId":"parent", "sourceSessionId":"hoh-task-child",
+        "sourceTurnEndSeq":completed, "commandId":"return-child"}),
+        )
+        .await
+        .unwrap();
+    window.close().await;
+
+    let (window, _registrations) = open(&dirs).await;
+    let inventory = window
+        .call(
+            "session/list",
+            json!({"sessionId":"hoh-task-child","headersOnly":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        inventory["sessions"][0]["delegation"],
+        json!({"parentSessionId":"parent","rootSessionId":"parent"})
+    );
+    assert_eq!(
+        window.call("session/delegate-task", request).await.unwrap(),
+        json!({"sessionId":"hoh-task-child"})
+    );
+    window
+        .call(
+            "session/resume",
+            json!({"sessionId":"hoh-task-child","preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    let child = window
+        .base
+        .agents
+        .get(&SessionId::from("hoh-task-child"))
+        .unwrap();
+    assert_eq!(child.model().current().unwrap().provider, "codex");
+    let starts = counter(&dirs, "starts");
+    window.call("session/prompt", prompt).await.unwrap();
+    assert_eq!(counter(&dirs, "starts"), starts);
+    window
+        .call(
+            "session/resume",
+            json!({"sessionId":"parent","preserveModel":true}),
+        )
+        .await
+        .unwrap();
+    window.call("session/prompt", json!({"sessionId":"parent","messageId":"review-child","contentBlocks":[{"type":"text","text":"echo parent review"}]})).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"parent"}))
+        .await
+        .unwrap();
+    let parent = window.base.agents.get(&SessionId::from("parent")).unwrap();
+    assert!(
+        of_type(&parent, "assistant/message")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("delegated child-only task")
+    );
+    window.close().await;
+}
+
+#[tokio::test]
+async fn native_delegation_requires_approval_and_reuses_the_managed_child_for_one_call() {
+    let dirs = dirs();
+    std::fs::write(
+        dirs.profile.join(hoh_external_harness::CHOICES_FILE),
+        json!({
+            "access":{"codex":"full"},"selected":{"executor":"codex","model":"stub-small"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let window = window(&dirs, quick(), Host::Absent, full_access_args).await;
+    let ctx = &window.base.ctx;
+    let mut launch = StdioHarnessConfig::new(ProcessSpec {
+        program: PathBuf::from(STUB),
+        args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    });
+    full_access_args(&mut launch);
+    let _codex = window
+        .base
+        .harnesses
+        .register(ctx, "codex", Arc::new(StdioHarness::new(launch)))
+        .unwrap();
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd":dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext":false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory":dirs.work}))
+        .await;
+    window.base.set_answer(Answer::Reject);
+    window.call("session/prompt", json!({"sessionId":"decline-parent","messageId":"decline-prompt","contentBlocks":[{"type":"text","text":"declined task launch"}]})).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"decline-parent"}))
+        .await
+        .unwrap();
+    let inventory = window.call("session/list", json!({})).await.unwrap();
+    assert!(
+        inventory["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|session| session["delegation"].is_null())
+    );
+    let denied = window
+        .base
+        .agents
+        .get(&SessionId::from("decline-parent"))
+        .unwrap();
+    assert!(
+        of_type(&denied, "assistant/message")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Task delegation was declined.")
+    );
+
+    window
+        .base
+        .set_answer(Answer::HangOn("echo child-only instructions"));
+    window.call("session/prompt", json!({"sessionId":"stopped-parent","messageId":"stopped-prompt","contentBlocks":[{"type":"text","text":"declined task launch"}]})).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while window.base.asked().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    window
+        .call("session/cancel", json!({"sessionId":"stopped-parent"}))
+        .await
+        .unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"stopped-parent"}))
+        .await
+        .unwrap();
+    let stopped = window
+        .base
+        .agents
+        .get(&SessionId::from("stopped-parent"))
+        .unwrap();
+    let events = stopped.session().own_events();
+    let decided = events
+        .iter()
+        .find(|event| event.event_type() == "approval/decided")
+        .unwrap();
+    let ended = events
+        .iter()
+        .find(|event| event.event_type() == "turn/end")
+        .unwrap();
+    assert_eq!(decided.data()["outcome"], "cancelled");
+    assert!(decided.seq() < ended.seq());
+
+    window.base.set_answer(Answer::Allow);
+    window.call("session/prompt", json!({"sessionId":"allowed-parent","messageId":"allow-prompt","contentBlocks":[{"type":"text","text":"neutral parent text"}]})).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"allowed-parent"}))
+        .await
+        .unwrap();
+    let inventory = window.call("session/list", json!({})).await.unwrap();
+    let children: Vec<_> = inventory["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|session| !session["delegation"].is_null())
+        .collect();
+    let parent = window
+        .base
+        .agents
+        .get(&SessionId::from("allowed-parent"))
+        .unwrap();
+    let replies = of_type(&parent, "assistant/message");
+    assert!(
+        of_type(&parent, "plugin:external-harness/launch")
+            .iter()
+            .any(|event| event["runtimeMode"] == "full")
+    );
+    assert_eq!(
+        children.len(),
+        1,
+        "inventory: {inventory}; parent replies: {replies:?}"
+    );
+    assert_eq!(
+        children[0]["delegation"],
+        json!({"parentSessionId":"allowed-parent","rootSessionId":"allowed-parent","modelInitiated":true})
+    );
+    let child_id = children[0]["id"].as_str().unwrap();
+    window
+        .call("session/wait", json!({"sessionId":child_id}))
+        .await
+        .unwrap();
+    let child = window.base.agents.get(&SessionId::from(child_id)).unwrap();
+    let messages = of_type(&child, "user/message");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        messages[0]["content"][0]["text"],
+        "echo child-only instructions"
+    );
+    assert_eq!(child.session().header()["cwd"], json!(dirs.work));
+    let access = window
+        .call(
+            "hoh/executor/access/get",
+            json!({"executor":"codex","sessionId":child_id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(access["session"]["runtimeMode"], "confirm");
+    assert_eq!(of_type(&parent, "user/message").len(), 1);
+    let completion_record = "plugin:hoh-window/delegated-completion";
+    until_event(&parent, completion_record).await;
+    let completed = of_type(&parent, completion_record);
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["sessionId"], "allowed-parent");
+    assert_eq!(completed[0]["childSessionId"], child_id);
+    assert_eq!(completed[0]["report"]["status"], "completed");
+    assert_eq!(
+        completed[0]["report"]["result"],
+        "echo child-only instructions"
+    );
+    let received: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(dirs.state.join("delegation-replies.json")).unwrap())
+            .unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], received[1]);
+    assert_eq!(received[0]["success"], true);
+    let result: Value = serde_json::from_str(received[0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["childThreadId"], child_id);
+    let asked = lock(&window.base.asked).clone();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|request| request.tool == "delegate_task")
+            .count(),
+        3,
+        "{asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .any(|request| request.details.contains("echo child-only instructions"))
+    );
+
+    let through = completed[0]["childTurnEndSeq"].as_u64().unwrap();
+    let acknowledge = |parent_id: &str, through: u64| json!({"sessionId":parent_id,"childSessionId":child_id,"childTurnEndSeq":through});
+    for wrong in [
+        acknowledge("decline-parent", through),
+        acknowledge("allowed-parent", through + 1),
+    ] {
+        assert_eq!(
+            window
+                .call("session/delegated-completion/wake", wrong)
+                .await
+                .unwrap(),
+            json!({"status":"disposed"})
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            window
+                .call(
+                    "session/delegated-completion/wake",
+                    acknowledge("allowed-parent", through)
+                )
+                .await
+                .unwrap(),
+            json!({"status":"queued"})
+        );
+    }
+    window
+        .call("session/wait", json!({"sessionId":"allowed-parent"}))
+        .await
+        .unwrap();
+    let wake_messages = of_type(&parent, "user/message");
+    assert_eq!(wake_messages.len(), 2);
+    assert_eq!(wake_messages[0]["source"]["kind"], "user");
+    assert_eq!(
+        wake_messages[1]["id"],
+        format!("delegated-result-{child_id}")
+    );
+    assert_eq!(wake_messages[1]["source"]["kind"], "delegated-completion");
+    assert_eq!(wake_messages[1]["source"]["childSessionId"], child_id);
+    assert!(
+        of_type(&parent, "assistant/message")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("echo child-only instructions")
+    );
+
+    window.call("session/prompt", json!({"sessionId":"replaced-parent","messageId":"legacy-context","contentBlocks":[{"type":"text","text":"neutral parent text"}]})).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"replaced-parent"}))
+        .await
+        .unwrap();
+    let replaced = window
+        .base
+        .agents
+        .get(&SessionId::from("replaced-parent"))
+        .unwrap();
+    until_event(&replaced, completion_record).await;
+    let result = of_type(&replaced, completion_record).pop().unwrap();
+    window.call("session/prompt", json!({"sessionId":"replaced-parent","messageId":"replacement","freshContext":true,"contentBlocks":[{"type":"text","text":"echo context replacement"}]})).await.unwrap();
+    window
+        .call("session/wait", json!({"sessionId":"replaced-parent"}))
+        .await
+        .unwrap();
+    assert_eq!(window.call("session/delegated-completion/wake", json!({"sessionId":"replaced-parent","childSessionId":result["childSessionId"],"childTurnEndSeq":result["childTurnEndSeq"]})).await.unwrap(), json!({"status":"disposed"}));
+    assert_eq!(of_type(&replaced, "user/message").len(), 2);
+
+    for (parent_id, input, pending) in [
+        ("waiting-parent", "wait for a delegated answer", false),
+        ("waiting-deadline-parent", "wait for a slow delegate", true),
+    ] {
+        window
+            .call(
+                "session/prompt",
+                json!({"sessionId":parent_id,"messageId":"wait-prompt",
+            "contentBlocks":[{"type":"text","text":input}]}),
+            )
+            .await
+            .unwrap();
+        window
+            .call("session/wait", json!({"sessionId":parent_id}))
+            .await
+            .unwrap();
+        let replies: Vec<Value> = serde_json::from_slice(
+            &std::fs::read(dirs.state.join("delegation-replies.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replies.len(), if pending { 1 } else { 2 });
+        assert!(replies.iter().all(|reply| reply == &replies[0]));
+        assert_eq!(replies[0]["success"], true);
+        let result: Value = serde_json::from_str(replies[0]["content"].as_str().unwrap()).unwrap();
+        let child_id = result["childThreadId"].as_str().unwrap();
+        let child = window.base.agents.get(&SessionId::from(child_id)).unwrap();
+        assert_eq!(child.session().header()["parentSession"], parent_id);
+        until_event(&child, "user/message").await;
+        assert_eq!(of_type(&child, "user/message").len(), 1);
+        if pending {
+            assert_eq!(result["status"], "started");
+            assert_eq!(result["waitTimedOut"], true);
+            assert!(result["result"].is_null());
+            assert!(of_type(&child, "turn/end").is_empty());
+        } else {
+            assert_eq!(result["status"], "completed");
+            assert_eq!(result["result"], "echo child-only instructions");
+            let parent = window.base.agents.get(&SessionId::from(parent_id)).unwrap();
+            assert!(of_type(&parent, completion_record).is_empty());
+        }
+    }
+
+    for (parent_id, scope) in [
+        ("late-report-parent", "same"),
+        ("stopped-report-parent", "stop"),
+        ("fresh-report-parent", "fresh"),
+    ] {
+        window.call("session/prompt", json!({"sessionId":parent_id,"messageId":"held-wait","contentBlocks":[{"type":"text","text":"wait for a held report"}]})).await.unwrap();
+        let parent = window.base.agents.get(&SessionId::from(parent_id)).unwrap();
+        let first = dirs
+            .state
+            .join(format!("delegation-first-{parent_id}.json"));
+        let first: Value = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(bytes) = std::fs::read(&first)
+                    && let Ok(reply) = serde_json::from_slice(&bytes)
+                {
+                    break reply;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(first["success"], true);
+        let timed_out: Value = serde_json::from_str(first["content"].as_str().unwrap()).unwrap();
+        let child_id = timed_out["childThreadId"].as_str().unwrap();
+        assert_eq!(
+            timed_out,
+            json!({"status":"started","childThreadId":child_id,"waitTimedOut":true})
+        );
+        let child = window.base.agents.get(&SessionId::from(child_id)).unwrap();
+        assert_eq!(
+            of_type(&child, "plugin:hoh-window/delegated-wait-outcome"),
+            vec![json!({"sessionId":child_id,"outcome":{"status":"timed_out"}}),]
+        );
+        assert!(of_type(&child, "turn/end").is_empty());
+
+        if scope == "stop" {
+            window
+                .call("session/cancel", json!({"sessionId":parent_id}))
+                .await
+                .unwrap();
+            window
+                .call("session/wait", json!({"sessionId":parent_id}))
+                .await
+                .unwrap();
+            assert_eq!(
+                of_type(&parent, "turn/end")[0]["reason"]["reason"]["kind"],
+                "user"
+            );
+        } else if scope == "fresh" {
+            std::fs::write(dirs.state.join(format!("retry-delegation-{parent_id}")), "").unwrap();
+            window
+                .call("session/wait", json!({"sessionId":parent_id}))
+                .await
+                .unwrap();
+            window.call("session/prompt", json!({"sessionId":parent_id,"messageId":"new-context","freshContext":true,"contentBlocks":[{"type":"text","text":"echo context replacement"}]})).await.unwrap();
+            window
+                .call("session/wait", json!({"sessionId":parent_id}))
+                .await
+                .unwrap();
+        }
+
+        std::fs::write(
+            dirs.state
+                .join(format!("release-delegated-task-{child_id}")),
+            "",
+        )
+        .unwrap();
+        window
+            .call("session/wait", json!({"sessionId":child_id}))
+            .await
+            .unwrap();
+        until_event(&parent, completion_record).await;
+        let notice = of_type(&parent, completion_record).pop().unwrap();
+        assert_eq!(notice["childSessionId"], child_id);
+        assert_eq!(notice["report"]["result"], "echo held delegated report");
+        let wake = json!({"sessionId":parent_id,"childSessionId":child_id,"childTurnEndSeq":notice["childTurnEndSeq"]});
+
+        if scope == "same" {
+            assert_eq!(
+                window
+                    .call("session/delegated-completion/wake", wake.clone())
+                    .await
+                    .unwrap(),
+                json!({"status":"deferred"})
+            );
+            // Retry the same native request once the child is already terminal. The wait still
+            // returns its original timeout receipt, leaving delivery to the attributed wake.
+            std::fs::write(dirs.state.join(format!("retry-delegation-{parent_id}")), "").unwrap();
+            window
+                .call("session/wait", json!({"sessionId":parent_id}))
+                .await
+                .unwrap();
+            let replies: Vec<Value> = serde_json::from_slice(
+                &std::fs::read(dirs.state.join("delegation-replies.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(replies, vec![first.clone(), first]);
+        }
+
+        let expected = if scope == "same" {
+            "queued"
+        } else {
+            "disposed"
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                window
+                    .call("session/delegated-completion/wake", wake.clone())
+                    .await
+                    .unwrap(),
+                json!({"status":expected})
+            );
+        }
+        window
+            .call("session/wait", json!({"sessionId":parent_id}))
+            .await
+            .unwrap();
+        assert_eq!(of_type(&parent, completion_record).len(), 1);
+        assert_eq!(
+            of_type(&parent, "user/message")
+                .iter()
+                .filter(|message| message["source"]["kind"] == "delegated-completion")
+                .count(),
+            usize::from(scope == "same")
+        );
+        assert_eq!(
+            of_type(&child, "plugin:hoh-window/delegated-wait-outcome").len(),
+            1
+        );
+    }
+    window.close().await;
 }
 
 #[tokio::test]

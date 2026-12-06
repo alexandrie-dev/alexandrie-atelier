@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionDelegatedCompletionWakeResult",
+  "type": "object",
+  "properties": {
+    "status": {
+      "$ref": "#/$defs/DelegatedCompletionWakeStatus"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "$defs": {
+    "DelegatedCompletionWakeStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "steered",
+        "deferred",
+        "idle-only",
+        "unconfirmed",
+        "disposed"
+      ]
+    }
+  },
+  "x-method": "session/delegated-completion/wake"
+}

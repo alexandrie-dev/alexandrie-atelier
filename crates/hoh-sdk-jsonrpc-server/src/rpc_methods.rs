@@ -64,6 +64,11 @@ impl TitleCancellations {
 type MethodHandler =
     Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value, BoxError>> + Send + Sync>;
 type PromptListener = Arc<dyn Fn(&str, &str, &Value) + Send + Sync>;
+type ModelDelegationLauncher = Arc<
+    dyn Fn(crate::ModelDelegationRequest) -> BoxFuture<'static, Result<Value, BoxError>>
+        + Send
+        + Sync,
+>;
 
 struct MethodEntry {
     token: u64,
@@ -75,6 +80,7 @@ struct State {
     next_token: u64,
     methods: HashMap<String, MethodEntry>,
     prompt_listener: Option<(u64, PromptListener)>,
+    model_delegation: Option<ModelDelegationLauncher>,
 }
 
 /// GLUE-SHIM(4): decides one privileged call (`hoh_protocol::PRIVILEGED_METHODS`) in host mode.
@@ -96,6 +102,25 @@ pub struct HohRpcMethodRegistry {
 hoh_kernel::service!(pub HohRpcMethods: HohRpcMethodRegistry = "hohRpcMethods");
 
 impl HohRpcMethodRegistry {
+    pub(crate) fn set_model_delegation(&self, launch: ModelDelegationLauncher) {
+        lock(&self.state).model_delegation = Some(launch);
+    }
+
+    pub fn supports_model_delegation(&self) -> bool {
+        lock(&self.state).model_delegation.is_some()
+    }
+
+    pub async fn launch_model_delegation(
+        &self,
+        request: crate::ModelDelegationRequest,
+    ) -> Result<Value, BoxError> {
+        let launch = lock(&self.state)
+            .model_delegation
+            .clone()
+            .ok_or_else(|| error("Model delegation is unavailable."))?;
+        launch(request).await
+    }
+
     pub fn title_token(&self, id: &str) -> Arc<CancellationToken> {
         lock(&self.title_cancellations).token(id)
     }

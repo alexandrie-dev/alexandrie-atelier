@@ -208,8 +208,7 @@ function normalizeThreadTerminalUiState(state: ThreadTerminalUiState): ThreadTer
     terminalGroups.find((group) => group.terminalIds.includes(activeTerminalId))?.id ?? null;
 
   const normalized: ThreadTerminalUiState = {
-    // HoH (ui/T3-MAP.md): терминал выключен — ящик терминала не открывается (клавиши, действия, вкладки).
-    terminalOpen: false,
+    terminalOpen: state.terminalOpen,
     terminalHeight:
       Number.isFinite(state.terminalHeight) && state.terminalHeight > 0
         ? state.terminalHeight

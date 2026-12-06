@@ -93,6 +93,15 @@
       "items": {
         "$ref": "#/$defs/ExecutorRuntimeMode"
       }
+    },
+    "supportsPlanMode": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "supportsFreshContext": {
+      "type": "boolean"
     }
   },
   "required": [

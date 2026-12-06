@@ -10,6 +10,7 @@ import type { HohEngine } from './engine.ts';
 import type { EnvironmentPlatform } from './config.ts';
 import { HohHost } from './host.ts';
 import { pluginInventory } from './plugin-inventory.ts';
+import { supportsWorkspacePlanSave, supportsWorkspaceTextEditing } from './project-files.ts';
 import { installHohFetch, installHohXhr } from './http.ts';
 import { installHohWebSocket, socketMatcher } from './socket.ts';
 import { WireServer, type WireServerOptions } from './wire.ts';
@@ -40,7 +41,15 @@ export function installHohHost(options: InstallOptions) {
   const server = new WireServer(host.handlers(), options);
   const matches = socketMatcher(options.hostname ?? HOH_HOSTNAME);
   const restoreSocket = installHohWebSocket(server, matches, options.target);
-  const restoreFetch = installHohFetch(matches, options.target, (threadId, cursor, throughEntryId, view) => host.readTimeline(threadId, cursor, throughEntryId, view), options.platform);
+  const restoreFetch = installHohFetch(
+    matches, options.target, (threadId, cursor, throughEntryId, view) => host.readTimeline(threadId, cursor, throughEntryId, view),
+    options.platform, {
+      canSaveWorkspacePlan: supportsWorkspacePlanSave(options.engine, options.platform),
+      canEditWorkspaceText: supportsWorkspaceTextEditing(options.engine, options.platform),
+      localGitWrite: host.supportsGitWrite(),
+      localTerminal: host.supportsWorkspaceTerminals(),
+    },
+  );
   // T3 uploads a picture's bytes with XMLHttpRequest to the address it was given; the host keeps them.
   const restoreXhr = installHohXhr(matches, (method, pathname, contentType, body) =>
     method === 'POST' ? host.receiveUpload(pathname, contentType, body) : Promise.resolve({ status: 404 }), options.target);
@@ -48,6 +57,7 @@ export function installHohHost(options: InstallOptions) {
   (options.target ?? globalThis).__HOH_HOME__ = host.home;
   (options.target ?? globalThis).__HOH_SECRETARY_CHAT__ = host.secretaryChat;
   (options.target ?? globalThis).__HOH_CHAT_TITLES__ = host.chatTitles;
+  if (host.supportsProjectActions()) (options.target ?? globalThis).__HOH_PROJECT_ACTIONS__ = host.projectActions;
   (options.target ?? globalThis).__HOH_PLUGINS__ = pluginInventory(options.engine);
   if (options.pluginAuthoringSkill) {
     (options.target ?? globalThis).__HOH_PLUGIN_CREATOR__ = host.pluginCreator(options.pluginAuthoringSkill, options.pluginAuthoringGuide);
@@ -74,6 +84,7 @@ export function installHohHost(options: InstallOptions) {
       delete (options.target ?? globalThis).__HOH_PLUGINS__;
       delete (options.target ?? globalThis).__HOH_SECRETARY_CHAT__;
       delete (options.target ?? globalThis).__HOH_CHAT_TITLES__;
+      delete (options.target ?? globalThis).__HOH_PROJECT_ACTIONS__;
       delete (options.target ?? globalThis).__HOH_PLUGIN_CREATOR__;
       delete (options.target ?? globalThis).__HOH_EXTERNAL_IMAGE__;
       delete (options.target ?? globalThis).__HOH_MESSAGE_EDIT__;

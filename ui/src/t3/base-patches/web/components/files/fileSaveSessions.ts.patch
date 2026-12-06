@@ -1,23 +1,55 @@
 --- a/web/components/files/fileSaveSessions.ts
 +++ b/web/components/files/fileSaveSessions.ts
-@@ -21 +21,5 @@
+@@ -10,0 +11,2 @@
++  advanceProjectFileRevision,
++  clearProjectFileQueryData,
+@@ -21 +23,5 @@
 -export type FilePendingListener = (relativePath: string, pending: boolean) => void;
 +export type FilePendingListener = (
 +  relativePath: string,
 +  pending: boolean,
 +  saveError?: unknown,
 +) => void;
-@@ -70,0 +75,3 @@
+@@ -69,0 +76,3 @@
++      },
 +      onFailure: (error) => {
 +        for (const listener of listeners.keys()) listener(target.relativePath, true, error);
-+      },
-@@ -131,0 +139,3 @@
+@@ -131,0 +141,6 @@
 +    retry(target: FileSaveTarget): void {
 +      sessions.get(fileSaveKey(target))?.coordinator.flush();
 +    },
-@@ -177,0 +188,5 @@
-+}
++    discard(target: FileSaveTarget): boolean {
++      return sessions.get(fileSaveKey(target))?.coordinator.discard() ?? true;
++    },
+@@ -153,2 +168,6 @@
+-  persist: ({ environmentId, cwd, relativePath }, contents) =>
+-    runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
++  persist: async ({ environmentId, cwd, relativePath }, contents) => {
++    const expectedFileRevision = getUnsavedProjectFileQueryData(environmentId, cwd, relativePath)?.fileRevision;
++    if (environmentId === "hoh-local" && expectedFileRevision === undefined) {
++      throw new Error("Reload the file from disk before editing it.");
++    }
++    const result = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
+@@ -156,2 +175,7 @@
+-      input: { cwd, relativePath, contents },
+-    }),
++      input: { cwd, relativePath, contents, ...(expectedFileRevision ? { expectedFileRevision } : {}) },
++    }, { reportFailure: environmentId !== "hoh-local" });
++    if (result._tag === "Success" && result.value.fileRevision !== undefined) {
++      advanceProjectFileRevision(environmentId, cwd, relativePath, result.value.fileRevision);
++    }
++    return result;
++  },
+@@ -178,0 +203,12 @@
 +
 +/** Retries the latest unsaved contents without changing the editor draft. */
 +export function retryFileSaveSession(target: FileSaveTarget): void {
 +  fileSaveSessions.retry(target);
++}
++
++/** Cancels a pending draft before a fresh disk read. */
++export function discardFileSaveSession(target: FileSaveTarget): boolean {
++  if (!fileSaveSessions.discard(target)) return false;
++  clearProjectFileQueryData(target.environmentId, target.cwd, target.relativePath);
++  return true;
++}

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"session/delegated-completion/wake","method":"session/delegated-completion/wake","params":{"sessionId":"parent","childSessionId":"hoh-task-codex-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","childTurnEndSeq":14}}

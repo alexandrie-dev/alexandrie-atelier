@@ -17,6 +17,7 @@ pub mod terminal;
 mod tests;
 
 use hoh_error::{BoxError, SharedError};
+use hoh_util_workspace_path::identity::DirectoryIdentity;
 use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, thiserror::Error)]
@@ -446,6 +447,24 @@ impl SubprocessRuntime for LocalSubprocessRuntime {
         &self,
         spec: SubprocessTerminalSpawnSpec,
     ) -> SubprocessFuture<'_, SubprocessTerminalHandle> {
+        self.spawn_terminal_with_identity(spec, None)
+    }
+
+    fn spawn_bound_terminal(
+        &self,
+        spec: SubprocessTerminalSpawnSpec,
+        identity: DirectoryIdentity,
+    ) -> SubprocessFuture<'_, SubprocessTerminalHandle> {
+        self.spawn_terminal_with_identity(spec, Some(identity))
+    }
+}
+
+impl LocalSubprocessRuntime {
+    fn spawn_terminal_with_identity(
+        &self,
+        spec: SubprocessTerminalSpawnSpec,
+        identity: Option<DirectoryIdentity>,
+    ) -> SubprocessFuture<'_, SubprocessTerminalHandle> {
         Box::pin(async move {
             if spec.argv.first().is_none_or(String::is_empty) {
                 return Err(SubprocessError::new(
@@ -462,7 +481,8 @@ impl SubprocessRuntime for LocalSubprocessRuntime {
                 .clone()
                 .unwrap_or_else(process_inspector::create_process_inspector);
             let (mut handle, local) =
-                terminal::spawn_terminal(&self.ctx, spec, inspector, scope).await?;
+                terminal::spawn_terminal_in_directory(&self.ctx, spec, inspector, scope, identity)
+                    .await?;
             handle.done = self.watch_start(handle.done.clone(), generation)?;
             lock(&self.managed.terminals).push(local.clone());
             let state = Arc::downgrade(&self.managed);

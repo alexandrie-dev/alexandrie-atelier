@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use hoh_agent::{
-    Agent, AgentRegistry, AgentStatus, Agents, ExecutorSelection, stored_executor_binding,
+    Agent, AgentRegistry, AgentStatus, Agents, ExecutorSelection, bound_executor,
+    stored_executor_binding,
 };
 use hoh_error::BoxError;
 use hoh_kernel::{Cfg, Context, Inject, Logger, NoConfig, Plugin, Service};
@@ -32,15 +33,19 @@ use hoh_llm::{
 };
 use hoh_loader::ProfileContextKey;
 use hoh_protocol::{
-    ExecutorAccessGetParams, ExecutorAccessGetResult, ExecutorAccessMode, ExecutorAccessSetParams,
-    ExecutorAccessSetResult, ExecutorCommand, ExecutorCommandsParams, ExecutorCommandsResult,
-    ExecutorEffectiveAccess, ExecutorLimitsResult, ExecutorLimitsState, ExecutorParams,
-    ExecutorRuntimeMode, ExecutorSelectParams, ExecutorSessionAccess, ExecutorTitleCancelParams,
+    CommandOutputSnapshot, ExecutorAccessGetParams, ExecutorAccessGetResult, ExecutorAccessMode,
+    ExecutorAccessSetParams, ExecutorAccessSetResult, ExecutorCommand, ExecutorCommandOutputParams,
+    ExecutorCommandOutputResult, ExecutorCommandsParams, ExecutorCommandsResult,
+    ExecutorEffectiveAccess, ExecutorFeedbackUploadParams, ExecutorFeedbackUploadResult,
+    ExecutorLimitsResetParams, ExecutorLimitsResult, ExecutorLimitsState, ExecutorParams,
+    ExecutorPromptSuggestionParams, ExecutorPromptSuggestionResult, ExecutorRuntimeMode,
+    ExecutorSelectParams, ExecutorSessionAccess, ExecutorSessionRestartResult,
+    ExecutorSkillReadParams, ExecutorSkillReadResult, ExecutorTitleCancelParams,
     ExecutorTitleCancelResult, ExecutorTitleGenerateParams, ExecutorTitleGenerateResult,
-    ExecutorTrustGetParams, ExecutorTrustResult, ExecutorTrustSetParams, SessionInteractionMode,
-    SubagentStopParams, SubagentStopResult, WorkingDirectoryRootIdentity, WorkspaceAddParams,
-    WorkspaceAddResult, WorkspaceEntriesParams, WorkspaceEntriesResult, WorkspaceResolveParams,
-    WorkspaceResolveResult,
+    ExecutorTrustGetParams, ExecutorTrustResult, ExecutorTrustSetParams, SessionIdParams,
+    SessionInteractionMode, SubagentStopParams, SubagentStopResult, WorkingDirectoryRootIdentity,
+    WorkspaceAddParams, WorkspaceAddResult, WorkspaceEntriesParams, WorkspaceEntriesResult,
+    WorkspaceResolveParams, WorkspaceResolveResult,
 };
 use hoh_sdk_jsonrpc_server::HohRpcMethods;
 use hoh_session::{Session, SessionEvent, SessionId};
@@ -53,11 +58,15 @@ use crate::agent::access_text;
 use crate::contract::{
     AccessMode, Discovery, HarnessCommand, HarnessCommands, InteractionMode, VersionStatus,
 };
+use crate::executor::recorded_native;
 use crate::redact::{redact, redact_value};
 use crate::{
     Choices, ExternalHarnesses, ExternalHarnessesService, TitleRequest, TitleRouteBinding,
     TitleWorkspace, code,
 };
+
+#[cfg(target_os = "linux")]
+mod terminal;
 
 /// The file in the engine's profile folder that keeps the window's choices.
 pub const CHOICES_FILE: &str = "external-harness.json";
@@ -78,52 +87,68 @@ pub const FOLDERS_FILE: &str = "workspace-folders.json";
 
 const DISCOVER: &str = "hoh/executor/discover";
 const LIMITS: &str = "hoh/executor/limits";
+const LIMITS_RESET: &str = "hoh/executor/limits/reset";
 const SELECT: &str = "hoh/executor/select";
 const ACCESS_GET: &str = "hoh/executor/access/get";
 const ACCESS_SET: &str = "hoh/executor/access/set";
+const SESSION_RESTART: &str = "hoh/executor/session/restart";
+const FEEDBACK_UPLOAD: &str = "hoh/executor/feedback/upload";
+const PROMPT_SUGGESTION: &str = "hoh/executor/prompt-suggestion";
 const COMMANDS: &str = "hoh/executor/commands";
+const COMMAND_OUTPUT: &str = "hoh/executor/command-output";
+const SKILL_READ: &str = "hoh/executor/skill/read";
 const TRUST_GET: &str = "hoh/executor/trust/get";
 const TRUST_SET: &str = "hoh/executor/trust/set";
 const ENTRIES: &str = "hoh/workspace/entries";
 const ADD: &str = "hoh/workspace/add";
 const RESOLVE: &str = "hoh/workspace/resolve";
+#[cfg(target_os = "linux")]
+const TERMINAL: &str = "hoh/terminal";
 const FOLDER_CACHE_TTL: Duration = Duration::from_secs(30);
 const TITLE_GENERATE: &str = "hoh/executor/title/generate";
 const TITLE_ROUTE_UNAVAILABLE: &str =
     "CHAT_TITLE_ROUTE_UNAVAILABLE: The chat's native title route could not be verified.";
 pub(crate) const TITLE_ROUTE_RECORD: &str = "plugin:external-harness/title-route";
 const TITLE_CANCEL: &str = "hoh/executor/title/cancel";
-/// Keep input blocked until folder trust has been changed and its old processes stopped.
+/// Keep input blocked while an idle conversation's provider process is being retired.
 #[derive(Default)]
-struct TrustReservations(Vec<Arc<dyn Agent>>);
+struct IdleReservations(Vec<Arc<dyn Agent>>);
 
-impl TrustReservations {
-    fn reserve(&mut self, agent: Arc<dyn Agent>) -> Result<(), BoxError> {
-        agent.reserve_deletion().map_err(|_| -> BoxError {
-            "TRUST_REVOKE_BUSY: Wait for the conversation to finish before revoking folder trust.".into()
-        })?;
+impl IdleReservations {
+    fn reserve(&mut self, agent: Arc<dyn Agent>, busy: &'static str) -> Result<(), BoxError> {
+        agent
+            .reserve_deletion()
+            .map_err(|_| -> BoxError { busy.into() })?;
         self.0.push(agent);
         Ok(())
     }
 }
 
-impl Drop for TrustReservations {
+impl Drop for IdleReservations {
     fn drop(&mut self) {
         for agent in self.0.drain(..).rev() {
             agent.release_deletion();
         }
     }
 }
-const METHODS: [&str; 13] = [
+const METHODS: &[&str] = &[
     DISCOVER,
     LIMITS,
+    LIMITS_RESET,
     SELECT,
     ACCESS_GET,
     ACCESS_SET,
+    SESSION_RESTART,
+    FEEDBACK_UPLOAD,
+    PROMPT_SUGGESTION,
     COMMANDS,
+    COMMAND_OUTPUT,
+    SKILL_READ,
     ENTRIES,
     ADD,
     RESOLVE,
+    #[cfg(target_os = "linux")]
+    TERMINAL,
     TRUST_GET,
     TRUST_SET,
     TITLE_GENERATE,
@@ -237,8 +262,10 @@ impl Plugin for ExternalHarnessWindowPlugin {
             default_folder,
             saving: tokio::sync::Mutex::new(()),
             folder_calls: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(target_os = "linux")]
+            terminals: terminal::TerminalRegistry::start(&ctx)?,
         });
-        for method in METHODS {
+        for &method in METHODS {
             let window = window.clone();
             deps.methods.register(&ctx, method, move |params| {
                 let window = window.clone();
@@ -340,6 +367,8 @@ struct Window {
     saving: tokio::sync::Mutex<()>,
     /// Expensive composer calls, serialized and briefly cached by canonical folder.
     folder_calls: std::sync::Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<FolderCalls>>>>,
+    #[cfg(target_os = "linux")]
+    terminals: terminal::TerminalRegistry,
 }
 
 #[derive(Default)]
@@ -407,6 +436,42 @@ pub(crate) fn title_route_boundary(session: &Session) -> Option<hoh_session::Ses
         .map(|event| event.seq())
 }
 
+fn suggestion_turn(agent: &dyn Agent, turn_end_seq: u64) -> Option<String> {
+    if !agent
+            .model()
+            .current()
+            .is_some_and(|model| model.provider == "codex")
+        || !agent.inbox().next_turn().is_empty()
+        || !agent.inbox().next_step().is_empty()
+    {
+        return None;
+    }
+    let session = agent.session();
+    let events = session.own_events();
+    // A real side chat is a fork, with its own turn after the inherited prefix. Managed delegate
+    // children are the agent-driven chats T3 excludes, even after a later human message there.
+    if events.iter().any(|event| {
+        event.event_type() == "plugin:hoh-window/delegated-task"
+            && event.ignorable()
+            && event.data()["sessionId"] == session.id().as_ref()
+    }) {
+        return None;
+    }
+    let boundary = events.iter().rev().find(|event| {
+        matches!(event.event_type(), "turn/start" | "turn/end")
+            || (event.event_type() == crate::executor::BINDING_RECORD
+                && event.data()["freshContextMessageId"].as_str().is_some())
+    })?;
+    if boundary.event_type() != "turn/end"
+        || boundary.seq().get() != turn_end_seq
+        || boundary.data()["reason"]["kind"] != "completed"
+    {
+        return None;
+    }
+    let turn = boundary.data()["turn"].as_u64().filter(|turn| *turn > 0)?;
+    Some(format!("{}#{turn}", agent.id()))
+}
+
 async fn builtin_title(agent: &dyn Agent, prompt: String) -> Result<String, BoxError> {
     let route = agent
         .model()
@@ -460,15 +525,40 @@ impl Window {
                     .service()
                     .get(&params.executor)
                     .ok_or_else(|| format!("no external harness named \"{}\"", params.executor))?;
-                let (state, windows) = match harness.rate_limits().await {
-                    Ok(Some(windows)) => (ExecutorLimitsState::Available, windows),
-                    Ok(None) => (ExecutorLimitsState::Unavailable, Vec::new()),
-                    Err(_) => (ExecutorLimitsState::Failed, Vec::new()),
+                let (state, windows, reset_credits) = match harness.account_limits().await {
+                    Ok(Some(limits)) => (
+                        ExecutorLimitsState::Available,
+                        limits.windows,
+                        limits.reset_credits,
+                    ),
+                    Ok(None) => (ExecutorLimitsState::Unavailable, Vec::new(), None),
+                    Err(_) => (ExecutorLimitsState::Failed, Vec::new(), None),
                 };
                 Ok(serde_json::to_value(ExecutorLimitsResult {
                     state,
                     windows,
+                    reset_credits,
                 })?)
+            }
+            LIMITS_RESET => {
+                let params: ExecutorLimitsResetParams = parse(method, params)?;
+                if params.idempotency_key.trim().is_empty()
+                    || params
+                        .credit_id
+                        .as_deref()
+                        .is_some_and(|id| id.trim().is_empty())
+                {
+                    return Err("Invalid quota reset request.".into());
+                }
+                let harness = self
+                    .service()
+                    .get(&params.executor)
+                    .ok_or("Unknown executor.")?;
+                let result = harness
+                    .consume_reset_credit(params)
+                    .await
+                    .map_err(|error| redact(&error.message))?;
+                Ok(serde_json::to_value(result)?)
             }
             SELECT => self.select(parse(method, params)?).await,
             ACCESS_GET => {
@@ -481,6 +571,46 @@ impl Window {
             ACCESS_SET => Ok(serde_json::to_value(
                 self.access_set(parse(method, params)?).await?,
             )?),
+            SESSION_RESTART => {
+                let params: SessionIdParams = parse(method, params)?;
+                let restarted = self.restart_session(params.session_id).await?;
+                Ok(serde_json::to_value(ExecutorSessionRestartResult {
+                    restarted,
+                })?)
+            }
+            FEEDBACK_UPLOAD => {
+                let params = parse(method, params)?;
+                let feedback_id = self.upload_feedback(params).await?;
+                Ok(serde_json::to_value(ExecutorFeedbackUploadResult {
+                    feedback_id,
+                })?)
+            }
+            PROMPT_SUGGESTION => {
+                let text = self.prompt_suggestion(parse(method, params)?).await;
+                Ok(serde_json::to_value(ExecutorPromptSuggestionResult {
+                    text,
+                })?)
+            }
+            COMMAND_OUTPUT => {
+                let params: ExecutorCommandOutputParams = parse(method, params)?;
+                if params.session_id.trim().is_empty()
+                    || params.turn == 0
+                    || params.call_id.trim().is_empty()
+                    || params.call_id.len() > 512
+                    || params.call_id.chars().any(char::is_control)
+                {
+                    return Err("Invalid live command identity.".into());
+                }
+                let output = self
+                    .agents
+                    .get(&SessionId::from(params.session_id.as_str()))
+                    .and_then(|agent| agent.live_command_output(params.turn, &params.call_id))
+                    .map(|output| CommandOutputSnapshot {
+                        text: output.text,
+                        truncated: output.truncated,
+                    });
+                Ok(serde_json::to_value(ExecutorCommandOutputResult { output })?)
+            }
             TRUST_GET => {
                 let params: ExecutorTrustGetParams = parse(method, params)?;
                 if !matches!(params.executor.as_str(), "claude" | "codex") {
@@ -516,7 +646,7 @@ impl Window {
                 let folder = self.known_folder(&params.cwd).await?;
                 let profile = self.path.parent().ok_or("missing profile")?;
                 let mut sessions = Vec::new();
-                let mut reservations = TrustReservations::default();
+                let mut reservations = IdleReservations::default();
                 if !params.trust
                     && let Some(directories) = self.ctx.get::<WorkingDirectoryKey>()
                 {
@@ -527,7 +657,7 @@ impl Window {
                             continue;
                         }
                         let id = agent.session().id().to_string();
-                        reservations.reserve(agent)?;
+                        reservations.reserve(agent, "TRUST_REVOKE_BUSY: Wait for the conversation to finish before revoking folder trust.")?;
                         sessions.push(id);
                     }
                 }
@@ -551,6 +681,9 @@ impl Window {
             COMMANDS => Ok(serde_json::to_value(
                 self.commands(parse(method, params)?).await?,
             )?),
+            SKILL_READ => Ok(serde_json::to_value(
+                self.skill_read(parse(method, params)?).await?,
+            )?),
             ENTRIES => Ok(serde_json::to_value(
                 self.entries(parse(method, params)?).await?,
             )?),
@@ -559,6 +692,10 @@ impl Window {
             )?),
             RESOLVE => Ok(serde_json::to_value(
                 self.resolve_folder(parse(method, params)?).await?,
+            )?),
+            #[cfg(target_os = "linux")]
+            TERMINAL => Ok(serde_json::to_value(
+                self.terminal(parse(method, params)?).await?,
             )?),
             TITLE_GENERATE => {
                 let params: ExecutorTitleGenerateParams = parse(method, params)?;
@@ -595,6 +732,37 @@ impl Window {
             }
             _ => Err(format!("external harness window does not serve {method}").into()),
         }
+    }
+
+    async fn prompt_suggestion(&self, params: ExecutorPromptSuggestionParams) -> Option<String> {
+        let session_id = SessionId::from(params.session_id.as_str());
+        let agent = self.agents.get(&session_id)?;
+        let turn = suggestion_turn(agent.as_ref(), params.turn_end_seq)?;
+        // turn/end is published just before the driver enters its idle phase. Do not lose the
+        // composer's single request in that gap, or sample if another turn won the boundary.
+        if agent.status() != AgentStatus::Idle {
+            tokio::time::timeout(Duration::from_secs(2), agent.when_idle())
+                .await
+                .ok()?;
+            if suggestion_turn(agent.as_ref(), params.turn_end_seq).as_ref() != Some(&turn) {
+                return None;
+            }
+        }
+        let shared = self.service().shared("codex")?;
+        let control = shared.running_session(session_id.as_ref())?;
+        let text = control.prompt_suggestion(turn.clone()).await?;
+        let same_agent = self
+            .agents
+            .get(&session_id)
+            .is_some_and(|current| Arc::ptr_eq(&agent, &current));
+        let same_process = shared
+            .running_session(session_id.as_ref())
+            .is_some_and(|current| Arc::ptr_eq(&control, &current));
+        (same_agent
+            && same_process
+            && agent.status() == AgentStatus::Idle
+            && suggestion_turn(agent.as_ref(), params.turn_end_seq).as_ref() == Some(&turn))
+        .then(|| redact(&text))
     }
 
     async fn generate_title(
@@ -789,16 +957,61 @@ impl Window {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    async fn terminal(
+        &self,
+        params: hoh_protocol::WindowTerminalParams,
+    ) -> Result<hoh_protocol::WindowTerminalResult, BoxError> {
+        use hoh_protocol::WindowTerminalRequest;
+
+        if params.session_id.is_empty()
+            || params.session_id.len() > 256
+            || params.terminal_id.is_empty()
+            || params.terminal_id.len() > 128
+            || params.terminal_id.chars().any(char::is_control)
+        {
+            return Err("invalid terminal address".into());
+        }
+        let session_id = SessionId::from(params.session_id.as_str());
+        let owner = self.agents.get(&session_id);
+        let folder = if let WindowTerminalRequest::Open { expected_cwd, .. } = &params.request {
+            let agent = owner.as_ref().ok_or("terminal chat is unavailable")?;
+            let directories = self
+                .ctx
+                .get::<WorkingDirectoryKey>()
+                .ok_or("working directory service is unavailable")?;
+            let session = agent.session();
+            let requested = directories.get(session);
+            let folder = self.known_folder(&requested).await?;
+            let identity = directories
+                .binding_identity(session, &folder)
+                .ok_or("terminal chat folder has no recorded identity")?;
+            if expected_cwd.as_ref().is_some_and(|cwd| Path::new(cwd) != folder)
+                || directories.get(session) != requested
+                || !self
+                    .agents
+                    .get(&session_id)
+                    .is_some_and(|live| Arc::ptr_eq(&live, agent))
+            {
+                return Err("terminal chat folder changed or has no recorded identity".into());
+            }
+            Some(terminal::WorkingFolder {
+                cwd: folder.into_os_string().into_string()
+                    .map_err(|_| "terminal working directory is not UTF-8")?,
+                identity,
+            })
+        } else {
+            None
+        };
+        self.terminals.call(params, owner, folder).await
+    }
+
     /// `/` and `$` of the window: what the executor itself declares for a known folder, asked
     /// without a turn (masked like everything else the harness says).
     async fn commands(
         &self,
         params: ExecutorCommandsParams,
     ) -> Result<ExecutorCommandsResult, BoxError> {
-        let harness = self
-            .service()
-            .get(&params.executor)
-            .ok_or_else(|| format!("no external harness named \"{}\"", params.executor))?;
         // Without a folder: the engine's default one ("No project" of the window).
         let cwd = match params.cwd {
             Some(cwd) => cwd,
@@ -810,56 +1023,96 @@ impl Window {
                 .to_owned(),
         };
         let folder = self.known_folder(&cwd).await?;
-        let calls = self.folder_calls(&folder);
-        let mut calls = calls.lock().await;
-        let revision = harness.commands_revision(&folder);
-        let found = match calls
-            .commands
-            .get(&params.executor)
-            .and_then(|cached| cached.fresh_at(revision))
-        {
-            Some(found) => found,
-            None => {
-                // A real session may finish initialization while the safe probe is in flight.
-                // Retry against its in-memory snapshot until the revision around the answer is
-                // stable, so a probe can never be cached under the real snapshot's revision.
-                let mut answer_revision = revision;
-                let found = loop {
-                    let found = harness.commands(folder.clone()).await?;
-                    let current = harness.commands_revision(&folder);
-                    if current == answer_revision {
-                        break found;
-                    }
-                    answer_revision = current;
-                };
-                calls.commands.retain(|_, cached| cached.is_fresh());
-                calls.commands.insert(
-                    params.executor.clone(),
-                    Cached {
-                        at: Instant::now(),
-                        revision: answer_revision,
-                        value: found.clone(),
-                    },
-                );
-                found
-            }
-        };
-        let wire = |list: Vec<HarnessCommand>| {
+        let found = self.command_catalog(&params.executor, &folder).await?;
+        let wire = |list: Vec<HarnessCommand>, is_skill: bool| {
             list.into_iter()
                 .map(|command| ExecutorCommand {
                     name: redact(&command.name),
                     description: command.description.as_deref().map(redact),
                     argument_hint: command.argument_hint.as_deref().map(redact),
+                    preview_id: if is_skill {
+                        crate::skills::preview_id(&params.executor, &folder, &command)
+                    } else {
+                        None
+                    },
                 })
                 .collect()
         };
         Ok(ExecutorCommandsResult {
+            commands: wire(found.commands, false),
+            skills: wire(found.skills, true),
+            skills_error: found.skills_error.as_deref().map(redact),
             executor: params.executor,
             cwd,
-            commands: wire(found.commands),
-            skills: wire(found.skills),
-            skills_error: found.skills_error.as_deref().map(redact),
         })
+    }
+
+    async fn command_catalog(
+        &self,
+        executor: &str,
+        folder: &Path,
+    ) -> Result<HarnessCommands, BoxError> {
+        let harness = self
+            .service()
+            .get(executor)
+            .ok_or_else(|| format!("no external harness named {executor:?}"))?;
+        let calls = self.folder_calls(folder);
+        let mut calls = calls.lock().await;
+        let revision = harness.commands_revision(folder);
+        if let Some(found) = calls
+            .commands
+            .get(executor)
+            .and_then(|cached| cached.fresh_at(revision))
+        {
+            return Ok(found);
+        }
+
+        // A real session may finish initialization while the safe probe is in flight.
+        // Retry against its in-memory snapshot until the revision around the answer is
+        // stable, so a probe can never be cached under the real snapshot's revision.
+        let mut answer_revision = revision;
+        let found = loop {
+            let found = harness.commands(folder.to_owned()).await?;
+            let current = harness.commands_revision(folder);
+            if current == answer_revision {
+                break found;
+            }
+            answer_revision = current;
+        };
+        calls.commands.retain(|_, cached| cached.is_fresh());
+        calls.commands.insert(
+            executor.to_owned(),
+            Cached {
+                at: Instant::now(),
+                revision: answer_revision,
+                value: found.clone(),
+            },
+        );
+        Ok(found)
+    }
+
+    async fn skill_read(&self, params: ExecutorSkillReadParams) -> Result<ExecutorSkillReadResult, BoxError> {
+        const NOT_FOUND: &str = "This skill's instructions are unavailable for this provider and folder. Refresh the skills and try again.";
+        if !crate::skills::is_preview_id(&params.skill_id) {
+            return Err(NOT_FOUND.into());
+        }
+        let folder = self.known_folder(&params.cwd).await?;
+        let catalog = self.command_catalog(&params.executor, &folder).await?;
+        let source = catalog
+            .skills
+            .into_iter()
+            .find(|skill| {
+                crate::skills::preview_id(&params.executor, &folder, skill).as_deref()
+                    == Some(params.skill_id.as_str())
+            })
+            .and_then(|skill| skill.source_file)
+            .ok_or(NOT_FOUND)?;
+        let engine_home = self.engine_home.clone();
+        let contents = tokio::task::spawn_blocking(move || {
+            crate::skills::read(&source, &folder, &engine_home)
+        })
+        .await??;
+        Ok(ExecutorSkillReadResult { contents })
     }
 
     /// `@` of the window: entries of a known folder by relative path ([`crate::entries`]).
@@ -1052,6 +1305,12 @@ impl Window {
         if let Some(failure) = found.failure {
             value["failure"] = json!(failure);
         }
+        if let Some(supports_plan) = found.supports_plan_mode {
+            value["supportsPlanMode"] = json!(supports_plan);
+        }
+        if crate::executor::supports_fresh_context(executor) {
+            value["supportsFreshContext"] = json!(true);
+        }
         if let Some(modes) = found.supported_access_modes {
             value["supportedRuntimeModes"] =
                 json!(modes.into_iter().map(runtime_wire).collect::<Vec<_>>());
@@ -1124,6 +1383,56 @@ impl Window {
         })
     }
 
+    async fn upload_feedback(
+        &self,
+        params: ExecutorFeedbackUploadParams,
+    ) -> Result<String, BoxError> {
+        let session_id = SessionId::from(params.session_id.as_str());
+        let unavailable = "Send a message in this Codex chat before submitting feedback.";
+        let agent = self.agents.get(&session_id).ok_or(unavailable)?;
+        let events = agent.session().snapshot_events(None, None);
+        if bound_executor(&events) != Some("codex")
+            || !agent
+                .model()
+                .current()
+                .is_some_and(|route| route.provider == "codex")
+            || !recorded_native(&events).is_some_and(|id| id.as_ref() == params.native_session_id)
+        {
+            return Err("The confirmed Codex conversation no longer matches this chat.".into());
+        }
+        let shared = self.service().shared("codex").ok_or(unavailable)?;
+        let native = shared
+            .running_session(session_id.as_ref())
+            .filter(|session| session.is_running())
+            .ok_or(unavailable)?;
+        Ok(native
+            .upload_feedback(params.native_session_id, params.reason)
+            .await?)
+    }
+
+    async fn restart_session(&self, session_id: String) -> Result<bool, BoxError> {
+        let Some(agent) = self.agents.get(&SessionId::from(session_id.as_str())) else {
+            return Ok(false);
+        };
+        let Some(shared) = agent
+            .model()
+            .current()
+            .and_then(|route| self.service().shared(&route.provider))
+        else {
+            return Ok(false);
+        };
+        agent.reserve_provider_restart().map_err(|_| -> BoxError {
+            "Wait for the current agent turn, queued messages, and subagents to finish before restarting.".into()
+        })?;
+        let _reservation = IdleReservations(vec![agent]);
+        let processes = shared.retire_sessions(std::slice::from_ref(&session_id));
+        let restarted = !processes.is_empty();
+        for process in processes {
+            process.terminate(shared.terminate_grace()).await;
+        }
+        Ok(restarted)
+    }
+
     /// What conversation `id` runs with: its own executor, model and mode, from its binding in the
     /// engine, never from the choice for new chats. A live agent says it (the provider route of an
     /// external one is the harness's name); a stored one that is not open is known by the binding
@@ -1167,6 +1476,7 @@ impl Window {
                 running: None,
                 runtime_mode: None,
                 running_runtime_mode: None,
+                running_interaction_mode: None,
                 builtin,
                 pending: false,
             });
@@ -1178,6 +1488,7 @@ impl Window {
         let mode = shared.access_for(id.as_ref());
         let running_details = shared.running_mode_of(id.as_ref());
         let running = running_details.map(|(mode, _)| mode);
+        let claude = name == "claude";
         Ok(ExecutorSessionAccess {
             executor: Some(name),
             model: model.map(|model| redact(&model)),
@@ -1186,8 +1497,12 @@ impl Window {
             mode: Some(wire(mode)),
             running: running.map(wire),
             runtime_mode: Some(runtime_wire(mode)),
-            running_runtime_mode: running_details.map(|(mode, plan)| {
-                if plan {
+            running_interaction_mode: running_details.map(|(_, mode)| match mode {
+                InteractionMode::Plan => SessionInteractionMode::Plan,
+                InteractionMode::Default => SessionInteractionMode::Default,
+            }),
+            running_runtime_mode: running_details.map(|(mode, interaction)| {
+                if claude && interaction == InteractionMode::Plan {
                     hoh_protocol::ExecutorRunningRuntimeMode::Plan
                 } else {
                     match mode {
@@ -1794,6 +2109,7 @@ mod tests {
                 models: Vec::new(),
                 detail: Some("localized detail".into()),
                 supported_access_modes: None,
+                supports_plan_mode: None,
                 failure: Some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Version,
                     timeout_seconds: 20,
@@ -1820,6 +2136,7 @@ mod tests {
                 models: Vec::new(),
                 detail: Some("localized detail".into()),
                 supported_access_modes: None,
+                supports_plan_mode: None,
                 failure: Some(DiscoveryFailure::Timeout {
                     operation: DiscoveryOperation::Initialize,
                     timeout_seconds: 45,

@@ -8,7 +8,7 @@ import {
 import { Button } from '~/components/ui/button';
 import { usePrimaryEnvironment } from '~/state/environments';
 import {
-  externalUiError, installMarketplacePlugin, refreshExternalUiCatalog, refreshMarketplaceListings,
+  externalUiError, installMarketplacePlugin, readMarketplaceCover, refreshExternalUiCatalog, refreshMarketplaceListings,
   useExternalUiCatalog, useMarketplaceListings, type MarketplaceListing,
 } from './external-ui-sdk';
 import cabinetCover from './marketplace/cabinet.webp';
@@ -19,8 +19,34 @@ import { pages } from './pages';
 import './plugin-marketplace.css';
 
 const repository = 'https://github.com/alexandrie-dev/ah-plugins';
-const covers: Record<string, string> = { cabinet: cabinetCover, carousel: carouselCover };
+const bundledCovers: Record<string, string> = { cabinet: cabinetCover, carousel: carouselCover };
 const readmes: Record<string, string> = { cabinet: cabinetReadme, carousel: carouselReadme };
+
+function MarketplaceCover({ plugin, enabled }: { plugin: MarketplaceListing; enabled: boolean }) {
+  const [cover, setCover] = useState<{ plugin: MarketplaceListing; url: string } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    let url: string | undefined;
+    void readMarketplaceCover(plugin.id).then(result => {
+      if (active) {
+        url = result;
+        setCover({ plugin, url });
+      } else {
+        URL.revokeObjectURL(result);
+      }
+    }).catch(() => { /* Covers are optional. */ });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [plugin, enabled]);
+
+  const remoteCover = enabled && cover?.plugin === plugin ? cover.url : undefined;
+  const src = remoteCover ?? (Object.hasOwn(bundledCovers, plugin.id) ? bundledCovers[plugin.id] : undefined);
+  return src ? <img className="hoh-marketplace-card__cover" src={src} alt=""
+    onError={remoteCover ? () => setCover(current => current?.url === remoteCover ? null : current) : undefined} /> : null;
+}
 
 export function PluginMarketplace() {
   const { desktop, catalog, error: catalogError } = useExternalUiCatalog();
@@ -138,7 +164,7 @@ export function PluginMarketplace() {
           return (
             <article className="hoh-marketplace-card" key={plugin.id} aria-labelledby={`marketplace-${plugin.id}`}>
               <div className="hoh-marketplace-card__main">
-                {Object.hasOwn(covers, plugin.id) ? <img className="hoh-marketplace-card__cover" src={covers[plugin.id]} alt="" /> : null}
+                <MarketplaceCover plugin={plugin} enabled={supported && status === 'ready'} />
                 <div className="hoh-marketplace-card__body">
                   <div className="hoh-marketplace-card__title">
                     <h3 id={`marketplace-${plugin.id}`}>{plugin.name}</h3>

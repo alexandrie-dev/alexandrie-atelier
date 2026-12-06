@@ -1,5 +1,63 @@
 --- a/contracts/project.ts
 +++ b/contracts/project.ts
+@@ -157 +157 @@
+-  workspaceRoot: TrimmedNonEmptyString,
++  workspaceRoot: Schema.NonEmptyString,
+@@ -182 +182 @@
+-  workspaceRoot: TrimmedNonEmptyString,
++  workspaceRoot: Schema.NonEmptyString,
+@@ -191 +191 @@
+-  workspaceRoot: Schema.optional(TrimmedNonEmptyString),
++  workspaceRoot: Schema.optional(Schema.NonEmptyString),
 @@ -201 +201 @@
 -      description: "Threads and files are kept.",
 +      description: "Chats and files are kept.",
+@@ -242 +242 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -264 +264 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -299 +299 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -313 +313 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -359 +359 @@
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -390 +390 @@
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -421 +421 @@
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -441 +441 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -455,0 +456 @@
++  fileRevision: Schema.optionalKey(Schema.String),
+@@ -463,0 +465 @@
++  "file_changed",
+@@ -494 +496 @@
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -517 +519 @@
+-  cwd: TrimmedNonEmptyString,
++  cwd: Schema.NonEmptyString,
+@@ -519,0 +522 @@
++  expectedFileRevision: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+@@ -524,0 +528 @@
++  fileRevision: Schema.optionalKey(Schema.String),
+@@ -540 +544 @@
+-  workspaceRoot: TrimmedNonEmptyString,
++  workspaceRoot: Schema.NonEmptyString,
+@@ -559 +563 @@
+-    cwd: Schema.optional(TrimmedNonEmptyString),
++    cwd: Schema.optional(Schema.NonEmptyString),
+@@ -565,0 +570 @@
++    recoveryPath: Schema.optional(Schema.NonEmptyString),
+@@ -571 +576 @@
+-  constructor(props: ProjectFileFailureContext) {
++  constructor(props: ProjectFileFailureContext & { readonly recoveryPath?: string }) {

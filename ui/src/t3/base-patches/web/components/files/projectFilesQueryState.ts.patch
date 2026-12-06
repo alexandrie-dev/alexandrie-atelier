@@ -1,0 +1,22 @@
+--- a/web/components/files/projectFilesQueryState.ts
++++ b/web/components/files/projectFilesQueryState.ts
+@@ -90,0 +91 @@
++  fileRevision?: string,
+@@ -92,0 +94 @@
++  const revision = appAtomRegistry.get(atom)?.data.fileRevision ?? fileRevision;
+@@ -102,0 +105 @@
++      ...(revision === undefined ? {} : { fileRevision: revision }),
+@@ -104,0 +108,13 @@
++}
++
++export function advanceProjectFileRevision(
++  environmentId: EnvironmentId,
++  cwd: string,
++  relativePath: string,
++  fileRevision: string,
++): void {
++  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
++  const optimistic = appAtomRegistry.get(atom);
++  if (optimistic && !optimistic.saved) {
++    appAtomRegistry.set(atom, { ...optimistic, data: { ...optimistic.data, fileRevision } });
++  }

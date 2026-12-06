@@ -4,7 +4,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, memo, useId, useRef, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
@@ -22,6 +22,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   runtimeMode: RuntimeMode;
   currentRuntimeMode?: RuntimeMode | undefined;
   planAvailable?: boolean;
+  independentPlanMode?: boolean;
   planActive?: boolean;
   currentPlanActive?: boolean;
   onPlanToggle?: () => void;
@@ -49,15 +50,21 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const currentModeOption = props.currentRuntimeMode
     ? resolveRuntimeModeOption(props.currentRuntimeMode, messages)
     : runtimeModeOption;
-  const currentLabel = props.currentPlanActive ? "Plan" : currentModeOption.label;
-  const nextLabel = props.planActive ? "Plan" : runtimeModeOption.label;
+  const currentLabel = !props.independentPlanMode && props.currentPlanActive ? "Plan" : currentModeOption.label;
+  const nextLabel = !props.independentPlanMode && props.planActive ? "Plan" : runtimeModeOption.label;
   const chipLabel = props.currentRuntimeMode && currentLabel !== nextLabel
     ? `Current: ${currentLabel} · Next: ${nextLabel}`
     : nextLabel;
+  const planLabel = props.independentPlanMode
+    ? props.currentRuntimeMode && props.currentPlanActive !== props.planActive
+      ? props.planActive ? gt("Plan next") : gt("Plan now")
+      : props.planActive ? gt("Plan mode") : null
+    : null;
+  const displayedLabel = planLabel ? [chipLabel, planLabel].join(" · ") : chipLabel;
   const RuntimeModeIcon = currentModeOption.icon;
   // The chip opens the same Permissions toggle used in the model picker and the overflow menu.
   const permissionsTooltip = gt("Permissions: {mode}. {description}", {
-    mode: chipLabel,
+    mode: displayedLabel,
     description: currentModeOption.description,
   });
   const permissionsChip = (
@@ -79,7 +86,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
                   size={size}
                   // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.
                   className="ps-1.5"
-                  aria-label={gt("Permissions: {mode}", { mode: chipLabel })}
+                  aria-label={gt("Permissions: {mode}", { mode: displayedLabel })}
                 />
               }
             />
@@ -95,18 +102,22 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
             data-composer-control-label
             className={accessDisplay === "icon" ? "sr-only" : undefined}
           >
-            {chipLabel}
+            {displayedLabel}
           </span>
         </TooltipTrigger>
         <TooltipPopup side="top">{permissionsTooltip}</TooltipPopup>
       </Tooltip>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
-        {props.planAvailable ? <MenuPrimitive.Item onClick={props.onPlanToggle}>Plan {props.planActive ? "✓" : ""}</MenuPrimitive.Item> : null}
+        {props.planAvailable ? (
+          <MenuCheckboxItem checked={props.planActive ?? false} onCheckedChange={props.onPlanToggle}>
+            <T>Plan mode</T>
+          </MenuCheckboxItem>
+        ) : null}
         <ComposerPermissionsSection
           runtimeMode={props.runtimeMode}
           runtimeModeOptions={props.runtimeModeOptions}
           onRuntimeModeChange={props.onRuntimeModeChange}
-          onReselect={props.planActive ? props.onPlanToggle : undefined}
+          onReselect={props.planActive && !props.independentPlanMode ? props.onPlanToggle : undefined}
         />
       </MenuPopup>
     </Menu>

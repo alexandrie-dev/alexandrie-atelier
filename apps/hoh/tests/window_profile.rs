@@ -1560,64 +1560,46 @@ async fn first_run_rules_survive_an_engine_restart() {
 }
 
 #[tokio::test]
-async fn a_model_change_is_published_only_after_it_is_saved() {
+async fn a_failed_save_of_the_model_is_retried_until_it_succeeds() {
     let root = tempfile::tempdir().unwrap();
     write_profile(root.path(), "http://127.0.0.1:9/v1");
-    let saved = root.path().join("home/profiles/window/model-settings.json");
+    let profile_dir = root.path().join("home/profiles/window");
     let mut seen = Vec::new();
     let mut child = command(root.path()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
     send(&mut stdin, host_initialize(&window_workspace(root.path()))).await;
     receive_until(&mut stdout, &mut seen, |frame| frame["id"] == "initialize").await;
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":"before","method":"hoh/settings/get","params":{}}),
-    )
-    .await;
-    let before = receive_until(&mut stdout, &mut seen, |frame| frame["id"] == "before").await;
-    assert!(before["result"]["model"].is_object(), "{before}");
-
-    // An atomic file replacement cannot overwrite a directory, even when tests run as root.
-    std::fs::create_dir(&saved).unwrap();
-    let model = json!({"baseUrl":"http://127.0.0.1:9/v1","model":"retried-model"});
-    let refused = call_privileged(
-        &mut stdin,
-        &mut stdout,
-        &mut seen,
-        "set-blocked",
-        "hoh/settings/set",
-        json!({"model":model}),
-        "allowed-once",
-    )
-    .await;
-    assert!(refused.get("error").is_some(), "{refused}");
-    assert!(saved.is_dir());
-    send(
-        &mut stdin,
-        json!({"jsonrpc":"2.0","id":"after-failure","method":"hoh/settings/get","params":{}}),
-    )
-    .await;
-    let after = receive_until(&mut stdout, &mut seen, |frame| {
-        frame["id"] == "after-failure"
-    })
-    .await;
-    assert_eq!(after["result"]["model"], before["result"]["model"]);
-
-    std::fs::remove_dir(&saved).unwrap();
+    let permissions = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+    // The profile folder stops accepting files, then the user changes the model.
+    std::fs::set_permissions(&profile_dir, permissions(0o500)).unwrap();
     let changed = call_privileged(
         &mut stdin,
         &mut stdout,
         &mut seen,
-        "set-retried",
+        "set",
         "hoh/settings/set",
-        json!({"model":model}),
+        json!({"model":{"baseUrl":"http://127.0.0.1:9/v1","model":"retried-model"}}),
         "allowed-once",
     )
     .await;
-    assert_eq!(changed["result"]["model"], model, "{changed}");
+    assert!(changed.get("result").is_some(), "{changed}");
+    let saved = profile_dir.join("model-settings.json");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!saved.exists(), "the save cannot have succeeded yet");
+    std::fs::set_permissions(&profile_dir, permissions(0o700)).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !saved.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the failed save was never retried");
     let on_disk: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-    assert_eq!(on_disk, model);
+    assert_eq!(
+        on_disk,
+        json!({"baseUrl":"http://127.0.0.1:9/v1","model":"retried-model"})
+    );
     drop(stdin);
     assert_eq!(child.wait().await.unwrap().code(), Some(0));
 }

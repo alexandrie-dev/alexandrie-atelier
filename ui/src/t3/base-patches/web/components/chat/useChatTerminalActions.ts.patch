@@ -1,0 +1,7 @@
+--- a/web/components/chat/useChatTerminalActions.ts
++++ b/web/components/chat/useChatTerminalActions.ts
+@@ -112 +112 @@
+-    readEnvironmentScope(environmentId, AuthTerminalOperateScope);
++    activeThreadRef !== null && readEnvironmentScope(environmentId, AuthTerminalOperateScope);
+@@ -420,0 +421 @@
++      if (!activeThreadRef) return false;

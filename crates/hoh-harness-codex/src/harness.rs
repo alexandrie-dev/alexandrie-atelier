@@ -9,12 +9,13 @@ use futures_util::future::BoxFuture;
 #[cfg(unix)]
 use hoh_external_harness::TitleRequest;
 use hoh_external_harness::{
-    AccessMode, AuthState, Discovery, ExecutorLimitWindow, ExternalHarness, HarnessCommand,
-    HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy, HarnessResult,
-    ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits, VersionStatus,
-    code,
+    AccessMode, AccountLimits, AuthState, Discovery, ExecutorLimitWindow,
+    ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorResetCredits, ExternalHarness,
+    HarnessCommand, HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy,
+    HarnessResult, ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits,
+    VersionStatus, code,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::permissions::mode_settings;
 use crate::session::{CodexSession, StartSettings};
@@ -243,6 +244,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
         detail: None,
         warning: None,
         supported_access_modes: None,
+        supports_plan_mode: None,
         failure: None,
     };
     let supervisor = config
@@ -263,6 +265,7 @@ async fn discover_codex(config: CodexConfig) -> (Discovery, VersionStatus) {
             found.models = models_from(probe.models);
             found.models_complete = (!probe.models_complete).then_some(false);
             found.supported_access_modes = probe.supported_access_modes;
+            found.supports_plan_mode = probe.supports_plan_mode;
             match auth_from(&probe.account) {
                 Ok(auth) => found.auth = auth,
                 Err(detail) => found.detail = Some(detail.to_owned()),
@@ -414,9 +417,40 @@ fn skills_from(answer: &Value, cwd: &str) -> HarnessResult<Vec<HarnessCommand>> 
                 name: name.to_owned(),
                 description,
                 argument_hint: None,
+                source_file: skill["path"].as_str().map(PathBuf::from),
             })
         })
         .collect())
+}
+
+fn reset_credits(response: &Value) -> Option<ExecutorResetCredits> {
+    let bank = response.get("rateLimitResetCredits")?;
+    let count = u32::try_from(bank.get("availableCount")?.as_u64()?).ok()?;
+    let next = bank
+        .get("credits")
+        .and_then(Value::as_array)
+        .and_then(|credits| {
+            credits
+                .iter()
+                .filter(|credit| credit.get("status").and_then(Value::as_str) == Some("available"))
+                .filter_map(|credit| {
+                    let id = credit
+                        .get("id")?
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())?;
+                    let expires_at = credit
+                        .get("expiresAt")
+                        .and_then(Value::as_u64)
+                        .filter(|seconds| *seconds > 0 && *seconds <= 8_640_000_000_000);
+                    Some((id, expires_at))
+                })
+                .min_by_key(|(_, expires_at)| expires_at.unwrap_or(u64::MAX))
+        });
+    Some(ExecutorResetCredits {
+        available_count: count,
+        next_credit_id: next.map(|(id, _)| id.to_owned()),
+        next_expires_at: next.and_then(|(_, expires_at)| expires_at),
+    })
 }
 
 impl ExternalHarness for CodexHarness {
@@ -448,11 +482,22 @@ impl ExternalHarness for CodexHarness {
             )
             .await?;
             Ok(HarnessCommands {
-                commands: vec![HarnessCommand {
-                    name: "goal".to_owned(),
-                    description: Some("Set or manage a persistent goal for this chat".to_owned()),
-                    argument_hint: Some("<objective> | pause | resume | clear".to_owned()),
-                }],
+                commands: vec![
+                    HarnessCommand {
+                        name: "goal".to_owned(),
+                        description: Some(
+                            "Set or manage a persistent goal for this chat".to_owned(),
+                        ),
+                        argument_hint: Some("<objective> | pause | resume | clear".to_owned()),
+                        source_file: None,
+                    },
+                    HarnessCommand {
+                        name: "feedback".to_owned(),
+                        description: Some("Send feedback and chat logs to OpenAI".to_owned()),
+                        argument_hint: Some("[reason]".to_owned()),
+                        source_file: None,
+                    },
+                ],
                 skills: skills_from(&result, cwd_string)?,
                 skills_error: None,
             })
@@ -460,18 +505,58 @@ impl ExternalHarness for CodexHarness {
     }
 
     fn rate_limits(&self) -> BoxFuture<'static, HarnessResult<Option<Vec<ExecutorLimitWindow>>>> {
+        let limits = self.account_limits();
+        Box::pin(async move { Ok(limits.await?.map(|limits| limits.windows)) })
+    }
+
+    fn account_limits(&self) -> BoxFuture<'static, HarnessResult<Option<AccountLimits>>> {
         let config = self.config.clone();
         Box::pin(async move {
             let config = config.with_installation().await?;
             let cwd = std::env::temp_dir();
             let supervisor = spawn(&config, &cwd)?;
-            let response = CodexSession::read_rate_limits(
+            let response = CodexSession::account_request(
                 supervisor,
                 config.request_timeout,
                 cwd.to_string_lossy().into_owned(),
+                "account/rateLimits/read",
+                Value::Null,
             )
             .await?;
-            Ok(Some(rate_limit_windows(&response)))
+            Ok(Some(AccountLimits {
+                windows: rate_limit_windows(&response),
+                reset_credits: reset_credits(&response),
+            }))
+        })
+    }
+
+    fn consume_reset_credit(
+        &self,
+        params: ExecutorLimitsResetParams,
+    ) -> BoxFuture<'static, HarnessResult<ExecutorLimitsResetResult>> {
+        let config = self.config.clone();
+        Box::pin(async move {
+            let config = config.with_installation().await?;
+            let cwd = std::env::temp_dir();
+            let supervisor = spawn(&config, &cwd)?;
+            let mut request = json!({"idempotencyKey": params.idempotency_key});
+            if let Some(id) = params.credit_id {
+                request["creditId"] = Value::String(id);
+            }
+            let response = CodexSession::account_request(
+                supervisor,
+                config.request_timeout,
+                cwd.to_string_lossy().into_owned(),
+                "account/rateLimitResetCredit/consume",
+                request,
+            )
+            .await?;
+            serde_json::from_value(response).map_err(|_| {
+                HarnessFailure::new(
+                    code::PROTOCOL,
+                    "Codex returned an invalid quota reset result.",
+                )
+            })
         })
     }
 
@@ -507,12 +592,6 @@ impl ExternalHarness for CodexHarness {
     ) -> BoxFuture<'static, HarnessResult<Started>> {
         let config = self.config.clone();
         Box::pin(async move {
-            if params.interaction_mode == hoh_external_harness::InteractionMode::Plan {
-                return Err(HarnessFailure::new(
-                    code::POLICY_UNAVAILABLE,
-                    "Plan mode for Codex is coming soon",
-                ));
-            }
             let config = config.with_installation().await?;
             let cwd = PathBuf::from(&params.cwd);
             let mut process = app_server_spec(&config, &cwd, trusted);
@@ -524,6 +603,7 @@ impl ExternalHarness for CodexHarness {
             let started = CodexSession::start(
                 supervisor,
                 StartSettings {
+                    hoh_session_id: params.session_id,
                     event_queue: config.event_queue,
                     request_timeout: config.request_timeout,
                     access,
@@ -531,7 +611,9 @@ impl ExternalHarness for CodexHarness {
                     trusted,
                     model: params.model,
                     effort: params.effort,
+                    interaction_mode: params.interaction_mode,
                     service_tier: params.service_tier.filter(|tier| tier == "fast"),
+                    managed_delegation: params.managed_delegation,
                     resume,
                 },
                 #[cfg(unix)]

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -32,7 +33,8 @@ fn log(value: &Value) {
         .append(true)
         .open(path)
         .unwrap();
-    writeln!(file, "{value}").unwrap();
+    // Managed parent and child processes can write to the same trace.
+    file.write_all(format!("{value}\n").as_bytes()).unwrap();
 }
 
 fn finish_turn(status: &str) {
@@ -114,6 +116,7 @@ fn main() {
         return;
     }
     let scenario = std::env::var("CODEX_STUB_SCENARIO").unwrap_or_else(|_| "stream".into());
+    let plan_modes = scenario == "plan-supported" || std::env::var("CODEX_STUB_PLAN").as_deref() == Ok("1");
     let title_home = || std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
     let shared_home =
         || std::path::PathBuf::from(std::env::var_os("CODEX_STUB_SHARED_HOME").unwrap());
@@ -200,6 +203,9 @@ fn main() {
     let mut late_interrupt: Option<Value> = None;
     let delayed_turn_active = Arc::new(AtomicBool::new(false));
     let mut turn_count = 0_u8;
+    let mut isolated_thread = String::new();
+    let mut active_delegate_mode = None::<String>;
+    let mut deferred_suggestion = None;
     let persisted_pause = Path::new(&std::env::var("CODEX_STUB_LOG").unwrap_or_default())
         .with_extension("goal-paused");
     let goal_file = persisted_pause.with_extension("goal.json");
@@ -223,6 +229,10 @@ fn main() {
         goal = serde_json::from_slice(&saved_goal).unwrap();
     }
     let mut supervised_cwd = None;
+    let mut scoped_command = None;
+    let mut pending_scope_command = None;
+    let mut scoped_files = HashSet::new();
+    let mut pending_scope_files = None;
     let mut live_thread = false;
     let discovery = (scenario == "discovery-fixture").then(|| {
         let path =
@@ -358,6 +368,14 @@ fn main() {
                 });
                 send(json!({"id": id, "result": {
                     "rateLimits": main,
+                    "rateLimitResetCredits": {
+                        "availableCount": 3,
+                        "credits": [
+                            {"id": "used", "status": "redeemed", "expiresAt": 1796500000},
+                            {"id": "later-credit", "status": "available", "expiresAt": 1798000000},
+                            {"id": "next-credit", "status": "available", "expiresAt": 1797000000}
+                        ]
+                    },
                     "rateLimitsByLimitId": {
                         "codex": main,
                         "review": {
@@ -368,6 +386,14 @@ fn main() {
                         },
                     },
                 }}));
+            }
+            Some("account/rateLimitResetCredit/consume") => {
+                let outcome = if message["params"]["creditId"].is_null() {
+                    "reset"
+                } else {
+                    "alreadyRedeemed"
+                };
+                send(json!({"id": id, "result": {"outcome": outcome}}));
             }
             Some("skills/list") if scenario == "workspace-catalogs" => {
                 let cwd = message["params"]["cwds"][0].as_str().unwrap();
@@ -388,7 +414,7 @@ fn main() {
                 send(json!({"id":id,"result":{"data":[
                     {"cwd":"/other-workspace","skills":[{"name":"other","enabled":true}]},
                     {"cwd":cwd,"skills":[
-                        {"name":"review","enabled":true,"description":"Review changes"},
+                        {"name":"review","enabled":true,"description":"Review changes","path":Path::new(cwd).join(".agents/skills/review/SKILL.md")},
                         {"name":"review","enabled":true,"description":"Duplicate entry"},
                         {"name":"disabled","enabled":false},
                         {"name":"not a token","enabled":true}
@@ -412,6 +438,13 @@ fn main() {
                     config["openai_base_url"] = json!("https://gateway.example.invalid/v1");
                 }
                 send(json!({"id":id,"result":{"config":config}}));
+            }
+            Some("collaborationMode/list") => {
+                if plan_modes {
+                    send(json!({"id":id,"result":{"data":[{"name":"Default","mode":"default"},{"name":"Plan","mode":"plan"}]}}));
+                } else {
+                    send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
+                }
             }
             Some("configRequirements/read") if scenario == "unreported-policy" => {
                 send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
@@ -480,14 +513,50 @@ fn main() {
             }
             Some("thread/start") => {
                 live_thread = true;
+                let thread = if scenario == "fresh-context" {
+                    isolated_thread = std::fs::read_to_string("reuse-old-native-context")
+                        .unwrap_or_else(|_| format!("thread-fresh-{}", std::process::id()));
+                    isolated_thread.as_str()
+                } else {
+                    "thread-stub"
+                };
                 let provider = if scenario == "title-custom-thread" {
                     "custom"
                 } else {
                     "openai"
                 };
-                send(
-                    json!({"id":id,"result":{"thread":{"id":"thread-stub"},"modelProvider":provider}}),
+                send(json!({"id":id,"result":{"thread":{"id":thread},"modelProvider":provider}}));
+            }
+            Some("feedback/upload") => {
+                if scenario == "feedback-unsupported" {
+                    send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
+                } else {
+                    send(json!({"id":id,"result":{"threadId":"fixture-feedback-id"}}));
+                }
+            }
+            Some("thread/sample") if scenario.starts_with("prompt-suggestion") => {
+                let expected = message["params"]["expectedTurnId"].as_str().unwrap();
+                assert_eq!(expected, format!("sample-turn-{turn_count}"));
+                assert_eq!(message["params"]["threadId"], "thread-stub");
+                assert_eq!(message["params"]["effort"], "low");
+                assert_eq!(
+                    message["params"]["prompt"],
+                    "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing."
                 );
+                if scenario == "prompt-suggestion-unsupported" {
+                    send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
+                } else if turn_count == 2 {
+                    deferred_suggestion = Some(
+                        json!({"id":id,"result":{"sourceTurnId":expected,"text":"An outdated prediction"}}),
+                    );
+                } else {
+                    let text = if turn_count == 3 {
+                        "Delegated task imitation"
+                    } else {
+                        " Add a regression test "
+                    };
+                    send(json!({"id":id,"result":{"sourceTurnId":expected,"text":text}}));
+                }
             }
             Some("thread/resume") => {
                 if scenario == "resume-crash" {
@@ -532,6 +601,9 @@ fn main() {
                 } else {
                     thread
                 };
+                if scenario == "fresh-context" {
+                    isolated_thread = returned.to_owned();
+                }
                 let turns = if scenario == "resume-invalid-frame"
                     || (scenario == "resume-large-history"
                         && message["params"]["excludeTurns"] != true)
@@ -701,6 +773,37 @@ fn main() {
                 send(json!({"method":"thread/goal/cleared","params":{"threadId":"thread-stub"}}));
                 send(json!({"id": id, "result": {"cleared": cleared}}));
             }
+            Some("turn/start") if scenario.starts_with("prompt-suggestion") => {
+                turn_count += 1;
+                let turn_id = format!("sample-turn-{turn_count}");
+                let turn = json!({"id":turn_id,"status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}),
+                );
+                if let Some(reply) = deferred_suggestion.take() {
+                    send(reply);
+                }
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":turn_id,"status":"completed"}}}),
+                );
+            }
+            Some("turn/start") if scenario == "fresh-context" => {
+                assert_eq!(message["params"]["threadId"], isolated_thread);
+                turn_count += 1;
+                let turn_id = format!("turn-fresh-{turn_count}");
+                let turn = json!({"id":turn_id,"status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":isolated_thread,"turn":turn}}),
+                );
+                send(
+                    json!({"method":"item/completed","params":{"threadId":isolated_thread,"turnId":turn_id,"item":{"id":"fresh-answer","type":"agentMessage","phase":"final_answer","text":format!("Answer from {isolated_thread}")}}}),
+                );
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":isolated_thread,"turn":{"id":turn_id,"status":"completed"}}}),
+                );
+            }
             Some("turn/start") if scenario.starts_with("goal-") => {
                 turn_count += 1;
                 if scenario == "goal-stop-start-rejected" {
@@ -742,6 +845,101 @@ fn main() {
                     "turn":{"id":"turn-stub","status":"completed"}}}),
                 );
                 send(json!({"id":id,"result":{"turn":{"id":"turn-stub","status":"inProgress"}}}));
+            }
+            Some("turn/start") if plan_modes && message["params"]["collaborationMode"]["mode"] == "plan" => {
+                let turn = json!({"id":"turn-stub","status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}));
+                send(json!({"method":"turn/plan/updated","params":{"threadId":"thread-stub","turnId":"turn-stub","plan":[{"step":"Inspect the workspace","status":"inProgress"}]}}));
+                send(json!({"method":"item/completed","params":{"threadId":"thread-child","turnId":"child-turn","item":{"type":"plan","id":"child-plan","text":"Child work stays separate."}}}));
+                send(json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{"type":"plan","id":"plan-native","text":"# Proposed plan\n\n1. Inspect the workspace.\n2. Add the verification."}}}));
+                send(json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"completed","items":[]}}}));
+            }
+            Some("turn/start") if scenario == "plan-supported" => {
+                let turn = json!({"id":"turn-stub","status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}));
+                send(json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"completed","items":[]}}}));
+            }
+            Some("turn/start") if scenario == "delegated-steering" => {
+                turn_count += 1;
+                let text = message["params"]["input"][0]["text"].as_str().unwrap();
+                let mode = text.strip_prefix("Start active delegated report ");
+                let turn_id = mode.map_or_else(
+                    || format!("delegate-result-{turn_count}"),
+                    |mode| format!("active-delegate-{mode}"),
+                );
+                let turn = json!({"id":turn_id,"status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(
+                    json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}),
+                );
+                if let Some(mode) = mode {
+                    active_delegate_mode = Some(mode.to_owned());
+                    send(
+                        json!({"id":"active-delegate","method":"item/tool/call","params":{
+                            "threadId":"thread-stub","turnId":turn_id,"callId":"task-call-active","tool":"delegate_task",
+                            "arguments":{"task":"Provide the scoped report","title":"Scoped active report","mode":"async"},
+                        }}),
+                    );
+                } else {
+                    let result = if text == "Provide the scoped report" {
+                        "Only this delegated report"
+                    } else {
+                        text
+                    };
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":turn_id,
+                        "item":{"id":"delegate-report","type":"agentMessage","text":result,"phase":"final_answer"}}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":turn_id,"status":"completed"}}}),
+                    );
+                }
+            }
+            Some("turn/steer") if scenario == "delegated-steering" => {
+                let mode = active_delegate_mode
+                    .as_deref()
+                    .expect("an addressed parent turn");
+                let target = format!("active-delegate-{mode}");
+                assert_eq!(message["params"]["threadId"], "thread-stub");
+                assert_eq!(message["params"]["expectedTurnId"], target);
+                let text = message["params"]["input"][0]["text"].as_str().unwrap();
+                if text == "Finish the active delegate turn" {
+                    send(json!({"id":id,"result":{"turnId":target}}));
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":target,"status":"completed"}}}),
+                    );
+                    active_delegate_mode = None;
+                } else {
+                    assert!(text.contains("Only this delegated report"));
+                    match mode {
+                        "accept" => send(json!({"id":id,"result":{"turnId":target}})),
+                        "reject" => send(
+                            json!({"id":id,"error":{"code":-32600,"message":"Turn declined the report"}}),
+                        ),
+                        "uncertain" => send(
+                            json!({"id":id,"error":{"code":-32603,"message":"Receipt unavailable"}}),
+                        ),
+                        _ => panic!("Unknown fixture mode {mode}"),
+                    }
+                }
+            }
+            Some("turn/start") if scenario == "steering" => {
+                let turn = json!({"id":"turn-stub","status":"inProgress"});
+                send(json!({"id":id,"result":{"turn":turn}}));
+                send(json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":turn}}));
+            }
+            Some("turn/steer") if scenario == "steering" => {
+                assert_eq!(message["params"]["threadId"], "thread-stub");
+                assert_eq!(message["params"]["expectedTurnId"], "turn-stub");
+                if message["params"]["input"][0]["text"] == "Refuse this steer" {
+                    send(json!({"id":id,"error":{"code":-32600,"message":"Codex rejected the steering input"}}));
+                    continue;
+                }
+                assert_eq!(message["params"]["input"], json!([{"type":"text","text":"Use the live turn"}]));
+                send(json!({"id":id,"result":{"turnId":"turn-stub"}}));
+                send(json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"completed","items":[]}}}));
             }
             Some("turn/start") if scenario == "recorded-turn" => {
                 let turn = json!({"id":"turn-stub","status":"inProgress"});
@@ -932,6 +1130,96 @@ fn main() {
                 send(
                     json!({"method":"turn/started","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"inProgress","startedAt":1}}}),
                 );
+                if scenario == "question-attachments" {
+                    send(
+                        json!({"id":"question-with-files","method":"item/tool/requestUserInput","params":{
+                            "threadId":"thread-stub", "turnId":"turn-stub", "itemId":"question-with-files",
+                            "questions":[
+                                {"id":"file-question","header":"Evidence","question":"Which text file should I read?","options":[{"label":"Use this file"}]},
+                                {"id":"image-question","header":"Screenshot","question":"Which screenshot should I inspect?","options":[]},
+                            ]
+                        }}),
+                    );
+                    continue;
+                }
+                if scenario == "scoped-approval" {
+                    let input = message["params"]["input"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    let command = if input.contains("different command") {
+                        "printf different"
+                    } else {
+                        "printf same"
+                    };
+                    if scoped_command == Some(command) {
+                        log(&json!({"stubEvent":"reused-exact-session-grant","command":command}));
+                        finish_turn("completed");
+                        continue;
+                    }
+                    let offered = if input.contains("different command") {
+                        json!(["accept", "decline", "cancel"])
+                    } else {
+                        json!(["accept", "acceptForSession", "decline", "cancel"])
+                    };
+                    pending_scope_command = Some(command);
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{
+                            "type":"commandExecution","id":"cmd-scope","command":command,"cwd":"/work","status":"inProgress","aggregatedOutput":"",
+                        }}}),
+                    );
+                    send(
+                        json!({"id":format!("scope-approval-{turn_count}"),"method":"item/commandExecution/requestApproval","params":{
+                            "threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-scope","command":command,"cwd":"/work",
+                            "startedAtMs":1,"availableDecisions":offered,
+                        }}),
+                    );
+                    continue;
+                }
+                if scenario == "scoped-file-approval" {
+                    let input = message["params"]["input"][0]["text"].as_str().unwrap();
+                    let paths = match input {
+                        "different" => vec!["/work/b.txt".to_owned()],
+                        "mixed" => vec!["/work/a.txt".to_owned(), "/work/b.txt".to_owned()],
+                        "long" => (0..30)
+                            .map(|index| format!("/work/{}-{index}.txt", "x".repeat(150)))
+                            .collect(),
+                        _ => vec!["/work/a.txt".to_owned()],
+                    };
+                    let mut keys = paths.clone();
+                    let move_path = (input == "move").then_some("/work/c.txt");
+                    keys.extend(move_path.map(str::to_owned));
+                    let retry = input == "retry";
+                    let grant_root = input == "directory";
+                    let one_shot = input == "unsupported";
+                    if !retry
+                        && !grant_root
+                        && !one_shot
+                        && keys.iter().all(|path| scoped_files.contains(path))
+                    {
+                        log(&json!({"stubEvent":"reused-file-session-grant","paths":keys}));
+                        finish_turn("completed");
+                        continue;
+                    }
+                    let changes = paths.iter().map(|path| {
+                        json!({"path":path,"kind":{"type":"update","move_path":move_path},"diff":"+updated"})
+                    }).collect::<Vec<_>>();
+                    let item_id = format!("file-scope-{turn_count}");
+                    send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{
+                            "type":"fileChange","id":item_id,"changes":changes,"status":"inProgress",
+                        }}}),
+                    );
+                    let mut params = json!({"threadId":"thread-stub","turnId":"turn-stub","itemId":item_id,
+                        "startedAtMs":1,"reason":retry.then_some("Sandbox retry"),"grantRoot":grant_root.then_some("/work")});
+                    if one_shot {
+                        params["availableDecisions"] = json!(["accept", "decline", "cancel"]);
+                    }
+                    pending_scope_files = Some((keys, !retry && !grant_root && !one_shot));
+                    send(
+                        json!({"id":format!("file-scope-approval-{turn_count}"),"method":"item/fileChange/requestApproval","params":params}),
+                    );
+                    continue;
+                }
                 if matches!(
                     scenario.as_str(),
                     "malformed-agent-delta"
@@ -945,6 +1233,23 @@ fn main() {
                     send(
                         json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-stub","status":"budgetExceededV2"}}}),
                     );
+                    continue;
+                }
+                if scenario == "delegation-tool" {
+                    for (id, arguments) in [
+                        (
+                            "delegate-invalid",
+                            json!({"task":"Independent native task","cwd":"/another-folder"}),
+                        ),
+                        (
+                            "delegate-native",
+                            json!({"task":"Independent native task","title":"Review","mode":"wait","timeoutMs":4_000}),
+                        ),
+                    ] {
+                        send(json!({"id":id,"method":"item/tool/call","params":{
+                            "threadId":"thread-stub", "turnId":"turn-stub", "callId":"task-call-1", "tool":"delegate_task", "arguments":arguments,
+                        }}));
+                    }
                     continue;
                 }
                 if scenario == "credential-card" {
@@ -1009,6 +1314,10 @@ fn main() {
                     send(
                         json!({"method":"item/agentMessage/delta","params":{"threadId":"child-thread","turnId":"child-turn","itemId":"message-1","delta":"child output"}}),
                     );
+                    send(json!({"method":"item/completed","params":{
+                        "threadId":"unrelated-thread","turnId":"child-turn",
+                        "item":{"id":"message-1","type":"agentMessage","text":"unrelated output"}
+                    }}));
                     send(
                         json!({"method":"turn/completed","params":{"threadId":"child-thread","turn":{"id":"child-turn","status":"completed"}}}),
                     );
@@ -1021,6 +1330,10 @@ fn main() {
                         }
                     }));
                     finish_turn("completed");
+                    send(json!({"method":"item/completed","params":{
+                        "threadId":"modern-child","turnId":"modern-turn",
+                        "item":{"id":"message-1","type":"agentMessage","text":"late sibling output"}
+                    }}));
                     parent_item(json!({
                         "type":"subAgentActivity","id":"activity-end","kind":"completed",
                         "agentThreadId":"modern-child","agentPath":"/root/frontend_chat"
@@ -1186,6 +1499,71 @@ fn main() {
                 }
                 send(json!({"id":id,"result":{}}));
                 finish_turn("interrupted");
+            }
+            None if scenario == "scoped-approval"
+                && id
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("scope-approval-")) =>
+            {
+                let command = pending_scope_command.take().unwrap();
+                match message["result"]["decision"].as_str() {
+                    Some("acceptForSession") if command == "printf same" => {
+                        scoped_command = Some(command)
+                    }
+                    Some("accept" | "decline") => {}
+                    decision => panic!("unexpected approval scope {decision:?} for {command}"),
+                }
+                finish_turn("completed");
+            }
+            None if scenario == "scoped-file-approval"
+                && id
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("file-scope-approval-")) =>
+            {
+                let (paths, eligible) = pending_scope_files.take().unwrap();
+                match message["result"]["decision"].as_str() {
+                    Some("acceptForSession") if eligible => scoped_files.extend(paths),
+                    Some("accept" | "decline") => {}
+                    decision => panic!("unexpected file approval scope {decision:?}"),
+                }
+                finish_turn("completed");
+            }
+            None if scenario == "delegation-tool" && id == Some(json!("delegate-native")) => {
+                finish_turn("completed");
+            }
+            None if scenario == "question-attachments"
+                && id == Some(json!("question-with-files")) =>
+            {
+                let path = |answer: &str, prefix: &str| {
+                    let quoted = answer
+                        .lines()
+                        .find_map(|line| line.strip_prefix(prefix))
+                        .unwrap();
+                    serde_json::from_str::<String>(quoted).unwrap()
+                };
+                let files = message["result"]["answers"]["file-question"]["answers"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(files.len(), 2);
+                assert_eq!(files[0], "Use this file");
+                let text = files[1].as_str().unwrap();
+                assert!(!text.contains("screenshot.png"));
+                assert_eq!(
+                    std::fs::read(path(text, "Attached file \"evidence.txt\": ")).unwrap(),
+                    b"local evidence"
+                );
+                let images = message["result"]["answers"]["image-question"]["answers"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(images.len(), 1);
+                let custom = images[0].as_str().unwrap();
+                assert!(custom.starts_with("Look closely\n\n") && !custom.contains("evidence.txt"));
+                let raster =
+                    std::fs::read(path(custom, "Attached image \"screenshot.png\": ")).unwrap();
+                assert!(raster.starts_with(b"\x89PNG\r\n\x1a\n"));
+                finish_turn("completed");
             }
             None if scenario == "credential-card" && id == Some(json!("file-secret")) => {
                 finish_turn("completed");

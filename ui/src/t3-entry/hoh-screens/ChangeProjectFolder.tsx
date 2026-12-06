@@ -2,11 +2,13 @@ import type { SidebarProjectGroupMember } from '../../t3/base/web/sidebarProject
 import { useGT, T } from 'gt-react';
 import { FolderIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { readLocalApi } from '../../t3/base/web/localApi';
 import { Button } from '../../t3/base/web/components/ui/button';
 import { SettingsRow, SettingsSection } from '../../t3/base/web/components/settings/settingsLayout';
 import { useProjectGroupUpdate } from '../../t3/base/web/hooks/useProjectGroupUpdate';
 import { toastManager } from '../../t3/base/web/components/ui/toast';
+import { pickNativeProjectFolder } from '../native-project-picker';
 
 export function ChangeProjectFolder({
   project,
@@ -24,14 +26,14 @@ export function ChangeProjectFolder({
   const changeFolder = async () => {
     if (choosing.current) return;
     const api = readLocalApi();
-    if (!api || !('desktopBridge' in window)) {
+    if (!api || !isTauri()) {
       toastManager.add({ type: 'warning', title: gt('Choose a project folder in the Atelier desktop app.') });
       return;
     }
     choosing.current = true;
     setBusy(true);
     try {
-      const selected = await api.dialogs.pickFolder({ initialPath: project.workspaceRoot });
+      const selected = await pickNativeProjectFolder(project.workspaceRoot);
       if (!selected || selected === project.workspaceRoot) return;
       const confirmed = await api.dialogs.confirm(gt(
         'Use {folder} for new chats? Existing chats will keep their working directory.',

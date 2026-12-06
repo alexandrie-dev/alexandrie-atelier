@@ -14,12 +14,15 @@
 +  const isBareProjectPath = typedPath !== "" && !/^(?:[/\\]|~|\.\.?[/\\]|[A-Za-z]:)/.test(typedPath);
 +  const projectBrowseInput =
 +    addProjectEnvironmentId !== null && !isRemoteProjectCloneFlow && isBareProjectPath
-+      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${typedPath}`
++      ? `${currentProjectCwdForBrowse ? "./" : "~/"}${query}`
 +      : query;
 +  const browsePath = getFilesystemBrowsePath(projectBrowseInput, browseEnvironmentPlatform, canBrowsePaths);
 +  const isBrowsing = browsePath.isBrowsing;
 +  const browseDirectoryPath = browsePath.directoryPath;
 +  const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
+@@ -756 +764 @@
+-    isExplicitRelativeProjectPath(query.trim()) && currentProjectCwdForBrowse === null;
++    isExplicitRelativeProjectPath(projectBrowseInput) && currentProjectCwdForBrowse === null;
 @@ -1345 +1353 @@
 -            New thread in{" "}
 +            New chat in{" "}
@@ -89,25 +92,52 @@
 +    if (result._tag === "Failure") {
 +      reportProjectFailure(gt("Failed to add project"), result);
 +    }
+@@ -2370 +2399 @@
+-      : appendBrowsePathSegment(query, name);
++      : appendBrowsePathSegment(projectBrowseInput, name);
+@@ -2398,3 +2427,3 @@
+-  const resolvedAddProjectPath = hasTrailingPathSeparator(query)
+-    ? (browseResult?.parentPath ?? query.trim())
+-    : (exactBrowseEntry?.fullPath ?? query.trim());
++  const resolvedAddProjectPath = hasTrailingPathSeparator(projectBrowseInput)
++    ? (browseResult?.parentPath ?? projectBrowseInput)
++    : (exactBrowseEntry?.fullPath ?? projectBrowseInput);
 @@ -2589,0 +2619 @@
 +    !isAddingProject &&
-@@ -2720 +2750 @@
+@@ -2600 +2630 @@
+-    (hasTrailingPathSeparator(query) ? !browseResult : exactBrowseEntry === null);
++    (hasTrailingPathSeparator(projectBrowseInput) ? !browseResult : exactBrowseEntry === null);
+@@ -2639,2 +2669 @@
+-    const trimmedQuery = query.trim();
+-    if (trimmedQuery.length === 0) {
++    if (query.trim().length === 0) {
+@@ -2644,3 +2673,3 @@
+-    const initialPath = hasTrailingPathSeparator(query)
+-      ? (browseResult?.parentPath ?? trimmedQuery)
+-      : browseDirectoryPath || trimmedQuery;
++    const initialPath = hasTrailingPathSeparator(projectBrowseInput)
++      ? (browseResult?.parentPath ?? projectBrowseInput)
++      : browseDirectoryPath || projectBrowseInput;
+@@ -2720 +2749 @@
 -          title: gt("Thread search is unavailable on this server."),
 +          title: gt("Chat search is unavailable on this server."),
-@@ -3010 +3040 @@
+@@ -2788 +2817 @@
+-        setQuery(`${getBrowseDirectoryPath(query)}${completion.name}`);
++        setQuery(`${getBrowseDirectoryPath(projectBrowseInput)}${completion.name}`);
+@@ -3010 +3039 @@
 -        label={isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
 +        label={isAddingProject ? gt("Adding…") : isCloneDestinationStep && isRemoteProjectPending ? gt("Cloning") : submitActionLabel}
-@@ -3014,0 +3045 @@
+@@ -3014,0 +3044 @@
 +          isAddingProject ||
-@@ -3041,0 +3073,2 @@
+@@ -3041,0 +3072,2 @@
 +      : isAddingProject
 +        ? gt("Adding…")
-@@ -3061,0 +3095,4 @@
-+  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput.trim())
-+    ? resolveProjectPathForDispatch(projectBrowseInput.trim(), currentProjectCwdForBrowse)
+@@ -3061,0 +3094,4 @@
++  const relativeProjectPath = isExplicitRelativeProjectPath(projectBrowseInput)
++    ? resolveProjectPathForDispatch(projectBrowseInput, currentProjectCwdForBrowse)
 +    : null;
 +  const displayedProjectPath = relativeProjectPath ?? resolvedAddProjectPath;
-@@ -3069 +3106,12 @@
+@@ -3069 +3105,12 @@
 -      footerTrailing={footerTrailing}
 +      footerTrailing={
 +        addProjectEnvironmentId !== null && isBrowsing && !isRemoteProjectCloneFlow ? (
@@ -121,9 +151,9 @@
 +          </div>
 +        ) : footerTrailing
 +      }
-@@ -3174 +3222 @@
+@@ -3174 +3221 @@
 -                  ? { emptyStateMessage: gt("Searching thread messages…") }
 +                  ? { emptyStateMessage: gt("Searching chat messages…") }
-@@ -3176 +3224 @@
+@@ -3176 +3223 @@
 -                    ? { emptyStateMessage: gt("Couldn't search thread messages.") }
 +                    ? { emptyStateMessage: gt("Couldn't search chat messages.") }

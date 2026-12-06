@@ -6,6 +6,7 @@ use std::{collections::HashSet, path::Path};
 const REPOSITORY: &str = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents";
 const CATALOG_URL: &str = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents/marketplace.json?ref=marketplace";
 const CATALOG_MAX: u64 = 256 * 1024;
+const COVER_MAX: u64 = 1024 * 1024;
 
 fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len
@@ -51,6 +52,27 @@ pub(super) fn list() -> Result<Vec<MarketplaceListing>, String> {
     read_listings(&mut |url, limit| {
         crate::auto_update::download_github_plugin_file(url, limit, &mut None)
     })
+}
+
+pub(super) fn cover(id: &str) -> Result<Vec<u8>, String> {
+    read_cover(id, |url, limit| {
+        crate::auto_update::download_github_plugin_file(url, limit, &mut None)
+    })
+}
+
+fn read_cover(
+    id: &str,
+    download: impl FnOnce(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    if !linux::valid_id(id) {
+        return Err("The Marketplace plugin ID is invalid.".into());
+    }
+    let url = format!("{REPOSITORY}/{id}/marketplace-cover.webp?ref=marketplace");
+    let bytes = download(&url, COVER_MAX)?;
+    if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
+        return Err("The Marketplace cover is not a WebP image.".into());
+    }
+    Ok(bytes)
 }
 
 pub(super) fn install(
@@ -165,6 +187,27 @@ mod tests {
     use super::*;
     const CATALOG: &str =
         include_str!("../../../../ui/src/t3-entry/hoh-screens/marketplace/official.json");
+
+    #[test]
+    fn reads_only_the_optional_cover_from_the_marketplace_branch() {
+        let cover =
+            include_bytes!("../../../../ui/src/t3-entry/hoh-screens/marketplace/cabinet.webp");
+        let media = read_cover("release-board", |url, limit| {
+            assert_eq!(
+                url,
+                format!("{REPOSITORY}/release-board/marketplace-cover.webp?ref=marketplace")
+            );
+            assert_eq!(limit, COVER_MAX);
+            Ok(cover.to_vec())
+        });
+        assert_eq!(media.unwrap().as_slice(), cover);
+        let invalid_id = read_cover("../release-board", |_, _| {
+            panic!("invalid IDs must not reach GitHub")
+        });
+        assert!(invalid_id.is_err());
+        assert!(read_cover("release-board", |_, _| Ok(b"<svg/>".to_vec())).is_err());
+        assert!(read_cover("release-board", |_, _| Err("Not found".into())).is_err());
+    }
 
     fn release(id: &str) -> MarketplaceRelease {
         let listing = serde_json::from_str::<Vec<MarketplaceListing>>(CATALOG)

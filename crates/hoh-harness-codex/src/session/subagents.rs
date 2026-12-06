@@ -1,15 +1,126 @@
 //! Child thread metadata and lifecycle. Child items never enter the parent's turn stream.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
-use hoh_external_harness::{HarnessEvent, HarnessSubagentStatus as Status, HarnessSubagentUpdate};
+use hoh_external_harness::{
+    HarnessEvent, HarnessSubagentItem, HarnessSubagentItemKind as ItemKind,
+    HarnessSubagentStatus as Status, HarnessSubagentUpdate,
+};
 use serde_json::Value;
 
-use super::{Inner, State, active_context, emit_event, lock, string};
+use super::{Inner, State, active_context, emit_event, is_step, lock, string, text_parts};
+
+const MAX_TRANSCRIPT_BUFFER: usize = 128 * 1024;
+const MAX_OPEN_ITEMS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Subagents {
     statuses: HashMap<String, Status>,
+    turns: HashMap<String, ChildTurn>,
+}
+
+struct ChildTurn {
+    id: String,
+    pending: Vec<HarnessSubagentItem>,
+    completed: HashSet<String>,
+}
+
+impl ChildTurn {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            pending: Vec::new(),
+            completed: HashSet::new(),
+        }
+    }
+
+    fn finish(&mut self, thread_id: &str, completed: bool) -> Vec<HarnessSubagentUpdate> {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter(|item| item.kind == ItemKind::Tool || !item.text.is_empty())
+            .map(|mut item| {
+                item.status = if completed && item.kind != ItemKind::Tool {
+                    Status::Completed
+                } else {
+                    Status::Interrupted
+                };
+                item_update(thread_id, item)
+            })
+            .collect()
+    }
+}
+
+fn item_update(thread_id: &str, item: HarnessSubagentItem) -> HarnessSubagentUpdate {
+    HarnessSubagentUpdate {
+        id: thread_id.to_owned(),
+        item: Some(item),
+        ..Default::default()
+    }
+}
+
+fn transcript_item(
+    ordinal: &str,
+    source: &Value,
+    id: &str,
+    completed: bool,
+) -> Option<HarnessSubagentItem> {
+    let source_kind = source["type"].as_str()?;
+    let kind = match source_kind {
+        "agentMessage" => ItemKind::Message,
+        "reasoning" => ItemKind::Reasoning,
+        kind if is_step(kind) => ItemKind::Tool,
+        _ => return None,
+    };
+    let status = if !completed {
+        Status::Running
+    } else {
+        match source["status"].as_str() {
+            Some("failed" | "declined") => Status::Failed,
+            Some("interrupted" | "cancelled") => Status::Interrupted,
+            _ => Status::Completed,
+        }
+    };
+    let (text, title, input) = match kind {
+        ItemKind::Message => (string(source, "text").unwrap_or_default(), None, None),
+        ItemKind::Reasoning => (text_parts(source.get("summary")).join("\n"), None, None),
+        ItemKind::Tool => {
+            let title = match source_kind {
+                "commandExecution" => "Command".to_owned(),
+                "fileChange" => "File change".to_owned(),
+                "webSearch" => "Web search".to_owned(),
+                _ => string(source, "tool").unwrap_or_else(|| source_kind.to_owned()),
+            };
+            let input = string(source, "command")
+                .or_else(|| string(source, "query"))
+                .or_else(|| {
+                    source
+                        .get("arguments")
+                        .filter(|input| !input.is_null())
+                        .map(Value::to_string)
+                });
+            let output = string(source, "aggregatedOutput")
+                .or_else(|| string(source, "output"))
+                .unwrap_or_default();
+            (output, Some(title), input)
+        }
+    };
+    Some(HarnessSubagentItem {
+        id: format!("{}:{ordinal}:{id}", ordinal.len()),
+        kind,
+        status,
+        text,
+        title,
+        input,
+    })
+}
+
+fn notification_item_id<'a>(params: &'a Value, method: &str) -> Option<&'a str> {
+    let id = if matches!(method, "item/started" | "item/completed") {
+        params.pointer("/item/id")?.as_str()?
+    } else {
+        params["itemId"].as_str()?
+    };
+    (!id.is_empty() && id.len() <= 256).then_some(id)
 }
 
 fn active(status: Status) -> bool {
@@ -17,6 +128,130 @@ fn active(status: Status) -> bool {
 }
 
 impl Subagents {
+    fn transcript(&mut self, method: &str, params: &Value) -> Option<HarnessSubagentUpdate> {
+        let thread_id = params["threadId"].as_str()?;
+        if !self.statuses.contains_key(thread_id) {
+            return None;
+        }
+        let turn_id = params["turnId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)?;
+        let item_id = notification_item_id(params, method)?;
+        let turn = self
+            .turns
+            .entry(thread_id.to_owned())
+            .or_insert_with(|| ChildTurn::new(turn_id));
+        if turn.id != turn_id || turn.completed.contains(item_id) {
+            return None;
+        }
+        let key = format!("{}:{turn_id}:{item_id}", turn_id.len());
+        let index = turn.pending.iter().position(|item| item.id == key);
+        match method {
+            "item/started" | "item/completed" => {
+                let completed = method == "item/completed";
+                let mut item = transcript_item(turn_id, &params["item"], item_id, completed)?;
+                if completed {
+                    turn.completed.insert(item_id.to_owned());
+                    if let Some(index) = index {
+                        let buffered = turn.pending.remove(index);
+                        if item.text.is_empty() {
+                            item.text = buffered.text;
+                        }
+                    }
+                    return Some(item_update(thread_id, item));
+                }
+                if index.is_some() || turn.pending.len() >= MAX_OPEN_ITEMS {
+                    return None;
+                }
+                let update =
+                    (item.kind == ItemKind::Tool).then(|| item_update(thread_id, item.clone()));
+                turn.pending.push(item);
+                update
+            }
+            "item/agentMessage/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta"
+            | "item/mcpToolCall/outputDelta"
+            | "item/dynamicToolCall/outputDelta" => {
+                let delta = params["delta"].as_str()?;
+                let index = if let Some(index) = index {
+                    index
+                } else {
+                    if turn.pending.len() >= MAX_OPEN_ITEMS {
+                        return None;
+                    }
+                    let kind = match method {
+                        "item/agentMessage/delta" => ItemKind::Message,
+                        "item/reasoning/summaryTextDelta" => ItemKind::Reasoning,
+                        _ => ItemKind::Tool,
+                    };
+                    turn.pending.push(HarnessSubagentItem {
+                        id: key,
+                        kind,
+                        status: Status::Running,
+                        text: String::new(),
+                        title: None,
+                        input: None,
+                    });
+                    turn.pending.len() - 1
+                };
+                let item = &mut turn.pending[index];
+                let remaining = MAX_TRANSCRIPT_BUFFER.saturating_sub(item.text.len());
+                item.text
+                    .push_str(&delta[..delta.floor_char_boundary(remaining.min(delta.len()))]);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn track_turn(&mut self, method: &str, params: &Value) -> Vec<HarnessSubagentUpdate> {
+        let Some(thread_id) = params["threadId"]
+            .as_str()
+            .filter(|id| self.statuses.contains_key(*id))
+        else {
+            return Vec::new();
+        };
+        if method == "thread/closed" {
+            return self
+                .turns
+                .get_mut(thread_id)
+                .map_or_else(Vec::new, |turn| turn.finish(thread_id, false));
+        }
+        let Some(turn_id) = params
+            .pointer("/turn/id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+        else {
+            return Vec::new();
+        };
+        if method == "turn/started" {
+            if self
+                .turns
+                .get(thread_id)
+                .is_none_or(|turn| turn.id != turn_id)
+            {
+                return self
+                    .turns
+                    .insert(thread_id.to_owned(), ChildTurn::new(turn_id))
+                    .map_or_else(Vec::new, |mut turn| turn.finish(thread_id, false));
+            }
+            return Vec::new();
+        }
+        let Some(turn) = self
+            .turns
+            .get_mut(thread_id)
+            .filter(|turn| turn.id == turn_id)
+        else {
+            return Vec::new();
+        };
+        turn.finish(
+            thread_id,
+            params.pointer("/turn/status").and_then(Value::as_str) == Some("completed"),
+        )
+    }
+
     fn update(
         &mut self,
         mut update: HarnessSubagentUpdate,
@@ -195,15 +430,22 @@ impl Subagents {
     }
 
     pub(super) fn interrupt_active(&mut self) -> Vec<HarnessSubagentUpdate> {
-        self.statuses
+        let mut updates: Vec<_> = self
+            .turns
             .drain()
-            .filter(|(_, status)| active(*status))
-            .map(|(id, _)| HarnessSubagentUpdate {
-                id,
-                status: Some(Status::Interrupted),
-                ..Default::default()
-            })
-            .collect()
+            .flat_map(|(id, mut turn)| turn.finish(&id, false))
+            .collect();
+        updates.extend(
+            self.statuses
+                .drain()
+                .filter(|(_, status)| active(*status))
+                .map(|(id, _)| HarnessSubagentUpdate {
+                    id,
+                    status: Some(Status::Interrupted),
+                    ..Default::default()
+                }),
+        );
+        updates
     }
 }
 
@@ -225,7 +467,7 @@ fn thread_status(status: Option<&Value>) -> Option<Status> {
 }
 
 pub(super) async fn thread_notification(inner: &Inner, method: &str, params: &Value) {
-    let update = {
+    let (items, update) = {
         let mut state = lock(&inner.state);
         if state.closed || state.thread_id.is_empty() {
             return;
@@ -235,7 +477,31 @@ pub(super) async fn thread_notification(inner: &Inner, method: &str, params: &Va
             subagents,
             ..
         } = &mut *state;
-        subagents.thread_notification(thread_id, method, params)
+        let items = if matches!(method, "turn/started" | "turn/completed" | "thread/closed") {
+            subagents.track_turn(method, params)
+        } else {
+            Vec::new()
+        };
+        (
+            items,
+            subagents.thread_notification(thread_id, method, params),
+        )
+    };
+    for update in items {
+        emit_event(inner, HarnessEvent::SubagentUpdated { update }).await;
+    }
+    if let Some(update) = update {
+        emit_event(inner, HarnessEvent::SubagentUpdated { update }).await;
+    }
+}
+
+pub(super) async fn transcript_notification(inner: &Inner, method: &str, params: &Value) {
+    let update = {
+        let mut state = lock(&inner.state);
+        if state.closed {
+            return;
+        }
+        state.subagents.transcript(method, params)
     };
     if let Some(update) = update {
         emit_event(inner, HarnessEvent::SubagentUpdated { update }).await;

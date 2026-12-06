@@ -13,6 +13,10 @@ pub mod folders;
 pub mod git_workspace;
 pub mod image_asset;
 #[cfg(feature = "desktop")]
+pub mod keybindings_file;
+#[cfg(feature = "desktop")]
+mod managed_projects;
+#[cfg(feature = "desktop")]
 pub mod native;
 #[cfg(feature = "desktop")]
 mod pi_setup;
@@ -21,7 +25,11 @@ pub mod opener;
 mod platform;
 #[cfg(all(feature = "probe", target_os = "linux"))]
 pub mod probe;
+#[cfg(feature = "desktop")]
+pub mod project_actions;
 pub mod project_files;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+mod project_folder_drop;
 pub mod questions;
 #[cfg(feature = "desktop")]
 pub mod session_import;

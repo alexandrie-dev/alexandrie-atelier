@@ -48,6 +48,10 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom.workspace = true
+hoh-subprocess = { path = "../hoh-subprocess" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -67,6 +71,9 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 hoh-fs-local = { path = "../hoh-fs-local" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hoh-subprocess-local = { path = "../hoh-subprocess-local" }
 
 # The stub harness of the tests: a program that speaks the contract over stdio (tests/stub/).
 [[bin]]

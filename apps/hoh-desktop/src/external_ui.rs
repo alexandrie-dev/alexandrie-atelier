@@ -276,7 +276,7 @@ pub async fn install_external_ui_plugin(
         let source = if prepared.is_some() {
             linux::prepared_path().ok_or("The prepared plugin folder is unavailable.")?
         } else {
-            let Some(folder) = crate::native::pick_folder(window).await? else {
+            let Some(folder) = crate::native::pick_folder(window, None).await? else {
                 return Ok(None);
             };
             std::path::PathBuf::from(folder)
@@ -316,7 +316,7 @@ pub async fn preview_external_ui_plugin(
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
     {
-        let Some(folder) = crate::native::pick_folder(window.clone()).await? else {
+        let Some(folder) = crate::native::pick_folder(window.clone(), None).await? else {
             return Ok(None);
         };
         let profile = window
@@ -415,6 +415,27 @@ pub async fn list_marketplace_plugins(
     }
     #[cfg(not(target_os = "linux"))]
     Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+}
+
+#[tauri::command]
+pub async fn read_marketplace_cover(
+    window: WebviewWindow,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
+    ensure_main(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            marketplace::cover(&id).map(tauri::ipc::Response::new)
+        })
+        .await
+        .map_err(|_| "The Marketplace cover download was interrupted.")?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("Marketplace plugins require the isolated Linux WebKit view.".into())
+    }
 }
 
 #[tauri::command]

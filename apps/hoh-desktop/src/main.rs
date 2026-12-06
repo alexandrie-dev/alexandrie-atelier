@@ -181,6 +181,25 @@ mod startup_notice_tests {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let mut args = std::env::args_os();
+        if args
+            .next()
+            .is_some_and(|program| program.to_str().is_none())
+        {
+            // GTK 3 reads argv[0] as UTF-8. Re-exec the same binary with a valid name.
+            let error = std::process::Command::new("/proc/self/exe")
+                .arg0("hoh-desktop")
+                .args(args)
+                .exec();
+            eprintln!("Failed to restart Atelier with a UTF-8 launch name: {error}");
+            std::process::exit(1);
+        }
+    }
+
     #[cfg(all(feature = "probe", target_os = "linux"))]
     hoh_desktop::probe::trace("process:start");
     let context = tauri::generate_context!();
@@ -236,12 +255,25 @@ fn main() {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hoh_desktop::native::save_chat_export,
             hoh_desktop::native::browse_folders,
+            hoh_desktop::native::new_projects_root,
+            hoh_desktop::native::create_named_project,
             hoh_desktop::native::scan_agent_session_projects,
             hoh_desktop::git_workspace::project_git,
+            hoh_desktop::native::project_git_write,
+            hoh_desktop::native::project_worktree,
+            hoh_desktop::project_actions::project_action_run,
+            hoh_desktop::project_actions::project_action_status,
             hoh_desktop::native::project_list_entries,
+            hoh_desktop::native::project_search_contents,
             hoh_desktop::native::project_read_file,
+            hoh_desktop::native::project_read_icon,
+            hoh_desktop::native::project_save_plan,
+            hoh_desktop::native::project_write_file,
             hoh_desktop::native::project_open_in_editor,
             hoh_desktop::native::project_available_editors,
+            hoh_desktop::keybindings_file::keybindings_read,
+            hoh_desktop::keybindings_file::keybindings_write,
+            hoh_desktop::keybindings_file::keybindings_open,
             hoh_desktop::native::read_image_asset,
             hoh_desktop::native::read_video_asset,
             hoh_desktop::native::confirm_external_image,
@@ -254,6 +286,7 @@ fn main() {
             hoh_desktop::external_ui::confirm_external_ui_replacement,
             hoh_desktop::external_ui::rollback_external_ui_plugin,
             hoh_desktop::external_ui::list_marketplace_plugins,
+            hoh_desktop::external_ui::read_marketplace_cover,
             hoh_desktop::external_ui::install_marketplace_plugin,
             hoh_desktop::external_ui::remove_external_ui_plugin,
             hoh_desktop::external_ui::remove_rejected_external_ui_plugin,

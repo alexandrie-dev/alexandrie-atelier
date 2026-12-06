@@ -96,7 +96,7 @@ impl Plugin for DestructiveGuard {
                                 "approval for tool \"bash\" was cancelled",
                                 APPROVAL_CANCELLED,
                             )),
-                            ApprovalOutcome::Unavailable => Ok(denial(
+                            ApprovalOutcome::Unavailable | ApprovalOutcome::AllowedForSession => Ok(denial(
                                 "tool \"bash\" requires approval, but no approval channel is available",
                                 APPROVAL_UNAVAILABLE,
                             )),

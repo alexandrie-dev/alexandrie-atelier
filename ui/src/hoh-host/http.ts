@@ -9,7 +9,14 @@ export const HOH_SCOPES = [
   'orchestration:read', 'orchestration:operate', 'settings:write', 'providers:manage', 'filesystem:read', 'diagnostics:read',
 ] as const;
 
-export function authSessionState() {
+interface LocalCapabilities {
+  readonly canSaveWorkspacePlan?: boolean;
+  readonly canEditWorkspaceText?: boolean;
+  readonly localGitWrite?: boolean;
+  readonly localTerminal?: boolean;
+}
+
+export function authSessionState({ canSaveWorkspacePlan, canEditWorkspaceText, localGitWrite, localTerminal }: LocalCapabilities = {}) {
   return {
     authenticated: true,
     auth: {
@@ -18,7 +25,12 @@ export function authSessionState() {
       sessionMethods: ['browser-session-cookie'],
       sessionCookieName: 'hoh_session',
     },
-    scopes: [...HOH_SCOPES],
+    scopes: [
+      ...HOH_SCOPES,
+      ...(canSaveWorkspacePlan || canEditWorkspaceText ? ['filesystem:write'] : []),
+      ...(localGitWrite ? ['source-control:write'] : []),
+      ...(localTerminal ? ['terminal:read', 'terminal:operate'] : []),
+    ],
     sessionMethod: 'browser-session-cookie',
   };
 }
@@ -27,8 +39,8 @@ const json = (status: number, body: unknown) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 /** The answer of the HoH environment to one HTTP request. */
-export function hohHttpResponse(method: string, pathname: string, platform?: EnvironmentPlatform): Response {
-  if (method === 'GET' && pathname === '/api/auth/session') return json(200, authSessionState());
+export function hohHttpResponse(method: string, pathname: string, platform?: EnvironmentPlatform, capabilities?: LocalCapabilities): Response {
+  if (method === 'GET' && pathname === '/api/auth/session') return json(200, authSessionState(capabilities));
   if (method === 'GET' && pathname === '/.well-known/t3/environment') return json(200, environmentDescriptor(platform));
   // Client tracing: accepted and dropped, nothing leaves the window.
   if (pathname.startsWith('/api/observability/')) return json(200, {});
@@ -42,6 +54,7 @@ export function installHohFetch(
   target: any = globalThis,
   readHistory?: (threadId: string, cursor?: number, throughEntryId?: string, view?: string) => Promise<unknown>,
   platform?: EnvironmentPlatform,
+  capabilities?: LocalCapabilities,
 ): () => void {
   const previous = target.fetch as typeof fetch;
   target.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -63,7 +76,7 @@ export function installHohFetch(
         .then(result => result === undefined ? new Response(null, { status: 503 }) : json(200, result),
           () => new Response(null, { status: 503 }));
     }
-    return Promise.resolve(hohHttpResponse(method, address.pathname, platform));
+    return Promise.resolve(hohHttpResponse(method, address.pathname, platform, capabilities));
   };
   return () => { target.fetch = previous; };
 }

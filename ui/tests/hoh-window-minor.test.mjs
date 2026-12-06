@@ -12,7 +12,7 @@ test('the permissions chip reports current and next mode for a running turn', as
   assert.match(footer, /currentPlanActive \? "Plan" : currentModeOption.label/);
   assert.match(footer, /planActive \? "Plan" : runtimeModeOption.label/);
   assert.match(footer, /Current: \$\{currentLabel\} · Next: \$\{nextLabel\}/);
-  assert.match(footer, /planAvailable \? <MenuPrimitive.Item onClick=\{props.onPlanToggle\}>Plan/);
+  assert.match(footer, /planAvailable \? \(\s*<MenuCheckboxItem checked=\{props\.planActive \?\? false\} onCheckedChange=\{props\.onPlanToggle\}>\s*<T>Plan mode<\/T>/);
   assert.match(bar, /matchesDefault: false/);
   assert.doesNotMatch(view, /<ComposerContextPermissions/);
 });
@@ -174,29 +174,38 @@ test('Claude provider settings disclose that channel plugins are disabled withou
   assert.match(map, /Channel plugins are disabled in the window/);
 });
 
-test('paperclip sends selected files through T3 attachment intake', async () => {
-  const [composerSource, stripSource] = await Promise.all([
+test('paperclip sends selected files through the shared T3 attachment intake', async () => {
+  const [composer, stripSource, manifestText, map] = await Promise.all([
     readFile(new URL('src/t3/base/web/components/chat/ChatComposer.tsx', root), 'utf8'),
     readFile(new URL('src/t3/base/web/components/chat/ComposerAttachmentStrip.tsx', root), 'utf8'),
-  ]);
-  assert.match(composerSource, /fileAttachmentStagingLimit\(\{/);
-  const picker = stripSource.slice(stripSource.indexOf('export function ComposerAttachButton'));
-  assert.match(picker, /type="file"\s+multiple/);
-  assert.doesNotMatch(picker, /\baccept=/);
-  assert.match(picker, /Array\.from\(event\.currentTarget\.files \?\? \[\]\)/);
-  assert.match(picker, /addComposerAttachments\(files\)/);
-  assert.match(picker, /Attach files/);
-});
-
-test('Claude skills do not offer an unsafe file instruction opener', async () => {
-  const [inlinePatch, editorPatch, manifestText, map] = await Promise.all([
-    readFile(new URL('src/t3/base-patches/web/components/chat/SkillInlineText.tsx.patch', root), 'utf8'),
-    readFile(new URL('src/t3/base-patches/web/components/ComposerPromptEditorTiptap.tsx.patch', root), 'utf8'),
     readFile(new URL('src/t3/manifest.json', root), 'utf8'),
     readFile(new URL('T3-MAP.md', root), 'utf8'),
   ]);
-  assert.match(inlinePatch, /startsWith\("hoh-skill:"\)/);
-  assert.match(editorPatch, /startsWith\("hoh-skill:"\)/);
+  assert.match(composer, /supportsAttachmentUploads/);
+  const picker = stripSource.match(/<input\s+ref=\{inputRef\}\s+type="file"[\s\S]*?\/>/)?.[0];
+  assert.ok(picker);
+  assert.match(picker, /\bmultiple\b/);
+  assert.doesNotMatch(picker, /\baccept=/);
+  assert.match(picker, /addComposerAttachments\(files\)/);
+  assert.match(stripSource, /aria-label=\{gt\("Attach files"\)\}/);
+  const patched = JSON.parse(manifestText).base.patched;
+  assert(patched['web/components/chat/ChatComposer.tsx']);
+  assert.match(map, /ComposerAttachmentStrip\.tsx[^\n]*addComposerAttachments/);
+});
+
+test('Atelier skill instructions use an addressed provider catalog entry', async () => {
+  const [inlinePatch, editorPatch, dialog, host, manifestText, map] = await Promise.all([
+    readFile(new URL('src/t3/base-patches/web/components/chat/SkillInlineText.tsx.patch', root), 'utf8'),
+    readFile(new URL('src/t3/base-patches/web/components/ComposerPromptEditorTiptap.tsx.patch', root), 'utf8'),
+    readFile(new URL('src/t3-entry/SkillInstructionsDialog.tsx', root), 'utf8'),
+    readFile(new URL('src/hoh-host/host.ts', root), 'utf8'),
+    readFile(new URL('src/t3/manifest.json', root), 'utf8'),
+    readFile(new URL('T3-MAP.md', root), 'utf8'),
+  ]);
+  assert.match(inlinePatch, /skillViewAction\(threadRef.environmentId, skill\?\.path/);
+  assert.match(editorPatch, /skillViewAction\(/);
+  assert.match(dialog, /if \(environmentId !== HOH_ENVIRONMENT_ID\) return \(\) => openFile\(path\);\s*if \(!skillPreviewRequest\(path\)\) return undefined;/);
+  assert.match(host, /const request = skillPreviewRequest\(route\);[\s\S]*?if \(!request\) throw[\s\S]*?engine.request\('hoh\/executor\/skill\/read', request\)/);
   const patched = JSON.parse(manifestText).base.patched;
   assert(patched['web/components/chat/SkillInlineText.tsx']);
   assert(patched['web/components/ComposerPromptEditorTiptap.tsx']);

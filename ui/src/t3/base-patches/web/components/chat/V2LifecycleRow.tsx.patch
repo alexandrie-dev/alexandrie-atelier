@@ -15,3 +15,11 @@
 @@ -162 +162 @@
 -                : gt("Open created thread")
 +                : gt("Open created chat")
+@@ -462 +462,6 @@
+-      ? () => props.onOpenThread(threadId)
++      ? props.origin === "provider_native"
++        ? () => void navigate({
++            to: "/$environmentId/$threadId",
++            params: buildThreadRouteParams(scopeThreadRef(props.parentRef.environmentId, threadId)),
++          })
++        : () => props.onOpenThread(threadId)

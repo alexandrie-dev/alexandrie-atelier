@@ -288,9 +288,9 @@ impl Stub {
             if left.is_zero() {
                 return false;
             }
-            match self.rx.recv_timeout(left) {
+            match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
                 Ok(message) => self.handle(message),
-                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0),
             }
         }
@@ -311,7 +311,10 @@ impl Stub {
 
     /// Hold the answer: the file `slow` (with the pid) says the stub is in the slow part.
     fn slow(&self, ms: u64) {
-        let _ = std::fs::write(self.state.join("slow"), std::process::id().to_string());
+        let pid = std::process::id();
+        let marker = self.state.join(format!("slow.{pid}.tmp"));
+        std::fs::write(&marker, pid.to_string()).expect("write startup PID");
+        std::fs::rename(&marker, self.state.join("slow")).expect("publish startup PID");
         if self.state.join("hold-start").exists() {
             let deadline = Instant::now() + Duration::from_millis(ms);
             while !self.state.join("release-start").exists() {
@@ -482,6 +485,16 @@ impl Stub {
                 }
                 self.event(json!({"type": "turn-completed", "turnId": turn_id}));
             }
+            "start background subagent" | "complete background subagent" => {
+                let status = if text.starts_with("start") {
+                    "running"
+                } else {
+                    "completed"
+                };
+                self.event(json!({"type": "subagent-updated",
+                    "update": {"id": "test-background-subagent", "status": status}}));
+                self.event(json!({"type": "turn-completed", "turnId": turn_id}));
+            }
             "long command" | "stubborn command" | "stubborn command with subagent" => {
                 self.stubborn = text.starts_with("stubborn");
                 if text == "stubborn command with subagent" {
@@ -505,6 +518,18 @@ impl Stub {
                     let _ = child.wait();
                 }
                 self.event(json!({"type": "item-completed", "itemId": "c1",
+                    "outcome": "interrupted", "exitCode": 130}));
+                self.event(json!({"type": "turn-aborted", "turnId": turn_id}));
+            }
+            "stream command output" => {
+                self.event(json!({"type": "item-started", "itemId": "streamed-command",
+                    "action": {"kind": "command", "command": "printf progress"}}));
+                self.event(json!({"type": "item-output", "itemId": "streamed-command",
+                    "text": "First output line\nAPI_"}));
+                self.event(json!({"type": "item-output", "itemId": "streamed-command",
+                    "text": "KEY=synthetic-value\nSecond output line\n"}));
+                self.wait(Duration::from_secs(30), |stub| stub.interrupted);
+                self.event(json!({"type": "item-completed", "itemId": "streamed-command",
                     "outcome": "interrupted", "exitCode": 130}));
                 self.event(json!({"type": "turn-aborted", "turnId": turn_id}));
             }
@@ -592,6 +617,98 @@ impl Stub {
                 self.event(json!({"type": "item-completed", "itemId": "parent",
                     "outcome": "completed", "output": "child done"}));
                 self.event(json!({"type": "turn-completed", "turnId": turn_id}));
+            }
+            "neutral parent text"
+            | "declined task launch"
+            | "wait for a delegated answer"
+            | "wait for a held report"
+            | "wait for a slow delegate" => {
+                let names = if matches!(
+                    text,
+                    "neutral parent text"
+                        | "wait for a delegated answer"
+                        | "wait for a held report"
+                ) {
+                    vec!["delegate-a", "delegate-retry"]
+                } else {
+                    vec!["delegate-denied"]
+                };
+                for (index, name) in names.iter().enumerate() {
+                    if text == "wait for a held report" && index == 1 {
+                        if !self.wait(Duration::from_secs(10), |stub| {
+                            stub.interrupted || stub.responses.contains_key(names[0])
+                        }) {
+                            self.event(json!({"type":"turn-failed","turnId":turn_id,"error":{"code":"harness-error","message":"The first wait did not return."}}));
+                            return;
+                        }
+                        if let Some(first) = self.responses.get(names[0]) {
+                            std::fs::write(
+                                self.state
+                                    .join(format!("delegation-first-{}.json", self.session_id)),
+                                first.to_string(),
+                            )
+                            .unwrap();
+                        }
+                        let release = self
+                            .state
+                            .join(format!("retry-delegation-{}", self.session_id));
+                        if !self.wait(Duration::from_secs(10), |stub| {
+                            stub.interrupted || release.exists()
+                        }) {
+                            self.event(json!({"type":"turn-failed","turnId":turn_id,"error":{"code":"harness-error","message":"The delegate retry was not released."}}));
+                            return;
+                        }
+                        if self.interrupted {
+                            self.event(json!({"type":"turn-aborted","turnId":turn_id}));
+                            return;
+                        }
+                    }
+                    let mut request = json!({"type":"delegation-requested","requestId":name,"callId":"stable-native-call","task":"echo child-only instructions","title":"Native delegation"});
+                    if text == "wait for a delegated answer" {
+                        request["waitTimeoutMs"] = json!(4_000);
+                    } else if text == "wait for a slow delegate" {
+                        request["task"] = json!("long command");
+                        request["waitTimeoutMs"] = json!(20);
+                    } else if text == "wait for a held report" {
+                        request["task"] = json!("echo held delegated report");
+                        request["waitTimeoutMs"] = json!(20);
+                    }
+                    self.event(request);
+                }
+                if self.wait(Duration::from_secs(10), |stub| {
+                    stub.interrupted || names.iter().all(|name| stub.responses.contains_key(*name))
+                }) {
+                    if self.interrupted {
+                        self.event(json!({"type":"turn-aborted","turnId":turn_id}));
+                        return;
+                    }
+                    let replies: Vec<_> = names
+                        .into_iter()
+                        .map(|name| self.responses[name].clone())
+                        .collect();
+                    let encoded = serde_json::to_string(&replies).unwrap();
+                    std::fs::write(self.state.join("delegation-replies.json"), &encoded).unwrap();
+                    self.text("delegate-replies", &encoded);
+                    self.event(json!({"type":"turn-completed","turnId":turn_id}));
+                } else {
+                    self.event(json!({"type":"turn-failed","turnId":turn_id,"error":{"code":"harness-error","message":"The delegate responses did not arrive."}}));
+                }
+            }
+            "echo held delegated report" => {
+                let release = self
+                    .state
+                    .join(format!("release-delegated-task-{}", self.session_id));
+                let ready = self.wait(Duration::from_secs(10), |stub| {
+                    release.exists() || stub.interrupted
+                });
+                if self.interrupted {
+                    self.event(json!({"type":"turn-aborted","turnId":turn_id}));
+                } else if ready {
+                    self.text("delegate-answer", text);
+                    self.event(json!({"type":"turn-completed","turnId":turn_id}));
+                } else {
+                    self.event(json!({"type":"turn-failed","turnId":turn_id,"error":{"code":"harness-error","message":"The held report was not released."}}));
+                }
             }
             "fail secret" => {
                 self.event(json!({"type": "turn-failed", "turnId": turn_id, "error": {

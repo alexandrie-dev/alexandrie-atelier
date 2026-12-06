@@ -1222,7 +1222,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hoh-desktop"
-version = "0.1.7"
+version = "0.1.6"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1237,6 +1237,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
+ "regex",
  "semver",
  "serde",
  "serde_json",
