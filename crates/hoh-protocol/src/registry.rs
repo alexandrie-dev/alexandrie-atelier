@@ -232,6 +232,8 @@ pub enum Request {
     ExecutorDiscover(ExecutorParams),
     #[serde(rename = "hoh/executor/limits")]
     ExecutorLimits(ExecutorParams),
+    #[serde(rename = "hoh/executor/limits/reset")]
+    ExecutorLimitsReset(ExecutorLimitsResetParams),
     #[serde(rename = "hoh/executor/select")]
     ExecutorSelect(ExecutorSelectParams),
     #[serde(rename = "hoh/executor/access/get")]
@@ -351,6 +353,7 @@ impl Request {
             Self::SecuritySummary(_) => "hoh/security/summary",
             Self::ExecutorDiscover(_) => "hoh/executor/discover",
             Self::ExecutorLimits(_) => "hoh/executor/limits",
+            Self::ExecutorLimitsReset(_) => "hoh/executor/limits/reset",
             Self::ExecutorSelect(_) => "hoh/executor/select",
             Self::ExecutorAccessGet(_) => "hoh/executor/access/get",
             Self::ExecutorAccessSet(_) => "hoh/executor/access/set",
@@ -490,6 +493,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     "hoh/security/summary",
     "hoh/executor/discover",
     "hoh/executor/limits",
+    "hoh/executor/limits/reset",
     "hoh/executor/select",
     "hoh/executor/access/get",
     "hoh/executor/access/set",
@@ -616,6 +620,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "hoh/settings/set" => admit::<SettingsSetParams>(value),
         "hoh/security/summary" => admit::<Empty>(value),
         "hoh/executor/discover" | "hoh/executor/limits" => admit::<ExecutorParams>(value),
+        "hoh/executor/limits/reset" => admit::<ExecutorLimitsResetParams>(value),
         "hoh/executor/select" => admit::<ExecutorSelectParams>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetParams>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetParams>(value),
@@ -753,6 +758,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "hoh/security/summary" => admit::<SecuritySummary>(value),
         "hoh/executor/discover" => admit::<ExecutorDiscoverResult>(value),
         "hoh/executor/limits" => admit::<ExecutorLimitsResult>(value),
+        "hoh/executor/limits/reset" => admit::<ExecutorLimitsResetResult>(value),
         "hoh/executor/select" => admit::<ExecutorSelection>(value),
         "hoh/executor/access/get" => admit::<ExecutorAccessGetResult>(value),
         "hoh/executor/access/set" => admit::<ExecutorAccessSetResult>(value),
@@ -1748,6 +1754,12 @@ pub fn schemas() -> Vec<(String, Value)> {
             schema_for!(ExecutorLimitsResult),
         ),
         (
+            "ExecutorLimitsReset",
+            "hoh/executor/limits/reset",
+            schema_for!(ExecutorLimitsResetParams),
+            schema_for!(ExecutorLimitsResetResult),
+        ),
+        (
             "ExecutorSelect",
             "hoh/executor/select",
             schema_for!(ExecutorSelectParams),
@@ -2020,6 +2032,8 @@ enum RequestDecode {
     ExecutorDiscover(ExecutorParams),
     #[serde(rename = "hoh/executor/limits")]
     ExecutorLimits(ExecutorParams),
+    #[serde(rename = "hoh/executor/limits/reset")]
+    ExecutorLimitsReset(ExecutorLimitsResetParams),
     #[serde(rename = "hoh/executor/select")]
     ExecutorSelect(ExecutorSelectParams),
     #[serde(rename = "hoh/executor/access/get")]

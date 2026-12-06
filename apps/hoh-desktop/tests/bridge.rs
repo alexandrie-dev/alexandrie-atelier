@@ -847,6 +847,7 @@ fn window_may_call_only_the_listed_executor_methods() {
             "hoh/executor/discover",
             "hoh/executor/feedback/upload",
             "hoh/executor/limits",
+            "hoh/executor/limits/reset",
             "hoh/executor/prompt-suggestion",
             "hoh/executor/select",
             "hoh/executor/session/restart",
@@ -857,7 +858,12 @@ fn window_may_call_only_the_listed_executor_methods() {
             "hoh/executor/trust/set"
         ]
     );
-    assert_eq!(bridge::WINDOW_METHODS.len(), 91);
+    assert_eq!(bridge::WINDOW_METHODS.len(), 92);
+    let reset = "hoh/executor/limits/reset";
+    let params = json!({"executor":"codex","idempotencyKey":"reset-attempt"});
+    assert!(bridge::check_main("main", reset, &params).is_ok());
+    assert!(bridge::check_main("approval-1", reset, &params).is_err());
+    assert!(bridge::check_main("main", reset, &json!({"executor":"codex"})).is_err());
     for (method, params) in [
         (
             "session/delegated-completion/wake",

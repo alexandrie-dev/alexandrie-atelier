@@ -1280,6 +1280,22 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "hoh/executor/limits/reset"
+        },
+        "params": {
+          "$ref": "#/$defs/ExecutorLimitsResetParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "hoh/executor/select"
         },
         "params": {
@@ -3728,6 +3744,27 @@
       },
       "required": [
         "executor"
+      ]
+    },
+    "ExecutorLimitsResetParams": {
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        },
+        "creditId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "executor",
+        "idempotencyKey"
       ]
     },
     "ExecutorSelectParams": {

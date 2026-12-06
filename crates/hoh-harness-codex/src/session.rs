@@ -738,16 +738,16 @@ impl CodexSession {
         result
     }
 
-    pub(crate) async fn read_rate_limits(
+    pub(crate) async fn account_request(
         supervisor: Supervisor,
         request_timeout: Duration,
         cwd: String,
+        method: &str,
+        params: Value,
     ) -> Result<Value, HarnessFailure> {
         let (session, _events, _) =
             Self::open(supervisor, 1, request_timeout, cwd, false, None, None, None).await?;
-        let result = session
-            .request("account/rateLimits/read", Value::Null)
-            .await;
+        let result = session.request(method, params).await;
         session.terminate_now(Duration::from_millis(300)).await;
         result
     }

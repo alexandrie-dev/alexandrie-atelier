@@ -44,10 +44,12 @@ use serde::{Deserialize, Serialize};
 pub use contract::*;
 pub use executor::BINDING_RECORD;
 pub use harness::{
-    ExternalHarness, HarnessResult, HarnessSession, Started, TitleRequest, TitleRouteBinding,
-    TitleWorkspace, title_route_digest,
+    AccountLimits, ExternalHarness, HarnessResult, HarnessSession, Started, TitleRequest,
+    TitleRouteBinding, TitleWorkspace, title_route_digest,
 };
-pub use hoh_protocol::ExecutorLimitWindow;
+pub use hoh_protocol::{
+    ExecutorLimitWindow, ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorResetCredits,
+};
 pub use stdio::{StdioHarness, StdioHarnessConfig};
 pub use supervisor::{ExitInfo, Frame, ProcessSpec, StderrSink, Supervisor, SupervisorLimits};
 pub use trust::settings_roots;

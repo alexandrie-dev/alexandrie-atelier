@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"hoh/executor/limits/reset","method":"hoh/executor/limits/reset","params":{"executor":"codex","idempotencyKey":"a41b9e8e-c4d2-48c4-b591-f494b9ff40c4","creditId":"credit-1"}}

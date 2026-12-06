@@ -1,1 +1,1 @@
-{"jsonrpc":"2.0","id":"hoh/executor/limits","result":{"state":"available","windows":[{"name":null,"remainingPercent":43,"windowMinutes":10080,"resetsAt":1796176800}]}}
+{"jsonrpc":"2.0","id":"hoh/executor/limits","result":{"state":"available","windows":[{"name":null,"remainingPercent":43,"windowMinutes":10080,"resetsAt":1796176800}],"resetCredits":{"availableCount":1,"nextCreditId":"credit-1","nextExpiresAt":1797000000}}}
