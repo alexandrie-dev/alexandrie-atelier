@@ -55,6 +55,7 @@ function PluginPermissions({ manifest }: { manifest: PluginInventoryItem['manife
     { label: 'Observed events', values: manifest.permissions?.observe },
     { label: 'Tools', values: manifest.permissions?.tools },
     { label: 'Journal records', values: manifest.permissions?.journal },
+    { label: 'Network', values: manifest.permissions?.network },
   ].flatMap(({ label, values }) => {
     const entries = Array.isArray(values) ? [...new Set(values.filter(value => typeof value === 'string'))] : [];
     return entries.length ? [{ label, entries }] : [];
@@ -183,12 +184,14 @@ function PluginDetail({ plugin, session, backRef, onBack }: PluginDetailProps) {
   );
 }
 
-function OfficialPluginDetail({ plugin, title, description, artwork, backRef, onBack, canRollback }: {
+function InstalledPluginDetail({ plugin, title, description, artwork, backRef, onBack, canRollback, memoryProvider, session }: {
   plugin: PagePlugin;
   title: string;
-  description: string;
+  description?: string;
   artwork: ReactNode;
   canRollback: boolean;
+  memoryProvider?: PluginInventoryItem;
+  session?: string;
   backRef: Ref<HTMLButtonElement>;
   onBack(): void;
 }) {
@@ -216,9 +219,10 @@ function OfficialPluginDetail({ plugin, title, description, artwork, backRef, on
           {artwork}
           <div className="hoh-plugin-detail__identity">
             <h1 className="hoh-plugins__title">{title}</h1>
-            <p>{description}</p>
+            {description ? <p>{description}</p> : null}
             <div className="hoh-plugin-detail__meta">
               <span className="hoh-plugin-version">v{plugin.version}</span>
+              {memoryProvider ? pluginStatus(memoryProvider.status) : null}
               {plugin.homeReviewCarousel ? <span className="hoh-plugin-detail__kind">Shown on Home</span>
                 : plugin.chatPanel ? <span className="hoh-plugin-detail__kind">Open from Workspace</span>
                 : <button className="hoh-plugin-source" type="button" disabled={opening || restoring} onClick={() => void open()}>
@@ -242,6 +246,7 @@ function OfficialPluginDetail({ plugin, title, description, artwork, backRef, on
         <h2>Permissions</h2>
         <ul>{plugin.permissions.map(permission => <li key={permission}>{permission}</li>)}</ul>
       </section> : null}
+      {memoryProvider ? <PluginSessionData plugin={memoryProvider} session={session} /> : null}
     </article>
   );
 }
@@ -294,29 +299,36 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
     };
   }, [inventory, session, inventoryAttempt]);
 
-  const official = (catalog?.packages ?? []).flatMap(plugin => {
+  const packages = catalog?.packages ?? [];
+  const packageCards = packages.flatMap(plugin => {
     const digest = plugin.manifestDigest ?? plugin.digest;
     const listing = listings.find(item => item.id === plugin.id &&
       (item.digest === digest || item.previousDigests?.includes(digest)));
-    if (!listing) return [];
+    const memoryProvider = plugins?.find(item => item.id === plugin.id &&
+      item.manifest.runtime === 'external-memory-provider' && item.manifest.version === plugin.version);
+    if (!listing && !memoryProvider) return [];
+    const name = listing?.name ?? memoryProvider?.manifest.name ?? plugin.name ?? plugin.id;
     return [{
-      source: 'official' as const,
-      key: `official:${plugin.id}`,
+      source: 'package' as const,
+      official: !!listing,
+      key: `package:${plugin.id}`,
       plugin,
       kind: 'extension' as const,
-      title: listing.name,
-      description: listing.description,
+      title: name,
+      description: listing?.description ?? memoryProvider?.manifest.description,
+      memoryProvider,
       artwork: <span className="hoh-plugin-artwork" aria-hidden="true"><Puzzle /></span>,
-      name: listing.name,
+      name,
       version: plugin.version,
       status: 'installed',
     }];
   });
-  const officialIds = new Set(official.map(({ plugin }) => plugin.id));
-  const externalIds = (catalog?.packages ?? []).filter(plugin => !officialIds.has(plugin.id)).map(plugin => plugin.id);
+  const packageCardIds = new Set(packageCards.map(({ plugin }) => plugin.id));
+  const externalPackages = packages.filter(plugin => !packageCardIds.has(plugin.id));
   const installed = [
-    ...(plugins ?? []).map(plugin => ({
+    ...(plugins ?? []).filter(plugin => plugin.manifest.runtime !== 'external-memory-provider' || !packageCardIds.has(plugin.id)).map(plugin => ({
       source: 'builtin' as const,
+      official: false,
       key: `builtin:${plugin.id}`,
       plugin,
       ...pluginIdentity(plugin),
@@ -324,7 +336,7 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
       version: plugin.manifest.version,
       status: plugin.status,
     })),
-    ...official,
+    ...packageCards,
   ];
   const selected = selection?.open ? installed.find(item => item.key === selection.key) : undefined;
   const detailOpen = !!selected;
@@ -336,9 +348,9 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
   const filter = query.trim().toLowerCase();
   const visible = installed.filter(({ plugin, name, description }) => [plugin.id, name, description]
     .some(value => typeof value === 'string' && value.toLowerCase().includes(filter)));
-  const visibleExternalCount = (catalog?.packages ?? []).filter(plugin => !officialIds.has(plugin.id) &&
+  const visibleExternalCount = externalPackages.filter(plugin =>
     [plugin.id, plugin.name, plugin.version].some(value => typeof value === 'string' && value.toLowerCase().includes(filter))).length;
-  const installedCount = new Set([...installed.map(({ plugin }) => plugin.id), ...externalIds]).size;
+  const installedCount = new Set([...installed.map(({ plugin }) => plugin.id), ...externalPackages.map(plugin => plugin.id)]).size;
   const backToList = () => { if (selected) setSelection({ key: selected.key, open: false }); };
 
   return (
@@ -346,8 +358,8 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
       {error ? <p className="hoh-plugin-diagnostic" role="alert">{error}{' '}
         <button type="button" onClick={() => { setError(''); setInventoryAttempt(attempt => attempt + 1); }}>Retry inventory</button>
       </p> : null}
-      {selected?.source === 'official' ? (
-        <OfficialPluginDetail {...selected} backRef={back} onBack={backToList}
+      {selected?.source === 'package' ? (
+        <InstalledPluginDetail {...selected} session={session} backRef={back} onBack={backToList}
           canRollback={catalog?.rollbackAvailable?.includes(selected.plugin.id) ?? false} />
       ) : selected ? (
         <PluginDetail plugin={selected.plugin} session={session} backRef={back} onBack={backToList} />
@@ -377,11 +389,11 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
             <section className="hoh-plugin-board" aria-label="Installed plugins">
               {visible.length ? (
                 <div className="hoh-plugin-grid" data-plugin-list>
-                  {visible.map(({ plugin, source, key, kind, title, description, artwork, version, status }) => {
+                  {visible.map(({ plugin, source, official, key, kind, title, description, artwork, version, status }) => {
                     const { label, Icon } = kinds[kind];
                     return (
                       <article key={key} className="hoh-plugin-tile" data-kind={kind}>
-                        <span className="hoh-plugin-category"><Icon aria-hidden="true" />{source === 'official' ? 'Official' : label}</span>
+                        <span className="hoh-plugin-category"><Icon aria-hidden="true" />{official ? 'Official' : label}</span>
                         <button type="button" className="hoh-plugin-card" data-plugin-id={plugin.id}
                           ref={key === selection?.key ? returningCard : undefined}
                           onClick={() => setSelection({ key, open: true })}>
@@ -395,7 +407,9 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
                           </span> : null}
                           <span className="hoh-plugin-card__footer">
                             {version ? <span className="hoh-plugin-version">v{version}</span> : null}
-                            {source === 'builtin' ? <span className="hoh-plugin-card__language">{entityText('Rust')}</span> : null}
+                            {source === 'builtin' ? <span className="hoh-plugin-card__language">
+                              {plugin.manifest.runtime === 'external-memory-provider' ? 'Service' : entityText('Rust')}
+                            </span> : null}
                             {pluginStatus(status)}
                           </span>
                         </button>
@@ -415,7 +429,7 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
               ) : null}
             </section>
           ) : null}
-          <ExternalUiPlugins excludedPackages={officialIds} query={filter}
+          <ExternalUiPlugins excludedPackages={packageCardIds} query={filter}
             releases={marketplaceStatus === 'ready' ? listings : null} />
         </>
       )}

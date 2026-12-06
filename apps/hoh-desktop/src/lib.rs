@@ -1,5 +1,5 @@
-pub mod approval;
 pub mod agent_sessions;
+pub mod approval;
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
 pub mod auto_update;
 pub mod bridge;
@@ -17,10 +17,12 @@ pub mod keybindings_file;
 #[cfg(feature = "desktop")]
 mod managed_projects;
 #[cfg(feature = "desktop")]
+pub mod memory_setup;
+#[cfg(feature = "desktop")]
 pub mod native;
+pub mod opener;
 #[cfg(feature = "desktop")]
 mod pi_setup;
-pub mod opener;
 #[cfg(feature = "desktop")]
 mod platform;
 #[cfg(all(feature = "probe", target_os = "linux"))]
@@ -31,10 +33,10 @@ pub mod project_files;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 mod project_folder_drop;
 pub mod questions;
-#[cfg(feature = "desktop")]
-pub mod session_import;
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
 pub mod remote_image;
+#[cfg(feature = "desktop")]
+pub mod session_import;
 pub mod workspace;
 pub mod zoom;
 

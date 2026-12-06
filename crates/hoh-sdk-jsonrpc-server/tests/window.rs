@@ -55,7 +55,7 @@ async fn host_initialize_confirms_host_approvals_and_installs_the_key_once() {
         serde_json::to_value(&result).unwrap(),
         json!({
             "serverInfo": {"name": "deepseek-harness-sdk-runtime", "version": "0.0.1"},
-            "hoh": {"protocolVersion": 1, "approvals": "host"},
+            "hoh": {"protocolVersion": 1, "approvals": "host", "promptMemoryScope": true},
         })
     );
     assert!(env.ctx.get::<Approval>().unwrap().host_mode_enabled());

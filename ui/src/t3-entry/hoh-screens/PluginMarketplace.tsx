@@ -16,6 +16,7 @@ import carouselCover from './marketplace/carousel.webp';
 import cabinetReadme from './marketplace/cabinet.md?raw';
 import carouselReadme from './marketplace/carousel.md?raw';
 import { pages } from './pages';
+import { Mem0Setup } from './Mem0Setup';
 import './plugin-marketplace.css';
 
 const repository = 'https://github.com/alexandrie-dev/ah-plugins';
@@ -105,7 +106,8 @@ export function PluginMarketplace() {
           </a>
         </div>
       </header>
-      {platform && !supported ? <p className="hoh-marketplace__notice">Installation is available in Atelier for Linux.</p> : null}
+      <Mem0Setup />
+      {platform && !supported ? <p className="hoh-marketplace__notice">Other Marketplace plugins are available in Atelier for Linux.</p> : null}
       {marketplaceError && supported ? <p className="hoh-marketplace__notice" role="alert">{marketplaceError}</p> : null}
       {failure && !listings.some(plugin => plugin.id === failure.id) ? <p className="hoh-marketplace__notice" role="alert">{failure.message}</p> : null}
       {catalogError ? <div className="hoh-marketplace__catalog-error" role="alert">
@@ -116,7 +118,7 @@ export function PluginMarketplace() {
       </div> : null}
       {status === 'ready' && listings.length === 0 ? <p>No plugins are currently published.</p> : null}
       <div className="hoh-marketplace__grid" aria-busy={status === 'checking'}>
-        {listings.map(plugin => {
+        {listings.filter(plugin => plugin.id !== 'mem0').map(plugin => {
           const readme = Object.hasOwn(readmes, plugin.id) ? readmes[plugin.id] : undefined;
           const installed = catalog?.packages.find(item => item.id === plugin.id);
           const rejected = catalog?.rejected.find(item => item.id === plugin.id);

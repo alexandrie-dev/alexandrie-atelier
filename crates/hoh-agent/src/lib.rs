@@ -4,6 +4,7 @@
 //! Concrete creation and driving belong to the loop (`hoh-agent-loop`).
 
 pub mod consumed_work;
+pub mod conversation_memory;
 pub mod dispatch;
 pub mod model_selection;
 pub mod projection;

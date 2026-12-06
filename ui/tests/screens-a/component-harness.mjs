@@ -114,7 +114,7 @@ export function componentHarness(file, name, mocks = {}, props = {}, initialWind
   render();
   return {
     render, settle, slots, inputs, window, forceRender() { dirty = true; render(); }, exports: modules.get(resolve(file)),
-    nodes: () => nodes, text: () => textOf(tree),
+    nodes: () => nodes, text: () => textOf(tree), tree: () => tree,
     button(label) { return nodes.find(node => node.type === 'button' && textOf(node) === label); },
     byId(id) { return nodes.find(node => node.props.id === id); },
     async click(label) { const node = this.button(label); if (!node) throw new Error('Missing button ' + label); if (!node.disabled) node.props.onClick?.(); await settle(); },

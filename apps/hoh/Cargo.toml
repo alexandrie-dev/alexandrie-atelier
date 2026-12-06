@@ -46,6 +46,7 @@ hoh-agent-loop = { path = "../../crates/hoh-agent-loop" }
 hoh-sandbox-policy = { path = "../../crates/hoh-sandbox-policy" }
 hoh-sdk-app = { path = "../../crates/hoh-sdk-app" }
 hoh-model-host = { path = "../../crates/hoh-model-host" }
+hoh-credentials = { path = "../../crates/hoh-credentials" }
 hoh-credentials-local = { path = "../../crates/hoh-credentials-local" }
 hoh-session-persistence-jsonl = { path = "../../crates/hoh-session-persistence-jsonl" }
 hoh-atomic-write = { path = "../../crates/hoh-atomic-write" }
@@ -126,7 +127,10 @@ indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+sha2.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 jiff.workspace = true

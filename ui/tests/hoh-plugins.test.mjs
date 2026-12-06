@@ -80,6 +80,38 @@ test('counts and filters external plugins while counting each official release o
   h.unmount();
 });
 
+test('shows an installed memory provider and its session data on one card', async () => {
+  const listing = { id: 'memory-provider', name: 'Official Memory', version: '1.0.0', digest: 'sha256:fixture' };
+  const catalog = { packages: [{ id: listing.id, version: listing.version, digest: listing.digest }] };
+  const runtime = {
+    id: listing.id,
+    manifest: { name: listing.name, version: listing.version, runtime: 'external-memory-provider',
+      panel: { title: 'Conversation memory', fields: [{ key: 'status', label: 'Last memory action' }] } },
+    status: 'configured', data: { status: 'Saved a project fact' },
+  };
+  for (const available of [[], [listing]]) {
+    const h = componentHarness(page, 'PluginsPage', {
+      ...pageMocks,
+      './external-ui-sdk': {
+        useMarketplaceListings: () => ({ listings: available }), useExternalUiCatalog: () => ({ desktop: true, catalog }),
+      },
+    }, { inventory: { list: async () => [runtime] }, session: 'chat-1' });
+    await h.settle();
+    const cards = h.nodes().filter(node => node.props['data-plugin-id'] === listing.id);
+    assert.equal(cards.length, 1);
+    const category = h.nodes().find(node => node.props.className === 'hoh-plugin-category');
+    assert.equal(textOf(category), available.length ? 'Official' : 'Extension');
+    const external = h.nodes().find(node => node.type === 'external-ui-plugins');
+    assert.equal(external.props.excludedPackages.has(listing.id), true);
+    cards[0].props.onClick();
+    await h.settle();
+    const detail = h.tree().props.children.find(node => node?.props.memoryProvider?.id === listing.id);
+    assert.deepEqual(detail?.props.memoryProvider, runtime);
+    assert.equal(detail?.props.session, 'chat-1');
+    h.unmount();
+  }
+});
+
 test('opens Marketplace from the installed plugins page', async () => {
   const opened = [];
   const h = componentHarness(page, 'PluginsPage', {

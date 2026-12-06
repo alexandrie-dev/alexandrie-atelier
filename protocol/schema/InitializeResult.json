@@ -16,6 +16,9 @@
         },
         "approvals": {
           "$ref": "#/$defs/ApprovalHost"
+        },
+        "promptMemoryScope": {
+          "type": "boolean"
         }
       },
       "required": [

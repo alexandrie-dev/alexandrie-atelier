@@ -279,6 +279,18 @@
           "markdownDescription": "Enables the list_marketplace_plugins command without any pre-configured scope."
         },
         {
+          "description": "Enables the memory_setup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-memory-setup",
+          "markdownDescription": "Enables the memory_setup command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the memory_setup_plan command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-memory-setup-plan",
+          "markdownDescription": "Enables the memory_setup_plan command without any pre-configured scope."
+        },
+        {
           "description": "Enables the new_projects_root command without any pre-configured scope.",
           "type": "string",
           "const": "allow-new-projects-root",
@@ -535,6 +547,18 @@
           "type": "string",
           "const": "deny-list-marketplace-plugins",
           "markdownDescription": "Denies the list_marketplace_plugins command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the memory_setup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-memory-setup",
+          "markdownDescription": "Denies the memory_setup command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the memory_setup_plan command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-memory-setup-plan",
+          "markdownDescription": "Denies the memory_setup_plan command without any pre-configured scope."
         },
         {
           "description": "Denies the new_projects_root command without any pre-configured scope.",
