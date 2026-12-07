@@ -60,11 +60,25 @@
 @@ -1267 +1306 @@
 -    ? gt("Resume thread")
 +    ? gt("Resume chat")
-@@ -1405 +1444,2 @@
+@@ -1279 +1318,4 @@
+-    addComposerDraftImages(attachmentDraftTarget, [image]);
++    addComposerDraftImages(
++      resolveLiveComposerDraftTarget(attachmentDraftTarget) ?? attachmentDraftTarget,
++      [image],
++    );
+@@ -1282 +1324,4 @@
+-    addComposerDraftImages(attachmentDraftTarget, images);
++    addComposerDraftImages(
++      resolveLiveComposerDraftTarget(attachmentDraftTarget) ?? attachmentDraftTarget,
++      images,
++    );
+@@ -1405 +1450,2 @@
 -    attachmentTargetKeyRef,
 +    isCurrentAttachmentTarget: (key) =>
 +      composerMountedRef.current && attachmentTargetKeyRef.current === key,
-@@ -1878,3 +1918,6 @@
+@@ -1854,0 +1901 @@
++    (routeKind === "draft" && isSendBusy) ||
+@@ -1878,3 +1925,6 @@
 -          open: () =>
 -            void (routeKind === "draft" && typeof composerDraftTarget === "string"
 -              ? navigate({
@@ -74,7 +88,7 @@
 +              const live = resolveLiveComposerDraftTarget(composerDraftTarget);
 +              if (live === null || typeof live === "string") {
 +                void navigate({
-@@ -1882,6 +1925,11 @@
+@@ -1882,6 +1932,11 @@
 -                  params: buildDraftThreadRouteParams(composerDraftTarget),
 -                })
 -              : navigate({
@@ -92,17 +106,17 @@
 +              params: buildThreadRouteParams(threadRef),
 +            });
 +          },
-@@ -2504,0 +2553,2 @@
+@@ -2504,0 +2560,2 @@
 +  const independentPlanMode = environmentId === ATELIER_ENVIRONMENT_ID && selectedProvider === "codex";
 +  const planActive = (composerDraft.interactionMode ?? activeThread?.interactionMode ?? "default") === "plan";
-@@ -2520,0 +2571,6 @@
+@@ -2520,0 +2578,6 @@
 +      currentRuntimeMode={props.currentRuntimeMode}
 +      planAvailable={selectedProviderEntry?.snapshot.showInteractionModeToggle === true || (independentPlanMode && planActive)}
 +      independentPlanMode={independentPlanMode}
 +      planActive={planActive}
 +      currentPlanActive={props.currentRuntimeMode !== undefined && activeThread?.interactionMode === "plan"}
 +      onPlanToggle={() => setComposerDraftInteractionMode(composerDraftTarget, planActive ? "default" : "plan")}
-@@ -2523 +2579,29 @@
+@@ -2523 +2586,29 @@
 -      handleRuntimeModeChange={handleRuntimeModeChange}
 +      handleRuntimeModeChange={(mode) => {
 +        if (mode === "full-access" && (routeKind === "draft" ? composerDraft.runtimeMode : runtimeMode) !== "full-access") {
@@ -133,36 +147,36 @@
 +        if (!independentPlanMode) setComposerDraftInteractionMode(composerDraftTarget, "default");
 +        handleRuntimeModeChange(mode);
 +      }}
-@@ -2909 +2993 @@
+@@ -2909 +3000 @@
 -        title: gt("Loading thread context…"),
 +        title: gt("Loading chat context…"),
-@@ -2949 +3033 @@
+@@ -2949 +3040 @@
 -          title: gt("Unable to read the dropped thread"),
 +          title: gt("Unable to read the dropped chat"),
-@@ -2953 +3037 @@
+@@ -2953 +3044 @@
 -              ? gt("This thread exceeds the attachment size limit. Try a shorter thread.")
 +              ? gt("This chat exceeds the attachment size limit. Try a shorter chat.")
-@@ -2998 +3082 @@
+@@ -2998 +3089 @@
 -          title: gt("Unable to add thread"),
 +          title: gt("Unable to add chat"),
-@@ -3031 +3115 @@
+@@ -3031 +3122 @@
 -    void onInterrupt();
 +    return onInterrupt();
-@@ -3116,0 +3201 @@
+@@ -3116,0 +3208 @@
 +      hasPendingDictation: () => voiceInputActive,
-@@ -3304,3 +3389 @@
+@@ -3304,3 +3396 @@
 -        providerAvailable:
 -          multipleModelSelections !== null ||
 -          (!noProviderAvailable && providerSendBlockReason === null),
 +        providerAvailable,
-@@ -3326,0 +3410 @@
+@@ -3326,0 +3417 @@
 +      voiceInputActive,
-@@ -3367,2 +3451 @@
+@@ -3367,2 +3458 @@
 -      noProviderAvailable,
 -      providerSendBlockReason,
 +      providerAvailable,
-@@ -3742 +3825 @@
+@@ -3742 +3832 @@
 -                            ? gt("Choose a project above to start a thread")
 +                            ? gt("Choose a project above to start a chat")
-@@ -3889,0 +3973 @@
+@@ -3889,0 +3980 @@
 +                          recordingLimitSeconds={VOICE_RECORDING_LIMIT_SECONDS}

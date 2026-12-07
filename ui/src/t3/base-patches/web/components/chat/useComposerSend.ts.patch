@@ -11,38 +11,41 @@
 @@ -68 +69 @@
 -import { newMessageId, newThreadId } from "~/lib/utils";
 +import { newDraftId, newMessageId, newThreadId } from "~/lib/utils";
-@@ -70,0 +72,2 @@
+@@ -70 +71,3 @@
+-import { buildThreadRouteParams } from "../../threadRoutes";
++import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 +import { appModalCoversDraft, updateAppModalDraftReturn } from "../sidebar/mainAppLocation";
 +import { readThreadShell } from "../../state/entities";
 @@ -78,0 +82 @@
 +  composerTargetKey,
-@@ -124,0 +129 @@
+@@ -124,0 +129,2 @@
 +import { hasPendingVoiceInput } from "../../speech/voiceInputSession";
-@@ -375,0 +381 @@
++import { countPreparingComposerImages } from "./preparingComposerImages";
+@@ -375,0 +382 @@
 +  const router = useRouter();
-@@ -413 +419 @@
+@@ -413 +420 @@
 -    submissionIntent: ComposerSubmissionIntent = "foreground",
 +    requestedSubmissionIntent: ComposerSubmissionIntent = "foreground",
-@@ -419,0 +426,6 @@
+@@ -419,0 +427,6 @@
 +    const submissionIntent = isLocalDraftThread ? "background" : requestedSubmissionIntent;
 +    const interactionMode =
 +      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.interactionMode ??
 +      draftThread?.interactionMode ??
 +      activeThread?.interactionMode ??
 +      DEFAULT_INTERACTION_MODE;
-@@ -561 +573 @@
+@@ -561 +574 @@
 -          title: m(msg("Attached thread is on another machine")),
 +          title: m(msg("Attached chat is on another machine")),
-@@ -751 +763 @@
+@@ -751 +764 @@
 -            msg("Multiple models need a new thread in a Git project. Each gets its own worktree."),
 +            msg("Multiple models need a new chat in a Git project. Each gets its own worktree."),
-@@ -853 +865 @@
+@@ -853 +866 @@
 -            title: m(msg("Start a Codex thread first")),
 +            title: m(msg("Start a Codex chat first")),
-@@ -1103 +1115 @@
+@@ -1103 +1116 @@
 -          m(msg("This connection cannot change threads.")),
 +          m(msg("This connection cannot change chats.")),
-@@ -1363 +1375,7 @@
+@@ -1363 +1376,7 @@
 -    if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
 +    if (sentDraftThreadRef) {
 +      beginBackgroundDraftSubmissionByRef(
@@ -51,20 +54,26 @@
 +      );
 +      markPromotedDraftThreadByRef(sentDraftThreadRef);
 +    }
-@@ -1385,0 +1404,25 @@
+@@ -1385,0 +1405,31 @@
 +    const recoverSubmittedDraft = (threadId: ThreadId): DraftId | null => {
 +      if (!sentDraftThreadRef || !draftId || !draftThread) return null;
 +      const current = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
 +      const composer = currentRouteThreadKeyRef.current === routeThreadKey
 +        ? composerRef.current
 +        : null;
++      const targetKey = composerTargetKey(composerDraftTarget);
 +      const hasFollowUp =
 +        composerDraftHasUserContent(current) ||
 +        composer?.hasPendingAttachments() === true ||
++        countPreparingComposerImages(targetKey) > 0 ||
 +        composer?.hasPendingDictation() === true ||
-+        hasPendingVoiceInput(composerTargetKey(composerDraftTarget));
++        hasPendingVoiceInput(targetKey);
 +      const recoveredDraftId = hasFollowUp ? newDraftId() : draftId;
-+      restoreFailedDraftThread(draftId, draftThread, threadId);
++      if (hasFollowUp && isThreadRoutePathname(router.latestLocation.pathname, sentDraftThreadRef)) {
++        finalizePromotedDraftThreadByRef(sentDraftThreadRef, false);
++      } else {
++        restoreFailedDraftThread(draftId, draftThread, threadId);
++      }
 +      if (hasFollowUp) {
 +        restoreFailedDraftThread(
 +          recoveredDraftId,
@@ -77,32 +86,32 @@
 +      clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
 +      return recoveredDraftId;
 +    };
-@@ -1395 +1438 @@
+@@ -1395 +1445 @@
 -        interactionMode: DEFAULT_INTERACTION_MODE,
 +        interactionMode,
-@@ -1436 +1479,4 @@
+@@ -1436 +1486,4 @@
 -    let backgroundDraftOpened = false;
 +    const isOnSubmittedDraft = (id: DraftId) =>
 +      router.latestLocation.pathname ===
 +      router.buildLocation({ to: "/draft/$draftId", params: { draftId: id } }).pathname;
 +    let launchDispatched = false;
-@@ -1449 +1495 @@
+@@ -1449 +1502 @@
 -                      interactionMode: DEFAULT_INTERACTION_MODE,
 +                      interactionMode,
-@@ -1468,4 +1513,0 @@
+@@ -1468,4 +1520,0 @@
 -      const backgroundThreadRef =
 -        submissionIntent === "background" && isLocalDraftThread
 -          ? scopeThreadRef(environmentId, threadIdForSend)
 -          : null;
-@@ -1479,2 +1521,2 @@
+@@ -1479,2 +1528,2 @@
 -      if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
 -      const startPromise = startThreadTurn({
 +      launchDispatched = true;
 +      const startResult = await startThreadTurn({
-@@ -1498 +1540 @@
+@@ -1498 +1547 @@
 -          interactionMode: DEFAULT_INTERACTION_MODE,
 +          interactionMode,
-@@ -1505,24 +1546,0 @@
+@@ -1505,24 +1553,0 @@
 -      if (backgroundThreadRef) {
 -        try {
 -          backgroundDraftOpened = Boolean(
@@ -127,9 +136,9 @@
 -        }
 -      }
 -      const startResult = await startPromise;
-@@ -1546 +1563,0 @@
+@@ -1546 +1570,0 @@
 -        // A draft still on screen finalizes once its thread route takes over.
-@@ -1548,4 +1565,29 @@
+@@ -1548,4 +1572,29 @@
 -          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
 -            finalizePromotedDraftThreadByRef(sentDraftThreadRef);
 -          } else {
@@ -163,16 +172,16 @@
 +                }),
 +              );
 +            }
-@@ -1553,3 +1595,2 @@
+@@ -1553,3 +1602,2 @@
 -        }
 -        if (backgroundThreadRef) {
 -          if (backgroundDraftOpened) {
 +          finalizePromotedDraftThreadByRef(sentDraftThreadRef, false);
 +          if (backgroundDraftOpened && requestedSubmissionIntent === "background") {
-@@ -1565 +1606 @@
+@@ -1565 +1613 @@
 -                    params: buildThreadRouteParams(backgroundThreadRef),
 +                    params: buildThreadRouteParams(sentDraftThreadRef),
-@@ -1582,10 +1623,6 @@
+@@ -1582,10 +1630,6 @@
 -      if (isLocalDraftThread && draftId && draftThread) {
 -        restoreFailedDraftThread(
 -          draftId,
@@ -189,12 +198,12 @@
 +      const recoveredThreadId = failedLaunch ? newThreadId() : threadIdForSend;
 +      const recoveredDraftId = recoverSubmittedDraft(recoveredThreadId);
 +      const separateRecovery = recoveredDraftId !== null && recoveredDraftId !== draftId;
-@@ -1599,0 +1637 @@
+@@ -1599,0 +1644 @@
 +        !sentDraftThreadRef &&
-@@ -1611 +1649 @@
+@@ -1611 +1656 @@
 -            title: isAtomCommandInterrupted(failure)
 +            title: interrupted
-@@ -1638,7 +1676,8 @@
+@@ -1638,7 +1683,8 @@
 -      } else {
 -        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
 -        if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -210,15 +219,15 @@
 +          composerImagesRef.current = restoredDraft.images;
 +          composerFilesRef.current = restoredDraft.files;
 +          composerTerminalContextsRef.current = restoredDraft.terminalContexts;
-@@ -1647,2 +1686,2 @@
+@@ -1647,2 +1693,2 @@
 -              sendSnapshot.draftText,
 -              sendSnapshot.draftText.length,
 +              restoredDraft.prompt,
 +              restoredDraft.prompt.length,
-@@ -1650 +1689 @@
+@@ -1650 +1696 @@
 -            prompt: sendSnapshot.draftText,
 +            prompt: restoredDraft.prompt,
-@@ -1655,10 +1694,51 @@
+@@ -1655,10 +1701,51 @@
 -      if (!isAtomCommandInterrupted(failure)) {
 -        const error = squashAtomCommandFailure(failure);
 -        setThreadError(
@@ -280,10 +289,10 @@
 +            ? [openDraftAction, openOriginalChatAction]
 +            : [openOriginalChatAction ?? openDraftAction, openOriginalChatAction && openDraftAction];
 +        if (actionProps) {
-@@ -1669 +1749 @@
+@@ -1669 +1756 @@
 -                submissionIntent === "background"
 +                requestedSubmissionIntent === "background"
-@@ -1671,8 +1751,5 @@
+@@ -1671,8 +1758,5 @@
 -                  : m(msg("Could not start thread")),
 -              description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
 -              actionProps: {

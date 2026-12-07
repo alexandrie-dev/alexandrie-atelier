@@ -1315,10 +1315,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const addComposerImage = (image: ComposerImageAttachment) =>
-    addComposerDraftImages(attachmentDraftTarget, [image]);
+    addComposerDraftImages(
+      resolveLiveComposerDraftTarget(attachmentDraftTarget) ?? attachmentDraftTarget,
+      [image],
+    );
 
   const addComposerImagesToDraft = (images: ComposerImageAttachment[]) =>
-    addComposerDraftImages(attachmentDraftTarget, images);
+    addComposerDraftImages(
+      resolveLiveComposerDraftTarget(attachmentDraftTarget) ?? attachmentDraftTarget,
+      images,
+    );
 
   const addComposerFilesToDraft = (files: ComposerFileAttachment[]) =>
     addComposerDraftFiles(attachmentDraftTarget, files, {
@@ -1892,6 +1898,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const dictationDisabled =
     !canOperateThread ||
+    (routeKind === "draft" && isSendBusy) ||
     environmentUnavailable !== null ||
     projectSelectionRequired ||
     isComposerApprovalState ||

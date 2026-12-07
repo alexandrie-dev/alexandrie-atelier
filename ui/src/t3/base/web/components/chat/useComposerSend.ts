@@ -68,7 +68,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newDraftId, newMessageId, newThreadId } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { buildThreadRouteParams } from "../../threadRoutes";
+import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 import { appModalCoversDraft, updateAppModalDraftReturn } from "../sidebar/mainAppLocation";
 import { readThreadShell } from "../../state/entities";
 import {
@@ -127,6 +127,7 @@ import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { hasPendingVoiceInput } from "../../speech/voiceInputSession";
+import { countPreparingComposerImages } from "./preparingComposerImages";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   threadContextsOutsideEnvironment,
@@ -1407,13 +1408,19 @@ export function useComposerSend(input: ComposerSendInput) {
       const composer = currentRouteThreadKeyRef.current === routeThreadKey
         ? composerRef.current
         : null;
+      const targetKey = composerTargetKey(composerDraftTarget);
       const hasFollowUp =
         composerDraftHasUserContent(current) ||
         composer?.hasPendingAttachments() === true ||
+        countPreparingComposerImages(targetKey) > 0 ||
         composer?.hasPendingDictation() === true ||
-        hasPendingVoiceInput(composerTargetKey(composerDraftTarget));
+        hasPendingVoiceInput(targetKey);
       const recoveredDraftId = hasFollowUp ? newDraftId() : draftId;
-      restoreFailedDraftThread(draftId, draftThread, threadId);
+      if (hasFollowUp && isThreadRoutePathname(router.latestLocation.pathname, sentDraftThreadRef)) {
+        finalizePromotedDraftThreadByRef(sentDraftThreadRef, false);
+      } else {
+        restoreFailedDraftThread(draftId, draftThread, threadId);
+      }
       if (hasFollowUp) {
         restoreFailedDraftThread(
           recoveredDraftId,
