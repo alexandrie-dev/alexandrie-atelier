@@ -26,6 +26,8 @@ pub const SESSION_DATA_CORRUPT_ERROR: i32 = -32032;
 pub const SESSION_COMPRESSION_UNSUPPORTED_ERROR: i32 = -32033;
 /// The backing store may recover; callers may retry this read.
 pub const SESSION_TEMPORARY_ERROR: i32 = -32034;
+/// Another engine owns the journal's write lease. A refused prompt has not been admitted.
+pub const SESSION_WRITE_LEASE_UNAVAILABLE_ERROR: i32 = -32035;
 
 macro_rules! object {
     ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {

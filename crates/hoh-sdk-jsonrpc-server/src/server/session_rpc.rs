@@ -474,7 +474,7 @@ impl HarnessSdkJsonRpcServer {
             .await
             .map_err(|failure| {
                 if failure.is::<SessionAlreadyOwnedError>() {
-                    error(format!("SESSION_WRITE_LEASE_UNAVAILABLE: {failure}"))
+                    Box::new(crate::error::SessionWriteLeaseUnavailable)
                 } else {
                     failure
                 }

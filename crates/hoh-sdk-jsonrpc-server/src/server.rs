@@ -1,7 +1,10 @@
 //! packages/sdk/server/src/server.ts. One SDK owner over an existing harness runtime.
 use crate::{
     HohRpcMethods,
-    error::{ForeignErrorValue, SdkServerError, SessionNotDurable, error, type_error},
+    error::{
+        ForeignErrorValue, SdkServerError, SessionNotDurable, SessionWriteLeaseUnavailable, error,
+        type_error,
+    },
     lock,
     query_activity::{QUERY_INVOCATION, QueryActivity},
     query_content::{query_command_images, query_content},
@@ -296,6 +299,14 @@ fn prompt_fingerprint(content: &Value, presentation: Option<&Value>, fresh_conte
 
 type Creation = Shared<BoxFuture<'static, Result<Arc<SessionRecord>, SharedError>>>;
 type Shutdown = Shared<BoxFuture<'static, Result<Value, SharedError>>>;
+
+fn session_open_error(failure: SharedError) -> BoxError {
+    if failure.downcast_ref::<SessionAlreadyOwnedError>().is_some() {
+        return Box::new(SessionWriteLeaseUnavailable);
+    }
+    failure.into()
+}
+
 #[derive(Clone)]
 struct Route {
     cwd: String,
@@ -1188,12 +1199,7 @@ impl HarnessSdkJsonRpcServer {
                 )
             }
         };
-        let rec = creation.await.map_err(|failure| -> BoxError {
-            if failure.downcast_ref::<SessionAlreadyOwnedError>().is_some() {
-                return error(format!("SESSION_WRITE_LEASE_UNAVAILABLE: {failure}"));
-            }
-            failure.into()
-        })?;
+        let rec = creation.await.map_err(session_open_error)?;
         if scheduled {
             self.assert_live_agent(&rec, &id)?;
         }
@@ -1405,7 +1411,7 @@ impl HarnessSdkJsonRpcServer {
                 self.open_session_locked(&mut state, id, open)
             }
         };
-        pending.await.map_err(Into::into)
+        pending.await.map_err(session_open_error)
     }
     fn open_session_locked(&self, state: &mut State, id: SessionId, open: SessionOpen) -> Creation {
         let route = state.route.clone();

@@ -205,6 +205,18 @@ impl Transport for MemoryTransport {
                 .unwrap();
             return Ok(());
         }
+        if frame["method"] == "session/prompt" && frame["params"]["sessionId"] == "test-write-lease"
+        {
+            let error = framing::error(
+                frame["id"].clone(),
+                hoh_protocol::SESSION_WRITE_LEASE_UNAVAILABLE_ERROR,
+                "private engine detail /secret",
+            );
+            self.inbox
+                .send(Message::Incoming(self.generation, classify(error).unwrap()))
+                .unwrap();
+            return Ok(());
+        }
         if frame["method"] == "session/delete" {
             let error = framing::error(
                 frame["id"].clone(),
@@ -484,6 +496,17 @@ fn the_window_gets_codes_for_the_engine_and_host_refusals() {
         json!({"code": "refused", "message": "Помощник отклонил запрос"})
     );
     assert!(!refused.to_string().contains("id_rsa"), "{refused}");
+    let write_lease = sent(
+        engine
+            .request("session/prompt", json!({
+                "sessionId":"test-write-lease","contentBlocks":[{"type":"text","text":"Follow up"}]
+            }))
+            .unwrap_err(),
+    );
+    assert_eq!(
+        write_lease,
+        json!({"code":"session-write-lease-unavailable","message":"session-write-lease-unavailable"})
+    );
     let busy = sent(
         engine
             .request("session/delete", json!({"sessionId":"busy"}))

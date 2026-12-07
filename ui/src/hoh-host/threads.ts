@@ -814,7 +814,7 @@ export class ThreadModel {
     const item = this.item('item-' + messageId);
     if (item?.status === 'pending' && item.type === 'user_message') this.settleItem(item, 'completed', at);
     const failure = providerFailure(error, 'transport_error', 'The message could not be sent.');
-    const uncertain = afterReplay || failure.code === null || ['connecting', 'reconnecting', 'connection-interrupted', 'failed', 'request-timeout'].includes(failure.code);
+    const uncertain = afterReplay || failure.code === null || ['connecting', 'reconnecting', 'connection-interrupted', 'failed', 'refused', 'request-timeout'].includes(failure.code);
     this.addItem({
       ...this.base('item-error-' + messageId, 'error', 'failed', at, run?.id ?? null),
       title: uncertain || failure.code === 'queue-recovery' || failure.code === 'steer-unconfirmed' ? 'Delivery unconfirmed' : 'Message not sent',

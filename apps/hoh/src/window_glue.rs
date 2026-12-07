@@ -89,12 +89,19 @@ impl AppStdin for StdinEnd {
     }
 }
 
-/// The server's end of the stdin pipe. The end of input is announced only once the reader has
-/// taken every byte: that is when Node emits `end`, and what keeps a piped `initialize` +
-/// `session/prompt` from being cut off by the exit that follows.
+/// Once stdin reaches EOF, the server has consumed all piped requests and may shut down.
+/// Dropping the reader also ends a window whose transport already disconnected.
 struct EndAnnouncing<R> {
     inner: R,
     end: StdinEnd,
+}
+
+impl<R> Drop for EndAnnouncing<R> {
+    fn drop(&mut self) {
+        // A broken output pipe stops the RPC reader before it can observe stdin EOF.
+        // This profile serves a single peer. Losing its reader must also release its sessions.
+        self.end.fire();
+    }
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for EndAnnouncing<R> {

@@ -1,7 +1,7 @@
 //! Async host adapter over hoh-protocol's framing, classification and pending correlation.
 //! hoh-protocol intentionally leaves async waiters/execution to the embedding host.
 use crate::{
-    error::{HohMethodNotFound, SessionNotDurable, error},
+    error::{HohMethodNotFound, SessionNotDurable, SessionWriteLeaseUnavailable, error},
     lock,
 };
 use futures_util::future::BoxFuture;
@@ -877,6 +877,8 @@ impl JsonRpcLineTransport {
                                     -32601
                                 } else if e.downcast_ref::<SessionNotDurable>().is_some() {
                                     hoh_protocol::SESSION_NOT_DURABLE_ERROR
+                                } else if e.is::<SessionWriteLeaseUnavailable>() {
+                                    hoh_protocol::SESSION_WRITE_LEASE_UNAVAILABLE_ERROR
                                 } else if hoh_error::HarnessError::of(e.as_ref())
                                     .is_some_and(|e| e.code() == "WORKING_DIRECTORY_CHANGED")
                                 {

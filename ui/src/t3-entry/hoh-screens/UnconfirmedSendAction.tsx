@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore } from 'react';
 import { T, useGT } from 'gt-react';
 import { Button } from '~/components/ui/button';
 import type { HohHost } from '../../hoh-host/host';
+import { SESSION_WRITE_LEASE_UNAVAILABLE } from '../../hoh-host/errors';
 
 const noSubscription = () => () => {};
 const noVersion = () => 0;
@@ -22,6 +23,7 @@ export function UnconfirmedSendAction({ threadId }: { threadId: string }) {
             <p role="status">
               {attempt.pending ? <T>Confirming delivery…</T>
                 : !attempt.canRetry ? <T>Pictures from the original message are unavailable. Add them again before sending.</T>
+                : attempt.failureCode === SESSION_WRITE_LEASE_UNAVAILABLE ? <T>Retry after the other Atelier process closes this chat.</T>
                 : failedAttempt === attempt.messageId ? <T>Atelier could not confirm delivery. Try again when the engine is ready.</T>
                 : <T>Delivery unconfirmed. Retry checks the original message before sending.</T>}
             </p>

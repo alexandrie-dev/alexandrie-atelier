@@ -41,7 +41,7 @@ import {
   stripAttachedImageReferences, UPLOAD_PATH, UPLOAD_TTL_MS, uploadSlot, workspaceSnapshot,
   type FileAttachmentReference, type KeptAttachment, type KeptImage, type ShownFile, type UploadSlot,
 } from './composer.ts';
-import { englishError, hostFailure } from './errors.ts';
+import { englishError, hostFailure, SESSION_WRITE_LEASE_UNAVAILABLE } from './errors.ts';
 import { projectFileHandlers } from './project-files.ts';
 import { expandLocalPromptContext, type ChatContextReference } from './prompt-context.ts';
 import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadModel, type FolderProject, type HomeEntry, type Item, type NativeSubagentTimeline, type ShownAttachment } from './threads.ts';
@@ -105,6 +105,7 @@ interface SendAttempt {
   request?: Record<string, unknown>;
   pending: boolean;
   visible: boolean;
+  failureCode?: typeof SESSION_WRITE_LEASE_UNAVAILABLE;
 }
 
 interface PreparedMessageEdit {
@@ -1141,7 +1142,10 @@ export class HohHost {
     },
     pendingSendAttempts: (threadId: string) => [...this.sendAttempts.values()]
       .filter(attempt => attempt.threadId === threadId && attempt.visible)
-      .map(({ messageId, text, request, pending }) => ({ messageId, text, canRetry: !!request, pending })),
+      .map(({ messageId, text, request, pending, failureCode }) => ({
+        messageId, text, canRetry: !!request, pending,
+        ...(failureCode === SESSION_WRITE_LEASE_UNAVAILABLE ? { failureCode } : {}),
+      })),
     retrySend: (threadId: string, messageId: string) => this.retrySend(threadId, messageId),
     canCancelQueuedMessage: (threadId: string, runId: string) =>
       !this.engineReconnecting && this.threads.get(threadId)?.queuedNativeMessageId(runId) !== undefined,
@@ -5083,7 +5087,10 @@ export class HohHost {
         const attempt = this.sendAttempts.get(messageId);
         if (attempt) {
           if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) this.forgetSendAttempt(messageId);
-          else { attempt.pending = false; attempt.visible = true; this.homeChanged(); }
+          else {
+            this.recordFailedSend(attempt, error);
+            this.homeChanged();
+          }
         }
       }
       if (kimi) {
@@ -5125,6 +5132,13 @@ export class HohHost {
       }
     }
     if (thread.automaticTitlePending) this.save();
+  }
+
+  private recordFailedSend(attempt: SendAttempt, error: unknown) {
+    attempt.pending = false;
+    attempt.visible = true;
+    attempt.failureCode = hostFailure(error).code === SESSION_WRITE_LEASE_UNAVAILABLE ? SESSION_WRITE_LEASE_UNAVAILABLE : undefined;
+    this.saveSendAttempts();
   }
 
   private saveSendAttempts() {
@@ -5200,6 +5214,9 @@ export class HohHost {
       }
       this.forgetSendAttempt(messageId);
       this.changed(threadId);
+    } catch (error) {
+      if (this.sendAttempts.get(messageId) === attempt) this.recordFailedSend(attempt, error);
+      throw error;
     } finally {
       attempt.pending = false;
       this.homeChanged();

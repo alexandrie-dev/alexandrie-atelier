@@ -1443,6 +1443,116 @@ async fn a_model_address_with_credentials_is_refused_before_the_user_is_asked() 
 }
 
 #[tokio::test]
+async fn disconnected_desktop_releases_its_chat_for_an_exact_retry() {
+    async fn rpc(
+        input: &mut tokio::process::ChildStdin,
+        output: &mut Lines<BufReader<tokio::process::ChildStdout>>,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        send(
+            input,
+            json!({"jsonrpc":"2.0","id":method,"method":method,"params":params}),
+        )
+        .await;
+        receive_until(output, &mut Vec::new(), |frame| frame["id"] == method).await
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut owner = start_engine(root.path(), vec![say("first reply"), say("retry reply")]).await;
+    let chat = json!({"sessionId":"window-main"});
+    owner.prompt("First turn").await;
+    let saved = rpc(
+        &mut owner.stdin,
+        &mut owner.stdout,
+        "session/wait",
+        chat.clone(),
+    )
+    .await;
+    assert!(saved.get("result").is_some(), "{saved}");
+
+    let mut next = command(root.path()).spawn().unwrap();
+    let mut input = next.stdin.take().unwrap();
+    let mut output = BufReader::new(next.stdout.take().unwrap()).lines();
+    let init = host_initialize(&owner.work);
+    let ready = rpc(
+        &mut input,
+        &mut output,
+        "initialize",
+        init["params"].clone(),
+    )
+    .await;
+    assert!(ready.get("result").is_some(), "{ready}");
+    let prompt = json!({
+        "sessionId":"window-main", "messageId":"saved-message",
+        "contentBlocks":[{"type":"text","text":"Follow up"}],
+        "hohStopGeneration":{"source":"next-window","generation":0,"runId":"run-saved-message"}
+    });
+    let blocked = rpc(&mut input, &mut output, "session/prompt", prompt.clone()).await;
+    assert_eq!(
+        blocked["error"]["code"],
+        hoh_protocol::SESSION_WRITE_LEASE_UNAVAILABLE_ERROR,
+        "{blocked}"
+    );
+    let history = json!({"sessionId":"window-main","limit":1000});
+    let before = rpc(&mut input, &mut output, "session/events", history.clone()).await;
+    let admissions = |page: &Value| {
+        page["result"]["events"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected session history: {page}"))
+            .iter()
+            .filter(|event| {
+                event["type"] == "user/message" && event["data"]["id"] == "saved-message"
+            })
+            .count()
+    };
+    assert_eq!(admissions(&before), 0);
+
+    // A window can stop reading before its input closes. Multiple replies force even a
+    // buffered stdout writer to observe the broken pipe. Keep stdin open while awaiting exit.
+    drop(owner.stdout);
+    let requests = (0..8)
+        .map(|id| {
+            format!(
+                "{}\n",
+                json!({
+                    "jsonrpc":"2.0","id":id,"method":"session/list","params":{}
+                })
+            )
+        })
+        .collect::<String>();
+    if let Err(error) = owner.stdin.write_all(requests.as_bytes()).await {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    let status = tokio::time::timeout(Duration::from_secs(12), owner.child.wait())
+        .await
+        .expect("unreachable engine kept the chat locked")
+        .unwrap();
+    assert!(status.success(), "{status}");
+
+    for _ in 0..2 {
+        let accepted = rpc(&mut input, &mut output, "session/prompt", prompt.clone()).await;
+        assert_eq!(
+            accepted["result"]["messageId"], "saved-message",
+            "{accepted}"
+        );
+    }
+    let done = rpc(&mut input, &mut output, "session/wait", chat).await;
+    assert!(done.get("result").is_some(), "{done}");
+    let after = rpc(&mut input, &mut output, "session/events", history).await;
+    assert_eq!(admissions(&after), 1);
+    let shutdown = rpc(&mut input, &mut output, "shutdown", json!({})).await;
+    assert!(shutdown.get("result").is_some(), "{shutdown}");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(12), next.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
 async fn requests_piped_in_before_end_of_input_are_all_answered() {
     let root = tempfile::tempdir().unwrap();
     let mut child = command(root.path()).spawn().unwrap();

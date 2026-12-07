@@ -100,9 +100,11 @@ test('an inaccessible localStorage read is reported without being treated as cor
 });
 
 test('uncertain send failure tells the user to check the chat before another attempt', () => {
-  const thread = new ThreadModel({ id: 'send-status', title: 'Send status', createdAt: 1, model: 'test', mode: 'confirm' });
-  thread.sendFailed('msg-1', 2, new Error('transport disconnected after dispatch'));
-  const failure = thread.projection().turnItems.find(item => item.type === 'error');
-  assert.equal(failure.title, 'Delivery unconfirmed');
-  assert.equal(failure.failure.message, 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.');
+  for (const error of [new Error('transport disconnected after dispatch'), { code: 'refused' }]) {
+    const thread = new ThreadModel({ id: 'send-status', title: 'Send status', createdAt: 1, model: 'test', mode: 'confirm' });
+    thread.sendFailed('msg-1', 2, error);
+    const failure = thread.projection().turnItems.find(item => item.type === 'error');
+    assert.equal(failure.title, 'Delivery unconfirmed');
+    assert.equal(failure.failure.message, 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.');
+  }
 });

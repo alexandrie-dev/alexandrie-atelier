@@ -650,6 +650,67 @@ test('a Pi model replacement retries only the saved request with the newly selec
   } finally { host.stop(); client.close(); }
 });
 
+test('a chat held by another engine preserves the reason and the exact message across a window restart', async () => {
+  const engine = new FakeEngine();
+  const threadId = 'chat-with-a-writer';
+  const messageId = 'saved-follow-up';
+  const text = 'Keep this exact follow-up';
+  const code = 'session-write-lease-unavailable';
+  const store = new Map();
+  const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const request = engine.request.bind(engine);
+  let locked = true;
+  const prompts = [];
+  engine.request = async (method, params) => {
+    if (method === 'session/prompt') {
+      prompts.push(params);
+      if (locked) throw { code, message: 'private engine detail /secret' };
+    }
+    return request(method, params);
+  };
+
+  let { host, client } = connect(engine, { storage });
+  try {
+    await client.call('orchestration.dispatchCommand', {
+      type: 'thread.create', commandId: 'lease-create', threadId, projectId: 'hoh-project', title: 'Existing chat',
+      modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required', interactionMode: 'default',
+    });
+    const stream = await client.stream('orchestration.subscribeThread', { threadId });
+    await stream.until(frame => frame.kind === 'snapshot');
+    const dispatch = await client.request('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: 'lease-send', threadId, messageId, text, attachments: [], runtimeMode: 'approval-required',
+    });
+    assert.equal(dispatch._tag, 'Failure');
+    const projection = await client.call('orchestration.getThreadProjection', { threadId });
+    const failure = projection.turnItems.find(item => item.failure?.code === code);
+    assert.equal(failure?.title, 'Message not sent');
+    assert.match(failure.failure.message, /another Atelier process/i);
+    assert.ok(!failure.failure.message.includes('/secret'));
+    assert.equal(host.home.pendingSendAttempts(threadId)[0]?.failureCode, code);
+  } finally { client.close(); host.stop(); }
+
+  ({ host, client } = connect(engine, { storage }));
+  try {
+    assert.deepEqual(host.home.pendingSendAttempts(threadId), [{ messageId, text, canRetry: true, pending: false, failureCode: code }]);
+    assert.equal(prompts.length, 1, 'reopening must not submit the command');
+    await assert.rejects(host.home.retrySend(threadId, messageId), error => error.code === code);
+    assert.equal(host.home.pendingSendAttempts(threadId)[0]?.failureCode, code);
+    const admissions = () => engine.store.get(threadId).events.filter(event => event.type === 'user/message' && event.data.id === messageId);
+    assert.equal(admissions().length, 0);
+    const stream = await client.stream('orchestration.subscribeThread', { threadId });
+    locked = false;
+    await host.home.retrySend(threadId, messageId);
+    assert.equal(prompts.length, 3);
+    for (const prompt of prompts) {
+      assert.equal(prompt.messageId, messageId);
+      assert.deepEqual(prompt.contentBlocks, [{ type: 'text', text }]);
+    }
+    await stream.until(frame => frame.kind === 'snapshot' && frame.projection.turnItems.some(item => item.type === 'user_message' && item.text === text));
+    assert.equal(admissions().length, 1);
+    assert.deepEqual(host.home.pendingSendAttempts(threadId), []);
+  } finally { client.close(); host.stop(); }
+});
+
 test('Kimi keeps a failed text send for an explicit restart-safe retry with the same durable ID', async () => {
   const engine = new FakeEngine({
     access: { mode: 'full', selected: { executor: 'kimi', model: 'kimi-code/pro' } },

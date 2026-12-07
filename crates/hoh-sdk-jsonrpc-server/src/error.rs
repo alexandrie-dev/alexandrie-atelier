@@ -28,6 +28,11 @@ impl SdkServerError {
 #[error("unknown HoH method: {0}")]
 pub struct HohMethodNotFound(pub String);
 
+// Keep the prefix understood by older desktop clients while the wire uses a typed code.
+#[derive(Debug, thiserror::Error)]
+#[error("SESSION_WRITE_LEASE_UNAVAILABLE: Another process has this chat open for writing.")]
+pub(crate) struct SessionWriteLeaseUnavailable;
+
 #[derive(Debug, thiserror::Error)]
 #[error("Recent conversation updates could not be saved.")]
 pub(crate) struct SessionNotDurable {

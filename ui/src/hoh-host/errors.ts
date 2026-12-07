@@ -3,6 +3,7 @@
 // interface is English, so the words come from the code here, never from the host's text.
 
 export const KIMI_USAGE_LIMIT_CODE = 'kimi-usage-limit';
+export const SESSION_WRITE_LEASE_UNAVAILABLE = 'session-write-lease-unavailable';
 
 const CYRILLIC = /[Ѐ-ӿ]/;
 
@@ -38,6 +39,7 @@ const BY_CODE: Readonly<Record<string, string>> = {
   'folder-fixed': 'A Claude chat works in one folder. Start a new chat to work in another.',
   'folder-changed': 'The folder for this chat has changed. Rebind the chat to this folder to continue.',
   'chat-delete-busy': 'Chat is running or waiting for a response. Stop it before deleting.',
+  [SESSION_WRITE_LEASE_UNAVAILABLE]: 'Another Atelier process has this chat open for writing. Retry after that process closes.',
   'chat-title-route-unavailable': 'Atelier could not verify the AI configuration for this chat.',
   'session-format-unsupported': 'Atelier cannot read this chat format. The saved data is unchanged; see the storage notice in the sidebar.',
   'session-compression-unsupported': 'This chat uses another supported compression mode. The original is unchanged; see the storage notice in the sidebar.',

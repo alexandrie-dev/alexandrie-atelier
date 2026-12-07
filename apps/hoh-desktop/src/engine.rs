@@ -731,11 +731,11 @@ fn supervise(
                                     && error_code(&error) == Some("CHAT_DELETE_BUSY")
                                 {
                                     crate::errors::CHAT_DELETE_BUSY.into()
-                                } else if matches!(
-                                    p.method.as_str(),
-                                    "session/resume" | "session/chat-title/set"
-                                ) && error_code(&error)
-                                    == Some("SESSION_WRITE_LEASE_UNAVAILABLE")
+                                } else if error.code
+                                    == Some(
+                                        hoh_protocol::SESSION_WRITE_LEASE_UNAVAILABLE_ERROR.into(),
+                                    )
+                                    || error_code(&error) == Some("SESSION_WRITE_LEASE_UNAVAILABLE")
                                 {
                                     crate::errors::SESSION_WRITE_LEASE_UNAVAILABLE.into()
                                 } else if p.method == "hoh/executor/title/generate"
