@@ -1,0 +1,26 @@
+--- a/web/components/sidebar/mainAppLocation.ts
++++ b/web/components/sidebar/mainAppLocation.ts
+@@ -3,0 +4 @@
++import type { DraftId } from "../../composerDraftStore";
+@@ -53,0 +55,21 @@
++export function appModalCoversDraft(router: AnyRouter, draftId: DraftId) {
++  return (
++    isAppModalPage(router.latestLocation.pathname) &&
++    appModalReturnThreadTarget?.kind === "draft" &&
++    appModalReturnThreadTarget.draftId === draftId
++  );
++}
++
++export function updateAppModalDraftReturn(
++  router: AnyRouter,
++  submittedDraftId: DraftId,
++  nextDraftId: DraftId,
++): boolean {
++  if (!appModalCoversDraft(router, submittedDraftId)) return false;
++  const href = router.buildLocation({ to: "/draft/$draftId", params: { draftId: nextDraftId } }).href;
++  if (mainAppHref === appModalReturnHref) mainAppHref = href;
++  appModalReturnHref = href;
++  appModalReturnThreadTarget = { kind: "draft", draftId: nextDraftId };
++  return true;
++}
++

@@ -712,42 +712,52 @@ function atelierComposerSend(code: string) {
           },`,
     ],
     ['  const composerSendGenerationRef = useRef(0);', `  const localSendGenerationRef = useRef(0);
-  const kimiSend = environmentId === HOH_ENVIRONMENT_ID && activeThread?.modelSelection.instanceId === KIMI_INSTANCE_ID;
-  const composerSendGenerationRef = kimiSend ? composerSendGeneration(sendInFlightRef) : localSendGenerationRef;`],
-    ['    const sendGeneration = ++composerSendGenerationRef.current;', `    const sendGeneration = ++composerSendGenerationRef.current;
+  const composerSendGenerationRef = environmentId === HOH_ENVIRONMENT_ID ? composerSendGeneration(sendInFlightRef) : localSendGenerationRef;`],
+    ['    const sendGeneration = ++composerSendGenerationRef.current;', `    const kimiSend = environmentId === HOH_ENVIRONMENT_ID && ctxSelectedModelSelection.instanceId === KIMI_INSTANCE_ID;
+    const sendGeneration = ++composerSendGenerationRef.current;
     const isCurrentSend = () => composerSendGenerationRef.current === sendGeneration;`],
     ['        isCurrentSend: () => composerSendGenerationRef.current === sendGeneration,', '        isCurrentSend,'],
-    ['    if (failure === null && compactBeforeSend) {', `    const discardStoppedSend = () => {
+    ['    if (failure === null && compactBeforeSend) {', `    const discardStoppedSend = (beforeLaunch = false) => {
+      const restoreDraft = beforeLaunch && sentDraftThreadRef !== null && draftId !== null && draftThread !== null;
+      if (restoreDraft) {
+        restoreFailedDraftThread(draftId, draftThread, threadIdForSend);
+        restoreComposerDraft(composerDraftTarget, sendSnapshot);
+      }
+      if (sentDraftThreadRef) {
+        clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+      }
       setOptimisticUserMessages((existing) => existing.filter((message) => message.id !== messageIdForSend));
       optimisticBlobPreviews.release(optimisticMessage);
-      if (turnUsesAttachmentUploads) releaseDraftAttachments(composerAttachmentsSnapshot);
+      if (turnUsesAttachmentUploads && !restoreDraft) releaseDraftAttachments(composerAttachmentsSnapshot);
       sendInFlightRef.current = false;
       setSetupQueueSendThreadKey((current) => current === activeThreadKey ? null : current);
       setDockedDraftHeroThreadKey((current) => current === activeThreadKey ? null : current);
       if (!sendQueuesBehindSetup) resetLocalDispatch();
     };
     if (kimiSend && !isCurrentSend()) {
-      discardStoppedSend();
+      discardStoppedSend(true);
       return;
     }
     if (failure === null && compactBeforeSend) {`],
-    ['    let backgroundDraftOpened = false;', `    if (kimiSend && !isCurrentSend()) {
-      discardStoppedSend();
+    ['    const isOnSubmittedDraft = (id: DraftId) =>', `    if (kimiSend && !isCurrentSend()) {
+      discardStoppedSend(true);
       return;
     }
-    let backgroundDraftOpened = false;`],
+    const isOnSubmittedDraft = (id: DraftId) =>`],
     ['          dispatchMode: turnDispatchMode,', `          dispatchMode: turnDispatchMode,
           ...(kimiSend ? { isCurrentSend, resendAfterSocketLoss: false } : {}),`],
-    ['      const startResult = await startPromise;', `      const startResult = await startPromise;
-      if (kimiSend && !isCurrentSend()) {
+    ['      if (startResult._tag === "Failure") {', `      if (kimiSend && !isCurrentSend() && !sentDraftThreadRef) {
         discardStoppedSend();
         return;
-      }`],
+      }
+      if (startResult._tag === "Failure") {`],
+    ['                  await navigate({ ...draftRoute, replace: true });', `                  hohPages.preserveOnNavigationTo(router.buildLocation(draftRoute).pathname);
+                  await navigate({ ...draftRoute, replace: true });`],
     ['    sendInFlightRef.current = true;\n    const ready = await refresh.finally(', `    const sendGeneration = composerSendGenerationRef.current;
     sendInFlightRef.current = true;
     const ready = await refresh.finally(`],
-    ['    if (ready) return onSendLatest(...args);', '    if (ready && (!kimiSend || composerSendGenerationRef.current === sendGeneration)) return onSendLatest(...args);'],
-  ], COMPOSER_STOP_IMPORT);
+    ['    if (ready) return onSendLatest(...args);', '    if (ready && composerSendGenerationRef.current === sendGeneration) return onSendLatest(...args);'],
+  ], COMPOSER_STOP_IMPORT + `import { pages as hohPages } from ${JSON.stringify(SIDEBAR_PAGES)};\n`);
 }
 
 function atelierQuestionAttachments(code: string) {

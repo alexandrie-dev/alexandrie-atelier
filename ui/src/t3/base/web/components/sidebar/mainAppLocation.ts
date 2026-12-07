@@ -1,6 +1,7 @@
 import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
 
 import { GUEST_PAGE_PATH } from "../../guestPage";
+import type { DraftId } from "../../composerDraftStore";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRoutes";
 
@@ -49,6 +50,27 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
 /** The thread Settings or Usage opened over, for views mounted while the modal is open. */
 export function getAppModalReturnThreadTarget() {
   return appModalReturnThreadTarget;
+}
+
+export function appModalCoversDraft(router: AnyRouter, draftId: DraftId) {
+  return (
+    isAppModalPage(router.latestLocation.pathname) &&
+    appModalReturnThreadTarget?.kind === "draft" &&
+    appModalReturnThreadTarget.draftId === draftId
+  );
+}
+
+export function updateAppModalDraftReturn(
+  router: AnyRouter,
+  submittedDraftId: DraftId,
+  nextDraftId: DraftId,
+): boolean {
+  if (!appModalCoversDraft(router, submittedDraftId)) return false;
+  const href = router.buildLocation({ to: "/draft/$draftId", params: { draftId: nextDraftId } }).href;
+  if (mainAppHref === appModalReturnHref) mainAppHref = href;
+  appModalReturnHref = href;
+  appModalReturnThreadTarget = { kind: "draft", draftId: nextDraftId };
+  return true;
 }
 
 export function useNavigateToMainApp() {

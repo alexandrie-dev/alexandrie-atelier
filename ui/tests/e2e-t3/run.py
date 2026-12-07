@@ -479,13 +479,14 @@ class Harness:
         self.press("New chat", role="push button", name="New chat")
         wait_until(lambda: self.find(role="entry", prefix="Message"), 20, "new-chat composer")
 
+    def recent_chats(self) -> list[Any]:
+        return [
+            node for node in self.find_all(role="push button", contains=", No project")
+            if self.name(node) not in KNOWN_SIDEBAR
+        ]
+
     def recent_titles(self) -> list[str]:
-        result = []
-        for node in self.find_all(role="push button"):
-            name = self.name(node)
-            if name and name not in KNOWN_SIDEBAR and ", No project" in name:
-                result.append(name)
-        return result
+        return [self.name(node) for node in self.recent_chats()]
 
     def open_recent(self, title_fragment: str) -> None:
         node = wait_until(
@@ -587,9 +588,7 @@ class Harness:
             welcome = self.shot("01-welcome")
             welcome_dump = self.dump("01-welcome")
             self.press("Start", role="push button", name="Start")
-            wait_until(lambda: self.find(role="push button", name="Start without a project"), 30, "post-Welcome home")
-            self.press("Start without a project", role="push button", name="Start without a project")
-            wait_until(lambda: self.find(role="entry", name="Message New thread"), 40, "empty T3 composer")
+            wait_until(lambda: self.find(role="entry", prefix="Message"), 40, "empty T3 composer")
             greeting = self.require("time greeting", role="heading", pattern=r"^Good (morning|afternoon|evening)$")
             main = self.shot("01-main")
             main_dump = self.dump("01-main")
@@ -618,11 +617,17 @@ class Harness:
         self.scenario(1, "first launch → Welcome → Start → empty main", first_run)
 
         def stream_reply() -> dict[str, Any]:
-            recent_count = len(self.recent_titles())
             self.new_chat()
+            previous_chats = self.recent_chats()
             first_prompt = "Reply with the letters R E A D Y joined together."
             self.submit(first_prompt)
-            self.open_recent(first_prompt)
+
+            def new_recent_chat() -> Any | None:
+                new_chats = [node for node in self.recent_chats() if node not in previous_chats]
+                return new_chats[0] if len(new_chats) == 1 else None
+
+            chat = wait_until(new_recent_chat, 20, "new warm-up chat in Recent chats")
+            self.press("open warm-up chat", root=chat, role="push button")
             self.wait_turn_done("READY")
             self.submit(
                 "Join the letters S T R E A M into one uppercase word. Write it 100 times, "
@@ -648,7 +653,7 @@ class Harness:
             final = self.shot("02-replied")
             raw = self.dump("02-replied")
             titles = self.recent_titles()
-            if len(titles) != recent_count + 1:
+            if len(titles) != len(previous_chats) + 1:
                 raise AssertionError(f"Conversation absent from Recent chats: {titles}")
             if len({sample["characters"] for sample in samples if sample["characters"] > 0}) < 2:
                 raise AssertionError("No observable response growth")

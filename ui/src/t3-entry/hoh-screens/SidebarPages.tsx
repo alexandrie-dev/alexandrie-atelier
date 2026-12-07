@@ -22,7 +22,7 @@ export function PageLayer({ workspace }: { workspace?: PagePlugin }) {
   const path = useRouterState({ select: (state) => state.location.pathname });
   const [host, setHost] = useState<Element | null>(null);
   useLayoutEffect(() => { setHost(document.querySelector('[data-slot="sidebar-inset"]')); }, [path, page]);
-  useLayoutEffect(() => { pages.close(); }, [path]);
+  useLayoutEffect(() => { pages.onPathChanged(path); }, [path]);
   useEffect(() => {
     const onClick = (event: MouseEvent) => { if ((event.target as Element | null)?.closest?.('[data-thread-item]')) pages.close(); };
     document.addEventListener('click', onClick, true);

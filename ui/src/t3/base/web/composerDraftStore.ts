@@ -632,7 +632,7 @@ interface ComposerDraftStoreState {
     threadRef: ComposerThreadTarget,
   ) => void;
   markDraftThreadPromoting: (threadRef: ComposerThreadTarget, promotedTo?: ScopedThreadRef) => void;
-  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
+  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget, redirectToThread?: boolean) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
   setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
@@ -3163,7 +3163,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             };
           });
         },
-        finalizePromotedDraftThread: (threadRef) => {
+        finalizePromotedDraftThread: (threadRef, redirectToThread = true) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
           if (threadKey.length === 0) {
             return;
@@ -3175,10 +3175,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             return {
               ...removeDraftThreadReferences(state, threadKey, existing.promotedTo),
-              promotedDraftRedirects: {
-                ...state.promotedDraftRedirects,
-                [threadKey]: existing.promotedTo,
-              },
+              ...(redirectToThread
+                ? {
+                    promotedDraftRedirects: {
+                      ...state.promotedDraftRedirects,
+                      [threadKey]: existing.promotedTo,
+                    },
+                  }
+                : {}),
             };
           });
         },
@@ -4737,7 +4741,10 @@ export function restoreFailedDraftThread(
   }));
 }
 
-export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {
+export function finalizePromotedDraftThreadByRef(
+  threadRef: ScopedThreadRef,
+  redirectToThread = true,
+): void {
   const draftStore = useComposerDraftStore.getState();
   for (const [draftId, draftThread] of Object.entries(draftStore.draftThreadsByThreadKey)) {
     const promotedRef = draftThread.promotedTo;
@@ -4749,7 +4756,7 @@ export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): vo
     if (matches) {
       const target = DraftId.make(draftId);
       draftStore.markDraftThreadPromoting(target, threadRef);
-      draftStore.finalizePromotedDraftThread(target);
+      draftStore.finalizePromotedDraftThread(target, redirectToThread);
     }
   }
   clearBackgroundDraftSubmissionByRef(threadRef);

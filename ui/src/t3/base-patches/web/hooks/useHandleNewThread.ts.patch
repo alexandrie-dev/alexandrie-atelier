@@ -1,26 +1,58 @@
 --- a/web/hooks/useHandleNewThread.ts
 +++ b/web/hooks/useHandleNewThread.ts
-@@ -120,0 +121 @@
+@@ -102,0 +103 @@
++      openDraft?: (draftId: DraftId) => Promise<void>;
+@@ -106,0 +108,8 @@
++    const openDraft =
++      options?.openDraft ??
++      ((draftId: DraftId) =>
++        router.navigate({
++          to: "/draft/$draftId",
++          params: { draftId },
++          replace: options?.replace ?? false,
++        }));
+@@ -120,0 +130 @@
 +      setInteractionMode,
-@@ -135,2 +135,0 @@
+@@ -135,2 +144,0 @@
 -    const carrySourceDraft =
 -      currentRouteTarget?.kind === "draft" ? getDraftSession(currentRouteTarget.draftId) : null;
-@@ -154,5 +152,0 @@
+@@ -154,5 +161,0 @@
 -    const carryInteractionMode =
 -      carrySourceComposer?.interactionMode ??
 -      carrySourceShell?.interactionMode ??
 -      carrySourceDraft?.interactionMode ??
 -      null;
-@@ -323,2 +317 @@
+@@ -323,2 +326 @@
 -            ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
 -            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
 +            ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode, interactionMode: "default" } : {}),
-@@ -326,0 +320 @@
+@@ -326,0 +329 @@
 +        if (!isDraftAlreadyOpen) setInteractionMode(emptyStoredDraftThread.draftId, "default");
-@@ -348,2 +342 @@
+@@ -348,2 +351 @@
 -            ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
 -            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
 +            ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode, interactionMode: "default" } : {}),
-@@ -445 +438 @@
+@@ -364,5 +366 @@
+-        await router.navigate({
+-          to: "/draft/$draftId",
+-          params: { draftId: emptyStoredDraftThread.draftId },
+-          replace: options?.replace ?? false,
+-        });
++        await openDraft(emptyStoredDraftThread.draftId);
+@@ -425,5 +423 @@
+-        await router.navigate({
+-          to: "/draft/$draftId",
+-          params: { draftId: racedDraft.draftId },
+-          replace: options?.replace ?? false,
+-        });
++        await openDraft(racedDraft.draftId);
+@@ -445 +439 @@
 -        ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
 +        interactionMode: "default",
+@@ -453,5 +447 @@
+-      await router.navigate({
+-        to: "/draft/$draftId",
+-        params: { draftId },
+-        replace: options?.replace ?? false,
+-      });
++      await openDraft(draftId);

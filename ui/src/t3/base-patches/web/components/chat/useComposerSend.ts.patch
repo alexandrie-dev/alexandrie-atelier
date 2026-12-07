@@ -3,54 +3,194 @@
 @@ -53 +53 @@
 -import { useNavigate } from "@tanstack/react-router";
 +import { useNavigate, useRouter } from "@tanstack/react-router";
-@@ -375,0 +376 @@
+@@ -70,0 +71,2 @@
++import { appModalCoversDraft, updateAppModalDraftReturn } from "../sidebar/mainAppLocation";
++import { readThreadShell } from "../../state/entities";
+@@ -375,0 +378 @@
 +  const router = useRouter();
-@@ -413 +414 @@
+@@ -413 +416 @@
 -    submissionIntent: ComposerSubmissionIntent = "foreground",
 +    requestedSubmissionIntent: ComposerSubmissionIntent = "foreground",
-@@ -419,0 +421,6 @@
+@@ -419,0 +423,6 @@
 +    const submissionIntent = isLocalDraftThread ? "background" : requestedSubmissionIntent;
 +    const interactionMode =
 +      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.interactionMode ??
 +      draftThread?.interactionMode ??
 +      activeThread?.interactionMode ??
 +      DEFAULT_INTERACTION_MODE;
-@@ -561 +568 @@
+@@ -561 +570 @@
 -          title: m(msg("Attached thread is on another machine")),
 +          title: m(msg("Attached chat is on another machine")),
-@@ -751 +758 @@
+@@ -751 +760 @@
 -            msg("Multiple models need a new thread in a Git project. Each gets its own worktree."),
 +            msg("Multiple models need a new chat in a Git project. Each gets its own worktree."),
-@@ -853 +860 @@
+@@ -853 +862 @@
 -            title: m(msg("Start a Codex thread first")),
 +            title: m(msg("Start a Codex chat first")),
-@@ -1103 +1110 @@
+@@ -1103 +1112 @@
 -          m(msg("This connection cannot change threads.")),
 +          m(msg("This connection cannot change chats.")),
-@@ -1395 +1402 @@
+@@ -1363 +1372,4 @@
+-    if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
++    if (sentDraftThreadRef) {
++      beginBackgroundDraftSubmissionByRef(sentDraftThreadRef);
++      markPromotedDraftThreadByRef(sentDraftThreadRef);
++    }
+@@ -1395 +1407 @@
 -        interactionMode: DEFAULT_INTERACTION_MODE,
 +        interactionMode,
-@@ -1449 +1456 @@
+@@ -1436 +1448,4 @@
+-    let backgroundDraftOpened = false;
++    const isOnSubmittedDraft = (id: DraftId) =>
++      router.latestLocation.pathname ===
++      router.buildLocation({ to: "/draft/$draftId", params: { draftId: id } }).pathname;
++    let launchDispatched = false;
+@@ -1449 +1464 @@
 -                      interactionMode: DEFAULT_INTERACTION_MODE,
 +                      interactionMode,
-@@ -1498 +1505 @@
+@@ -1468,4 +1482,0 @@
+-      const backgroundThreadRef =
+-        submissionIntent === "background" && isLocalDraftThread
+-          ? scopeThreadRef(environmentId, threadIdForSend)
+-          : null;
+@@ -1479,2 +1490,2 @@
+-      if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+-      const startPromise = startThreadTurn({
++      launchDispatched = true;
++      const startResult = await startThreadTurn({
+@@ -1498 +1509 @@
 -          interactionMode: DEFAULT_INTERACTION_MODE,
 +          interactionMode,
-@@ -1505 +1512,7 @@
+@@ -1505,24 +1515,0 @@
 -      if (backgroundThreadRef) {
-+      if (
-+        backgroundThreadRef &&
-+        draftId !== null &&
-+        currentRouteThreadKeyRef.current === routeThreadKey &&
-+        router.latestLocation.pathname ===
-+          router.buildLocation({ to: "/draft/$draftId", params: { draftId } }).pathname
-+      ) {
-@@ -1555 +1568 @@
+-        try {
+-          backgroundDraftOpened = Boolean(
+-            await handleNewThread(
+-              scopeProjectRef(activeProject.environmentId, activeProject.id),
+-              resolveBackgroundDraftWorkspaceOptions({
+-                envMode: sendEnvMode,
+-                branch: activeThreadBranch,
+-                startFromOrigin,
+-              }),
+-            ),
+-          );
+-        } catch (error) {
+-          clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
+-          toastManager.add(
+-            stackedThreadToast({
+-              type: "warning",
+-              title: m(msg("Could not open a fresh composer")),
+-              description: thrownErrorMessage(error, m) ?? undefined,
+-            }),
+-          );
+-        }
+-      }
+-      const startResult = await startPromise;
+@@ -1546 +1532,0 @@
+-        // A draft still on screen finalizes once its thread route takes over.
+@@ -1548,4 +1534,29 @@
+-          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+-            finalizePromotedDraftThreadByRef(sentDraftThreadRef);
+-          } else {
+-            clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
++          let backgroundDraftOpened = false;
++          if (
++            draftId !== null &&
++            (isOnSubmittedDraft(draftId) || appModalCoversDraft(router, draftId))
++          ) {
++            try {
++              await handleNewThread(scopeProjectRef(activeProject.environmentId, activeProject.id), {
++                ...resolveBackgroundDraftWorkspaceOptions({
++                  envMode: sendEnvMode,
++                  branch: activeThreadBranch,
++                  startFromOrigin,
++                }),
++                openDraft: async (nextDraftId) => {
++                  if (updateAppModalDraftReturn(router, draftId, nextDraftId)) return;
++                  if (!isOnSubmittedDraft(draftId)) return;
++                  const draftRoute = { to: "/draft/$draftId", params: { draftId: nextDraftId } } as const;
++                  await navigate({ ...draftRoute, replace: true });
++                  backgroundDraftOpened = true;
++                },
++              });
++            } catch (error) {
++              toastManager.add(
++                stackedThreadToast({
++                  type: "warning",
++                  title: m(msg("Could not open a fresh composer")),
++                  description: thrownErrorMessage(error, m) ?? undefined,
++                }),
++              );
++            }
+@@ -1553,3 +1564,2 @@
+-        }
+-        if (backgroundThreadRef) {
 -          if (backgroundDraftOpened) {
++          finalizePromotedDraftThreadByRef(sentDraftThreadRef, false);
 +          if (backgroundDraftOpened && requestedSubmissionIntent === "background") {
+@@ -1565 +1575 @@
+-                    params: buildThreadRouteParams(backgroundThreadRef),
++                    params: buildThreadRouteParams(sentDraftThreadRef),
+@@ -1582 +1592,3 @@
+-      if (isLocalDraftThread && draftId && draftThread) {
++      const interrupted = isAtomCommandInterrupted(failure);
++      const error = squashAtomCommandFailure(failure);
++      if (sentDraftThreadRef && draftId && draftThread) {
+@@ -1586 +1598,2 @@
+-          wasBootstrapThreadDeleted(squashAtomCommandFailure(failure))
++          launchDispatched &&
++            (interrupted || wasBootstrapThreadDeleted(error) || readThreadShell(sentDraftThreadRef))
+@@ -1590 +1603 @@
+-        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
++        clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+@@ -1599,0 +1613 @@
++        !sentDraftThreadRef &&
+@@ -1611 +1625 @@
+-            title: isAtomCommandInterrupted(failure)
++            title: interrupted
+@@ -1639,6 +1653,7 @@
+-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
+-          promptRef.current = sendSnapshot.draftText;
+-          composerImagesRef.current = retryComposerImages;
+-          composerFilesRef.current = composerFilesSnapshot;
+-          composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
++        restoreComposerDraft(composerDraftTarget, sendSnapshot);
++        const restoredDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
++        if (restoredDraft && currentRouteThreadKeyRef.current === routeThreadKey) {
++          promptRef.current = restoredDraft.prompt;
++          composerImagesRef.current = restoredDraft.images;
++          composerFilesRef.current = restoredDraft.files;
++          composerTerminalContextsRef.current = restoredDraft.terminalContexts;
+@@ -1647,2 +1662,2 @@
+-              sendSnapshot.draftText,
+-              sendSnapshot.draftText.length,
++              restoredDraft.prompt,
++              restoredDraft.prompt.length,
+@@ -1650 +1665 @@
+-            prompt: sendSnapshot.draftText,
++            prompt: restoredDraft.prompt,
+@@ -1655,6 +1670,5 @@
+-      if (!isAtomCommandInterrupted(failure)) {
+-        const error = squashAtomCommandFailure(failure);
+-        setThreadError(
+-          threadIdForSend,
+-          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+-        );
++      if (!interrupted || sentDraftThreadRef) {
++        const description = interrupted
++          ? m(msg("Message may not have been sent"))
++          : thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
++        setThreadError(threadIdForSend, description);
+@@ -1662,2 +1676 @@
+-          draftId &&
+-          (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
++          draftId && !isOnSubmittedDraft(draftId) && !appModalCoversDraft(router, draftId)
 @@ -1669 +1682 @@
 -                submissionIntent === "background"
 +                requestedSubmissionIntent === "background"
-@@ -1671 +1684 @@
+@@ -1671,2 +1684,2 @@
 -                  : m(msg("Could not start thread")),
+-              description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
 +                  : m(msg("Could not start chat")),
++              description,

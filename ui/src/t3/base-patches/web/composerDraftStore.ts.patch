@@ -1,0 +1,30 @@
+--- a/web/composerDraftStore.ts
++++ b/web/composerDraftStore.ts
+@@ -635 +635 @@
+-  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
++  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget, redirectToThread?: boolean) => void;
+@@ -3166 +3166 @@
+-        finalizePromotedDraftThread: (threadRef) => {
++        finalizePromotedDraftThread: (threadRef, redirectToThread = true) => {
+@@ -3178,4 +3178,8 @@
+-              promotedDraftRedirects: {
+-                ...state.promotedDraftRedirects,
+-                [threadKey]: existing.promotedTo,
+-              },
++              ...(redirectToThread
++                ? {
++                    promotedDraftRedirects: {
++                      ...state.promotedDraftRedirects,
++                      [threadKey]: existing.promotedTo,
++                    },
++                  }
++                : {}),
+@@ -4740 +4744,4 @@
+-export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {
++export function finalizePromotedDraftThreadByRef(
++  threadRef: ScopedThreadRef,
++  redirectToThread = true,
++): void {
+@@ -4752 +4759 @@
+-      draftStore.finalizePromotedDraftThread(target);
++      draftStore.finalizePromotedDraftThread(target, redirectToThread);
