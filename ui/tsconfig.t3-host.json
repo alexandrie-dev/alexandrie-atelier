@@ -8,6 +8,8 @@
   "files": [],
   "include": [
     "src/hoh-host",
+    "src/t3-entry/hoh-screens/chat-status.ts",
+    "src/t3-entry/hoh-screens/grouping.ts",
     "src/t3-entry/hoh-screens/ModelConnectionSettings.tsx",
     "src/t3-entry/hoh-screens/PiSetup.tsx",
     "src/t3-entry/main.ts",

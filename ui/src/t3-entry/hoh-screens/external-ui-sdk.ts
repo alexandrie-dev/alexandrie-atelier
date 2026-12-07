@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { HomeEntry } from '../../hoh-host/threads';
+import { isHomeReviewEntry } from './home-review-queue';
 import { createPanelQueueDelivery } from './panel-queue-delivery.mjs';
 import bundledListings from './marketplace/official.json';
 
@@ -232,7 +233,7 @@ type QueueState = 'question' | 'approval' | 'review';
 
 export function reviewQueue(host: Pick<QueueHost, 'entries' | 'projectTitle'>) {
   return host.entries()
-    .filter(entry => entry.state === 'waiting' && (entry.request || entry.canComplete))
+    .filter(isHomeReviewEntry)
     .sort((left, right) => left.startedAt - right.startedAt || left.id.localeCompare(right.id))
     .slice(0, 512)
     .map(entry => ({

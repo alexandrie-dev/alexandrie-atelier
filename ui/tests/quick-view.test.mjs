@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { canMarkChatDone, chatStatusLabel, homeChatStatus, quickViewChatStatus } from '../src/t3-entry/hoh-screens/chat-status.ts';
 
 const source = await readFile(new URL('../src/t3-entry/hoh-screens/quick-view-store.ts', import.meta.url), 'utf8');
 const sequenceSource = await readFile(new URL('../src/t3-entry/hoh-screens/review-sequence.ts', import.meta.url), 'utf8');
@@ -116,24 +117,37 @@ test('the review sequence starts at the selected chat and returns focus to its o
   assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
 });
 
-test('quick view distinguishes failed and inactive chats from completed runs', () => {
-  const tree = ts.createSourceFile('QuickViewDialog.tsx', dialogSource, ts.ScriptTarget.Latest, true);
-  const declaration = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'quickViewFrameState');
-  const output = ts.transpileModule(declaration.getText(tree), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const exports = {};
-  Function('exports', output)(exports);
-  const { quickViewFrameState } = exports;
-  const thread = status => ({ hasPendingApprovals: false, hasPendingUserInput: false, runtime: { status } });
+test('Quick View and Home agree on the status and completion action of each Home card', () => {
+  const cases = [
+    [{ state: 'working' }, 'working', false],
+    [{ state: 'waiting', request: { kind: 'question' } }, 'waiting', false],
+    [{ state: 'waiting', request: { kind: 'approval' }, canComplete: true, failed: true }, 'waiting', false],
+    [{ state: 'waiting', canComplete: true }, 'review', true],
+    [{ state: 'waiting', canComplete: true, stopped: true }, 'stopped', true],
+    [{ state: 'waiting', canComplete: true, interrupted: true }, 'interrupted', true],
+    [{ state: 'ended', failed: true }, 'failed', false],
+    [{ state: 'ended' }, 'inactive', false],
+    [{ state: 'done', stopped: true }, 'done', false],
+  ];
+  for (const [entry, expected, canComplete] of cases) {
+    assert.equal(homeChatStatus(entry), expected);
+    assert.equal(quickViewChatStatus(entry, null), expected);
+    const shell = { hasPendingApprovals: false, hasPendingUserInput: false, runtime: { status: 'completed' } };
+    assert.equal(quickViewChatStatus(entry, shell), expected);
+    assert.equal(canMarkChatDone(entry), canComplete);
+  }
+  assert.equal(chatStatusLabel('waiting', 'en', cases[2][0]), 'Waiting for approval');
+});
 
-  assert.equal(quickViewFrameState({ state: 'ended', failed: true }, null), 'failed');
-  assert.equal(quickViewFrameState(undefined, thread('failed')), 'failed');
-  assert.equal(quickViewFrameState({ state: 'ended' }, thread('interrupted')), 'inactive');
-  assert.equal(quickViewFrameState(undefined, thread('idle')), 'inactive');
-  assert.equal(quickViewFrameState({ state: 'done' }, thread('completed')), 'ready');
-  assert.equal(quickViewFrameState(undefined, thread('running')), 'working');
-  assert.equal(quickViewFrameState(undefined, { ...thread('running'), hasPendingUserInput: true }), 'waiting');
+test('Quick View uses execution status when the chat has no Home card', () => {
+  const thread = status => ({ hasPendingApprovals: false, hasPendingUserInput: false, runtime: { status } });
+  assert.equal(quickViewChatStatus(null, null), 'inactive');
+  assert.equal(quickViewChatStatus(null, thread('failed')), 'failed');
+  assert.equal(quickViewChatStatus(null, thread('interrupted')), 'interrupted');
+  assert.equal(quickViewChatStatus(null, thread('idle')), 'inactive');
+  assert.equal(quickViewChatStatus(null, thread('completed')), 'done');
+  assert.equal(quickViewChatStatus(null, thread('running')), 'working');
+  assert.equal(quickViewChatStatus(null, { ...thread('running'), hasPendingUserInput: true }), 'waiting');
 });
 
 test('quick view keeps T3 DialogPopup and ChatView while exposing state and frame variants', () => {

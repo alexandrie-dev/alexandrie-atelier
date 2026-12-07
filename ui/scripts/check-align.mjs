@@ -528,8 +528,35 @@ const scenarios = [
     }, blocks: ['conversation'],
   },
   {
-    name: 'quick-view', engine: completedEngine, stored: () => ({}),
-    prepare: async (page, _engine, sidebar) => { await page.locator(`.hoh-card`).first().waitFor(); await setSidebar(page, sidebar); await page.getByRole('button', { name: `Open ${CHAT.title}` }).click(); await page.getByRole('dialog').last().waitFor(); await page.getByRole('dialog').last().getByRole('textbox').waitFor(); await page.getByRole('dialog').last().getByRole('button', { name: /Permissions: Supervised/ }).waitFor(); }, blocks: ['quick'],
+    name: 'quick-view', engine: () => {
+      const engine = completedEngine();
+      const session = engine.open('failed-chat', 'Failed conversation');
+      engine.append(session, 'user/message', { id: 'failed-u', source: { kind: 'user' }, content: [{ type: 'text', text: 'Read project files' }] });
+      engine.append(session, 'turn/start', { turn: 1 });
+      engine.append(session, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'harness', message: 'Fixture provider failure' } } });
+      return engine;
+    }, stored: () => ({}),
+    prepare: async (page, _engine, sidebar) => {
+      await page.locator('.hoh-card').first().waitFor();
+      await setSidebar(page, sidebar);
+      const dialog = page.getByRole('dialog').last();
+      for (const [id, title, status, label] of [
+        ['failed-chat', 'Failed conversation', 'failed', 'Failed'],
+        [CHAT.id, CHAT.title, 'review', 'Ready for review'],
+      ]) {
+        const card = page.locator(`.hoh-card[data-thread-id="${id}"][data-card-status="${status}"]`);
+        await card.getByText(label, { exact: true }).waitFor();
+        await card.getByRole('button', { name: `Open ${title}` }).click();
+        await dialog.locator(`[role="status"][data-frame-state="${status}"]`).getByText(label, { exact: true }).waitFor();
+        if (status === 'failed') {
+          await dialog.getByRole('alert').getByText('Fixture provider failure', { exact: true }).waitFor();
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
+        }
+      }
+      await dialog.getByRole('textbox').waitFor();
+      await dialog.getByRole('button', { name: /Permissions: Supervised/ }).waitFor();
+    }, blocks: ['quick'],
   },
   {
     name: 'quick-view-open', engine: completedEngine, stored: () => ({}),
@@ -1041,9 +1068,9 @@ try {
     try {
       await scenario.prepare(page, engine, sidebar); await settle(page);
       const rects = await rectangles(page); if (!scenario.blocks.includes('onboarding')) measure(label, scenario, size, sidebar, rects);
-      const zeroWaiting = await page.locator('.hoh-project').evaluateAll(nodes => nodes.filter(node => /0 waiting/.test(node.textContent ?? '')).map(node => {
-        const segmentLabel = node.querySelector('.hoh-project__segments')?.getAttribute('aria-label') ?? '';
-        const workingCount = Number(/(\d+) working/.exec(segmentLabel)?.[1] ?? 0);
+      const zeroWaiting = await page.locator('.hoh-project').evaluateAll(nodes => nodes.filter(node =>
+        node.querySelector('.hoh-project__counts span:last-child')?.textContent?.trim() === '0 waiting').map(node => {
+        const hasWorking = node.querySelector('.hoh-project__segments [data-state="working"]') !== null;
         const colorFor = state => {
           const probe = node.cloneNode(false);
           probe.removeAttribute('data-waiting'); probe.removeAttribute('data-working'); probe.removeAttribute('data-expanded');
@@ -1051,7 +1078,7 @@ try {
           probe.style.position = 'fixed'; probe.style.left = '-10000px'; probe.style.visibility = 'hidden';
           document.body.append(probe); const color = getComputedStyle(probe).borderColor; probe.remove(); return color;
         };
-        const expected = workingCount > 0 ? 'working' : 'neutral';
+        const expected = hasWorking ? 'working' : 'neutral';
         return {
           title: node.querySelector('.hoh-project__title')?.textContent?.trim(), expected,
           waiting: node.hasAttribute('data-waiting'), working: node.hasAttribute('data-working'),

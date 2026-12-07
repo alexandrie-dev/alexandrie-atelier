@@ -1,19 +1,16 @@
 import type { HomeEntry } from '../../hoh-host/threads';
+import { homeChatStatus, type HomeChatStatusEntry } from './chat-status.ts';
 
 export function reviewStartedAt(entry: HomeEntry): number {
   return entry.request ? entry.requestStartedAt ?? entry.startedAt : entry.doneAt ?? entry.startedAt;
 }
 
-export function homeCardStatus(entry: HomeEntry) {
-  if (entry.state !== 'waiting') return entry.failed ? 'failed' : entry.state;
-  if (entry.request) return 'waiting';
-  if (entry.stopped || entry.interrupted) return 'ended';
-  return entry.canComplete ? 'review' : 'waiting';
+export function isHomeReviewEntry(entry: HomeChatStatusEntry): boolean {
+  return entry.request !== undefined || homeChatStatus(entry) === 'review';
 }
 
 export function homeReviewEntries<T extends HomeEntry>(entries: readonly T[]): T[] {
-  return entries.filter(entry => entry.pinnedAt == null && entry.state === 'waiting'
-    && (entry.request || (entry.canComplete && !entry.stopped && !entry.interrupted)))
+  return entries.filter(entry => entry.pinnedAt == null && isHomeReviewEntry(entry))
     .sort((left, right) => reviewStartedAt(left) - reviewStartedAt(right) || left.id.localeCompare(right.id));
 }
 

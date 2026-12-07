@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import * as grouping from '../src/t3-entry/hoh-screens/grouping.ts';
+import { homeReviewEntries, reviewSelection } from '../src/t3-entry/hoh-screens/home-review-queue.ts';
 
 const homeUrl = new URL('../src/t3-entry/hoh-screens/HomeBody.tsx', import.meta.url);
-const groupingUrl = new URL('../src/t3-entry/hoh-screens/grouping.ts', import.meta.url);
-const [homeSource, groupingSource] = await Promise.all([readFile(homeUrl, 'utf8'), readFile(groupingUrl, 'utf8')]);
+const homeSource = await readFile(homeUrl, 'utf8');
 
 function loadFunctions(source, names) {
   const tree = ts.createSourceFile('HomeBody.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -32,12 +33,9 @@ function loadModule(source, fileName = 'module.ts') {
   return exports;
 }
 
-const { greeting, projectLabel, waitingLabel, projectPanelInsertAfter } = loadFunctions(homeSource, ['greeting', 'projectLabel', 'waitingLabel', 'projectPanelInsertAfter']);
-const grouping = loadModule(groupingSource, 'grouping.ts');
+const { greeting, projectLabel, projectPanelInsertAfter } = loadFunctions(homeSource, ['greeting', 'projectLabel', 'projectPanelInsertAfter']);
 
-test('the Home review queue keeps pinned chats separate and orders by the actual wait', async () => {
-  const source = await readFile(new URL('../src/t3-entry/hoh-screens/home-review-queue.ts', import.meta.url), 'utf8');
-  const { homeReviewEntries } = loadModule(source, 'home-review-queue.ts');
+test('the Home review queue keeps pinned chats separate and orders by the actual wait', () => {
   const pending = { state: 'waiting', startedAt: 1, canComplete: true };
   const question = { id: 'question', state: 'waiting', request: { id: 'q' }, startedAt: 0, requestStartedAt: 17 };
   assert.deepEqual(homeReviewEntries([
@@ -50,9 +48,7 @@ test('the Home review queue keeps pinned chats separate and orders by the actual
   assert.deepEqual(homeReviewEntries([{ ...pending, id: 'returned', pinnedAt: null }]).map(entry => entry.id), ['returned']);
 });
 
-test('a removed carousel selection keeps its queue slot and chooses the adjacent task', async () => {
-  const source = await readFile(new URL('../src/t3-entry/hoh-screens/home-review-queue.ts', import.meta.url), 'utf8');
-  const { reviewSelection } = loadModule(source, 'home-review-queue.ts');
+test('a removed carousel selection keeps its queue slot and chooses the adjacent task', () => {
   const entries = [{ id: 'a' }, { id: 'c' }, { id: 'd' }];
   assert.deepEqual(reviewSelection(entries, 'b', 1), { index: 1, selectedId: 'c' });
   assert.deepEqual(reviewSelection(entries, 'd', 2), { index: 2, selectedId: 'd' });
@@ -117,10 +113,10 @@ test('project grouping derives counts, warning priority, runners and rename-stab
   const paths = { alpha: '/work/alpha', 'hoh-project': '/work/no-project' };
   const first = grouping.groupEntriesByProject(entries, id => id === 'alpha' ? 'Alpha' : 'No project', id => paths[id]);
   assert.equal(first[0].title, 'Chats', 'a waiting project sorts first');
-  assert.deepEqual(first[0].states, { working: 0, waiting: 1, ready: 0, stopped: 0, interrupted: 0, done: 0, inactive: 0 });
+  assert.deepEqual(first[0].states, { working: 0, waiting: 1, review: 0, failed: 0, stopped: 0, interrupted: 0, done: 0, inactive: 0 });
   const alpha = first.find(group => group.id === 'alpha');
   assert.deepEqual(alpha.entries.map(entry => entry.id), ['a', 'b']);
-  assert.deepEqual(alpha.states, { working: 1, waiting: 0, ready: 0, stopped: 0, interrupted: 0, done: 1, inactive: 0 });
+  assert.deepEqual(alpha.states, { working: 1, waiting: 0, review: 0, failed: 0, stopped: 0, interrupted: 0, done: 1, inactive: 0 });
   assert.deepEqual(alpha.runners, ['claude', 'codex']);
   assert.deepEqual(grouping.runnerKinds([
     ...entries,
@@ -168,7 +164,7 @@ test('adjacent folder hues differ by at least 40 degrees', () => {
 
 test('folder status segments represent counts with proportional widths and separate colors', async () => {
   const css = await readFile(new URL('../src/t3-entry/hoh-screens/home.css', import.meta.url), 'utf8');
-  for (const state of ['working', 'waiting', 'done']) assert.match(homeSource, new RegExp(`data-state="${state}" style=\\{\\{ flexGrow: group\\.states\\.${state} \\}\\}`));
+  assert.match(homeSource, /data-state=\{state\} style=\{\{ flexGrow: group\.states\[state\] \}\}/);
   assert.match(css, /\.hoh-project__segments\s*\{[^}]*gap:\s*4px/);
   assert.match(css, /\.hoh-project__segments i\[data-state="waiting"\][^{]*\{[^}]*var\(--destructive\)/);
 });
@@ -273,10 +269,6 @@ test('agent cards have a separate accessible open target and an explicit human c
   assert.match(homeSource, /const progress = localized\(locale, `\$\{entry\.steps\.done\} of \$\{entry\.steps\.total\} steps`, `\$\{entry\.steps\.done\} из \$\{entry\.steps\.total\} шагов`\)/);
   assert.match(homeSource, /<span className="hoh-steps__label">\{progress\}<\/span>/);
   assert.match(homeSource, /<small className="hoh-sub__status" role="status">\{status\}<\/small>/);
-  assert.equal(waitingLabel({}), 'Waiting for your answer');
-  assert.equal(waitingLabel({ canComplete: true }), 'Ready for review');
-  assert.equal(waitingLabel({ canComplete: true, stopped: true }), 'Stopped');
-  assert.equal(waitingLabel({ canComplete: true, interrupted: true }), 'Interrupted');
   assert.match(css, /--hoh-card-width:\s*min\(100%, 360px, calc\(\(50vw - 14px\) \/ 2\)\)/);
   assert.match(css, /grid-template-columns:\s*repeat\(auto-fill, var\(--hoh-card-width\)\)/);
   assert.match(css, /\.hoh-home__cards\s*\{[^}]*justify-content:\s*start/);
@@ -331,13 +323,13 @@ test('folder status follows visible card labels and singular agent wording', () 
   const ready = [entry('a', { canComplete: true }), entry('b', { canComplete: true }), entry('c', { canComplete: true })];
   const folder = grouping.groupEntriesByProject(ready, id => id, id => id)[0];
   assert.equal(folder.waiting, 0);
-  assert.equal(folder.ready, 3);
-  assert.equal(folder.states.ready, 3);
+  assert.equal(folder.states.review, 3);
   assert.equal(folder.states.done, 0);
-  assert(ready.every(item => waitingLabel(item) === 'Ready for review'));
-  const mixed = grouping.groupEntriesByProject([...ready, entry('d')], id => id, id => id)[0];
+  assert.equal(grouping.projectChatStatus(folder.states), 'review');
+  const mixed = grouping.groupEntriesByProject([...ready, entry('d', { canComplete: true, request: { kind: 'approval' } })], id => id, id => id)[0];
   assert.equal(mixed.waiting, 1);
-  assert.equal(mixed.ready, 3);
+  assert.equal(mixed.states.review, 3);
+  assert.equal(grouping.projectChatStatus(mixed.states), 'waiting');
   assert.match(homeSource, /agent\$\{count === 1 \? '' : 's'\}/);
   assert.match(homeSource, /agent\{\(openGroup\.totalChats \?\? openGroup\.entries\.length\) === 1 \? '' : 's'\}/);
 });
@@ -348,11 +340,14 @@ test('folder totals and status counts come from the displayed project cards', ()
     { id: 'interrupted', projectId: 'p', state: 'waiting', interrupted: true, startedAt: 1, agents: [] },
     { id: 'done', projectId: 'p', state: 'done', startedAt: 2, agents: [] },
     { id: 'cold', projectId: 'p', state: 'ended', startedAt: 3, agents: [] },
+    { id: 'failed', projectId: 'p', state: 'ended', failed: true, startedAt: 4, agents: [] },
   ], id => id, id => id)[0];
-  assert.equal(group.entries.length, 3);
+  assert.equal(group.entries.length, 4);
+  assert.equal(group.states.failed, 1);
   assert.equal(group.states.inactive, 1);
   assert.equal(group.states.interrupted, 1);
   assert.equal(group.states.done, 1);
+  assert.equal(grouping.projectChatStatus(group.states), 'failed');
 });
 
 test('sidebar New chat resolves the same context regardless of the current route', async () => {

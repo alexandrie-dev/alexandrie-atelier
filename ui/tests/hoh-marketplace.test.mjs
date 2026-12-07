@@ -354,6 +354,26 @@ test('does not remove a changed package and asks the user to refresh the list', 
   h.unmount();
 });
 
+test('external review queues only contain actionable questions, approvals and reviews', () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/external-ui-sdk.ts');
+  const h = componentHarness(file, 'useExternalUiCatalog', {
+    '@tauri-apps/api/core': { Channel: class Channel {}, invoke: async () => null },
+  });
+  const waiting = { state: 'waiting', canComplete: true, projectId: 'project', startedAt: 1 };
+  const entries = [
+    { ...waiting, id: 'review', title: 'Review' },
+    { ...waiting, id: 'stopped', title: 'Stopped', stopped: true },
+    { ...waiting, id: 'interrupted', title: 'Interrupted', interrupted: true },
+    { ...waiting, id: 'question', title: 'Question', request: { kind: 'question' } },
+    { ...waiting, id: 'approval', title: 'Approval', request: { kind: 'approval' } },
+    { ...waiting, id: 'failed', title: 'Failed', state: 'ended', failed: true },
+  ];
+  const queue = h.exports.reviewQueue({ entries: () => entries, projectTitle: () => 'Project' });
+  assert.deepEqual(Array.from(queue, entry => [entry.threadId, entry.state]), [
+    ['approval', 'approval'], ['question', 'question'], ['review', 'review'],
+  ]);
+});
+
 test('publishes the removed package catalog to Workspace and Marketplace subscribers', async () => {
   const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/external-ui-sdk.ts');
   const plugin = { id: 'synthetic-ui', name: 'Synthetic UI', version: '1.0.0', digest: 'sha256:installed' };
