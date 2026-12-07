@@ -3532,8 +3532,10 @@ export class HohHost {
   }
 
   private threadSnapshot(thread: ThreadModel | NativeSubagentTimeline, snapshotSequence = this.projectionSequence(thread), bounded = false) {
-    if (!bounded || !thread.loaded) return { kind: 'snapshot', snapshotSequence, projection: thread.projection() };
+    if (!bounded) return { kind: 'snapshot', snapshotSequence, projection: thread.projection() };
     const window = thread.timelineSnapshot(TIMELINE_ROWS, this.timelineStarts.get(thread));
+    // A provisional model has local row ordinals until the ordered replay finishes.
+    if (snapshotSequence === 0) return { kind: 'snapshot', snapshotSequence, projection: window.projection };
     if (window.historyCursor !== null) this.timelineStarts.set(thread, Number(window.historyCursor));
     return { kind: 'snapshot', snapshotSequence, ...window };
   }
@@ -3596,8 +3598,9 @@ export class HohHost {
         const page = await this.engine.request('session/events', { sessionId: thread.id, limit: PAGE, tail: true });
         if (!isCurrent()) return null;
         if (!Array.isArray(page?.events)) throw new Error('Invalid conversation history.');
-        // A short transcript fits in one normal page, so an extra preview read would not save a replay round trip.
-        if (page.events.length < PAGE) return null;
+        // The engine also caps a page by bytes. A positive first sequence means an older prefix exists,
+        // even when one large tool result leaves only a handful of events in the tail.
+        if (!page.events.length || (page.events.length < PAGE && page.events[0]?.seq === 0)) return null;
         const preview = new ThreadModel({
           id: thread.id, title: thread.title, createdAt: thread.createdAt, updatedAt: thread.updatedAt,
           model: thread.model, mode: thread.mode, executor: thread.executor,
@@ -3618,7 +3621,9 @@ export class HohHost {
       this.provisionalTailReads.set(thread, pending);
     }
     void pending.then(preview => {
-      if (preview && isOpen() && isCurrent()) sink.emit(this.threadSnapshot(preview, 0, true));
+      if (!preview || !isOpen() || !isCurrent()) return;
+      const snapshot = this.threadSnapshot(preview, 0, true);
+      if (snapshot.projection.visibleTurnItems.length) sink.emit(snapshot);
     }).catch(() => { /* The full ordered replay reports its own failure and retry path. */ });
   }
 
@@ -7067,7 +7072,7 @@ export class HohHost {
             const provisional = this.threads.get(threadId);
             if (provisional && !provisional.loaded && !provisional.bindingKnown) {
               this.sinkSequences.set(sink, 0);
-              sink.emit(this.threadSnapshot(provisional));
+              sink.emit(this.threadSnapshot(provisional, 0, this.boundedSinks.has(sink)));
             }
             if (provisional && !provisional.loaded && payload?.acceptBoundedSnapshot === true) {
               this.provisionalTail(provisional, sink, () => open);

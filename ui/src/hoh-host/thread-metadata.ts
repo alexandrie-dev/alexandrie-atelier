@@ -98,6 +98,7 @@ export function readThreadOrganization(value: Partial<ThreadOrganization>): Thre
 
 export class ThreadMetadataStore {
   private readonly pending = new Map<string, ThreadMetadata>();
+  private cached?: { raw: string | null; entries: Readonly<Record<string, ThreadMetadata>> };
   constructor(private readonly storage: HohStorage | null) {}
   private warn(message: string) {
     const target = globalThis as typeof globalThis & { __HOH_STORAGE_WARNING__?: string };
@@ -113,25 +114,28 @@ export class ThreadMetadataStore {
     target.__HOH_STORAGE_WARNING__ = message;
     try { globalThis.dispatchEvent(new CustomEvent(STORAGE_WARNING_EVENT, { detail: { message } })); } catch { /* the warning remains available on Home */ }
   }
-  private read(): Record<string, ThreadMetadata> {
+  private read(): Readonly<Record<string, ThreadMetadata>> {
     if (!this.storage) throw new Error('Conversation settings cannot be saved on this device.');
     const raw = this.storage.getItem(THREAD_METADATA_KEY);
+    if (this.cached && this.cached.raw === raw) return this.cached.entries;
     let value: unknown = {};
     if (raw !== null) {
       try { value = JSON.parse(raw); }
       catch {
         this.preserveDamaged(raw);
-        value = {};
+        return Object.create(null);
+      }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        this.preserveDamaged(raw);
+        return Object.create(null);
       }
     }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      if (raw !== null) { this.preserveDamaged(raw); value = {}; }
-      else throw new Error('Invalid conversation settings.');
-    }
-    return Object.assign(Object.create(null), value as Record<string, ThreadMetadata>);
+    const entries = Object.assign(Object.create(null), value);
+    this.cached = { raw, entries };
+    return entries;
   }
   get(id: string): ThreadMetadata {
-    try { return { ...this.read()[id] }; } catch { return {}; }
+    try { return structuredClone({ ...this.read()[id] }); } catch { return {}; }
   }
   hasOtherWorktree(path: string, ownerId: string): boolean {
     const matches = ([id, metadata]: [string, ThreadMetadata]) => {
@@ -143,8 +147,8 @@ export class ThreadMetadataStore {
   update(id: string, patch: ThreadMetadata): ThreadMetadata {
     this.pending.set(id, { ...this.pending.get(id), ...patch });
     try {
-      const all = this.read();
-      const next = { ...all[id], ...this.pending.get(id) };
+      const all = Object.assign(Object.create(null), this.read());
+      const next = { ...structuredClone(all[id]), ...this.pending.get(id) };
       all[id] = next;
       this.storage!.setItem(THREAD_METADATA_KEY, JSON.stringify(all));
       this.pending.delete(id);
@@ -157,7 +161,7 @@ export class ThreadMetadataStore {
   retryPending(): string[] {
     if (!this.pending.size) return [];
     try {
-      const all = this.read();
+      const all = Object.assign(Object.create(null), this.read());
       const changed: string[] = [];
       for (const [id, patch] of this.pending) { all[id] = { ...all[id], ...patch }; changed.push(id); }
       this.storage!.setItem(THREAD_METADATA_KEY, JSON.stringify(all));
