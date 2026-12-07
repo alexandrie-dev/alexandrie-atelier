@@ -33,7 +33,7 @@ import {
   RuntimeMode,
 } from "@t3tools/contracts";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
-import { wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
+import { EnvironmentRpcUnavailableError, isRpcClientError } from "@t3tools/client-runtime/rpc";
 import {
   declinePendingApprovals,
   sendApprovalFeedback,
@@ -1591,15 +1591,10 @@ export function useComposerSend(input: ComposerSendInput) {
     if (failure !== null) {
       const interrupted = isAtomCommandInterrupted(failure);
       const error = squashAtomCommandFailure(failure);
+      const failedLaunch = launchDispatched ? sentDraftThreadRef : null;
+      const recoveredThreadId = failedLaunch ? newThreadId() : threadIdForSend;
       if (sentDraftThreadRef && draftId && draftThread) {
-        restoreFailedDraftThread(
-          draftId,
-          draftThread,
-          launchDispatched &&
-            (interrupted || wasBootstrapThreadDeleted(error) || readThreadShell(sentDraftThreadRef))
-            ? newThreadId()
-            : threadIdForSend,
-        );
+        restoreFailedDraftThread(draftId, draftThread, recoveredThreadId);
         clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
       }
       // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.
@@ -1668,13 +1663,44 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
       if (!interrupted || sentDraftThreadRef) {
-        const description = interrupted
-          ? m(msg("Message may not have been sent"))
-          : thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
-        setThreadError(threadIdForSend, description);
-        if (
+        const unconfirmedLaunch =
+          failedLaunch !== null &&
+          (interrupted || isRpcClientError(error) || error instanceof EnvironmentRpcUnavailableError);
+        const description = unconfirmedLaunch
+          ? m(msg("Message may not have been sent. Check the original chat before sending again."))
+          : interrupted
+            ? m(msg("Message may not have been sent"))
+            : thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
+        setThreadError(recoveredThreadId, description);
+        const openDraftAction =
           draftId && !isOnSubmittedDraft(draftId) && !appModalCoversDraft(router, draftId)
-        ) {
+            ? {
+                children: m(msg("Open draft")),
+                onClick: () => {
+                  void navigate({ to: "/draft/$draftId", params: { draftId } });
+                },
+              }
+            : undefined;
+        const openOriginalChatAction = failedLaunch
+          ? {
+              children: m(msg("Check original chat")),
+              onClick: () => {
+                if (readThreadShell(failedLaunch) === null) {
+                  toastManager.add({
+                    type: "warning",
+                    title: m(msg("The original chat is currently unavailable.")),
+                  });
+                  return;
+                }
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: buildThreadRouteParams(failedLaunch),
+                });
+              },
+            }
+          : undefined;
+        const actionProps = openOriginalChatAction ?? openDraftAction;
+        if (actionProps) {
           toastManager.add(
             stackedThreadToast({
               type: "error",
@@ -1683,12 +1709,11 @@ export function useComposerSend(input: ComposerSendInput) {
                   ? m(msg("Background task failed"))
                   : m(msg("Could not start chat")),
               description,
-              actionProps: {
-                children: m(msg("Open draft")),
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
+              ...(unconfirmedLaunch ? { timeout: 0 } : {}),
+              actionProps,
+              ...(openOriginalChatAction && openDraftAction
+                ? { data: { secondaryActionProps: openDraftAction } }
+                : {}),
             }),
           );
         }

@@ -81,14 +81,21 @@ const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome'
 try {
   for (const [path, trigger] of [
     [`/hoh-local/${CHAT.id}`, 'button'], ['/', 'enter'], ['/', 'Settings'], ['/', 'Usage'],
-    ['/', 'Plugins'], [`/hoh-local/${CHAT.id}`, 'failure'],
+    ['/', 'Plugins'], [`/hoh-local/${CHAT.id}`, 'folder-failure'],
+    [`/hoh-local/${CHAT.id}`, 'prompt-failure'],
   ]) {
     const engine = new FakeEngine(); engine.access = 'confirm'; engine.claude = CLAUDE;
-    const launchError = 'The selected project folder is unavailable.';
-    if (trigger === 'failure') {
+    const failureMethod = trigger === 'folder-failure'
+      ? 'session/working-directory/set'
+      : trigger === 'prompt-failure' ? 'session/prompt' : null;
+    const launchError = trigger === 'folder-failure'
+      ? 'The selected project folder is unavailable.'
+      : 'The assistant refused the first prompt.';
+    if (failureMethod) {
       const request = engine.request.bind(engine);
       engine.request = async (method, params) => {
-        if (method === 'session/working-directory/set' && params.sessionId !== CHAT.id) {
+        if (method === failureMethod && params.sessionId !== CHAT.id) {
+          engine.requests.push({ method, params });
           throw new Error(launchError);
         }
         return request(method, params);
@@ -114,6 +121,9 @@ try {
       const home = page.locator('[data-hoh-home-body]:visible');
       const card = home.locator(`.hoh-card:not([data-thread-id="${CHAT.id}"]) .hoh-card__open`);
       const draftUrl = page.url();
+      const draftId = new URL(draftUrl).pathname.split('/').at(-1);
+      await page.waitForFunction(id =>
+        JSON.parse(localStorage.getItem('t3code:composer-drafts:v1'))?.state.draftThreadsByThreadKey[id], draftId);
       const freshDraft = url => url.pathname.startsWith('/draft/') && url.href !== draftUrl;
       const openedConversations = [];
       page.on('framenavigated', frame => {
@@ -124,25 +134,43 @@ try {
       const attachment = {
         name: 'attachment.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64'),
       };
-      if (trigger === 'failure') {
-        const prompt = 'Keep this draft when the project folder is unavailable';
+      if (failureMethod) {
+        const prompt = 'Keep this draft when the first launch fails';
         await editor.fill(prompt);
         await page.locator('input[type="file"][multiple]').setInputFiles(attachment);
         await submit.click();
-        await page.getByText(launchError, { exact: true }).first().waitFor();
+        const banner = page.locator('.chat-banner-lane').getByText(launchError, { exact: true });
+        await banner.waitFor();
+        const failedRequests = engine.requests.filter(({ method, params }) =>
+          method === failureMethod && params.sessionId !== CHAT.id);
+        assert.equal(failedRequests.length, 1, 'the rejected launch is attempted once');
+        const { sessionId } = failedRequests[0].params;
+        await page.waitForFunction(({ draftId, sessionId }) => {
+          const draft = JSON.parse(localStorage.getItem('t3code:composer-drafts:v1'))
+            ?.state.draftThreadsByThreadKey[draftId];
+          return draft && draft.threadId !== sessionId;
+        }, { draftId, sessionId });
+        if (trigger === 'prompt-failure') {
+          assert(engine.sessions.has(sessionId), 'the prompt was rejected after chat creation');
+          await page.locator(`[data-thread-item="hoh-local:${sessionId}"]`).first().waitFor({ state: 'attached' });
+        } else {
+          assert(!engine.requests.some(({ method }) => method === 'session/prompt'));
+        }
         assert.equal(page.url(), draftUrl, 'a failed launch must stay on the original draft');
-        assert.equal((await editor.innerText()).trim(), prompt);
+        assert.equal((await editor.innerText()).split('\n', 1)[0].trim(), prompt);
         await page.getByRole('button', { name: 'Remove attachment.png', exact: true }).waitFor();
-        assert(!engine.requests.some(({ method }) => method === 'session/prompt'));
+        assert(await banner.isVisible());
         assert.deepEqual(openedConversations, []);
+        if (trigger === 'prompt-failure') {
+          await page.getByRole('button', { name: 'Check original chat', exact: true }).click();
+          await page.waitForURL(`**/hoh-local/${sessionId}`);
+        }
         assert.deepEqual(problems, []);
-        console.log('A failed first launch keeps the draft text and attachment');
+        console.log(`${trigger}: a failed first launch keeps the draft text and attachment`);
         continue;
       }
 
       if (['Settings', 'Usage', 'Plugins'].includes(trigger)) {
-        await page.exposeFunction('__attachmentPromptSent', () => engine.requests.some(({ method, params }) =>
-          method === 'session/prompt' && params.contentBlocks.some(block => block.type === 'image')));
         await page.evaluate(() => {
           const xhr = XMLHttpRequest.prototype;
           const send = xhr.send;
@@ -163,11 +191,16 @@ try {
         await overlay.waitFor();
         const overlayUrl = page.url();
         await page.evaluate(() => window.__releaseAttachmentUpload());
-        await page.waitForFunction(() => window.__attachmentPromptSent());
         if (trigger === 'Plugins') {
           await page.waitForURL(freshDraft);
           assert(await overlay.isVisible(), 'Plugins stays open over the fresh draft');
         } else {
+          await page.waitForFunction(id => {
+            const drafts = JSON.parse(localStorage.getItem('t3code:composer-drafts:v1'))
+              ?.state.draftThreadsByThreadKey;
+            return drafts && !Object.hasOwn(drafts, id) && Object.keys(drafts).length > 0;
+          }, draftId);
+          assert(await overlay.isVisible());
           assert.equal(page.url(), overlayUrl, `${trigger} keeps its route during launch`);
           await overlay.getByRole('button', { name: 'Close', exact: true }).click();
           await overlay.waitFor({ state: 'hidden' });
@@ -175,6 +208,8 @@ try {
           await card.waitFor();
           assert.equal((await editor.innerText()).trim(), '');
         }
+        assert(engine.requests.some(({ method, params }) =>
+          method === 'session/prompt' && params.contentBlocks.some(block => block.type === 'image')));
         assert.deepEqual(openedConversations, [], 'Finishing or dismissing an overlay must not open the chat');
         assert.deepEqual(problems, []);
         console.log(`${trigger} stays open during the first launch and leaves a fresh draft underneath`);

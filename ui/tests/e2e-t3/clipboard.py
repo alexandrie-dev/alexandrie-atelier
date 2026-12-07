@@ -154,13 +154,18 @@ def run_window(args):
                 lambda: harness.find(pattern=r"pasted-text\.txt"), 10, "pasted text draft"
             )
             harness.xkey("End")
-            prompt = "Summarize the attachment."
-            subprocess.run(["xdotool", "type", f" {prompt}"], check=True)
+            subprocess.run(["xdotool", "type", " Summarize the attachment."], check=True)
             wait_until(submit_enabled, 10, "pasted text is ready to send")
+            card = {"role": "push button", "prefix": "Open "}
+            previous_cards = harness.find_all(**card)
             harness.press("submit message", role="push button", name="Submit message")
-            card = {"role": "push button", "prefix": "Open ", "contains": prompt}
-            wait_until(lambda: harness.find(**card), 20, "attachment conversation card on Home")
-            harness.press("open attachment conversation card", **card)
+
+            def new_card():
+                cards = [node for node in harness.find_all(**card) if node not in previous_cards]
+                return cards[0] if len(cards) == 1 else None
+
+            attachment_card = wait_until(new_card, 20, "attachment conversation card on Home")
+            harness.press("open attachment conversation card", root=attachment_card, **card)
             full_conversation = {"role": "push button", "pattern": r"^Open .+ in full conversation$"}
             wait_until(lambda: harness.find(**full_conversation), 20, "open full conversation button")
             harness.press("open full conversation", **full_conversation)

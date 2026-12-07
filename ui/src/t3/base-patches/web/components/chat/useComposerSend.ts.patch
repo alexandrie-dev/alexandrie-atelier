@@ -1,5 +1,8 @@
 --- a/web/components/chat/useComposerSend.ts
 +++ b/web/components/chat/useComposerSend.ts
+@@ -36 +36 @@
+-import { wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
++import { EnvironmentRpcUnavailableError, isRpcClientError } from "@t3tools/client-runtime/rpc";
 @@ -53 +53 @@
 -import { useNavigate } from "@tanstack/react-router";
 +import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -131,24 +134,29 @@
 @@ -1565 +1575 @@
 -                    params: buildThreadRouteParams(backgroundThreadRef),
 +                    params: buildThreadRouteParams(sentDraftThreadRef),
-@@ -1582 +1592,3 @@
+@@ -1582,9 +1592,7 @@
 -      if (isLocalDraftThread && draftId && draftThread) {
+-        restoreFailedDraftThread(
+-          draftId,
+-          draftThread,
+-          wasBootstrapThreadDeleted(squashAtomCommandFailure(failure))
+-            ? newThreadId()
+-            : threadIdForSend,
+-        );
+-        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
 +      const interrupted = isAtomCommandInterrupted(failure);
 +      const error = squashAtomCommandFailure(failure);
++      const failedLaunch = launchDispatched ? sentDraftThreadRef : null;
++      const recoveredThreadId = failedLaunch ? newThreadId() : threadIdForSend;
 +      if (sentDraftThreadRef && draftId && draftThread) {
-@@ -1586 +1598,2 @@
--          wasBootstrapThreadDeleted(squashAtomCommandFailure(failure))
-+          launchDispatched &&
-+            (interrupted || wasBootstrapThreadDeleted(error) || readThreadShell(sentDraftThreadRef))
-@@ -1590 +1603 @@
--        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
++        restoreFailedDraftThread(draftId, draftThread, recoveredThreadId);
 +        clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
-@@ -1599,0 +1613 @@
+@@ -1599,0 +1608 @@
 +        !sentDraftThreadRef &&
-@@ -1611 +1625 @@
+@@ -1611 +1620 @@
 -            title: isAtomCommandInterrupted(failure)
 +            title: interrupted
-@@ -1639,6 +1653,7 @@
+@@ -1639,6 +1648,7 @@
 -        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
 -        if (currentRouteThreadKeyRef.current === routeThreadKey) {
 -          promptRef.current = sendSnapshot.draftText;
@@ -162,35 +170,80 @@
 +          composerImagesRef.current = restoredDraft.images;
 +          composerFilesRef.current = restoredDraft.files;
 +          composerTerminalContextsRef.current = restoredDraft.terminalContexts;
-@@ -1647,2 +1662,2 @@
+@@ -1647,2 +1657,2 @@
 -              sendSnapshot.draftText,
 -              sendSnapshot.draftText.length,
 +              restoredDraft.prompt,
 +              restoredDraft.prompt.length,
-@@ -1650 +1665 @@
+@@ -1650 +1660 @@
 -            prompt: sendSnapshot.draftText,
 +            prompt: restoredDraft.prompt,
-@@ -1655,6 +1670,5 @@
+@@ -1655,19 +1665,13 @@
 -      if (!isAtomCommandInterrupted(failure)) {
 -        const error = squashAtomCommandFailure(failure);
 -        setThreadError(
 -          threadIdForSend,
 -          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
 -        );
-+      if (!interrupted || sentDraftThreadRef) {
-+        const description = interrupted
-+          ? m(msg("Message may not have been sent"))
-+          : thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
-+        setThreadError(threadIdForSend, description);
-@@ -1662,2 +1676 @@
+-        if (
 -          draftId &&
 -          (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
-+          draftId && !isOnSubmittedDraft(draftId) && !appModalCoversDraft(router, draftId)
-@@ -1669 +1682 @@
+-        ) {
+-          toastManager.add(
+-            stackedThreadToast({
+-              type: "error",
+-              title:
 -                submissionIntent === "background"
-+                requestedSubmissionIntent === "background"
-@@ -1671,2 +1684,2 @@
+-                  ? m(msg("Background task failed"))
 -                  : m(msg("Could not start thread")),
 -              description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+-              actionProps: {
++      if (!interrupted || sentDraftThreadRef) {
++        const unconfirmedLaunch =
++          failedLaunch !== null &&
++          (interrupted || isRpcClientError(error) || error instanceof EnvironmentRpcUnavailableError);
++        const description = unconfirmedLaunch
++          ? m(msg("Message may not have been sent. Check the original chat before sending again."))
++          : interrupted
++            ? m(msg("Message may not have been sent"))
++            : thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
++        setThreadError(recoveredThreadId, description);
++        const openDraftAction =
++          draftId && !isOnSubmittedDraft(draftId) && !appModalCoversDraft(router, draftId)
++            ? {
+@@ -1677,0 +1682,17 @@
++              }
++            : undefined;
++        const openOriginalChatAction = failedLaunch
++          ? {
++              children: m(msg("Check original chat")),
++              onClick: () => {
++                if (readThreadShell(failedLaunch) === null) {
++                  toastManager.add({
++                    type: "warning",
++                    title: m(msg("The original chat is currently unavailable.")),
++                  });
++                  return;
++                }
++                void navigate({
++                  to: "/$environmentId/$threadId",
++                  params: buildThreadRouteParams(failedLaunch),
++                });
+@@ -1678,0 +1700,17 @@
++            }
++          : undefined;
++        const actionProps = openOriginalChatAction ?? openDraftAction;
++        if (actionProps) {
++          toastManager.add(
++            stackedThreadToast({
++              type: "error",
++              title:
++                requestedSubmissionIntent === "background"
++                  ? m(msg("Background task failed"))
 +                  : m(msg("Could not start chat")),
 +              description,
++              ...(unconfirmedLaunch ? { timeout: 0 } : {}),
++              actionProps,
++              ...(openOriginalChatAction && openDraftAction
++                ? { data: { secondaryActionProps: openDraftAction } }
++                : {}),
