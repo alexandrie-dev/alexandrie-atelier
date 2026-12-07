@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 use super::candidate::{ENGINE_BOOTSTRAP, run_bootstrap};
 use super::{
-    Package,
+    Package, UpdateOffer,
     candidate::{
         CandidateEngine, ENGINE_GUARD, await_engine_stop, confirm_interrupted_engine_stopped,
         run_guard,
@@ -63,6 +63,7 @@ pub struct Installation {
     job: Mutex<Job>,
     readiness: Option<Arc<CandidateReadiness>>,
     recovered: Mutex<bool>,
+    offer: Mutex<Option<UpdateOffer>>,
 }
 
 struct CandidateReadiness {
@@ -83,7 +84,11 @@ enum CandidatePhase {
     Aborted,
 }
 
-fn monitor_worker(mut lifecycle: &UnixStream, phase: &Mutex<CandidatePhase>) -> bool {
+fn monitor_worker(
+    mut lifecycle: &UnixStream,
+    phase: &Mutex<CandidatePhase>,
+    commit_recorded: impl Fn() -> bool,
+) -> bool {
     let mut request = [0];
     loop {
         let received = lifecycle.read_exact(&mut request).is_ok();
@@ -97,6 +102,10 @@ fn monitor_worker(mut lifecycle: &UnixStream, phase: &Mutex<CandidatePhase>) -> 
                 *phase = CandidatePhase::Committed;
                 return true;
             }
+            (false, _, CandidatePhase::Ready) if commit_recorded() => {
+                *phase = CandidatePhase::Committed;
+                return true;
+            }
             _ => {
                 *phase = CandidatePhase::Aborted;
                 return false;
@@ -105,7 +114,7 @@ fn monitor_worker(mut lifecycle: &UnixStream, phase: &Mutex<CandidatePhase>) -> 
     }
 }
 
-fn update_gate(installed: &Path) -> io::Result<File> {
+pub(super) fn update_gate(installed: &Path) -> io::Result<File> {
     let path = sibling_path(installed, "-update.lock")?;
     let gate = match open_regular_file(&path) {
         Ok(gate) => gate,
@@ -206,6 +215,7 @@ impl Installation {
             job: Mutex::default(),
             readiness: None,
             recovered: Mutex::new(recovered),
+            offer: Mutex::default(),
         };
         let Some((package, installed)) = package.zip(installed) else {
             if recovery_requested {
@@ -333,12 +343,26 @@ impl Installation {
         )
     }
 
+    pub(super) fn record_offer(&self, offer: Option<UpdateOffer>) {
+        *self.offer.lock().unwrap_or_else(|error| error.into_inner()) = offer;
+    }
+
+    pub(super) fn offer_for(&self, version: &Version) -> Option<UpdateOffer> {
+        self.offer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|offer| &offer.version == version)
+            .cloned()
+    }
+
     pub(super) fn handoff(
         &self,
         executable: &Path,
         installed: &Path,
         staging: tempfile::TempDir,
         package: Package,
+        gate: File,
     ) -> Result<(), String> {
         let mut job = self.job.lock().unwrap_or_else(|error| error.into_inner());
         if matches!(*job, Job::Cancelling) {
@@ -358,22 +382,7 @@ impl Installation {
             .as_ref()
             .ok_or("The HoH installation is read-only.")?;
         let error_message = |error| format!("Could not prepare the HoH restart ({error}).");
-        // Serialize upgrades to exclusive mode. On some systems try_lock releases the old shared lock.
-        let gate = update_gate(installed).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                "Another HoH process is applying an update.".into()
-            } else {
-                error_message(error)
-            }
-        })?;
-        if Recovery::open(installed, package)
-            .map_err(error_message)?
-            .is_some()
-        {
-            return Err(
-                "An earlier HoH update is still pending. Restart HoH before trying again.".into(),
-            );
-        }
+        // The download gate also serializes upgrades to the exclusive installation lease.
         if let Err(error) = lease.try_lock() {
             lease.lock_shared().map_err(error_message)?;
             return Err(match error {
@@ -385,6 +394,7 @@ impl Installation {
         }
         let result = (|| {
             check_lease(package, installed, lease)?;
+            Recovery::discard_finished(installed, package)?;
             Recovery::check_exchange_permissions(
                 installed,
                 &package.staged_in(&staging.path().join("unpacked"))?,
@@ -424,8 +434,15 @@ impl Installation {
 
     pub fn watch_update_worker(&self, app: tauri::AppHandle) {
         if let Some(readiness) = self.readiness.clone() {
+            let lease = self.lease.as_ref().and_then(|lease| lease.try_clone().ok());
             thread::spawn(move || {
-                if !monitor_worker(&readiness.lifecycle, &readiness.phase) {
+                let committed = || {
+                    readiness.recovery.confirm_commit().unwrap_or(false)
+                        && lease
+                            .as_ref()
+                            .is_some_and(|lease| lease.lock_shared().is_ok())
+                };
+                if !monitor_worker(&readiness.lifecycle, &readiness.phase, committed) {
                     app.exit(1);
                 }
             });
@@ -714,10 +731,11 @@ fn recover_pending(
 }
 
 pub(super) fn publish_recovery_launcher(installed: &Path, package: Package) -> io::Result<()> {
-    let path = installed
-        .parent()
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .join("hoh-recover-update");
+    let path = if package.extension == "zip" {
+        sibling_path(installed, "-recover-update")?
+    } else {
+        installed.with_file_name("hoh-recover-update")
+    };
     let backup = sibling_path(installed, "-rollback-bundle")?;
     let backup_name = backup
         .file_name()
@@ -824,6 +842,9 @@ fn worker(
         Err(error) => {
             eprintln!("HoH could not prepare the update recovery directory: {error}");
             let _ = fs::remove_dir_all(staging);
+            if let Err(error) = Recovery::discard_unexchanged(installed, package) {
+                eprintln!("HoH could not clean up the unexchanged update: {error}");
+            }
             return restart_previous(package, installed, args, instance, &lease);
         }
     };
@@ -976,12 +997,36 @@ mod tests {
     }
 
     #[test]
+    fn macos_installations_in_the_same_directory_get_independent_recovery_launchers() {
+        let parent = tempfile::tempdir().unwrap();
+        let package = package_for("macos", "aarch64").unwrap();
+        fs::write(parent.path().join("hoh-recover-update"), "previous helper").unwrap();
+        for name in ["Atelier.app", "Atelier Preview.app"] {
+            let installed = parent.path().join(name);
+            fs::create_dir(&installed).unwrap();
+            publish_recovery_launcher(&installed, package).unwrap();
+            publish_recovery_launcher(&installed, package).unwrap();
+            let launcher = sibling_path(&installed, "-recover-update").unwrap();
+            let backup = sibling_path(&installed, "-rollback-bundle").unwrap();
+            let script = fs::read_to_string(launcher).unwrap();
+            assert!(script.contains(&format!(
+                "$base/{}/Contents/MacOS/hoh-desktop",
+                backup.file_name().unwrap().to_str().unwrap()
+            )));
+        }
+        assert_eq!(
+            fs::read_to_string(parent.path().join("hoh-recover-update")).unwrap(),
+            "previous helper"
+        );
+    }
+
+    #[test]
     fn worker_loss_after_readiness_requires_shutdown() {
         let (worker, candidate) = UnixStream::pair().unwrap();
         let phase = Mutex::new(CandidatePhase::Ready);
         drop(worker);
 
-        assert!(!monitor_worker(&candidate, &phase));
+        assert!(!monitor_worker(&candidate, &phase, || false));
         assert!(*phase.lock().unwrap() == CandidatePhase::Aborted);
     }
 
@@ -992,8 +1037,32 @@ mod tests {
         worker.write_all(&[COMMIT_COMPLETE]).unwrap();
         drop(worker);
 
-        assert!(monitor_worker(&candidate, &phase));
+        assert!(monitor_worker(&candidate, &phase, || panic!(
+            "the commit was acknowledged"
+        )));
         assert!(*phase.lock().unwrap() == CandidatePhase::Committed);
+    }
+
+    #[test]
+    fn ready_candidate_survives_worker_exit_after_the_commit_was_recorded() {
+        for ready in [true, false] {
+            let (worker, candidate) = UnixStream::pair().unwrap();
+            let phase = Mutex::new(if ready {
+                CandidatePhase::Ready
+            } else {
+                CandidatePhase::Waiting
+            });
+            drop(worker);
+            assert_eq!(monitor_worker(&candidate, &phase, || true), ready);
+            assert!(
+                *phase.lock().unwrap()
+                    == if ready {
+                        CandidatePhase::Committed
+                    } else {
+                        CandidatePhase::Aborted
+                    }
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

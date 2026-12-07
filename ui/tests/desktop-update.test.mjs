@@ -14,6 +14,7 @@ test('desktop checks automatically and installs the requested Preview revision i
   const timers = [];
   let tauri = false;
   let answerCheck;
+  let reportProgress;
   const available = { kind: 'available', version: '0.1.2-macos-preview.2' };
   const modules = {
     '@tauri-apps/api/core': {
@@ -26,6 +27,7 @@ test('desktop checks automatically and installs the requested Preview revision i
         if (command === 'check_for_update') return new Promise(resolve => { answerCheck = resolve; });
         assert.equal(command, 'auto_update');
         assert.equal(args.expectedVersion, available.version);
+        reportProgress = args.onProgress.onmessage;
         args.onProgress.onmessage({
           kind: 'downloading', version: available.version, receivedBytes: 512, totalBytes: 4096,
         });
@@ -64,6 +66,7 @@ test('desktop checks automatically and installs the requested Preview revision i
 
   await controls.installUpdate();
   assert.deepEqual(commands, ['check_for_update', 'check_for_update', 'auto_update']);
+  reportProgress({ kind: 'installing', version: available.version });
   assert.deepEqual(controls.desktopUpdate.getState(), { kind: 'restarting', version: available.version });
 });
 
@@ -151,4 +154,40 @@ test('retry resumes the selected update version without checking for a release a
   assert.deepEqual(commands.map(({ command }) => command), [
     'check_for_update', 'auto_update', 'auto_update',
   ]);
+});
+
+test('background checks preserve a failed install or rollback, and a manual check can replace it', async () => {
+  const available = { kind: 'available', version: '0.1.9' };
+  const states = [
+    { kind: 'rolledBack', version: '0.1.7' },
+    { kind: 'error', version: '0.1.8', message: 'Install failed', details: 'Package unavailable' },
+  ];
+  const commands = [];
+  let periodicCheck;
+  const controls = {};
+  const modules = {
+    '@tauri-apps/api/core': {
+      isTauri: () => true,
+      invoke(command) {
+        commands.push(command);
+        return Promise.resolve(available);
+      },
+    },
+    'zustand/vanilla': { createStore },
+  };
+  Function('exports', 'require', 'window', compiled)(controls, id => modules[id], {
+    addEventListener() {},
+    setInterval(callback) { periodicCheck = callback; },
+  });
+
+  controls.desktopUpdate.setState(states[0], true);
+  controls.startUpdateChecks();
+  for (const state of states) {
+    controls.desktopUpdate.setState(state, true);
+    periodicCheck();
+    assert.deepEqual(controls.desktopUpdate.getState(), state);
+  }
+  assert.deepEqual(commands, []);
+  assert.deepEqual(await controls.checkForUpdate(), available);
+  assert.deepEqual(commands, ['check_for_update']);
 });

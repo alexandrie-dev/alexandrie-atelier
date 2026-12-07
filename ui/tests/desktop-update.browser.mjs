@@ -53,8 +53,8 @@ try {
     return route.abort();
   });
   await page.goto(`${origin}/tests/desktop-update.fixture.html`);
-  await page.getByRole('button', { name: 'Update' }).waitFor();
-  const update = page.getByRole('button', { name: 'Update' });
+  await page.getByRole('button', { name: 'Update', exact: true }).waitFor();
+  const update = page.getByRole('button', { name: 'Update', exact: true });
 
   await page.evaluate(() => window.runUpdateFixtureCheck({ kind: 'available', version: '0.1.7' }));
   await page.waitForFunction(() => window.__updateNotices.length === 1);
@@ -93,7 +93,7 @@ try {
 
   await page.evaluate(() => window.setUpdateFixtureState({ kind: 'unsupportedInstall' }));
   await update.click();
-  await page.getByText('Automatic updates are not available for this system.', { exact: false }).waitFor();
+  await page.getByText('Install updates for this copy of Atelier from GitHub Releases.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: /Download the compatible package|View release packages|Check for updates/ }).count(), 0);
   await page.keyboard.press('Escape');
 
@@ -105,6 +105,7 @@ try {
   await page.waitForFunction(() => window.__updateNotices.length === 5);
   await page.getByText('Technical details', { exact: true }).click();
   await page.getByText('synthetic transfer interruption', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Check for updates' }).waitFor();
   await page.getByRole('button', { name: 'Retry update' }).click();
   await page.getByText('Downloading Atelier 0.1.9: 512 KB of 1.0 MB.', { exact: true }).waitFor();
   await page.getByText('Restarting in Atelier 0.1.9…', { exact: true }).waitFor();
@@ -126,6 +127,11 @@ try {
   await page.getByRole('button', { name: 'Continue with previous version' }).click();
   assert.deepEqual(await page.evaluate(() => window.getUpdateFixtureState()), { kind: 'rolledBack', version: '0.1.7' });
   assert.equal(await page.evaluate(() => window.__updateCalls.length), 1);
+  await update.click();
+  await page.evaluate(() => { window.__nextUpdateCheck = { kind: 'available', version: '0.1.10' }; });
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await page.getByRole('button', { name: 'Install and restart' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.getUpdateFixtureState()), { kind: 'available', version: '0.1.10' });
   assert.deepEqual(errors, []);
   assert.deepEqual(externalRequests, []);
   console.log('passed: Preview release, unsupported architecture, selected-version retry, real-byte progress, and rollback status; all updater commands synthetic and no external requests');

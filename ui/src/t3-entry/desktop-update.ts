@@ -29,16 +29,21 @@ async function requestUpdate(version?: string): Promise<UpdateState | undefined>
   const selectedVersion = version;
   if (version && current.kind !== 'error' && current.kind !== 'available') return;
   desktopUpdate.setState({ kind: 'checking' }, true);
+  let acceptingProgress = true;
   try {
     const result = selectedVersion
       ? await invoke<UpdateResult>('auto_update', {
           expectedVersion: selectedVersion,
-          onProgress: new Channel<UpdateProgress>(progress => desktopUpdate.setState(progress, true)),
+          onProgress: new Channel<UpdateProgress>(progress => {
+            if (acceptingProgress) desktopUpdate.setState(progress, true);
+          }),
         })
       : await invoke<UpdateResult>('check_for_update');
+    acceptingProgress = false;
     desktopUpdate.setState(result, true);
     return result;
   } catch (error) {
+    acceptingProgress = false;
     const rawDetails = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
     const details = rawDetails.replace(/\bhoh\b/gi, 'Atelier');
     const dependency = /^The update requires (curl|tar|zstd), but /.exec(details)?.[1];
@@ -84,12 +89,18 @@ export function openUpdateReleases() {
   return invoke('open_update_releases');
 }
 
+function checkInBackground(): void {
+  const state = desktopUpdate.getState();
+  if (state.kind === 'rolledBack' || (state.kind === 'error' && state.version)) return;
+  void checkForUpdate();
+}
+
 export function startUpdateChecks(): void {
   if (!isTauri()) return;
-  void checkForUpdate();
+  checkInBackground();
   window.addEventListener('online', () => {
     const state = desktopUpdate.getState();
     if (state.kind === 'error' && !state.version) void checkForUpdate();
   });
-  window.setInterval(() => void checkForUpdate(), 6 * 60 * 60 * 1000);
+  window.setInterval(checkInBackground, 6 * 60 * 60 * 1000);
 }

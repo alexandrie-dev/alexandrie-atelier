@@ -110,11 +110,23 @@ export function SidebarUpdateButton() {
                 {macosPreview ? 'Open macOS Preview' : manualUpdate ? 'Download the compatible package' : state.kind === 'unsupportedInstall' ? 'GitHub Releases' : 'View release packages'} <ArrowUpRightIcon aria-hidden />
               </Button>
             ) : state.kind === 'error' ? (
-              <Button type="button" disabled={busy} onClick={() => void retryUpdate()}>
-                {state.version ? 'Retry update' : 'Retry check'}
-              </Button>
+              <>
+                {state.version ? (
+                  <Button type="button" variant="outline" onClick={() => void checkForUpdate()}>
+                    Check for updates
+                  </Button>
+                ) : null}
+                <Button type="button" onClick={() => void retryUpdate()}>
+                  {state.version ? 'Retry update' : 'Retry check'}
+                </Button>
+              </>
             ) : state.kind === 'rolledBack' ? (
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>Continue with previous version</Button>
+              <>
+                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                  Continue with previous version
+                </Button>
+                <Button type="button" onClick={() => void checkForUpdate()}>Check for updates</Button>
+              </>
             ) : busy ? null : (
               <Button
                 type="button"
