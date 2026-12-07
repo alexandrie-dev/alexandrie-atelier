@@ -312,6 +312,14 @@ export class VoiceInputSession {
 const sessions = new Map<VoiceInputSession, number>();
 const registryListeners = new Set<() => void>();
 
+export function hasPendingVoiceInput(ownerKey: string): boolean {
+  for (const session of sessions.keys()) {
+    const snapshot = session.getSnapshot();
+    if (session.ownerKey === ownerKey && voiceInputBlocksSubmission(snapshot.state)) return true;
+  }
+  return false;
+}
+
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
     session.key.prepared === key.prepared &&

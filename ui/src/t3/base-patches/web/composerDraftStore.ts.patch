@@ -1,30 +1,90 @@
 --- a/web/composerDraftStore.ts
 +++ b/web/composerDraftStore.ts
+@@ -554 +554 @@
+-  backgroundSubmissionThreadKeys: Record<string, true>;
++  backgroundSubmissionThreadKeys: Record<string, "home" | "project" | undefined>;
+@@ -556,2 +556,2 @@
+-   * Where each finalized draft went, so `/draft/<id>` keeps leading to its thread (Back, an
+-   * "Open draft" toast) after the draft is gone. In memory only, one small entry per sent draft.
++   * The destination of each finalized draft, retained in memory for pending composer work
++   * and for draft routes that should follow promotion.
+@@ -559 +559 @@
+-  promotedDraftRedirects: Record<string, ScopedThreadRef>;
++  promotedDraftTargets: Record<string, { threadRef: ScopedThreadRef; redirectToThread: boolean }>;
 @@ -635 +635 @@
 -  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
 +  finalizePromotedDraftThread: (threadRef: ComposerThreadTarget, redirectToThread?: boolean) => void;
-@@ -3166 +3166 @@
+@@ -1669,2 +1669,2 @@
+-  const promoted = state.promotedDraftRedirects[target];
+-  if (promoted) return promoted;
++  const promoted = state.promotedDraftTargets[target];
++  if (promoted) return promoted.threadRef;
+@@ -2799 +2799 @@
+-        promotedDraftRedirects: {},
++        promotedDraftTargets: {},
+@@ -2876 +2876,4 @@
+-        getPromotedDraftRedirect: (draftId) => get().promotedDraftRedirects[draftId] ?? null,
++        getPromotedDraftRedirect: (draftId) => {
++          const promoted = get().promotedDraftTargets[draftId];
++          return promoted?.redirectToThread ? promoted.threadRef : null;
++        },
+@@ -3166 +3169 @@
 -        finalizePromotedDraftThread: (threadRef) => {
 +        finalizePromotedDraftThread: (threadRef, redirectToThread = true) => {
-@@ -3178,4 +3178,8 @@
+@@ -3178,3 +3181,3 @@
 -              promotedDraftRedirects: {
 -                ...state.promotedDraftRedirects,
 -                [threadKey]: existing.promotedTo,
--              },
-+              ...(redirectToThread
-+                ? {
-+                    promotedDraftRedirects: {
-+                      ...state.promotedDraftRedirects,
-+                      [threadKey]: existing.promotedTo,
-+                    },
-+                  }
-+                : {}),
-@@ -4740 +4744,4 @@
++              promotedDraftTargets: {
++                ...state.promotedDraftTargets,
++                [threadKey]: { threadRef: existing.promotedTo, redirectToThread },
+@@ -4580 +4583,4 @@
+-export function beginBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef): void {
++export function beginBackgroundDraftSubmissionByRef(
++  threadRef: ScopedThreadRef,
++  presentation: "home" | "project",
++): void {
+@@ -4583 +4589,4 @@
+-    backgroundSubmissionThreadKeys: { ...state.backgroundSubmissionThreadKeys, [threadKey]: true },
++    backgroundSubmissionThreadKeys: {
++      ...state.backgroundSubmissionThreadKeys,
++      [threadKey]: presentation,
++    },
+@@ -4647,4 +4656,4 @@
+-    ) as Record<string, true>;
+-    const nextPromotedDraftRedirects = Object.fromEntries(
+-      Object.entries(state.promotedDraftRedirects).filter(
+-        ([, promotedTo]) => promotedTo.environmentId !== environmentId,
++    );
++    const nextPromotedDraftTargets = Object.fromEntries(
++      Object.entries(state.promotedDraftTargets).filter(
++        ([, promoted]) => promoted.threadRef.environmentId !== environmentId,
+@@ -4652 +4661 @@
+-    ) as Record<string, ScopedThreadRef>;
++    );
+@@ -4659 +4668 @@
+-      promotedDraftRedirects: nextPromotedDraftRedirects,
++      promotedDraftTargets: nextPromotedDraftTargets,
+@@ -4725,0 +4735 @@
++  composerSettings?: ComposerThreadDraftState | null,
+@@ -4736,0 +4747,8 @@
++    ...(composerSettings
++      ? {
++          draftsByThreadKey: {
++            ...state.draftsByThreadKey,
++            [draftId]: { ...composerSettings, ...composerDraftContent(createEmptyThreadDraft()) },
++          },
++        }
++      : {}),
+@@ -4740 +4758,4 @@
 -export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {
 +export function finalizePromotedDraftThreadByRef(
 +  threadRef: ScopedThreadRef,
 +  redirectToThread = true,
 +): void {
-@@ -4752 +4759 @@
+@@ -4752 +4773 @@
 -      draftStore.finalizePromotedDraftThread(target);
 +      draftStore.finalizePromotedDraftThread(target, redirectToThread);
+@@ -4826 +4847 @@
+-        backgroundSubmissionPending: state.backgroundSubmissionThreadKeys[threadKey] === true,
++        backgroundSubmissionPending: state.backgroundSubmissionThreadKeys[threadKey] !== undefined,

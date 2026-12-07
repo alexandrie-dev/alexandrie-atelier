@@ -287,9 +287,9 @@ class Harness:
         if not action.do_action(0):
             raise AssertionError(f"Accessibility action failed for {description}")
 
-    def all_text(self) -> str:
+    def all_text(self, root: Any | None = None) -> str:
         values: list[str] = []
-        for node in self.nodes():
+        for node in self.nodes(root):
             for value in (self.name(node), self.text(node)):
                 value = value.strip()
                 if value and value not in values:
@@ -488,6 +488,16 @@ class Harness:
     def recent_titles(self) -> list[str]:
         return [self.name(node) for node in self.recent_chats()]
 
+    def wait_for_new_recent_chat(self, previous_chats: list[Any], label: str) -> Any:
+        def new_recent_chat() -> Any | None:
+            new_chats = [
+                node for node in self.recent_chats()
+                if node not in previous_chats and "Unsent draft" not in self.name(node)
+            ]
+            return new_chats[0] if len(new_chats) == 1 else None
+
+        return wait_until(new_recent_chat, 20, label)
+
     def open_recent(self, title_fragment: str) -> None:
         node = wait_until(
             lambda: self.find(role="push button", contains=title_fragment),
@@ -621,12 +631,7 @@ class Harness:
             previous_chats = self.recent_chats()
             first_prompt = "Reply with the letters R E A D Y joined together."
             self.submit(first_prompt)
-
-            def new_recent_chat() -> Any | None:
-                new_chats = [node for node in self.recent_chats() if node not in previous_chats]
-                return new_chats[0] if len(new_chats) == 1 else None
-
-            chat = wait_until(new_recent_chat, 20, "new warm-up chat in Recent chats")
+            chat = self.wait_for_new_recent_chat(previous_chats, "new warm-up chat in Recent chats")
             self.press("open warm-up chat", root=chat, role="push button")
             self.wait_turn_done("READY")
             self.submit(
@@ -729,14 +734,25 @@ class Harness:
 
         def agent_card() -> dict[str, Any]:
             self.new_chat()
+            previous_chats = self.recent_chats()
             prompt = "Use two Agent calls in parallel with descriptions ALPHA and BETA. Each replies one word. Then reply DONE."
             self.submit(prompt)
-            self.open_recent("Use two Agent calls in parallel")
+            chat = self.wait_for_new_recent_chat(previous_chats, "new Agent chat in Recent chats")
+
+            def open_agent_chat() -> Any:
+                self.press("open Agent chat", root=chat, role="push button")
+
+                def conversation_with_prompt() -> Any | None:
+                    node = self.find(role="landmark", name="Conversation")
+                    return node if node is not None and prompt in self.all_text(node) else None
+
+                return wait_until(conversation_with_prompt, 20, "opened Agent conversation")
+
+            conversation = open_agent_chat()
             time.sleep(1)
-            conversation = self.require("current Agent conversation", role="landmark", name="Conversation")
             if self.find(root=conversation, role="push button", name="Approve") is not None:
                 self.press("Agent approval", root=conversation, role="push button", name="Approve")
-            self.new_chat()
+            self.press("return to Home", role="link", name="Atelier home")
 
             def card_ready() -> bool:
                 text = self.all_text()
@@ -746,7 +762,7 @@ class Harness:
             shot = self.shot("04-agent-card")
             raw = self.dump("04-agent-card")
             text_excerpt = self.all_text()[:2000]
-            self.open_recent("Use two Agent calls in parallel")
+            open_agent_chat()
             cleanup = "already complete"
             if self.stop_visible():
                 self.press("Stop Agent turn after card evidence", role="push button", name="Stop generation")

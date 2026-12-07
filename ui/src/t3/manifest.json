@@ -249,6 +249,7 @@
       "web/components/files/FileBrowserPanel.tsx": "показывает пустую папку, объясняет пропуск игнорируемых папок и предупреждает об ограничении дерева и поиска",
       "web/components/files/useDirectoryEntries.ts": "передаёт в дерево признак неполного списка каталога",
       "client-runtime/voice-input/controller.ts": "Whisper streaming recordings remain available for a true transcription retry",
+      "web/speech/voiceInputSession.ts": "проверка незавершённой диктовки перед восстановлением отправленного черновика",
       "web/components/chat/WorkspaceEntryIcon.tsx": "значок и подпись файла не вызывают неподдерживаемый filesystem.getMetadata",
       "web/lib/t3ProjectFileDefaults.ts": "не запрашивает неподдерживаемый файл настроек проекта через projects.readFile",
       "web/components/settings/SettingsScopeContext.tsx": "не запрашивает неподдерживаемый файл настроек проекта через projects.readFile",

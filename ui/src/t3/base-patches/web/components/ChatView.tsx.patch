@@ -28,7 +28,23 @@
 @@ -494 +504 @@
 -    label: "load earlier thread history",
 +    label: "load earlier chat history",
-@@ -546,0 +557,7 @@
+@@ -512,5 +522,10 @@
+-  const serverThreadShell = useQuietThreadShell(routeThreadRef);
+-  const routeThreadDetailRef = resolveThreadDetailRef(routeThreadRef, {
+-    shellExists: serverThreadShell !== null,
+-    waitForShell: draftThread !== null,
+-  });
++  const draftSubmissionPresentation = useComposerDraftStore((store) =>
++    routeKind === "draft" ? store.backgroundSubmissionThreadKeys[routeThreadKey] : undefined,
++  );
++  const serverThreadShell = useQuietThreadShell(draftSubmissionPresentation ? null : routeThreadRef);
++  const routeThreadDetailRef = draftSubmissionPresentation
++    ? null
++    : resolveThreadDetailRef(routeThreadRef, {
++        shellExists: serverThreadShell !== null,
++        waitForShell: draftThread !== null,
++      });
+@@ -546,0 +562,7 @@
 +  const threadSyncError = useThreadError(routeThreadDetailRef);
 +  const threadSyncView = resolveThreadSyncView({
 +    detailExists: serverProjection !== null,
@@ -36,30 +52,30 @@
 +    status: threadStatus,
 +    error: threadSyncError,
 +  });
-@@ -550,0 +568 @@
+@@ -550,0 +573 @@
 +    error: threadSyncError,
-@@ -570,0 +589 @@
+@@ -570,0 +594 @@
 +      historyCursor: serverThreadHistory.historyCursor,
-@@ -572,0 +592,4 @@
+@@ -572,0 +597,4 @@
 +      windowTarget: serverThreadHistory.windowTarget,
 +      windowHasMore: serverThreadHistory.windowHasMore,
 +      windowLoading: serverThreadHistory.windowLoading,
 +      windowError: serverThreadHistory.windowError,
-@@ -574 +597 @@
+@@ -574 +602 @@
 -        void loadEarlierThreadHistory({
 +        return loadEarlierThreadHistory({
-@@ -926 +949 @@
+@@ -926 +954 @@
 -      const title = sideChatParent?.title ?? gt("Parent thread");
 +      const title = sideChatParent?.title ?? gt("Parent chat");
-@@ -942 +965 @@
+@@ -942 +970 @@
 -        title: parentSubagentThread?.title ?? gt("Parent thread"),
 +        title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -977 +1000 @@
+@@ -977 +1005 @@
 -          title: parentSubagentThread?.title ?? gt("Parent thread"),
 +          title: parentSubagentThread?.title ?? gt("Parent chat"),
-@@ -995,0 +1019 @@
+@@ -995,0 +1024 @@
 +    activeThread?.runtimeMode === "unknown" ? "unknown" :
-@@ -1149,0 +1174,11 @@
+@@ -1149,0 +1179,11 @@
 +  const terminalThreadRef =
 +    !embedded &&
 +    isServerThread &&
@@ -71,7 +87,15 @@
 +      : null;
 +  const terminalAvailable = terminalThreadRef !== null && (canOperateTerminal || canReadTerminal);
 +  const terminalDrawerOpen = terminalAvailable && terminalUiState.terminalOpen;
-@@ -1518,0 +1554,8 @@
+@@ -1460,2 +1500,2 @@
+-    isSendBusy,
+-    backgroundSubmissionPending,
++    isSendBusy: localSendBusy,
++    backgroundSubmissionPending: localBackgroundSubmissionPending,
+@@ -1472,0 +1513,2 @@
++  const backgroundSubmissionPending = draftSubmissionPresentation !== undefined;
++  const isSendBusy = localSendBusy || backgroundSubmissionPending;
+@@ -1518,0 +1561,8 @@
 +  // Optimistic sends can render before the provider run summary. A fallback
 +  // Thinking there would immediately regress to Starting once the summary arrives.
 +  const hohActiveRun = activeActivityRun && ["preparing", "starting", "running", "waiting"].includes(activeActivityRun.status) ? activeActivityRun.runId : null;
@@ -80,7 +104,7 @@
 +    ((hohActiveRun !== null && item.runId === hohActiveRun) || (item.runId === null && item.status === "running")),
 +  ) || (hohActiveRun !== null && (serverProjection?.messages ?? []).some((message) => message.role === "assistant" && message.runId === hohActiveRun));
 +  const hohStartingLabel = isWorking && !hohHasResponse ? "Starting" : null;
-@@ -1641,0 +1685,9 @@
+@@ -1641,0 +1692,9 @@
 +  const [projectNewChatDraft, setProjectNewChatDraft] = useState<string | null>(() => {
 +    try { return sessionStorage.getItem("hoh-project-new-chat"); } catch { return null; }
 +  });
@@ -90,64 +114,81 @@
 +    return () => window.removeEventListener("hoh-project-new-chat", onProjectNewChat);
 +  }, []);
 +  const isProjectNewChat = draftId !== null && draftId === projectNewChatDraft;
-@@ -1649 +1701 @@
+@@ -1645,8 +1704,11 @@
+-  const isDraftHeroState = resolveDraftHeroState({
+-    isLocalDraftThread,
+-    hasTimelineEntries: !timelineEmpty,
+-    isWorking,
 -    draftHeroDockRequested,
-+    draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
-@@ -1816 +1868 @@
+-    backgroundSubmissionPending,
+-    hasWorktreeSetupCard: worktreeSetup !== null,
+-  });
++  const isDraftHeroState =
++    draftSubmissionPresentation !== undefined
++      ? draftSubmissionPresentation === "home"
++      : resolveDraftHeroState({
++          isLocalDraftThread,
++          hasTimelineEntries: !timelineEmpty,
++          isWorking,
++          draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
++          backgroundSubmissionPending: localBackgroundSubmissionPending,
++          hasWorktreeSetupCard: worktreeSetup !== null,
++        });
+@@ -1816 +1878 @@
 -      terminalOpen: Boolean(terminalUiState.terminalOpen),
 +      terminalOpen: terminalDrawerOpen,
-@@ -1872 +1924 @@
+@@ -1872 +1934 @@
 -  const onInterrupt = async () => {
 +  const onInterrupt = async (): Promise<boolean> => {
-@@ -1877 +1929 @@
+@@ -1877 +1939 @@
 -      return;
 +      return false;
-@@ -1880 +1932 @@
+@@ -1880 +1942 @@
 -      input: { threadId: activeThread.id },
 +      input: { threadId: activeThread.id, ...(activeRuntime?.activeRunId ? { runId: activeRuntime.activeRunId } : {}) },
-@@ -1887,0 +1940 @@
+@@ -1887,0 +1950 @@
 +      return false;
-@@ -1888,0 +1942 @@
+@@ -1888,0 +1952 @@
 +    return result._tag === "Success";
-@@ -1915 +1969 @@
+@@ -1915 +1979 @@
 -      throw new Error(gt("Messages from apps need a started thread."));
 +      throw new Error(gt("Messages from apps need a started chat."));
-@@ -1953 +2007 @@
+@@ -1953 +2017 @@
 -    activeThreadRef,
 +    activeThreadRef: terminalThreadRef,
-@@ -2184 +2238 @@
+@@ -2184 +2248 @@
 -    terminalUiState.terminalOpen,
 +    terminalDrawerOpen,
-@@ -2193 +2247 @@
+@@ -2193 +2257 @@
 -      terminalUiState.terminalOpen ||
 +      terminalDrawerOpen ||
-@@ -2227 +2281 @@
+@@ -2227 +2291 @@
 -    terminalUiState.terminalOpen,
 +    terminalDrawerOpen,
-@@ -2453,0 +2508,4 @@
+@@ -2453,0 +2518,4 @@
 +  const [standaloneCommandProvider, setStandaloneCommandProvider] = useState<{
 +    readonly threadKey: string;
 +    readonly available: boolean;
 +  } | null>(null);
-@@ -2487,0 +2546,5 @@
+@@ -2487,0 +2556,5 @@
 +    isSendBusy,
 +    goalCommandProviderAvailable:
 +      composerMounted && standaloneCommandProvider?.threadKey === routeThreadKey
 +        ? standaloneCommandProvider.available
 +        : null,
-@@ -2740 +2803 @@
+@@ -2740 +2813 @@
 -      !terminalUiState.terminalOpen ||
 +      !terminalDrawerOpen ||
-@@ -2753 +2816 @@
+@@ -2753 +2826 @@
 -    terminalOpen: Boolean(terminalUiState.terminalOpen),
 +    terminalOpen: terminalDrawerOpen,
-@@ -2876 +2939 @@
+@@ -2876 +2949 @@
 -        ? gt("Subagent threads cannot start side chats.")
 +        ? gt("Subagent chats cannot start side chats.")
-@@ -2888 +2951 @@
+@@ -2888 +2961 @@
 -                ? gt("Available once the thread's worktree is set up.")
 +                ? gt("Available once the chat's worktree is set up.")
-@@ -3162 +3225,9 @@
+@@ -3162 +3235,9 @@
 -  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
 +  const shownThreadSyncError = activeEnvironmentUnavailable || !isServerThread
 +    ? null
@@ -158,52 +199,52 @@
 +  const retryThreadSync = shownThreadSyncError
 +    ? () => { retryEnvironmentThreadSubscription(environmentId, threadId); }
 +    : null;
-@@ -3164 +3235,2 @@
+@@ -3164 +3245,2 @@
 -    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
 +    attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null
 +    || shownThreadSyncError !== null;
-@@ -3209,0 +3282,2 @@
+@@ -3209,0 +3292,2 @@
 +          syncError={shownThreadSyncError}
 +          onRetrySync={retryThreadSync}
-@@ -3330,2 +3404,2 @@
+@@ -3330,2 +3414,2 @@
 -    terminalAvailable: activeProject !== null,
 -    terminalOpen: terminalUiState.terminalOpen,
 +    terminalAvailable,
 +    terminalOpen: terminalDrawerOpen,
-@@ -3346,0 +3421 @@
+@@ -3346,0 +3431 @@
 +      showTerminalControl={terminalAvailable}
-@@ -3419,0 +3495 @@
+@@ -3419,0 +3505 @@
 +              draftId={isServerThread || isSendBusy || backgroundSubmissionPending ? null : draftId}
-@@ -3422,0 +3499 @@
+@@ -3422,0 +3509 @@
 +              workspaceRoot={activeWorkspaceRoot ?? null}
-@@ -3431,0 +3509,5 @@
+@@ -3431,0 +3519,5 @@
 +            {activeThread.runtimeMode === "unknown" ? (
 +              <span role="status" className="shrink-0 text-xs text-muted-foreground" data-hoh-unknown-access>
 +                {activeThread.modelSelection.instanceId === "unknown" ? <>Executor: <strong>Unknown</strong> · </> : null}Access: <strong>Unknown</strong>
 +              </span>
 +            ) : null}
-@@ -3514 +3596 @@
+@@ -3514 +3606 @@
 -                    activeActivityRun?.providerStartingLabelMsg
 +                    hohHasResponse ? null : activeActivityRun?.providerStartingLabelMsg
-@@ -3516 +3598 @@
+@@ -3516 +3608 @@
 -                      : null
 +                      : hohStartingLabel
-@@ -3677,0 +3760,3 @@
+@@ -3677,0 +3770,3 @@
 +                                onStandaloneCommandProviderAvailableChange={
 +                                  activeThreadShell?.goal ? setStandaloneCommandProvider : undefined
 +                                }
-@@ -3719 +3804 @@
+@@ -3719 +3814 @@
 -                                    ? gt("This connection cannot change threads.")
 +                                    ? gt("This connection cannot change chats.")
-@@ -3760,0 +3846 @@
+@@ -3760,0 +3856 @@
 +                                currentRuntimeMode={activeRunningTurnId ? activeThread?.runtimeMode : undefined}
-@@ -3777 +3863 @@
+@@ -3777 +3873 @@
 -                                terminalOpen={Boolean(terminalUiState.terminalOpen)}
 +                                terminalOpen={terminalDrawerOpen}
-@@ -3835 +3921 @@
+@@ -3835 +3931 @@
 -                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
 +                            data-terminal-open={terminalDrawerOpen ? "true" : undefined}
-@@ -3879,14 +3964,0 @@
+@@ -3879,14 +3974,0 @@
 -                                  {...(isServerThread
 -                                    ? {}
 -                                    : {
@@ -218,25 +259,25 @@
 -                                          />
 -                                        ),
 -                                      })}
-@@ -3937 +4009 @@
+@@ -3937 +4019 @@
 -                <ThreadDetailsPanel
 +                {isServerThread || isProjectNewChat ? <ThreadDetailsPanel
-@@ -4000,0 +4073 @@
+@@ -4000,0 +4083 @@
 +                  projection={serverProjection}
-@@ -4007 +4080 @@
+@@ -4007 +4090 @@
 -                />
 +                /> : null}
-@@ -4021 +4094 @@
+@@ -4021 +4104 @@
 -        {embedded ? null : (
 +        {embedded || (!canOperateTerminal && !canReadTerminal) ? null : (
-@@ -4023,2 +4096,2 @@
+@@ -4023,2 +4106,2 @@
 -            activeThreadKey={activeThreadKey}
 -            activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
 +            activeThreadKey={terminalThreadRef !== null ? activeThreadKey : null}
 +            activeTerminalOpen={terminalDrawerOpen}
-@@ -4088 +4161 @@
+@@ -4088 +4171 @@
 -          terminalAvailable={activeProject !== null && canOperateTerminal}
 +          terminalAvailable={terminalThreadRef !== null && canOperateTerminal}
-@@ -4097 +4170 @@
+@@ -4097 +4180 @@
 -          {rightPanelContent}
 +          <Suspense fallback={null}>{rightPanelContent}</Suspense>

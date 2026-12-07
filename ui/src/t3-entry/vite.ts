@@ -718,17 +718,13 @@ function atelierComposerSend(code: string) {
     const isCurrentSend = () => composerSendGenerationRef.current === sendGeneration;`],
     ['        isCurrentSend: () => composerSendGenerationRef.current === sendGeneration,', '        isCurrentSend,'],
     ['    if (failure === null && compactBeforeSend) {', `    const discardStoppedSend = (beforeLaunch = false) => {
-      const restoreDraft = beforeLaunch && sentDraftThreadRef !== null && draftId !== null && draftThread !== null;
-      if (restoreDraft) {
-        restoreFailedDraftThread(draftId, draftThread, threadIdForSend);
-        restoreComposerDraft(composerDraftTarget, sendSnapshot);
-      }
-      if (sentDraftThreadRef) {
+      const restoredDraftId = beforeLaunch ? recoverSubmittedDraft(threadIdForSend) : null;
+      if (sentDraftThreadRef && restoredDraftId === null) {
         clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
       }
       setOptimisticUserMessages((existing) => existing.filter((message) => message.id !== messageIdForSend));
       optimisticBlobPreviews.release(optimisticMessage);
-      if (turnUsesAttachmentUploads && !restoreDraft) releaseDraftAttachments(composerAttachmentsSnapshot);
+      if (turnUsesAttachmentUploads && restoredDraftId === null) releaseDraftAttachments(composerAttachmentsSnapshot);
       sendInFlightRef.current = false;
       setSetupQueueSendThreadKey((current) => current === activeThreadKey ? null : current);
       setDockedDraftHeroThreadKey((current) => current === activeThreadKey ? null : current);

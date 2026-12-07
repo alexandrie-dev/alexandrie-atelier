@@ -44,3 +44,5 @@
 @@ -4201 +4228 @@
 -      encode: SchemaGetter.forbidden(() => "Servers never send unknown thread events."),
 +      encode: SchemaGetter.forbidden(() => "Servers never send unknown chat events."),
+@@ -4265,0 +4293 @@
++    deliveryUnconfirmed: Schema.optional(Schema.Boolean),

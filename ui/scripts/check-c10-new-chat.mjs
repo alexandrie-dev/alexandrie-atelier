@@ -83,22 +83,39 @@ try {
     [`/hoh-local/${CHAT.id}`, 'button'], ['/', 'enter'], ['/', 'Settings'], ['/', 'Usage'],
     ['/', 'Plugins'], [`/hoh-local/${CHAT.id}`, 'folder-failure'],
     [`/hoh-local/${CHAT.id}`, 'prompt-failure'],
+    ['/', 'prompt-timeout'], ['/', 'follow-up-failure'],
   ]) {
     const engine = new FakeEngine(); engine.access = 'confirm'; engine.claude = CLAUDE;
+    const homeDraft = ['enter', 'prompt-timeout', 'follow-up-failure'].includes(trigger);
+    const delayedLaunch = ['button', 'enter', 'follow-up-failure'].includes(trigger);
     const failureMethod = trigger === 'folder-failure'
       ? 'session/working-directory/set'
-      : trigger === 'prompt-failure' ? 'session/prompt' : null;
+      : ['prompt-failure', 'prompt-timeout', 'follow-up-failure'].includes(trigger)
+        ? 'session/prompt'
+        : null;
     const launchError = trigger === 'folder-failure'
       ? 'The selected project folder is unavailable.'
-      : 'The assistant refused the first prompt.';
-    if (failureMethod) {
+      : trigger === 'prompt-timeout'
+        ? 'Message may not have been sent. Check the original chat before sending again.'
+        : 'The assistant refused the first prompt.';
+    let releaseLaunch;
+    const launchGate = new Promise(resolve => { releaseLaunch = resolve; });
+    if (failureMethod || delayedLaunch) {
       const request = engine.request.bind(engine);
       engine.request = async (method, params) => {
         if (method === failureMethod && params.sessionId !== CHAT.id) {
           engine.requests.push({ method, params });
+          if (delayedLaunch) await launchGate;
+          if (trigger === 'prompt-timeout') {
+            throw new Error(JSON.stringify({ code: 'request-timeout', message: 'No engine reply.' }));
+          }
           throw new Error(launchError);
         }
-        return request(method, params);
+        const reply = await request(method, params);
+        if (delayedLaunch && method === 'session/prompt' && params.sessionId !== CHAT.id) {
+          await launchGate;
+        }
+        return reply;
       };
     }
     const session = engine.open(CHAT.id, CHAT.title);
@@ -109,11 +126,13 @@ try {
     const { page, context, off, problems } = await open(browser, engine, 1200, 900, path, conversationStorage());
     try {
       await page.waitForTimeout(1500);
-      const newChat = page.locator('[data-sidebar="menu-button"]').filter({ hasText: 'New chat' }).first();
-      await newChat.waitFor(); await newChat.click();
+      if (!homeDraft) {
+        const newChat = page.locator('[data-sidebar="menu-button"]').filter({ hasText: 'New chat' }).first();
+        await newChat.waitFor(); await newChat.click();
+      }
       await page.waitForURL('**/draft/*');
       await page.waitForTimeout(400);
-      assert.equal(await page.locator('[data-hoh-home-body]:visible').count(), 0, 'New chat opens a project draft instead of Home');
+      assert.equal(await page.locator('[data-hoh-home-body]:visible').count(), Number(homeDraft));
       assert.equal(await page.getByRole('dialog').filter({ hasText: 'New chat in' }).count(), 0);
 
       const editor = page.getByRole('textbox').last();
@@ -125,6 +144,10 @@ try {
       await page.waitForFunction(id =>
         JSON.parse(localStorage.getItem('t3code:composer-drafts:v1'))?.state.draftThreadsByThreadKey[id], draftId);
       const freshDraft = url => url.pathname.startsWith('/draft/') && url.href !== draftUrl;
+      const threadId = await page.evaluate(id =>
+        JSON.parse(localStorage.getItem('t3code:composer-drafts:v1')).state.draftThreadsByThreadKey[id].threadId, draftId);
+      const waitForLaunchShell = () =>
+        page.locator(`[data-thread-item="hoh-local:${threadId}"]`).first().waitFor({ state: 'attached' });
       const openedConversations = [];
       page.on('framenavigated', frame => {
         if (frame === page.mainFrame() && new URL(frame.url()).pathname.startsWith('/hoh-local/')) {
@@ -139,6 +162,25 @@ try {
         await editor.fill(prompt);
         await page.locator('input[type="file"][multiple]').setInputFiles(attachment);
         await submit.click();
+        if (trigger === 'follow-up-failure') {
+          await waitForLaunchShell();
+          await editor.fill('Keep this separate follow-up');
+          await page.getByRole('button', { name: 'Remove attachment.png', exact: true })
+            .waitFor({ state: 'hidden' });
+          releaseLaunch();
+          const recover = page.getByRole('button', { name: 'Open draft', exact: true });
+          await recover.waitFor();
+          assert.equal(page.url(), draftUrl);
+          assert.equal((await editor.innerText()).trim(), 'Keep this separate follow-up');
+          await recover.click();
+          await page.waitForURL(freshDraft);
+          await page.getByRole('button', { name: 'Remove attachment.png', exact: true }).waitFor();
+          assert.equal((await editor.innerText()).split('\n', 1)[0].trim(), prompt);
+          assert.equal(engine.requests.filter(({ method }) => method === 'session/prompt').length, 1);
+          assert.deepEqual(openedConversations, []);
+          assert.deepEqual(problems, []);
+          continue;
+        }
         const banner = page.locator('.chat-banner-lane').getByText(launchError, { exact: true });
         await banner.waitFor();
         const failedRequests = engine.requests.filter(({ method, params }) =>
@@ -150,7 +192,7 @@ try {
             ?.state.draftThreadsByThreadKey[draftId];
           return draft && draft.threadId !== sessionId;
         }, { draftId, sessionId });
-        if (trigger === 'prompt-failure') {
+        if (failureMethod === 'session/prompt') {
           assert(engine.sessions.has(sessionId), 'the prompt was rejected after chat creation');
           await page.locator(`[data-thread-item="hoh-local:${sessionId}"]`).first().waitFor({ state: 'attached' });
         } else {
@@ -161,9 +203,16 @@ try {
         await page.getByRole('button', { name: 'Remove attachment.png', exact: true }).waitFor();
         assert(await banner.isVisible());
         assert.deepEqual(openedConversations, []);
-        if (trigger === 'prompt-failure') {
+        if (failureMethod === 'session/prompt') {
+          if (trigger === 'prompt-timeout') {
+            engine.answer(engine.sessions.get(sessionId), failedRequests[0].params.messageId, prompt);
+          }
           await page.getByRole('button', { name: 'Check original chat', exact: true }).click();
           await page.waitForURL(`**/hoh-local/${sessionId}`);
+          if (trigger === 'prompt-timeout') {
+            await page.getByText(`Ответ на: ${prompt}`, { exact: true }).waitFor();
+            assert.equal(engine.requests.filter(({ method }) => method === 'session/prompt').length, 1);
+          }
         }
         assert.deepEqual(problems, []);
         console.log(`${trigger}: a failed first launch keeps the draft text and attachment`);
@@ -223,6 +272,11 @@ try {
       } else {
         await submit.click();
       }
+      await waitForLaunchShell();
+      assert.equal(page.url(), draftUrl, 'The launch reply is still pending');
+      assert.equal(await home.count(), Number(homeDraft), 'The draft keeps its original layout while launching');
+      if (homeDraft) await card.waitFor();
+      releaseLaunch();
       await page.waitForURL(freshDraft);
       await home.waitFor();
       await card.waitFor();
@@ -236,6 +290,6 @@ try {
     } catch (error) {
       const requests = engine.requests.filter(({ method }) => /prompt|working-directory|executor\/(select|.*set)/.test(method));
       throw new Error(`${error.message}\n${await page.locator('body').innerText()}\n${JSON.stringify(requests)}`, { cause: error });
-    } finally { off(); await context.close(); }
+    } finally { releaseLaunch(); off(); await context.close(); }
   }
 } finally { await browser.close(); }

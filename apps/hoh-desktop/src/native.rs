@@ -1542,7 +1542,7 @@ pub async fn engine_request(
     let ready = state.ready.clone();
     let workspace = state.workspace.clone();
     let handle = window.app_handle().clone();
-    let kimi_prompt = method == "session/prompt" && params.get("executorModel").is_some();
+    let prompt = method == "session/prompt";
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let mut params = params;
         let chosen_folder = if method == "hoh/settings/rules/set" && label == "main" {
@@ -1640,7 +1640,7 @@ pub async fn engine_request(
     .map_err(|_| "Запрос прерван".to_owned())
     .and_then(|answer| answer);
     // The window gets the reason as a code (`errors::HostError`), not only as words.
-    outcome.map_err(|message| crate::errors::engine_request_error(message, kimi_prompt))
+    outcome.map_err(|message| crate::errors::engine_request_error(message, prompt))
 }
 
 fn valid_model_route_address(provider: &str, base_url: &str) -> bool {

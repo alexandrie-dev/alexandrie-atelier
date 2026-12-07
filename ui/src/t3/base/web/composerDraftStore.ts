@@ -551,12 +551,12 @@ interface ComposerDraftStoreState {
   draftsByThreadKey: Record<string, ComposerThreadDraftState>;
   draftThreadsByThreadKey: Record<string, DraftThreadState>;
   logicalProjectDraftThreadKeyByLogicalProjectKey: Record<string, string>;
-  backgroundSubmissionThreadKeys: Record<string, true>;
+  backgroundSubmissionThreadKeys: Record<string, "home" | "project" | undefined>;
   /**
-   * Where each finalized draft went, so `/draft/<id>` keeps leading to its thread (Back, an
-   * "Open draft" toast) after the draft is gone. In memory only, one small entry per sent draft.
+   * The destination of each finalized draft, retained in memory for pending composer work
+   * and for draft routes that should follow promotion.
    */
-  promotedDraftRedirects: Record<string, ScopedThreadRef>;
+  promotedDraftTargets: Record<string, { threadRef: ScopedThreadRef; redirectToThread: boolean }>;
   rewindingThreadKeys: ReadonlySet<string>;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
@@ -1666,8 +1666,8 @@ export function resolveLiveComposerDraftTarget(
 ): ComposerThreadTarget | null {
   if (typeof target !== "string") return target;
   const state = composerDraftStore.getState();
-  const promoted = state.promotedDraftRedirects[target];
-  if (promoted) return promoted;
+  const promoted = state.promotedDraftTargets[target];
+  if (promoted) return promoted.threadRef;
   return state.draftThreadsByThreadKey[target] || state.draftsByThreadKey[target] ? target : null;
 }
 
@@ -2796,7 +2796,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         draftThreadsByThreadKey: {},
         logicalProjectDraftThreadKeyByLogicalProjectKey: {},
         backgroundSubmissionThreadKeys: {},
-        promotedDraftRedirects: {},
+        promotedDraftTargets: {},
         rewindingThreadKeys: new Set<string>(),
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
@@ -2873,7 +2873,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           }
           return null;
         },
-        getPromotedDraftRedirect: (draftId) => get().promotedDraftRedirects[draftId] ?? null,
+        getPromotedDraftRedirect: (draftId) => {
+          const promoted = get().promotedDraftTargets[draftId];
+          return promoted?.redirectToThread ? promoted.threadRef : null;
+        },
         getDraftThread: (threadRef) => {
           if (typeof threadRef === "string") {
             return get().getDraftSession(DraftId.make(threadRef));
@@ -3175,14 +3178,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             return {
               ...removeDraftThreadReferences(state, threadKey, existing.promotedTo),
-              ...(redirectToThread
-                ? {
-                    promotedDraftRedirects: {
-                      ...state.promotedDraftRedirects,
-                      [threadKey]: existing.promotedTo,
-                    },
-                  }
-                : {}),
+              promotedDraftTargets: {
+                ...state.promotedDraftTargets,
+                [threadKey]: { threadRef: existing.promotedTo, redirectToThread },
+              },
             };
           });
         },
@@ -4581,10 +4580,16 @@ export function subscribeComposerDraftModelReconciliation(input: {
   };
 }
 
-export function beginBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef): void {
+export function beginBackgroundDraftSubmissionByRef(
+  threadRef: ScopedThreadRef,
+  presentation: "home" | "project",
+): void {
   const threadKey = scopedThreadKey(threadRef);
   useComposerDraftStore.setState((state) => ({
-    backgroundSubmissionThreadKeys: { ...state.backgroundSubmissionThreadKeys, [threadKey]: true },
+    backgroundSubmissionThreadKeys: {
+      ...state.backgroundSubmissionThreadKeys,
+      [threadKey]: presentation,
+    },
   }));
 }
 
@@ -4648,19 +4653,19 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
       Object.entries(state.backgroundSubmissionThreadKeys).filter(
         ([threadKey]) => parseScopedThreadKey(threadKey)?.environmentId !== environmentId,
       ),
-    ) as Record<string, true>;
-    const nextPromotedDraftRedirects = Object.fromEntries(
-      Object.entries(state.promotedDraftRedirects).filter(
-        ([, promotedTo]) => promotedTo.environmentId !== environmentId,
+    );
+    const nextPromotedDraftTargets = Object.fromEntries(
+      Object.entries(state.promotedDraftTargets).filter(
+        ([, promoted]) => promoted.threadRef.environmentId !== environmentId,
       ),
-    ) as Record<string, ScopedThreadRef>;
+    );
 
     return {
       draftsByThreadKey: nextDrafts,
       draftThreadsByThreadKey: nextDraftThreads,
       logicalProjectDraftThreadKeyByLogicalProjectKey: nextLogicalMappings,
       backgroundSubmissionThreadKeys: nextBackgroundSubmissionThreadKeys,
-      promotedDraftRedirects: nextPromotedDraftRedirects,
+      promotedDraftTargets: nextPromotedDraftTargets,
       rewindingThreadKeys: new Set(
         [...state.rewindingThreadKeys].filter(
           (threadKey) => parseScopedThreadKey(threadKey)?.environmentId !== environmentId,
@@ -4727,6 +4732,7 @@ export function restoreFailedDraftThread(
   draftId: DraftId,
   draftThread: DraftThreadState,
   threadId: ThreadId,
+  composerSettings?: ComposerThreadDraftState | null,
 ): void {
   useComposerDraftStore.setState((state) => ({
     draftThreadsByThreadKey: {
@@ -4738,6 +4744,14 @@ export function restoreFailedDraftThread(
         promotedTo: null,
       },
     },
+    ...(composerSettings
+      ? {
+          draftsByThreadKey: {
+            ...state.draftsByThreadKey,
+            [draftId]: { ...composerSettings, ...composerDraftContent(createEmptyThreadDraft()) },
+          },
+        }
+      : {}),
   }));
 }
 
@@ -4830,7 +4844,7 @@ export function subscribeDraftThreadPromotion(input: {
       const target = resolveDraftPromotionNavigationTarget({
         serverThreadRef: ref,
         serverThread: get(input.threadShellAtom(ref)),
-        backgroundSubmissionPending: state.backgroundSubmissionThreadKeys[threadKey] === true,
+        backgroundSubmissionPending: state.backgroundSubmissionThreadKeys[threadKey] !== undefined,
       });
       if (target) owned.push([DraftId.make(draftId), target]);
     }

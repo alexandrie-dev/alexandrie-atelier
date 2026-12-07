@@ -310,6 +310,7 @@ export interface ChatComposerHandle {
   addDroppedFiles: (files: File[]) => void;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
+  hasPendingDictation: () => boolean;
   insertTextAtEnd: (
     text: string,
     options?: { ensureLeadingBoundary?: boolean; clipboardData?: DataTransfer },
@@ -1914,16 +1915,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             if (live !== null) setComposerDraftPrompt(live, text);
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
-          open: () =>
-            void (routeKind === "draft" && typeof composerDraftTarget === "string"
-              ? navigate({
+          open: () => {
+            let threadRef = routeThreadRef;
+            if (routeKind === "draft" && typeof composerDraftTarget === "string") {
+              const live = resolveLiveComposerDraftTarget(composerDraftTarget);
+              if (live === null || typeof live === "string") {
+                void navigate({
                   to: "/draft/$draftId",
-                  params: buildDraftThreadRouteParams(composerDraftTarget),
-                })
-              : navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(routeThreadRef),
-                })),
+                  params: buildDraftThreadRouteParams(live ?? composerDraftTarget),
+                });
+                return;
+              }
+              threadRef = live;
+            }
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(threadRef),
+            });
+          },
         },
     readDraft: () => {
       const snapshot = readComposerSnapshot();
@@ -3189,6 +3198,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
+      hasPendingDictation: () => voiceInputActive,
       insertTextAtEnd: insertComposerTextAtEndStable,
       pasteTextAtEnd: (text: string, options) => {
         const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
@@ -3397,6 +3407,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThread,
       addComposerAttachments,
       addComposerFoldersStable,
+      voiceInputActive,
       foldPastedText,
       composerDraftTarget,
       composerModelOptions,

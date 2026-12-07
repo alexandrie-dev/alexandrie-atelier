@@ -1,0 +1,11 @@
+--- a/web/speech/voiceInputSession.ts
++++ b/web/speech/voiceInputSession.ts
+@@ -314,0 +315,8 @@
++export function hasPendingVoiceInput(ownerKey: string): boolean {
++  for (const session of sessions.keys()) {
++    const snapshot = session.getSnapshot();
++    if (session.ownerKey === ownerKey && voiceInputBlocksSubmission(snapshot.state)) return true;
++  }
++  return false;
++}
++

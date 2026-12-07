@@ -519,11 +519,16 @@ export default function ChatView(props: ChatViewProps) {
         ? store.getDraftSession(draftId)
         : null,
   );
-  const serverThreadShell = useQuietThreadShell(routeThreadRef);
-  const routeThreadDetailRef = resolveThreadDetailRef(routeThreadRef, {
-    shellExists: serverThreadShell !== null,
-    waitForShell: draftThread !== null,
-  });
+  const draftSubmissionPresentation = useComposerDraftStore((store) =>
+    routeKind === "draft" ? store.backgroundSubmissionThreadKeys[routeThreadKey] : undefined,
+  );
+  const serverThreadShell = useQuietThreadShell(draftSubmissionPresentation ? null : routeThreadRef);
+  const routeThreadDetailRef = draftSubmissionPresentation
+    ? null
+    : resolveThreadDetailRef(routeThreadRef, {
+        shellExists: serverThreadShell !== null,
+        waitForShell: draftThread !== null,
+      });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
@@ -1492,8 +1497,8 @@ export default function ChatView(props: ChatViewProps) {
     resetLocalDispatch,
     localDispatchStartedAt,
     isPreparingWorktree: isLocallyPreparingWorktree,
-    isSendBusy,
-    backgroundSubmissionPending,
+    isSendBusy: localSendBusy,
+    backgroundSubmissionPending: localBackgroundSubmissionPending,
   } = useLocalDispatchState({
     environmentId,
     activeThread,
@@ -1505,6 +1510,8 @@ export default function ChatView(props: ChatViewProps) {
     activePendingUserInput: activePendingUserInput?.requestId ?? null,
     threadError,
   });
+  const backgroundSubmissionPending = draftSubmissionPresentation !== undefined;
+  const isSendBusy = localSendBusy || backgroundSubmissionPending;
   const optimisticCompactionMessage = optimisticUserMessages.at(-1);
   const latestServerUserItem = serverVisibleTurnItems.findLast(
     (row) => row.item.type === "user_message",
@@ -1694,14 +1701,17 @@ export default function ChatView(props: ChatViewProps) {
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);
   const draftHeroDockRequested =
     activeThreadKey !== null && dockedDraftHeroThreadKey === activeThreadKey;
-  const isDraftHeroState = resolveDraftHeroState({
-    isLocalDraftThread,
-    hasTimelineEntries: !timelineEmpty,
-    isWorking,
-    draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
-    backgroundSubmissionPending,
-    hasWorktreeSetupCard: worktreeSetup !== null,
-  });
+  const isDraftHeroState =
+    draftSubmissionPresentation !== undefined
+      ? draftSubmissionPresentation === "home"
+      : resolveDraftHeroState({
+          isLocalDraftThread,
+          hasTimelineEntries: !timelineEmpty,
+          isWorking,
+          draftHeroDockRequested: draftHeroDockRequested || isProjectNewChat,
+          backgroundSubmissionPending: localBackgroundSubmissionPending,
+          hasWorktreeSetupCard: worktreeSetup !== null,
+        });
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
     composerAnchorRef: draftHeroComposerAnchorRef,

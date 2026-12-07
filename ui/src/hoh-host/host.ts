@@ -6535,6 +6535,7 @@ export class HohHost {
     // engine. In particular, an invalid mode must not widen global access on an existing thread.
     const interactionMode = input.interactionMode === undefined ? undefined : interactionModeOf(input.interactionMode);
     const threadId = typeof input.threadId === 'string' && input.threadId ? input.threadId : 'thread-' + (globalThis.crypto?.randomUUID?.() ?? this.now().toString(36));
+    let sendingInitialMessage = false;
     try {
       if (isNativeSubagentThreadId(threadId)) throw new Error('This provider subagent chat is read-only.');
       await this.start();
@@ -6571,6 +6572,7 @@ export class HohHost {
           if (input.generateTitle === true) this.stageSideChatTitleSeed(thread, input.title);
           return { model: thread.model, options: thread.options ? structuredClone(thread.options) : undefined };
         });
+        sendingInitialMessage = true;
         await this.send(thread, stopGeneration, messageId, message.text, message.attachments, interactionMode, message.context, undefined, selection);
       } else if (existing) {
         await this.withSelectionMutation(() => this.applyMode(existing, input.runtimeMode));
@@ -6580,7 +6582,15 @@ export class HohHost {
       this.flush();
       return { threadId, projection: thread.projection(), resumed: !!existing, sequence: this.sequence };
     } catch (error) {
-      throw new RpcFailure({ _tag: 'OrchestrationV2ThreadLaunchError', commandId: String(input.commandId ?? 'unknown'), projectId: String(input.projectId ?? HOH_PROJECT_ID), message: errorText(error) });
+      const { code } = hostFailure(error);
+      const deliveryUnconfirmed = sendingInitialMessage && (code === 'request-timeout' || code === 'connection-interrupted');
+      throw new RpcFailure({
+        _tag: 'OrchestrationV2ThreadLaunchError',
+        commandId: String(input.commandId ?? 'unknown'),
+        projectId: String(input.projectId ?? HOH_PROJECT_ID),
+        message: errorText(error),
+        ...(deliveryUnconfirmed ? { deliveryUnconfirmed } : {}),
+      });
     }
   }
 

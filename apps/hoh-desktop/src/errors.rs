@@ -112,8 +112,8 @@ pub fn host_error(message: String) -> HostError {
     }
 }
 
-pub fn engine_request_error(message: String, kimi_prompt: bool) -> HostError {
-    if kimi_prompt && matches!(message.as_str(), NO_ENGINE_REPLY | ENGINE_DEADLINE) {
+pub fn engine_request_error(message: String, prompt: bool) -> HostError {
+    if prompt && matches!(message.as_str(), NO_ENGINE_REPLY | ENGINE_DEADLINE) {
         return HostError {
             code: "request-timeout",
             message,
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn kimi_prompt_deadlines_report_uncertain_admission() {
+    fn prompt_deadlines_report_uncertain_admission() {
         for message in [NO_ENGINE_REPLY, ENGINE_DEADLINE] {
             assert_eq!(
                 engine_request_error(message.to_owned(), true).code,
