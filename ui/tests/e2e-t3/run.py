@@ -618,32 +618,39 @@ class Harness:
         self.scenario(1, "first launch → Welcome → Start → empty main", first_run)
 
         def stream_reply() -> dict[str, Any]:
+            recent_count = len(self.recent_titles())
             self.new_chat()
-            prompt = "Reply with exactly one word: STREAM"
-            self.submit(prompt)
-            self.open_recent(prompt)
+            first_prompt = "Reply with the letters R E A D Y joined together."
+            self.submit(first_prompt)
+            self.open_recent(first_prompt)
+            self.wait_turn_done("READY")
+            self.submit(
+                "Join the letters S T R E A M into one uppercase word. Write it 100 times, "
+                "separated by spaces, with no abbreviation or extra text."
+            )
             samples: list[dict[str, Any]] = []
             growth_shot: Path | None = None
             deadline = time.monotonic() + 100
             last_size = -1
             while time.monotonic() < deadline:
                 text = self.all_text()
-                size = len(text)
+                size = len(re.findall(r"\bSTREAM\b", text)) * len("STREAM")
+                running = self.stop_visible()
                 if size != last_size:
-                    samples.append({"at": round(time.time(), 3), "characters": size, "stop": self.stop_visible()})
+                    samples.append({"at": round(time.time(), 3), "characters": size, "stop": running})
                     last_size = size
-                if self.stop_visible() and growth_shot is None:
+                if size > 0 and running and growth_shot is None:
                     growth_shot = self.shot("02-growing")
-                if "STREAM" in text and not self.stop_visible() and self.find(role="push button", name="Submit message"):
+                if size > 0 and not running and self.find(role="push button", name="Submit message"):
                     break
-                time.sleep(0.25)
+                time.sleep(0.1)
             self.wait_turn_done("STREAM", 30)
             final = self.shot("02-replied")
             raw = self.dump("02-replied")
             titles = self.recent_titles()
-            if not any("Reply with exactly one word: STREAM" in title for title in titles):
+            if len(titles) != recent_count + 1:
                 raise AssertionError(f"Conversation absent from Recent chats: {titles}")
-            if len({sample["characters"] for sample in samples}) < 2:
+            if len({sample["characters"] for sample in samples if sample["characters"] > 0}) < 2:
                 raise AssertionError("No observable response growth")
             sample_path = self.logs / "02-stream-samples.json"
             sample_path.write_text(json.dumps(samples, indent=2) + "\n", encoding="utf-8")
