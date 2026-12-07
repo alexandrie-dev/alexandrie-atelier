@@ -567,6 +567,7 @@ export class HohHost {
   private readonly homeObservedAt = new Map<string, number>();
   /** Local prompt attempts must not erase the preceding wait before the engine accepts the person's answer. */
   private readonly homePrompts = new Set<string>();
+  private readonly continuingHomeThreads = new Set<string>();
   private readonly failedHomePrompts = new Set<string>();
   private readonly startedAt: number;
   private started: Promise<void> | undefined;
@@ -1256,6 +1257,22 @@ export class HohHost {
     answer: async (threadId: string, requestId: string, decision: 'accept' | 'decline') => {
       await this.respondImmediately(threadId, { requestId, decision });
       this.flush();
+    },
+    continue: async (threadId: string, turnOrdinal: number, messageId: string) => {
+      if (this.continuingHomeThreads.has(threadId)) return false;
+      const stopGeneration = this.stopGeneration;
+      this.continuingHomeThreads.add(threadId);
+      try {
+        const thread = await this.loaded(threadId);
+        const entry = this.home.entry(threadId);
+        if (!thread || entry?.state !== 'waiting' || !entry.canComplete || entry.request ||
+            entry.turnOrdinal !== turnOrdinal || thread.activeRunId() !== null || thread.queuedMessageIds().length > 0) return false;
+        await this.send(thread, stopGeneration, messageId, 'continue');
+        return true;
+      } finally {
+        this.continuingHomeThreads.delete(threadId);
+        this.flush();
+      }
     },
     /** A completed answer becomes Done only by the person's explicit action on that exact turn. */
     complete: async (threadId: string, turnOrdinal?: number) => {

@@ -5,7 +5,7 @@
 // Данные — то, что хост знает о разговорах (window.__HOH_HOME__, ui/src/hoh-host: host.home); блоков без данных нет.
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from '@t3tools/client-runtime/state/runtime';
-import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, PlusIcon, XIcon } from 'lucide-react';
+import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, LoaderCircleIcon, PlayIcon, PlusIcon, XIcon } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { formatCount, formatTokens, formatUsd } from '@t3tools/shared/usageFormat';
 
@@ -21,6 +21,7 @@ import { isConfirmDialogActive } from '~/confirmDialog';
 import { useClientSettings } from '~/hooks/useSettings';
 import { useLocale } from 'gt-react';
 import { useThreadActions } from '~/hooks/useThreadActions';
+import { newMessageId } from '~/lib/utils';
 import { ensureLocalApi } from '~/localApi';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
@@ -48,6 +49,7 @@ interface Home {
   retrySave(): boolean;
   entry(threadId: string): HomeEntry | null;
   answer(threadId: string, requestId: string, decision: 'accept' | 'decline'): Promise<void>;
+  continue(threadId: string, turnOrdinal: number, messageId: string): Promise<boolean>;
   complete(threadId: string, turnOrdinal: number): Promise<boolean>;
 }
 const home = (): Home | undefined => (globalThis as { __HOH_HOME__?: Home }).__HOH_HOME__;
@@ -245,6 +247,37 @@ function formatDoneTime(clock: Intl.DateTimeFormat, at: number): string {
   return Number.isNaN(date.getTime()) ? date.toString() : clock.format(date);
 }
 
+function ContinueChatButton({ entry, host }: { entry: Entry; host: Home }) {
+  const locale = useLocale();
+  const [pending, setPending] = useState(false);
+  const label = localized(locale, 'Continue chat', 'Продолжить чат');
+
+  const send = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await host.continue(entry.id, entry.turnOrdinal, newMessageId());
+    } catch (error) {
+      toastManager.add({
+        type: 'error',
+        title: localized(locale, 'Could not continue the chat', 'Не удалось продолжить чат'),
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Button className="hoh-card__continue" variant="ghost-muted" size="icon-xs"
+      aria-label={`${label} · ${entry.title}`} title={label}
+      aria-busy={pending || undefined} aria-disabled={pending || undefined}
+      onClick={() => void send()}>
+      {pending ? <LoaderCircleIcon aria-hidden className="motion-safe:animate-spin" /> : <PlayIcon aria-hidden />}
+    </Button>
+  );
+}
+
 function EntryCard({ entry, view, complete, grouped, archive, archiving, completionError, doneClock }: {
   entry: Entry; view: View; complete: Complete; grouped: boolean;
   archive?(entries: Entry[], event: MouseEvent<HTMLButtonElement>): void; archiving?: boolean;
@@ -287,7 +320,10 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
       ) : null}
       {waiting || (entry.pluginCreator && entry.state === 'working') ? <Steps entry={entry} /> : null}
       {doneClock && entry.doneAt !== null ? <span className="hoh-card__time">{formatDoneTime(doneClock, entry.doneAt)}</span> : null}
-      {supportsHarnessTitle(entry.providerInstanceId) ? <RenameChatTitleButton className="hoh-card__rename" threadId={entry.id} title={entry.title} /> : null}
+      <div className="hoh-card__actions">
+        {waiting && entry.canComplete && !entry.request && view.host ? <ContinueChatButton entry={entry} host={view.host} /> : null}
+        {supportsHarnessTitle(entry.providerInstanceId) ? <RenameChatTitleButton className="hoh-card__rename" threadId={entry.id} title={entry.title} /> : null}
+      </div>
       {archive ? (
         <Button className="hoh-card__archive" variant="ghost-muted" size="icon-xs"
           aria-label={`Archive ${entry.title}`} title="Archive chat" aria-disabled={archiving || undefined}

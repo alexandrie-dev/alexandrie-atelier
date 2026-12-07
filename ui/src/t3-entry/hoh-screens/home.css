@@ -369,7 +369,7 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
   background: linear-gradient(color-mix(in srgb, var(--hoh-surface-raised) 88%, var(--success)), var(--hoh-surface-raised));
   box-shadow: 0 0 24px color-mix(in srgb, var(--success) 32%, transparent), 0 0 56px color-mix(in srgb, var(--success) 18%, transparent);
 }
-.hoh-card--completing .hoh-card__complete { visibility: hidden; }
+.hoh-card--completing :is(.hoh-card__complete, .hoh-card__continue) { visibility: hidden; }
 .hoh-card--completing[data-state] .hoh-card__state b { color: var(--success-foreground); }
 .hoh-card:has(.hoh-card__open:focus-visible) { outline: 2px solid var(--ring); outline-offset: 3px; }
 .hoh-card__open { position: absolute; z-index: 1; inset: 0; width: 100%; border: 0; border-radius: inherit; padding: 0; background: none; cursor: pointer; }
@@ -380,10 +380,13 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-home__cards--compact .hoh-card__title { display: block; font-size: 0.8125rem; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .hoh-card__time { margin-inline-start: auto; white-space: nowrap; color: var(--contrast-muted-foreground); font-size: 0.6875rem; }
 .hoh-card > .hoh-card__archive { pointer-events: auto; }
-.hoh-card > .hoh-card__rename { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; pointer-events: auto; }
-.hoh-home__cards--compact .hoh-card > .hoh-card__rename { position: relative; inset-block-start: auto; inset-inline-end: auto; }
-.hoh-home__cards--compact .hoh-card:not(:has(.hoh-card__time)) > .hoh-card__rename { margin-inline-start: auto; }
-.hoh-card--plugin-creator:has(.hoh-card__rename) .hoh-card__title { padding-inline-end: 26px; }
+.hoh-card > .hoh-card__actions { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; display: flex; gap: 4px; }
+.hoh-card > .hoh-card__actions:empty { display: none; }
+.hoh-card__actions > button { pointer-events: auto; }
+.hoh-home__cards--compact .hoh-card > .hoh-card__actions { position: relative; inset: auto; }
+.hoh-home__cards--compact .hoh-card:not(:has(.hoh-card__time)) > .hoh-card__actions { margin-inline-start: auto; }
+.hoh-card--plugin-creator:has(.hoh-card__actions > button) .hoh-card__title { padding-inline-end: 26px; }
+.hoh-card--plugin-creator:has(.hoh-card__continue + .hoh-card__rename) .hoh-card__title { padding-inline-end: 58px; }
 .hoh-card__where { color: var(--contrast-muted-foreground); font-size: 0.75rem; }
 .hoh-card__state { margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 0.75rem; color: var(--contrast-muted-foreground); }
 .hoh-card__elapsed { margin-inline-start: auto; white-space: nowrap; }

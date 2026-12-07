@@ -7195,6 +7195,17 @@ test('Home restores a turn interrupted by window shutdown before the chat is ope
   const entry = host.home.entries().find(candidate => candidate.id === id);
   assert.deepEqual([entry?.state, entry?.interrupted, entry?.canComplete], ['waiting', true, true]);
   assert.equal(engine.requests.some(request => request.method === 'session/resume'), false);
+
+  assert.equal(await host.home.continue(id, entry.turnOrdinal + 1, 'stale-continue'), false);
+  const resumed = await Promise.all([
+    host.home.continue(id, entry.turnOrdinal, 'continue-1'),
+    host.home.continue(id, entry.turnOrdinal, 'continue-2'),
+  ]);
+  assert.deepEqual(resumed, [true, false]);
+  assert.deepEqual(engine.requests.filter(request => request.method === 'session/prompt').map(({ params }) => [params.sessionId, params.contentBlocks]), [
+    [id, [{ type: 'text', text: 'continue' }]],
+  ]);
+  assert.equal(host.home.entry(id)?.state, 'working');
 });
 
 test('engine lost mid-turn: the running turn ends as stopped', async () => {
