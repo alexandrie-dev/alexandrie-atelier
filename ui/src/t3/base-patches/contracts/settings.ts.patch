@@ -1,5 +1,11 @@
 --- a/contracts/settings.ts
 +++ b/contracts/settings.ts
+@@ -600,3 +600,3 @@
+-  // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
++  // TeX typesetting in rendered Markdown. Off keeps math parsing and
+   // KaTeX out of the render path entirely.
+-  mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
++  mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 @@ -840 +840 @@
 -        title: "Compact idle threads",
 +        title: "Compact idle chats",

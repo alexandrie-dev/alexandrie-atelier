@@ -200,10 +200,18 @@ const screens = [
     run: async page => { await page.getByRole('textbox').first().waitFor(); },
   },
   {
-    name: 'conversation', engine: () => engineWith([CHAT]),
+    name: 'conversation', engine: () => engineWith([{
+      ...CHAT,
+      title: 'Numerical series',
+      user: 'Show me the formula for a numerical series.',
+      answer: String.raw`The sum of the series with terms \(a_n = 2^{-n}\) is
+
+\[ \sum_{n=1}^{\infty} a_n = 1 \]`,
+    }]),
     run: async page => {
-      await page.getByText(CHAT.title).first().click();
-      await page.getByText('The folder has three files').first().waitFor();
+      await page.getByText('Numerical series').first().click();
+      await page.locator('[data-markdown-math="inline"] math').waitFor();
+      await page.locator('[data-markdown-math="display"] math[display="block"]').waitFor();
     },
   },
   {
