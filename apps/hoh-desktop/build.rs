@@ -53,6 +53,8 @@ fn main() {
             "rollback_external_ui_plugin",
             "list_marketplace_plugins",
             "read_marketplace_cover",
+            "memory_setup_plan",
+            "memory_setup",
             "install_marketplace_plugin",
             "remove_external_ui_plugin",
             "remove_rejected_external_ui_plugin",

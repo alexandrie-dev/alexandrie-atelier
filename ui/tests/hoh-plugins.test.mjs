@@ -80,6 +80,38 @@ test('counts and filters external plugins while counting each official release o
   h.unmount();
 });
 
+test('shows an installed memory provider and its session data on one card', async () => {
+  const listing = { id: 'memory-provider', name: 'Official Memory', version: '1.0.0', digest: 'sha256:fixture' };
+  const catalog = { packages: [{ id: listing.id, version: listing.version, digest: listing.digest }] };
+  const runtime = {
+    id: listing.id,
+    manifest: { name: listing.name, version: listing.version, runtime: 'external-memory-provider',
+      panel: { title: 'Conversation memory', fields: [{ key: 'status', label: 'Last memory action' }] } },
+    status: 'configured', data: { status: 'Saved a project fact' },
+  };
+  for (const available of [[], [listing]]) {
+    const h = componentHarness(page, 'PluginsPage', {
+      ...pageMocks,
+      './external-ui-sdk': {
+        useMarketplaceListings: () => ({ listings: available }), useExternalUiCatalog: () => ({ desktop: true, catalog }),
+      },
+    }, { inventory: { list: async () => [runtime] }, session: 'chat-1' });
+    await h.settle();
+    const cards = h.nodes().filter(node => node.props['data-plugin-id'] === listing.id);
+    assert.equal(cards.length, 1);
+    const category = h.nodes().find(node => node.props.className === 'hoh-plugin-category');
+    assert.equal(textOf(category), available.length ? 'Official' : 'Extension');
+    const external = h.nodes().find(node => node.type === 'external-ui-plugins');
+    assert.equal(external.props.excludedPackages.has(listing.id), true);
+    cards[0].props.onClick();
+    await h.settle();
+    const detail = h.tree().props.children.find(node => node?.props.memoryProvider?.id === listing.id);
+    assert.deepEqual(detail?.props.memoryProvider, runtime);
+    assert.equal(detail?.props.session, 'chat-1');
+    h.unmount();
+  }
+});
+
 test('opens Marketplace from the installed plugins page', async () => {
   const opened = [];
   const h = componentHarness(page, 'PluginsPage', {
@@ -424,5 +456,37 @@ test('Plugin Creator binds the configured dictation shortcut to its request fiel
   assert.equal(binding.modelPickerOpen, false);
   assert.equal(binding.targetRef.current, h.byId('plugin-creator-brief').props.ref.current);
   assert.equal(h.nodes().find(node => node.props['aria-label'] === 'Send plugin request').disabled, true);
+  h.unmount();
+});
+
+test('keeps the active managed Mem0 service visible beside an older setup page', async () => {
+  const listing = { id: 'mem0', name: 'Mem0 Memory', version: '0.1.0', digest: 'sha256:mem0-ui' };
+  const catalog = { packages: [{ id: listing.id, version: listing.version, digest: listing.digest }] };
+  const runtime = {
+    id: 'mem0',
+    manifest: { name: 'Mem0 Memory', version: '0.1.1', runtime: 'external-memory-provider', managed: true,
+      panel: { title: 'Conversation memory', fields: [{ key: 'status', label: 'Last memory action' }] } },
+    status: 'configured',
+    data: { status: 'Saved a project fact' },
+  };
+  const h = componentHarness(page, 'PluginsPage', {
+    ...pageMocks,
+    './external-ui-sdk': {
+      useMarketplaceListings: () => ({ listings: [listing], status: 'ready' }),
+      useExternalUiCatalog: () => ({ desktop: true, catalog }),
+    },
+  }, { inventory: { list: async () => [runtime] }, session: 'chat-1' });
+  await h.settle();
+  const cards = h.nodes().filter(node => node.props['data-plugin-id'] === 'mem0');
+  assert.equal(cards.length, 2);
+  assert.match(textOf(cards[0]), /Mem0 Memory.*v0\.1\.1.*Service.*configured/);
+  assert.match(textOf(cards[1]), /Mem0 Memory setup page.*v0\.1\.0/);
+  catalog.packages[0].version = '0.1.1';
+  h.forceRender();
+  assert.equal(h.nodes().filter(node => node.props['data-plugin-id'] === 'mem0').length, 2);
+  cards[0].props.onClick();
+  await h.settle();
+  const detail = h.tree().props.children.find(node => node?.props.plugin === runtime);
+  assert.equal(detail?.props.session, 'chat-1');
   h.unmount();
 });

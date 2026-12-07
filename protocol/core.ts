@@ -251,7 +251,7 @@ export type ImageTag = "image";
 
 export type InitializeParams = { "cwd": string; "approvalRequests"?: boolean; "provider": string; "model": string; "reasoningEffort"?: string; "maxTokens"?: number; "capabilities"?: { "userQuestions"?: boolean; "approvals"?: "host"; }; "hoh"?: { "protocolVersion": number; "approvalKey"?: string; }; };
 
-export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; }; };
+export type InitializeResult = { "serverInfo": ServerInfo; "hoh"?: { "protocolVersion": number; "approvals": ApprovalHost; "promptMemoryScope"?: boolean; }; };
 
 export type InternetMode = "ask" | "public" | "deny";
 
@@ -483,7 +483,7 @@ export type SessionListResult = { "sessions": Array<SessionSummary>; "inventoryC
 
 export type SessionMergeBackParams = { "sessionId": string; "sourceSessionId": string; "sourceTurnEndSeq": number; "commandId": string; };
 
-export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "freshContext"?: boolean; "promptPresentation"?: { "text": string; "records": Array<Record<string, unknown>>; }; };
+export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "freshContext"?: boolean; "promptPresentation"?: { "text": string; "records": Array<Record<string, unknown>>; }; "memoryScope"?: { "projectId"?: string; }; };
 
 export type SessionPromptResult = { "messageId": string; };
 

@@ -411,7 +411,7 @@ export type SessionListResult = { "sessions": Array<SessionSummary>; "inventoryC
 
 export type SessionMergeBackParams = { "sessionId": string; "sourceSessionId": string; "sourceTurnEndSeq": number; "commandId": string; };
 
-export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "freshContext"?: boolean; "promptPresentation"?: { "text": string; "records": Array<Record<string, unknown>>; }; };
+export type SessionPromptParams = { "sessionId": string; "messageId"?: string; "contentBlocks": Array<SdkPromptContentBlock>; "interactionMode"?: "default" | "plan"; "freshContext"?: boolean; "promptPresentation"?: { "text": string; "records": Array<Record<string, unknown>>; }; "memoryScope"?: { "projectId"?: string; }; };
 
 export type SessionPromptResult = { "messageId": string; };
 

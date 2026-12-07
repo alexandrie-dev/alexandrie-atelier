@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-setup-plan"
+description = "Enables the memory_setup_plan command without any pre-configured scope."
+commands.allow = ["memory_setup_plan"]
+
+[[permission]]
+identifier = "deny-memory-setup-plan"
+description = "Denies the memory_setup_plan command without any pre-configured scope."
+commands.deny = ["memory_setup_plan"]

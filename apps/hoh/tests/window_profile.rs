@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 
 #[test]
 fn window_profile_composes_every_required_engine_service() {
@@ -208,6 +208,58 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
     .await
     .unwrap();
     write_profile(root.path(), &mock.base_url);
+    let socket_path = root.path().join("home/atelier-memory.sock");
+    let provider = tokio::net::UnixListener::bind(&socket_path).unwrap();
+    std::fs::set_permissions(
+        &socket_path,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    let token = "2".repeat(64);
+    std::fs::write(
+        root.path().join("home/atelier-memory-provider.json"),
+        json!({
+            "protocolVersion":1, "id":"memory-fixture", "name":"Memory fixture",
+            "version":"1.0.0", "token":token,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let memory = tokio::spawn(async move {
+        let (socket, _) = provider.accept().await.unwrap();
+        let (read, mut write) = socket.into_split();
+        let mut read = BufReader::new(read);
+        let mut line = String::new();
+        read.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("POST /v1/context "), "{line}");
+        let mut length = 0;
+        let mut authorized = false;
+        loop {
+            line.clear();
+            assert_ne!(read.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.trim_end().split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+            if name.eq_ignore_ascii_case("authorization") {
+                authorized = value.trim() == format!("Bearer {token}");
+            }
+        }
+        assert!(authorized);
+        let mut body = vec![0; length];
+        read.read_exact(&mut body).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["projectId"],
+            "sample-project"
+        );
+        let body = json!({"responsePreferences":["Give the conclusion first"],
+            "projectRules":["Run checks locally"]})
+        .to_string();
+        write.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    });
     let mut child = command(root.path()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -237,7 +289,8 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
             "jsonrpc":"2.0",
             "id":"prompt",
             "method":"session/prompt",
-            "params":{"sessionId":"window-main","contentBlocks":[{"type":"text","text":"Сократи названия чатов до трёх слов"}]}
+            "params":{"sessionId":"window-main","memoryScope":{"projectId":"sample-project"},
+                "contentBlocks":[{"type":"text","text":"Сократи названия чатов до трёх слов"}]}
         }),
     )
     .await;
@@ -295,6 +348,10 @@ async fn window_profile_initializes_streams_a_mock_prompt_and_shuts_down() {
     let body = completion.body.as_ref().expect("request body");
     assert_eq!(body["model"], "window-mock", "{body}");
     assert_eq!(body["stream"], true, "{body}");
+    let sent = body["messages"].to_string();
+    assert!(sent.contains("Give the conclusion first"), "{sent}");
+    assert!(sent.contains("Run checks locally"), "{sent}");
+    memory.await.unwrap();
 
     for (id, executor, session_id) in [
         ("wrong-harness", "codex", "window-main"),
@@ -2090,6 +2147,7 @@ async fn compiled_plugin_is_mounted_and_listed_by_window_engine() {
         .expect("example plugin");
     assert_eq!(plugin["status"], "mounted", "{plugin}");
     assert_eq!(plugin["manifest"]["panel"]["title"], "Последний ход");
+    assert!(plugins.iter().all(|p| p["id"] != "mem0"));
     send(
         &mut stdin,
         json!({"jsonrpc":"2.0","id":"shutdown","method":"shutdown","params":{}}),

@@ -5031,6 +5031,12 @@ export class HohHost {
       ...encoded,
       ...(prompt || !(edit?.blocks.length || uploads.length) ? [{ type: 'text', text: prompt }] : []),
     ];
+    const projectId = thread.projectId;
+    const validMemoryProject = projectId.trim() === projectId && projectId.length > 0
+      && !/\p{Cc}/u.test(projectId) && new TextEncoder().encode(projectId).byteLength <= 128;
+    const memoryScope = thread.pluginCreator || isSecretaryThreadId(thread.id) || edit?.authoringPrefix !== undefined
+      ? undefined
+      : projectId === HOH_PROJECT_ID ? {} : validMemoryProject ? { projectId } : undefined;
     const processGeneration = this.accessProcessGeneration;
     // session/prompt deduplicates a supplied messageId against the durable journal and rejects
     // changed content. That makes explicit retry safe for Kimi too, without an automatic resend.
@@ -5044,6 +5050,7 @@ export class HohHost {
         contentBlocks,
         ...(expanded.presentation ? { promptPresentation: expanded.presentation } : {}),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(memoryScope === undefined ? {} : { memoryScope }),
         ...(!thread.builtin ? { executorModel: selection.model } : {}),
         hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
         interactionMode: requestedInteraction,
@@ -5197,7 +5204,7 @@ export class HohHost {
       if (!thread || thread.archivedAt !== null || thread.executor !== attempt.executor) throw new Error('Open the original chat before retrying.');
       if (!this.sendAttempts.has(messageId)) return;
       if (!thread.hasJournalMessage(messageId)) {
-        const { interactionMode, effort, serviceTier, contentBlocks, executorModel, promptPresentation, freshContext } = attempt.request;
+        const { interactionMode, effort, serviceTier, contentBlocks, executorModel, promptPresentation, freshContext, memoryScope } = attempt.request;
         if (!Array.isArray(contentBlocks)) throw new Error('The saved message could not be read.');
         if (!thread.builtin) await this.requireAccess();
         if (thread.worktree) await this.requireThreadWorktree(thread);
@@ -5213,6 +5220,7 @@ export class HohHost {
           sessionId: threadId, messageId, contentBlocks, interactionMode, effort, serviceTier,
           ...(promptPresentation ? { promptPresentation } : {}),
           ...(freshContext === true ? { freshContext: true } : {}),
+          ...(memoryScope === undefined ? {} : { memoryScope }),
           ...(typeof thread.model === 'string' && thread.model.length > 0 ? { executorModel: thread.model }
             : typeof executorModel === 'string' ? { executorModel } : {}),
           ...(attempt.executor === 'kimi' ? {
@@ -5839,6 +5847,7 @@ export class HohHost {
         createdAt: this.now(), model: source.model, executor: source.executor, mode: 'confirm', projectId: source.projectId,
       });
       child.sideChat = sideChat;
+      child.pluginCreator = source.pluginCreator;
       if (!side) child.setForkOrigin(recovered?.forkOrigin ?? {
         parentSessionId: source.id, rootSessionId: source.forkOrigin?.rootSessionId ?? source.id,
         sourceTurnEndSeq: turnEndSeq,

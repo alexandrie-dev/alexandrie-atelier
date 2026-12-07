@@ -19,10 +19,9 @@ use hoh_protocol::{
     SessionForkForEditResult, SessionForkOrigin, SessionForkSideChatParams,
     SessionForkSideChatResult, SessionIdResult, SessionListDiagnostic, SessionListParams,
     SessionListResult, SessionQueueEditParams, SessionQueueEditResult, SessionQueueResumeParams,
-    SessionQueueResumeResult, SessionRecoveryCandidate,
-    SessionRecoveryRestoreParams, SessionRecoveryRestoreResult, SessionSideChat, SessionSummary,
-    SessionTrashEntry, SessionTrashListResult, SessionTrashRestoreParams, SessionWaitParams,
-    StopGeneration,
+    SessionQueueResumeResult, SessionRecoveryCandidate, SessionRecoveryRestoreParams,
+    SessionRecoveryRestoreResult, SessionSideChat, SessionSummary, SessionTrashEntry,
+    SessionTrashListResult, SessionTrashRestoreParams, SessionWaitParams, StopGeneration,
 };
 use hoh_session::{
     AgentCancelCause, MAX_SAFE_INTEGER, SessionEvent, SessionId, SessionLogOffset, SessionSeq,
@@ -1268,7 +1267,11 @@ impl HarnessSdkJsonRpcServer {
                         } else {
                             "plugin:external-harness/inbox-cancelled"
                         };
-                        append_plugin_record(agent.session(), event_type, json!({"messageIds": [params.message_id]}))?;
+                        append_plugin_record(
+                            agent.session(),
+                            event_type,
+                            json!({"messageIds": [params.message_id]}),
+                        )?;
                     }
                     cancelled
                 }
@@ -1414,9 +1417,9 @@ impl HarnessSdkJsonRpcServer {
         self.assert_initialized()?;
         let params: SessionQueueEditParams = params_of("session/queue/edit", params)?;
         if params.session_id.trim().is_empty()
-            || [&params.message_id, &params.command_id]
-                .iter()
-                .any(|id| id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+            || [&params.message_id, &params.command_id].iter().any(|id| {
+                id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+            })
             || params.content_blocks.is_empty()
         {
             return Err(type_error("Invalid queued message edit."));
@@ -1440,9 +1443,13 @@ impl HarnessSdkJsonRpcServer {
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()?;
         let content = super::durable_prompt_content(&self.inner.ctx, blocks).await?;
-        let presentation = params.prompt_presentation.map(serde_json::to_value).transpose()?;
+        let presentation = params
+            .prompt_presentation
+            .map(serde_json::to_value)
+            .transpose()?;
         let content_value = serde_json::to_value(&content)?;
-        let fingerprint = super::prompt_fingerprint(&content_value, presentation.as_ref(), false);
+        let fingerprint =
+            super::prompt_fingerprint(&content_value, presentation.as_ref(), false, None);
         let message_id = MessageId::from(params.message_id.as_str());
         self.assert_live_agent(&record, &id)?;
         let updated = (|| -> Result<bool, BoxError> {
@@ -1494,11 +1501,12 @@ impl HarnessSdkJsonRpcServer {
             };
             // An edit preserves the fresh-context boundary chosen at admission.
             let fresh_context = message.source.data.get("freshContext") == Some(&Value::Bool(true));
-            let admitted_fingerprint = if fresh_context {
-                super::prompt_fingerprint(&content_value, presentation.as_ref(), true)
-            } else {
-                fingerprint
-            };
+            let admitted_fingerprint = super::prompt_fingerprint(
+                &content_value,
+                presentation.as_ref(),
+                fresh_context,
+                message.source.data.get(super::MEMORY_SCOPE_FIELD),
+            );
             message.content = content;
             message.source.data.remove("promptPresentation");
             if let Some(presentation) = presentation {

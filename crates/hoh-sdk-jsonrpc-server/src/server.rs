@@ -17,6 +17,7 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared, join_all},
 };
+use hoh_agent::conversation_memory::{ConversationMemoryKey, MEMORY_SCOPE_FIELD, MemoryScope};
 use hoh_agent::{
     Agent, AgentAssistantStream, AgentError, AgentHandle, AgentOptions, AgentSessionMeta,
     AgentStatus, AgentStatusChanged, Agents, AssistantStreamFrame as AgentAssistantStreamFrame,
@@ -288,12 +289,18 @@ impl PromptCancellation {
 
 const PROMPT_CANCELLED: &str = "The prompt was cancelled before admission";
 
-fn prompt_fingerprint(content: &Value, presentation: Option<&Value>, fresh_context: bool) -> u64 {
+fn prompt_fingerprint(
+    content: &Value,
+    presentation: Option<&Value>,
+    fresh_context: bool,
+    memory_scope: Option<&Value>,
+) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher as _};
     let mut digest = DefaultHasher::new();
     content.to_string().hash(&mut digest);
     presentation.map(Value::to_string).hash(&mut digest);
     fresh_context.hash(&mut digest);
+    memory_scope.map(Value::to_string).hash(&mut digest);
     digest.finish()
 }
 
@@ -414,7 +421,9 @@ impl HarnessSdkJsonRpcServer {
             registry.set_model_delegation(Arc::new(move |request| {
                 let inner = weak.upgrade();
                 Box::pin(async move {
-                    let server = Self { inner: inner.ok_or_else(|| error("SDK server is shutting down"))? };
+                    let server = Self {
+                        inner: inner.ok_or_else(|| error("SDK server is shutting down"))?,
+                    };
                     server.launch_model_delegation(request).await
                 })
             }));
@@ -768,6 +777,7 @@ impl HarnessSdkJsonRpcServer {
             hoh: host.map(|_| HohInitializeResult {
                 protocol_version: HOH_PROTOCOL_VERSION,
                 approvals: ApprovalHost::Host,
+                prompt_memory_scope: Some(true),
             }),
         })
     }
@@ -800,6 +810,10 @@ impl HarnessSdkJsonRpcServer {
         hoh_stop: Option<StopGeneration>,
     ) -> Result<SessionPromptResult, BoxError> {
         self.assert_initialized()?;
+        let memory_scope = params.and_then(|params| params.get(MEMORY_SCOPE_FIELD));
+        if memory_scope.is_some_and(|scope| MemoryScope::from_value(scope).is_none()) {
+            return Err(type_error("Invalid session/prompt memory scope"));
+        }
         let requested_id = params.and_then(|params| params["messageId"].as_str());
         let fresh_context = params.is_some_and(|params| params["freshContext"] == true);
         if requested_id.is_some_and(|id| {
@@ -857,7 +871,8 @@ impl HarnessSdkJsonRpcServer {
             let own_events = rec.handle.agent.session().own_events();
             let fingerprint = if requested_id.is_some() {
                 let content_value = serde_json::to_value(&content)?;
-                let fingerprint = prompt_fingerprint(&content_value, presentation, fresh_context);
+                let fingerprint =
+                    prompt_fingerprint(&content_value, presentation, fresh_context, memory_scope);
                 let journal_entry = own_events.iter().rev().find(|event| {
                     (event.event_type() == "user/message"
                         && event.data()["source"]["kind"] == "user"
@@ -883,6 +898,7 @@ impl HarnessSdkJsonRpcServer {
                     Some(
                         accepted["content"] == content_value
                             && accepted["source"].get("promptPresentation") == presentation
+                            && accepted["source"].get(MEMORY_SCOPE_FIELD) == memory_scope
                             && (accepted["source"]["freshContext"] == true) == fresh_context,
                     )
                 } else {
@@ -946,6 +962,11 @@ impl HarnessSdkJsonRpcServer {
             }
             let merge_back = pending_merge_back.filter(|_| merge_back::carries_context(&content));
             let mut source = MessageSource::new("user");
+            if let Some(memory_scope) = memory_scope {
+                source
+                    .data
+                    .insert(MEMORY_SCOPE_FIELD.into(), memory_scope.clone());
+            }
             if flush_admission {
                 source
                     .data
@@ -1619,6 +1640,9 @@ impl HarnessSdkJsonRpcServer {
                 .await
         {
             failures.push(SharedError::new(e));
+        }
+        if let Some(memory) = self.inner.ctx.get::<ConversationMemoryKey>() {
+            memory.shutdown().await;
         }
         let mut tasks: Vec<BoxFuture<'static, Result<(), BoxError>>> = Vec::new();
         if let Some(goal) = lock(&self.inner.goal_lifetime).take() {
