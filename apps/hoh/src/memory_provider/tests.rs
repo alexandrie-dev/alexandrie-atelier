@@ -418,6 +418,24 @@ async fn the_installed_provider_receives_only_matching_scoped_turns_and_stops_wh
             .await
             .is_some()
     );
+    let managed_marker = home.join(super::managed::MARKER);
+    std::fs::write(&managed_marker, "{}").unwrap();
+    complete(
+        &unused,
+        1,
+        &message("Запомни обо мне: this must not reach the old server", None),
+        None,
+        "completed",
+    );
+    let rejected = tokio::time::timeout(Duration::from_secs(3), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rejected["status"],
+        "Could not save this fact to the memory provider"
+    );
+    std::fs::remove_file(managed_marker).unwrap();
     std::fs::remove_file(manifest).unwrap();
     assert!(
         recall_context(&ctx, &unused, &[message(query, None)], &signal)

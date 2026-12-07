@@ -255,18 +255,6 @@ impl ProviderClient {
         matches!(self.transport, Transport::Managed { .. })
     }
 
-    pub(super) async fn provider_unchanged(&self) -> bool {
-        #[cfg(unix)]
-        if matches!(self.transport, Transport::Socket { .. })
-            && tokio::fs::symlink_metadata(self.home.join(managed::MARKER))
-                .await
-                .is_ok()
-        {
-            return false;
-        }
-        self.registered().await
-    }
-
     pub(super) async fn registered(&self) -> bool {
         let Ok(directory) = tokio::fs::symlink_metadata(&self.home).await else {
             return false;
@@ -300,20 +288,26 @@ impl ProviderClient {
         if current != self.snapshot {
             return false;
         }
-        let Some(expected) = &self.registration.package_digest else {
-            return true;
-        };
-        let Some(parent) = self.home.parent() else {
-            return false;
-        };
-        let installed = parent
-            .join("external_plugins")
-            .join(&self.registration.id)
-            .join("hoh-package.json");
-        let Ok(manifest) = bounded_file(&installed).await else {
-            return false;
-        };
-        hoh_protocol::approval::hex(&Sha256::digest(manifest)) == *expected
+        if let Some(expected) = &self.registration.package_digest {
+            let Some(parent) = self.home.parent() else {
+                return false;
+            };
+            let installed = parent
+                .join("external_plugins")
+                .join(&self.registration.id)
+                .join("hoh-package.json");
+            let Ok(manifest) = bounded_file(&installed).await else {
+                return false;
+            };
+            if hoh_protocol::approval::hex(&Sha256::digest(manifest)) != *expected {
+                return false;
+            }
+        }
+        // A managed installation supersedes even a previously loaded socket provider.
+        matches!(
+            tokio::fs::symlink_metadata(self.home.join(managed::MARKER)).await,
+            Err(error) if error.kind() == ErrorKind::NotFound
+        )
     }
 
     pub(super) async fn context(
@@ -385,14 +379,14 @@ impl ProviderClient {
         method: &str,
         body: &Value,
     ) -> Result<(u16, Option<Value>), Error> {
-        if !self.registered().await {
-            return Err("The managed memory configuration changed".into());
-        }
         let credential = if let Some(reference) = &self.credential {
             self.credentials.resolve(reference).await?
         } else {
             None
         };
+        if !self.registered().await {
+            return Err("The managed memory configuration changed".into());
+        }
         client
             .request(
                 method,
@@ -411,9 +405,6 @@ impl ProviderClient {
         body: &Value,
         timeout: Duration,
     ) -> Result<reqwest::Response, Error> {
-        if !self.registered().await {
-            return Err("The memory provider registration changed".into());
-        }
         let socket = tokio::fs::symlink_metadata(self.home.join(SOCKET)).await?;
         if !socket.file_type().is_socket() || socket.permissions().mode() & 0o077 != 0 {
             return Err("The memory provider must use a private local socket".into());
@@ -429,6 +420,9 @@ impl ProviderClient {
             let mut credential = HeaderValue::from_str(&resolved.value)?;
             credential.set_sensitive(true);
             request = request.header("X-Atelier-Memory-Key", credential);
+        }
+        if !self.registered().await {
+            return Err("The memory provider registration changed".into());
         }
         Ok(request.send().await?.error_for_status()?)
     }

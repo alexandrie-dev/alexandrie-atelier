@@ -48,7 +48,7 @@ impl MemoryProviderInfo {
     async fn refresh(&self) -> Option<Arc<ProviderClient>> {
         let _refresh = self.refresh_lock.lock().await;
         if let Some(current) = self.current()
-            && current.provider_unchanged().await
+            && current.registered().await
         {
             return Some(current);
         }
