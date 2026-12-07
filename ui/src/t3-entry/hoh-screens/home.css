@@ -230,6 +230,11 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-review__pinned h2 { padding-block-start: .55rem; font-size: 1.3rem; }
 .hoh-review__pinned-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: .5rem; }
 .hoh-review__pinned-grid article { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .4rem; border: 1px solid var(--hoh-surface-edge); border-radius: var(--radius-lg); background: var(--home-card-surface); color: var(--contrast-card-foreground); }
+.hoh-review__pinned-grid article[data-card-status='review'] {
+  border-color: color-mix(in srgb, var(--home-status-tint) 40%, var(--hoh-surface-edge));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--home-card-surface) 94%, var(--home-status-tint)), var(--home-card-surface) 72%);
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--home-status-tint) 12%, transparent);
+}
 .hoh-review__pinned-grid article:hover { border-color: color-mix(in srgb, var(--hoh-accent) 48%, var(--hoh-surface-edge)); }
 .hoh-review__pinned-grid article > [role='alert'] { flex-basis: 100%; }
 .hoh-review__pinned-open { display: flex; flex: 1; min-inline-size: 0; text-align: start; align-items: center; gap: .65rem; padding: .25rem; border-radius: var(--radius-sm); cursor: pointer; }
