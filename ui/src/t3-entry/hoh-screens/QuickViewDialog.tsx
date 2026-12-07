@@ -30,8 +30,14 @@ const FRAME_VARIANT_KEY = 'hoh.quick-view-frame';
 const EMPTY_SUBSCRIBE = () => () => {};
 const EMPTY_VERSION = () => 0;
 
-type QuickViewFrameState = 'working' | 'waiting' | 'ready';
-type HomeState = 'working' | 'waiting' | 'done' | 'ended';
+const FRAME_STATUS_LABELS = {
+  working: ['Working', 'Работает'],
+  waiting: ['Waiting for you', 'Ждёт вас'],
+  ready: ['Ready', 'Готово'],
+  failed: ['Failed', 'Ошибка'],
+  inactive: ['Inactive', 'Неактивен'],
+} as const;
+type QuickViewFrameState = keyof typeof FRAME_STATUS_LABELS;
 interface QuickViewHome {
   version(): number;
   subscribe(listener: () => void): () => void;
@@ -53,7 +59,7 @@ export function quickViewFrameVariant(): '1' | '2' {
 }
 
 export function quickViewFrameState(
-  homeState: HomeState | undefined,
+  entry: Pick<HomeEntry, 'state' | 'failed'> | null | undefined,
   thread: {
     readonly hasPendingApprovals: boolean;
     readonly hasPendingUserInput: boolean;
@@ -61,17 +67,19 @@ export function quickViewFrameState(
     readonly runtime: { readonly status: string } | null;
   } | null,
 ): QuickViewFrameState {
-  if (homeState === 'waiting') return 'waiting';
-  if (homeState === 'working') return 'working';
+  if (entry?.state === 'waiting') return 'waiting';
+  if (entry?.state === 'working') return 'working';
   if (
     thread?.hasPendingApprovals ||
     thread?.hasPendingUserInput ||
     thread?.pendingSubagentRequest === 'approval' ||
     thread?.pendingSubagentRequest === 'user_input'
   ) return 'waiting';
-  return thread?.runtime && ['preparing', 'queued', 'starting', 'running'].includes(thread.runtime.status)
-    ? 'working'
-    : 'ready';
+  const runtimeStatus = thread?.runtime?.status;
+  if (runtimeStatus && ['preparing', 'queued', 'starting', 'running'].includes(runtimeStatus)) return 'working';
+  if (entry?.failed || runtimeStatus === 'failed') return 'failed';
+  if (entry?.state === 'ended') return 'inactive';
+  return entry?.state === 'done' || runtimeStatus === 'completed' ? 'ready' : 'inactive';
 }
 
 export { openQuickView };
@@ -118,11 +126,8 @@ export function QuickViewDialog({ reviewActions }: { reviewActions: boolean }) {
   const home = quickViewHome();
   useSyncExternalStore(home?.subscribe ?? EMPTY_SUBSCRIBE, home?.version ?? EMPTY_VERSION);
   const entry = threadId !== null ? home?.entry(threadId) : null;
-  const frameState = quickViewFrameState(entry?.state, thread);
-  const locale = useLocale();
-  const frameStatus = localized(locale,
-    frameState === 'working' ? 'Working' : frameState === 'waiting' ? 'Waiting for you' : 'Ready',
-    frameState === 'working' ? 'Работает' : frameState === 'waiting' ? 'Ждёт вас' : 'Готово');
+  const frameState = quickViewFrameState(entry, thread);
+  const frameStatus = localized(useLocale(), ...FRAME_STATUS_LABELS[frameState]);
   const sequence = useReviewSequence();
   const frameVariant = quickViewFrameVariant();
   const navigate = useNavigate();

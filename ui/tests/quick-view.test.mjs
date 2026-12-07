@@ -116,6 +116,26 @@ test('the review sequence starts at the selected chat and returns focus to its o
   assert.equal(store.quickViewStore.getSnapshot().threadId, 'next');
 });
 
+test('quick view distinguishes failed and inactive chats from completed runs', () => {
+  const tree = ts.createSourceFile('QuickViewDialog.tsx', dialogSource, ts.ScriptTarget.Latest, true);
+  const declaration = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'quickViewFrameState');
+  const output = ts.transpileModule(declaration.getText(tree), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  Function('exports', output)(exports);
+  const { quickViewFrameState } = exports;
+  const thread = status => ({ hasPendingApprovals: false, hasPendingUserInput: false, runtime: { status } });
+
+  assert.equal(quickViewFrameState({ state: 'ended', failed: true }, null), 'failed');
+  assert.equal(quickViewFrameState(undefined, thread('failed')), 'failed');
+  assert.equal(quickViewFrameState({ state: 'ended' }, thread('interrupted')), 'inactive');
+  assert.equal(quickViewFrameState(undefined, thread('idle')), 'inactive');
+  assert.equal(quickViewFrameState({ state: 'done' }, thread('completed')), 'ready');
+  assert.equal(quickViewFrameState(undefined, thread('running')), 'working');
+  assert.equal(quickViewFrameState(undefined, { ...thread('running'), hasPendingUserInput: true }), 'waiting');
+});
+
 test('quick view keeps T3 DialogPopup and ChatView while exposing state and frame variants', () => {
   assert.match(dialogSource, /<DialogPopup/);
   assert.match(dialogSource, /<ChatView/);
@@ -123,10 +143,7 @@ test('quick view keeps T3 DialogPopup and ChatView while exposing state and fram
   assert.match(dialogSource, /data-frame-variant=\{frameVariant\}/);
   assert.match(dialogSource, /FRAME_VARIANT_KEY = 'hoh\.quick-view-frame'/);
   assert.match(dialogSource, /=== '2' \? '2' : '1'/, 'variant 1 remains the default');
-  assert.match(dialogSource, /homeState === 'waiting'/);
   assert.match(dialogSource, /role="status">\{frameStatus\}/);
-  assert.match(dialogSource, /'Работает'.*'Ждёт вас'.*'Готово'/);
-  assert.match(dialogSource, /\['preparing', 'queued', 'starting', 'running'\]/);
   assert.doesNotMatch(dialogSource, /\[data-slot="sidebar-gap"\]/);
   assert.doesNotMatch(dialogSource, /--quick-view-content-inset/);
 });

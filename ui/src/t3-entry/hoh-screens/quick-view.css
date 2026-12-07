@@ -18,6 +18,8 @@
 }
 .hoh-quick-view[data-frame-state="working"] { --quick-view-glow: var(--info, var(--primary)); }
 .hoh-quick-view[data-frame-state="waiting"] { --quick-view-glow: var(--warning); }
+.hoh-quick-view[data-frame-state="failed"] { --quick-view-glow: var(--destructive); }
+.hoh-quick-view[data-frame-state="inactive"] { --quick-view-glow: var(--border); }
 
 /* Variant 1: the Home-card treatment — a gradient around the complete frame and a calm outer glow. */
 .hoh-quick-view[data-frame-variant="1"] {
@@ -65,6 +67,7 @@
 .hoh-quick-view__state[data-frame-state="working"] { color: var(--info-foreground, var(--primary)); }
 .hoh-quick-view__state[data-frame-state="waiting"] { color: var(--warning-foreground, var(--warning)); }
 .hoh-quick-view__state[data-frame-state="ready"] { color: var(--popover-foreground); }
+.hoh-quick-view__state[data-frame-state="failed"] { color: var(--destructive-foreground); }
 .hoh-quick-view__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 0.25rem; }
 .hoh-quick-view__full { flex: 0 0 auto; }
 .hoh-quick-view__chat { display: flex; min-height: 0; flex: 1 1 0; overflow: hidden; background: var(--background); }
