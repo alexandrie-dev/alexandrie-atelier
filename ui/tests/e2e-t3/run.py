@@ -664,25 +664,35 @@ class Harness:
             if not old_1.is_file() or not old_2.is_file():
                 raise AssertionError("Bash approval fixtures old-1.txt and old-2.txt must exist before the scenario")
 
+            def answer_on_home(prompt: str, command: str, decision: str, label: str) -> None:
+                details = f"Show full command approval details for {prompt}"
+                locator = {"role": "push button", "name": details}
+                wait_until(lambda: self.find(**locator), 90, f"Home request for {command}")
+                self.press(f"Show details for {command}", **locator)
+
+                def enabled_decision() -> Any | None:
+                    enabled = [
+                        button
+                        for button in self.find_all(role="push button", name=decision)
+                        if button.get_state_set().contains(self.Atspi.StateType.ENABLED)
+                    ]
+                    return enabled[0] if len(enabled) == 1 else None
+
+                button = wait_until(enabled_decision, 10, f"enabled Home {decision} for {command}")
+                home_text = self.all_text()
+                if command not in home_text:
+                    raise AssertionError(f"Approval card does not show {command}")
+                if "tool_name" in home_text or '"command"' in home_text:
+                    raise AssertionError("Approval card exposes raw JSON")
+                evidence[f"{label}_home_shot"] = str(self.shot(f"03-{label}-home"))
+                evidence[f"{label}_home_raw"] = str(self.dump(f"03-{label}-home"))
+                self.press(decision, root=button, role="push button", name=decision)
+
             self.new_chat()
             approve_prompt = "Use Bash exactly once to run: rm old-1.txt"
             self.submit(approve_prompt)
-            wait_until(
-                lambda: self.find(role="push button", name="Approve")
-                and self.find(role="push button", name="Decline")
-                and self.find(role="push button", contains="Waiting for your answer"),
-                90,
-                "approval controls and waiting card on home",
-            )
-            home_text = self.all_text()
-            if "rm old-1.txt" not in home_text:
-                raise AssertionError("Approval card does not show the Bash command")
-            if "tool_name" in home_text or '"command"' in home_text:
-                raise AssertionError("Approval card exposes raw JSON")
-            evidence["approve_home_shot"] = str(self.shot("03-approve-home"))
-            evidence["approve_home_raw"] = str(self.dump("03-approve-home"))
-            self.press("Approve", role="push button", name="Approve")
-            self.open_recent("Use Bash exactly once to run: rm old-1.txt")
+            answer_on_home(approve_prompt, "rm old-1.txt", "Allow once", "approve")
+            self.open_recent(approve_prompt)
             self.wait_turn_done(None, 120)
             if old_1.exists():
                 raise AssertionError("Approved Bash command did not remove old-1.txt")
@@ -692,16 +702,8 @@ class Harness:
             self.new_chat()
             decline_prompt = "Use Bash exactly once to run: rm old-2.txt"
             self.submit(decline_prompt)
-            wait_until(
-                lambda: self.find(role="push button", name="Decline")
-                and self.find(role="push button", contains="rm old-2.txt"),
-                90,
-                "decline controls and command card on home",
-            )
-            evidence["decline_home_shot"] = str(self.shot("03-decline-home"))
-            evidence["decline_home_raw"] = str(self.dump("03-decline-home"))
-            self.press("Decline", role="push button", name="Decline")
-            self.open_recent("Use Bash exactly once to run: rm old-2.txt")
+            answer_on_home(decline_prompt, "rm old-2.txt", "Decline", "decline")
+            self.open_recent(decline_prompt)
             self.wait_turn_done(None, 120)
             if not old_2.exists():
                 raise AssertionError("Declined Bash command still removed old-2.txt")
@@ -711,7 +713,7 @@ class Harness:
                 raise AssertionError("Declined turn stayed open")
             return evidence
 
-        self.scenario(3, "Bash approval card → Approve; second → Decline", permission_cards)
+        self.scenario(3, "Home Bash request details → Allow once and Decline", permission_cards)
 
         def agent_card() -> dict[str, Any]:
             self.new_chat()

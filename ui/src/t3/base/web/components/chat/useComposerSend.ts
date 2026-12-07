@@ -50,7 +50,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -373,6 +373,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
+  const router = useRouter();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -1508,7 +1509,13 @@ export function useComposerSend(input: ComposerSendInput) {
           createdAt: messageCreatedAt,
         },
       });
-      if (backgroundThreadRef && currentRouteThreadKeyRef.current === routeThreadKey) {
+      if (
+        backgroundThreadRef &&
+        draftId !== null &&
+        currentRouteThreadKeyRef.current === routeThreadKey &&
+        router.latestLocation.pathname ===
+          router.buildLocation({ to: "/draft/$draftId", params: { draftId } }).pathname
+      ) {
         try {
           backgroundDraftOpened = Boolean(
             await handleNewThread(

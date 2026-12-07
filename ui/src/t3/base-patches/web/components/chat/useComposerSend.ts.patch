@@ -1,45 +1,56 @@
 --- a/web/components/chat/useComposerSend.ts
 +++ b/web/components/chat/useComposerSend.ts
-@@ -413 +413 @@
+@@ -53 +53 @@
+-import { useNavigate } from "@tanstack/react-router";
++import { useNavigate, useRouter } from "@tanstack/react-router";
+@@ -375,0 +376 @@
++  const router = useRouter();
+@@ -413 +414 @@
 -    submissionIntent: ComposerSubmissionIntent = "foreground",
 +    requestedSubmissionIntent: ComposerSubmissionIntent = "foreground",
-@@ -419,0 +420,6 @@
+@@ -419,0 +421,6 @@
 +    const submissionIntent = isLocalDraftThread ? "background" : requestedSubmissionIntent;
 +    const interactionMode =
 +      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.interactionMode ??
 +      draftThread?.interactionMode ??
 +      activeThread?.interactionMode ??
 +      DEFAULT_INTERACTION_MODE;
-@@ -561 +567 @@
+@@ -561 +568 @@
 -          title: m(msg("Attached thread is on another machine")),
 +          title: m(msg("Attached chat is on another machine")),
-@@ -751 +757 @@
+@@ -751 +758 @@
 -            msg("Multiple models need a new thread in a Git project. Each gets its own worktree."),
 +            msg("Multiple models need a new chat in a Git project. Each gets its own worktree."),
-@@ -853 +859 @@
+@@ -853 +860 @@
 -            title: m(msg("Start a Codex thread first")),
 +            title: m(msg("Start a Codex chat first")),
-@@ -1103 +1109 @@
+@@ -1103 +1110 @@
 -          m(msg("This connection cannot change threads.")),
 +          m(msg("This connection cannot change chats.")),
-@@ -1395 +1401 @@
+@@ -1395 +1402 @@
 -        interactionMode: DEFAULT_INTERACTION_MODE,
 +        interactionMode,
-@@ -1449 +1455 @@
+@@ -1449 +1456 @@
 -                      interactionMode: DEFAULT_INTERACTION_MODE,
 +                      interactionMode,
-@@ -1498 +1504 @@
+@@ -1498 +1505 @@
 -          interactionMode: DEFAULT_INTERACTION_MODE,
 +          interactionMode,
-@@ -1505 +1511 @@
+@@ -1505 +1512,7 @@
 -      if (backgroundThreadRef) {
-+      if (backgroundThreadRef && currentRouteThreadKeyRef.current === routeThreadKey) {
-@@ -1555 +1561 @@
++      if (
++        backgroundThreadRef &&
++        draftId !== null &&
++        currentRouteThreadKeyRef.current === routeThreadKey &&
++        router.latestLocation.pathname ===
++          router.buildLocation({ to: "/draft/$draftId", params: { draftId } }).pathname
++      ) {
+@@ -1555 +1568 @@
 -          if (backgroundDraftOpened) {
 +          if (backgroundDraftOpened && requestedSubmissionIntent === "background") {
-@@ -1669 +1675 @@
+@@ -1669 +1682 @@
 -                submissionIntent === "background"
 +                requestedSubmissionIntent === "background"
-@@ -1671 +1677 @@
+@@ -1671 +1684 @@
 -                  : m(msg("Could not start thread")),
 +                  : m(msg("Could not start chat")),

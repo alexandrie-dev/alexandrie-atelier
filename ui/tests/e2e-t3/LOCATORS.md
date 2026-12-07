@@ -21,7 +21,7 @@ plugin, and this task forbids installing anything.
 | running turn | button `Stop generation` |
 | recent chat | button name `<thread title>, No project` inside `Threads` |
 | conversation | landmark `Conversation`; heading matching the thread title |
-| permission | buttons `Approve`/`Decline`; card accessible name containing `Waiting for your answer`; visible `Needs your answer` and command in PNG |
+| Home permission | button `Show full command approval details for <thread title>` enables `Allow once` and `Decline` |
 | placeholder pages | sidebar button plus page heading; exact `Coming soon` source contract and PNG |
 
 The contenteditable composer exposes the textbox role but not AT-SPI's

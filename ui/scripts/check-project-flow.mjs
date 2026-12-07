@@ -99,17 +99,22 @@ try {
   await page.keyboard.press('Enter');
   await projectButton.getByText('site', { exact: true }).waitFor();
   assert.equal(await composer.innerText(), 'Work in this project', 'switching keeps the unsent prompt');
+  await page.exposeFunction('__projectPromptAccepted', () => engine.requests.some(request =>
+    request.method === 'session/prompt' &&
+    request.params.contentBlocks?.some(block => block.text?.includes('Work in this project'))));
   await composer.press('Enter');
-  await page.waitForFunction(() => document.body.innerText.includes('Work in this project'));
+  await page.waitForFunction(() => window.__projectPromptAccepted());
   const change = engine.requests.find(r => r.method === 'session/working-directory/set' && r.params.path === ROOT);
   assert(change, 'the host sets the selected folder before the turn');
-  await page.waitForTimeout(150);
   const prompt = engine.requests.find(r => r.method === 'session/prompt' && r.params.sessionId === change.params.sessionId);
   assert(prompt, 'the same engine session receives the turn');
   assert.equal(engine.store.get(change.params.sessionId).cwd, ROOT);
   assert.deepEqual(engine.starts.find(start => start.sessionId === change.params.sessionId), { sessionId: change.params.sessionId, executor: 'claude', cwd: ROOT });
   assert(engine.requests.indexOf(change) < engine.requests.indexOf(prompt));
   assert.equal(engine.sessionAccess.get(change.params.sessionId) ?? engine.access.mode, 'confirm', 'the project chat keeps confirmation permissions');
+  const card = page.locator(`[data-hoh-home-body] .hoh-card[data-thread-id="${change.params.sessionId}"]`);
+  await card.getByRole('button', { name: /^Open / }).click();
+  await page.getByRole('dialog').getByRole('button', { name: / in full conversation$/ }).click();
   await page.waitForURL(`${ORIGIN}/hoh-local/${change.params.sessionId}`);
   await projectButton.click();
   await projectMenu.getByRole('menuitem', { name: /^tools\b/ }).click();

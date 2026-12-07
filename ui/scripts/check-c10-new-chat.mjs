@@ -11,6 +11,7 @@ const ORIGIN = 'http://hoh-align.test';
 const TYPES = { '.js':'text/javascript', '.css':'text/css', '.html':'text/html', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2', '.woff':'font/woff', '.json':'application/json', '.wasm':'application/wasm' };
 const CLAUDE = { installed:true, version:'2.1.0', auth:'authenticated', models:[{ id:'opus', displayName:'Claude Opus', isDefault:true }] };
 const CHAT = { id:'c7-real', title:'U2a stream' };
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
 function storage(grouped) {
   const at = Date.now() - 60_000;
   return {
@@ -78,7 +79,7 @@ async function open(browser, engine, width, height, path = '/', stored = {}) {
 
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-gpu', '--disable-background-networking'] });
 try {
-  for (const path of [`/hoh-local/${CHAT.id}`, '/']) {
+  for (const [path, trigger] of [[`/hoh-local/${CHAT.id}`, 'button'], ['/', 'enter'], ['/', 'settings']]) {
     const engine = new FakeEngine(); engine.access = 'confirm'; engine.claude = CLAUDE;
     const session = engine.open(CHAT.id, CHAT.title);
     engine.append(session, 'user/message', { id: 'u', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] });
@@ -95,8 +96,40 @@ try {
       assert.equal(await page.locator('[data-hoh-home-body]:visible').count(), 0, 'New chat opens a project draft instead of Home');
       assert.equal(await page.getByRole('dialog').filter({ hasText: 'New chat in' }).count(), 0);
 
-      const prompt = 'Keep this conversation on the home screen';
       const editor = page.getByRole('textbox').last();
+      const submit = page.getByRole('button', { name: 'Submit message', exact: true });
+      if (trigger === 'settings') {
+        await page.exposeFunction('__attachmentPromptSent', () => engine.requests.some(({ method, params }) =>
+          method === 'session/prompt' && params.contentBlocks.some(block => block.type === 'image')));
+        await page.evaluate(() => {
+          const xhr = XMLHttpRequest.prototype;
+          const send = xhr.send;
+          xhr.send = function (body) {
+            if (!(body instanceof Blob) || body.type !== 'image/png') return send.call(this, body);
+            xhr.send = send;
+            window.__releaseAttachmentUpload = () => send.call(this, body);
+          };
+        });
+        await editor.fill('Send this image in the background');
+        await page.locator('input[type="file"][multiple]').setInputFiles({
+          name: 'attachment.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64'),
+        });
+        await page.waitForFunction(() => typeof window.__releaseAttachmentUpload === 'function');
+        await submit.click();
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+        await settings.waitFor();
+        const settingsUrl = page.url();
+        await page.evaluate(() => window.__releaseAttachmentUpload());
+        await page.waitForFunction(() => window.__attachmentPromptSent());
+        assert.equal(page.url(), settingsUrl, 'finishing the upload must keep the Settings route');
+        assert(await settings.isVisible(), 'Settings stays open after the first message launches');
+        assert.deepEqual(problems, []);
+        console.log('Settings stays open while a first message with an attachment launches');
+        continue;
+      }
+
+      const prompt = 'Keep this conversation on the home screen';
       const openedConversations = [];
       page.on('framenavigated', frame => {
         if (frame === page.mainFrame() && new URL(frame.url()).pathname.startsWith('/hoh-local/')) {
@@ -104,10 +137,10 @@ try {
         }
       });
       await editor.fill(prompt);
-      if (path === '/') {
+      if (trigger === 'enter') {
         await editor.press('Enter');
       } else {
-        await page.getByRole('button', { name: 'Submit message', exact: true }).click();
+        await submit.click();
       }
       const home = page.locator('[data-hoh-home-body]:visible');
       await home.waitFor();
