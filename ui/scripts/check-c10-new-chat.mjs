@@ -94,8 +94,35 @@ try {
       await page.waitForTimeout(400);
       assert.equal(await page.locator('[data-hoh-home-body]:visible').count(), 0, 'New chat opens a project draft instead of Home');
       assert.equal(await page.getByRole('dialog').filter({ hasText: 'New chat in' }).count(), 0);
+
+      const prompt = 'Keep this conversation on the home screen';
+      const editor = page.getByRole('textbox').last();
+      const openedConversations = [];
+      page.on('framenavigated', frame => {
+        if (frame === page.mainFrame() && new URL(frame.url()).pathname.startsWith('/hoh-local/')) {
+          openedConversations.push(frame.url());
+        }
+      });
+      await editor.fill(prompt);
+      if (path === '/') {
+        await editor.press('Enter');
+      } else {
+        await page.getByRole('button', { name: 'Submit message', exact: true }).click();
+      }
+      const home = page.locator('[data-hoh-home-body]:visible');
+      await home.waitFor();
+      const card = home.locator(`.hoh-card:not([data-thread-id="${CHAT.id}"]) .hoh-card__open`);
+      await card.waitFor();
+      assert.deepEqual(openedConversations, [], 'Sending a new chat must not open it');
+      assert.equal((await editor.innerText()).trim(), '');
+
+      await card.click();
+      await page.getByRole('dialog').getByText(`Ответ на: ${prompt}`, { exact: true }).waitFor();
       assert.deepEqual(problems, []);
-      console.log(`${path}: opens a draft without project picker`);
+      console.log(`${path}: new chat sends in the background and opens from its home card`);
+    } catch (error) {
+      const requests = engine.requests.filter(({ method }) => /prompt|working-directory|executor\/(select|.*set)/.test(method));
+      throw new Error(`${error.message}\n${await page.locator('body').innerText()}\n${JSON.stringify(requests)}`, { cause: error });
     } finally { off(); await context.close(); }
   }
 } finally { await browser.close(); }

@@ -1,7 +1,7 @@
 // Built-window regression for HOH-45: T3 renders a Markdown image in an optimistic
 // first message before the new conversation's subscribe/create RPCs reach the host.
 // The lookup must stay pending until the authoritative cwd exists, then become an
-// inline image without leaving and reopening the conversation.
+// inline image when the first conversation is opened from Home.
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -105,8 +105,7 @@ try {
       await page.waitForFunction(() => {
         const trace = window.__HOH_T3_TEST_REQUESTS__ ?? [];
         return trace.some(entry => entry.method === 'assets.createUrl')
-          && trace.some(entry => entry.method === 'orchestration.launchThread')
-          && trace.some(entry => entry.method === 'orchestration.subscribeThread');
+          && trace.some(entry => entry.method === 'orchestration.launchThread');
       });
     } catch (error) {
       const diagnostic = await page.evaluate(() => ({
@@ -116,6 +115,12 @@ try {
       }));
       throw new Error(`${error.message}\n${JSON.stringify(diagnostic)}`);
     }
+
+    await page.locator('[data-hoh-home-body] .hoh-card__open').click();
+    await page.getByText('Open full conversation', { exact: true }).click();
+    await page.waitForFunction(() => window.__HOH_T3_TEST_REQUESTS__
+      .some(entry => entry.method === 'orchestration.subscribeThread'));
+
     const trace = await page.evaluate(() => window.__HOH_T3_TEST_REQUESTS__);
     const assetIndex = trace.findIndex(entry => entry.method === 'assets.createUrl'
       && entry.payload?.resource?._tag === 'media-file'
@@ -145,4 +150,4 @@ try {
   await rm(home, { recursive: true, force: true });
 }
 
-console.log('first-turn image: assets.createUrl preceded subscribe/launch and rendered inline without reopening');
+console.log('first-turn image: assets.createUrl preceded subscribe/launch and rendered inline after opening from Home');

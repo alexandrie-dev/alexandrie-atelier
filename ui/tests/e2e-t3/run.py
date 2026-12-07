@@ -621,6 +621,7 @@ class Harness:
             self.new_chat()
             prompt = "Reply with exactly one word: STREAM"
             self.submit(prompt)
+            self.open_recent(prompt)
             samples: list[dict[str, Any]] = []
             growth_shot: Path | None = None
             deadline = time.monotonic() + 100
@@ -666,13 +667,11 @@ class Harness:
             self.new_chat()
             approve_prompt = "Use Bash exactly once to run: rm old-1.txt"
             self.submit(approve_prompt)
-            wait_until(lambda: self.find(role="push button", name="Approve"), 90, "Bash approval request")
-            self.new_chat()
             wait_until(
                 lambda: self.find(role="push button", name="Approve")
                 and self.find(role="push button", name="Decline")
                 and self.find(role="push button", contains="Waiting for your answer"),
-                30,
+                90,
                 "approval controls and waiting card on home",
             )
             home_text = self.all_text()
@@ -693,12 +692,10 @@ class Harness:
             self.new_chat()
             decline_prompt = "Use Bash exactly once to run: rm old-2.txt"
             self.submit(decline_prompt)
-            wait_until(lambda: self.find(role="push button", name="Decline"), 90, "second Bash approval request")
-            self.new_chat()
             wait_until(
                 lambda: self.find(role="push button", name="Decline")
                 and self.find(role="push button", contains="rm old-2.txt"),
-                30,
+                90,
                 "decline controls and command card on home",
             )
             evidence["decline_home_shot"] = str(self.shot("03-decline-home"))
@@ -720,6 +717,7 @@ class Harness:
             self.new_chat()
             prompt = "Use two Agent calls in parallel with descriptions ALPHA and BETA. Each replies one word. Then reply DONE."
             self.submit(prompt)
+            self.open_recent("Use two Agent calls in parallel")
             time.sleep(1)
             conversation = self.require("current Agent conversation", role="landmark", name="Conversation")
             if self.find(root=conversation, role="push button", name="Approve") is not None:
@@ -752,7 +750,9 @@ class Harness:
 
         def stop_turn() -> dict[str, Any]:
             self.new_chat()
-            self.submit("Count from 1 to 500, one number per line.")
+            prompt = "Count from 1 to 500, one number per line."
+            self.submit(prompt)
+            self.open_recent(prompt)
             wait_until(self.stop_visible, 60, "Stop generation button", 0.1)
             before = self.demo_descendants()
             claude_before = [row for row in before if self.is_claude_process(row)]

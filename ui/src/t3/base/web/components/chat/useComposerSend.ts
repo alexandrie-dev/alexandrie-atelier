@@ -410,13 +410,14 @@ export function useComposerSend(input: ComposerSendInput) {
   const onSend = async (
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
-    submissionIntent: ComposerSubmissionIntent = "foreground",
+    requestedSubmissionIntent: ComposerSubmissionIntent = "foreground",
     directAnnotation?: {
       annotation: PreviewAnnotationPayload;
       image: ComposerImageAttachment | null;
     },
   ) => {
     e?.preventDefault();
+    const submissionIntent = isLocalDraftThread ? "background" : requestedSubmissionIntent;
     const interactionMode =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.interactionMode ??
       draftThread?.interactionMode ??
@@ -1507,7 +1508,7 @@ export function useComposerSend(input: ComposerSendInput) {
           createdAt: messageCreatedAt,
         },
       });
-      if (backgroundThreadRef) {
+      if (backgroundThreadRef && currentRouteThreadKeyRef.current === routeThreadKey) {
         try {
           backgroundDraftOpened = Boolean(
             await handleNewThread(
@@ -1557,7 +1558,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
         if (backgroundThreadRef) {
-          if (backgroundDraftOpened) {
+          if (backgroundDraftOpened && requestedSubmissionIntent === "background") {
             toastManager.add({
               type: "success",
               title: m(msg("Started in background")),
@@ -1671,7 +1672,7 @@ export function useComposerSend(input: ComposerSendInput) {
             stackedThreadToast({
               type: "error",
               title:
-                submissionIntent === "background"
+                requestedSubmissionIntent === "background"
                   ? m(msg("Background task failed"))
                   : m(msg("Could not start chat")),
               description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),

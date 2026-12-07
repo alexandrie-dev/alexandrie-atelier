@@ -86,7 +86,7 @@ export class FakeEngine {
       case 'session/working-directory/set':
         // A chat that went through Claude keeps its folder: the host rejects with the object of `errors.rs` (code + words), not an Error.
         if (this.folderFixed && this.bindings.get(params.sessionId)?.executor === 'claude') throw { code: 'folder-fixed', message: 'Чат с Claude работает в одной папке. Чтобы работать в другой, начните новый чат' };
-        this.cwd = params.path; return {};
+        this.cwd = params.path; return { cwd: this.cwd };
       case 'hoh/executor/access/get': {
         // Only an engine that has the Claude executor setting answers; `access` is what is in effect, `accessAsked` what was last requested.
         if (this.access === undefined) throw new Error('method-unavailable');
