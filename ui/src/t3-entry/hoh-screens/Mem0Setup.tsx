@@ -76,7 +76,10 @@ export function Mem0Setup() {
           <h3 id="marketplace-mem0-setup"><Puzzle size={18} aria-hidden="true" /> Mem0 Memory</h3>
           {plan ? <span>v{plan.version} · {plan.platform}</span> : null}
         </div>
-        <p>Shared personal and project memory for Codex, Claude Code, Pi, Kimi and Atelier Agent.</p>
+        <p>
+          Connect a running Mem0 REST API to share personal and project memory across Codex,
+          Claude Code, Pi, Kimi and Atelier Agent. Atelier installs and starts the connector.
+        </p>
         {plan ? (
           <form onSubmit={install}>
             <label>
@@ -118,7 +121,7 @@ export function Mem0Setup() {
                 <Download aria-hidden="true" /> {running ? 'Setting up…' : done ? 'Run setup again' : error ? 'Retry setup' : 'Set up Mem0'}
               </button>
               <span role="status">
-                {done ? <><Check aria-hidden="true" /> Mem0 service started</>
+                {done ? <><Check aria-hidden="true" /> Mem0 connector started</>
                   : running ? plan.steps[active]?.title ?? 'Preparing setup' : null}
               </span>
             </footer>

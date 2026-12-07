@@ -445,9 +445,9 @@ test('Mem0 setup shows the actual download progress and waits for service readin
   progress({ step: 2, command: 'atelier-mem0-verified.exe serve' });
   await h.settle();
   assert.match(h.text(), /atelier-mem0-verified\.exe serve/);
-  assert.doesNotMatch(h.text(), /Mem0 service started/);
+  assert.doesNotMatch(h.text(), /Mem0 connector started/);
   end();
   await h.settle();
-  assert.match(h.text(), /Mem0 service started/);
+  assert.match(h.text(), /Mem0 connector started/);
   h.unmount();
 });

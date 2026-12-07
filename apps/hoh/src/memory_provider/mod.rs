@@ -16,7 +16,11 @@ use hoh_llm::UserMessage;
 use hoh_loader::ProfileContextKey;
 use hoh_session::SessionEventEmitted;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -36,24 +40,29 @@ pub struct MemoryProviderPlugin;
 pub(crate) struct MemoryProviderInfo {
     home: PathBuf,
     credentials: Service<Credentials>,
-    provider: Mutex<Option<Arc<ProviderClient>>>,
+    refresh_lock: Mutex<()>,
+    provider: RwLock<Option<Arc<ProviderClient>>>,
 }
 
 impl MemoryProviderInfo {
     async fn refresh(&self) -> Option<Arc<ProviderClient>> {
-        let mut provider = self.provider.lock().await;
-        if let Some(current) = &*provider
+        let _refresh = self.refresh_lock.lock().await;
+        if let Some(current) = self.current()
             && current.provider_unchanged().await
         {
-            return Some(current.clone());
+            return Some(current);
         }
-        let next = ProviderClient::load(&self.home, self.credentials.clone()).await;
-        *provider = next.ok().flatten().map(Arc::new);
-        provider.clone()
+        let next = ProviderClient::load(&self.home, self.credentials.clone())
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new);
+        *self.provider.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        next
     }
 
     fn current(&self) -> Option<Arc<ProviderClient>> {
-        self.provider.try_lock().ok()?.clone()
+        self.provider.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) async fn installed(&self) -> Option<ProviderDescription> {
@@ -235,7 +244,8 @@ impl Plugin for MemoryProviderPlugin {
         let provider = Arc::new(MemoryProviderInfo {
             home: deps.profile.home.clone(),
             credentials: deps.credentials,
-            provider: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
+            provider: RwLock::new(None),
         });
         provider.refresh().await;
         let (sender, receiver) = mpsc::channel::<(Arc<ProviderClient>, Capture)>(QUEUE_LIMIT);

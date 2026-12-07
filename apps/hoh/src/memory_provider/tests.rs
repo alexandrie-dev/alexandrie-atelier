@@ -230,6 +230,8 @@ async fn the_installed_provider_receives_only_matching_scoped_turns_and_stops_wh
     let session = store
         .create(&ctx, Some("source-chat".into()), Default::default())
         .unwrap();
+    // Holding the refresh lock must not make completed captures disappear.
+    let refresh = inventory.refresh_lock.lock().await;
     complete(
         &session,
         1,
@@ -282,6 +284,7 @@ async fn the_installed_provider_receives_only_matching_scoped_turns_and_stops_wh
         automatic["status"],
         "Sent the turn for project fact extraction"
     );
+    drop(refresh);
 
     let signal = AbortController::new().signal();
     let query = "What do I need to know? ghp_abcdefghijklmnopqrstuvwxyz";
