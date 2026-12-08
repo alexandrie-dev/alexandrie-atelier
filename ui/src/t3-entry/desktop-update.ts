@@ -44,6 +44,17 @@ async function requestUpdate(version?: string): Promise<UpdateState | undefined>
     return result;
   } catch (error) {
     acceptingProgress = false;
+    if (typeof error === 'object' && error !== null && 'githubRateLimitStatus' in error
+      && (error.githubRateLimitStatus === 403 || error.githubRateLimitStatus === 429)) {
+      const result = {
+        kind: 'error',
+        message: 'GitHub temporarily limited update requests. Try again later.',
+        details: `GitHub API rate limit reached (HTTP ${error.githubRateLimitStatus}).`,
+        ...(selectedVersion ? { version: selectedVersion } : {}),
+      } as const;
+      desktopUpdate.setState(result, true);
+      return result;
+    }
     const rawDetails = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
     const details = rawDetails.replace(/\bhoh\b/gi, 'Atelier');
     const dependency = /^The update requires (curl|tar|zstd), but /.exec(details)?.[1];

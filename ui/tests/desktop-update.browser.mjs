@@ -132,9 +132,19 @@ try {
   await page.getByRole('button', { name: 'Check for updates' }).click();
   await page.getByRole('button', { name: 'Install and restart' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.getUpdateFixtureState()), { kind: 'available', version: '0.1.10' });
+  await page.evaluate(() => {
+    window.__nextUpdateError = { githubRateLimitStatus: 403 };
+    return window.runUpdateFixtureCheck({ kind: 'upToDate' });
+  });
+  await page.getByText('GitHub temporarily limited update requests. Try again later.', { exact: true }).waitFor();
+  await page.getByText('Technical details', { exact: true }).click();
+  await page.getByText('GitHub API rate limit reached (HTTP 403).', { exact: true }).waitFor();
+  await page.evaluate(() => { delete window.__nextUpdateError; });
+  await page.getByRole('button', { name: 'Retry check' }).click();
+  await page.getByText('Atelier is up to date.', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   assert.deepEqual(externalRequests, []);
-  console.log('passed: Preview release, unsupported architecture, selected-version retry, real-byte progress, and rollback status; all updater commands synthetic and no external requests');
+  console.log('passed: Preview release, unsupported architecture, selected-version retry, real-byte progress, rollback status, and recovery after GitHub rate limiting; all updater commands synthetic and no external requests');
 } catch (error) {
   const page = browser?.contexts().at(-1)?.pages().at(-1);
   if (page) console.error((await page.locator('body').innerText({timeout:2000}).catch(()=>'No page body')).slice(0, 5000));

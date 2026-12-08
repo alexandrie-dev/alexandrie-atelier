@@ -13,7 +13,10 @@
         unregisterCallback: () => {},
         invoke: async (command, args) => {
           window.__updateCalls.push({ command, args });
-          if (command === 'check_for_update') return window.__nextUpdateCheck;
+          if (command === 'check_for_update') {
+            if (window.__nextUpdateError) throw window.__nextUpdateError;
+            return window.__nextUpdateCheck;
+          }
           if (command === 'open_update_releases') return undefined;
           if (command !== 'auto_update') throw new Error(`Unexpected command: ${command}`);
           installAttempts += 1;

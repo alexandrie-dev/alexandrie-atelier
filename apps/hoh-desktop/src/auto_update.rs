@@ -28,6 +28,7 @@ use tauri::{Manager, ipc::Channel};
 
 const DEFAULT_RELEASE_REPOSITORY: &str = "alexandrie-dev/alexandrie-atelier";
 const MAX_ASSET_SIZE: u64 = 512 * 1024 * 1024;
+const MAX_RELEASE_RESPONSE_SIZE: u64 = 2 * 1024 * 1024;
 const MAX_METADATA_SIZE: u64 = 4096;
 const MACOS_PREVIEW_MARKER: &str = "Contents/Resources/.hoh-preview";
 const INVALID_PACKAGE: &str =
@@ -303,8 +304,8 @@ fn select_update(
     package: Package,
     installed: &Version,
     installed_preview: Option<&Version>,
-    macos_previews: impl FnOnce() -> Result<Vec<Release>, String>,
-) -> Result<UpdateSelection, String> {
+    macos_previews: impl FnOnce() -> Result<Vec<Release>, UpdateError>,
+) -> Result<UpdateSelection, UpdateError> {
     let current = installed_preview.unwrap_or(installed);
     let fallback = if let Some(release) = release {
         match (
@@ -355,6 +356,7 @@ struct ResumeManifest {
 #[derive(Debug)]
 enum StagingError {
     Failed(String),
+    RateLimited(u16),
     ResumeRejected,
     ShutdownUnconfirmed(String),
 }
@@ -371,22 +373,41 @@ impl From<&str> for StagingError {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum UpdateError {
+    Failed(String),
+    RateLimited { github_rate_limit_status: u16 },
+}
+
+impl From<String> for UpdateError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for UpdateError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 fn retain_if_shutdown_unconfirmed<T>(
     result: Result<T, StagingError>,
     staging: tempfile::TempDir,
-) -> Result<(T, tempfile::TempDir), String> {
+) -> Result<(T, tempfile::TempDir), UpdateError> {
     match result {
         Ok(value) => Ok((value, staging)),
-        Err(StagingError::Failed(error)) => Err(error),
+        Err(StagingError::Failed(error)) => Err(error.into()),
+        Err(StagingError::RateLimited(status)) => Err(UpdateError::RateLimited {
+            github_rate_limit_status: status,
+        }),
         Err(StagingError::ResumeRejected) => {
             Err("GitHub rejected the saved download range.".into())
         }
         Err(StagingError::ShutdownUnconfirmed(error)) => {
             let retained = staging.keep();
-            Err(format!(
-                "{error} Staging was retained at {}.",
-                retained.display()
-            ))
+            Err(format!("{error} Staging was retained at {}.", retained.display()).into())
         }
     }
 }
@@ -511,7 +532,11 @@ fn fetch(
         "=https"
     };
     let (accept, timeout, limit) = match response {
-        Response::Metadata => ("application/vnd.github+json", Some(20), 2 * 1024 * 1024),
+        Response::Metadata => (
+            "application/vnd.github+json",
+            Some(20),
+            MAX_RELEASE_RESPONSE_SIZE,
+        ),
         Response::Archive(size, gate) => {
             if let Some(gate) = gate {
                 // A helper that has not exited still owns the download cache.
@@ -544,6 +569,11 @@ fn fetch(
     if archive {
         // Keep HTTP error bodies out of the partial archive.
         command.arg("--fail");
+    }
+    if matches!(response, Response::Metadata) {
+        command
+            .arg("--dump-header")
+            .arg(destination.with_extension("headers"));
     }
     if token.is_some() {
         // Send the credential over stdin. curl drops Authorization on cross-host redirects.
@@ -776,7 +806,17 @@ pub(crate) fn download_github_plugin_file(
             );
         }
     }
-    let (status, _staging) = retain_if_shutdown_unconfirmed(result, staging)?;
+    let (status, _staging) =
+        retain_if_shutdown_unconfirmed(result, staging).map_err(|error| match error {
+            UpdateError::Failed(message) => message,
+            UpdateError::RateLimited {
+                github_rate_limit_status,
+            } => {
+                format!(
+                    "GitHub returned HTTP {github_rate_limit_status} while downloading the plugin."
+                )
+            }
+        })?;
     match status {
         200 => fs::read(destination).map_err(|_| "Could not read the downloaded plugin file.".into()),
         401 | 403 | 404 => Err(
@@ -810,65 +850,114 @@ fn release_repository() -> Result<&'static str, String> {
 fn latest_release(
     api: &str,
     destination: &Path,
+    get_token: impl FnOnce() -> Option<String>,
     cancelled: impl Fn() -> bool + Copy,
 ) -> Result<(Option<Release>, Option<String>), StagingError> {
     let url = format!("{api}/releases/latest");
     let mut token = None;
-    let mut status = fetch(
-        &url,
+    let request =
+        |url: &str, token: Option<&str>| fetch_release_metadata(url, destination, token, cancelled);
+    let mut response = request(&url, None)?;
+    if response.status == 404 {
+        let repository = request(api, None)?;
+        if repository.status == 200 {
+            return Ok((None, None));
+        }
+        if repository.rate_limited {
+            response = repository;
+        }
+    }
+    if matches!(response.status, 401 | 403 | 404) {
+        token = get_token();
+        if cancelled() {
+            return Err("The update check was cancelled.".into());
+        }
+        if let Some(token) = token.as_deref() {
+            response = request(&url, Some(token))?;
+        }
+    }
+    if response.status == 404 && token.is_some() {
+        let repository = request(api, token.as_deref())?.check_rate_limit()?;
+        if repository == 200 {
+            return Ok((None, token));
+        }
+    }
+    let release = read_latest_release_response(response.check_rate_limit()?, destination)?;
+    Ok((Some(release), token))
+}
+
+struct MetadataResponse {
+    status: u16,
+    rate_limited: bool,
+}
+
+impl MetadataResponse {
+    fn check_rate_limit(self) -> Result<u16, StagingError> {
+        if self.rate_limited {
+            return Err(StagingError::RateLimited(self.status));
+        }
+        Ok(self.status)
+    }
+}
+
+fn fetch_release_metadata(
+    url: &str,
+    destination: &Path,
+    token: Option<&str>,
+    cancelled: impl Fn() -> bool,
+) -> Result<MetadataResponse, StagingError> {
+    let status = fetch(
+        url,
         destination,
-        None,
+        token,
         Response::Metadata,
         false,
         None,
         cancelled,
     )?;
-    if status == 404
-        && fetch(
-            api,
-            destination,
-            None,
-            Response::Metadata,
-            false,
-            None,
-            cancelled,
-        )? == 200
+    let rate_limited = status == 429 || (status == 403 && rate_limited_403(destination)?);
+    Ok(MetadataResponse {
+        status,
+        rate_limited,
+    })
+}
+
+fn rate_limited_403(destination: &Path) -> Result<bool, StagingError> {
+    let mut headers = Vec::new();
+    File::open(destination.with_extension("headers"))
+        .and_then(|file| {
+            file.take(MAX_RELEASE_RESPONSE_SIZE)
+                .read_to_end(&mut headers)
+        })
+        .map_err(|error| format!("Could not read the GitHub response headers ({error})."))?;
+    let headers = String::from_utf8_lossy(&headers);
+    // curl also dumps headers from intermediate redirects and proxy connections.
+    let final_response = headers
+        .rsplit("\r\n\r\n")
+        .find(|response| response.starts_with("HTTP/"))
+        .unwrap_or_default();
+    if final_response
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .any(|(name, value)| {
+            (name.eq_ignore_ascii_case("x-ratelimit-remaining") && value.trim() == "0")
+                || (name.eq_ignore_ascii_case("retry-after") && value.trim().parse::<u64>().is_ok())
+        })
     {
-        return Ok((None, None));
+        return Ok(true);
     }
-    if matches!(status, 401 | 403 | 404) {
-        token = github_token(cancelled);
-        if cancelled() {
-            return Err("The update check was cancelled.".into());
-        }
-        if let Some(token) = token.as_deref() {
-            status = fetch(
-                &url,
-                destination,
-                Some(token),
-                Response::Metadata,
-                false,
-                None,
-                cancelled,
-            )?;
-        }
-    }
-    if status == 404
-        && token.is_some()
-        && fetch(
-            api,
-            destination,
-            token.as_deref(),
-            Response::Metadata,
-            false,
-            None,
-            cancelled,
-        )? == 200
-    {
-        return Ok((None, token));
-    }
-    let release = read_latest_release_response(status, destination)?;
-    Ok((Some(release), token))
+    let body = fs::read(destination)
+        .map_err(|error| format!("Could not read the GitHub error response ({error})."))?;
+    Ok(serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|body| {
+            let message = body.get("message")?.as_str()?.to_ascii_lowercase();
+            Some(
+                message.contains("api rate limit exceeded")
+                    || message.contains("secondary rate limit"),
+            )
+        })
+        .unwrap_or(false))
 }
 
 fn read_latest_release_response(status: u16, destination: &Path) -> Result<Release, StagingError> {
@@ -891,28 +980,19 @@ fn release_for_version(
     cancelled: impl Fn() -> bool + Copy,
 ) -> Result<(Option<Release>, Option<String>), StagingError> {
     let url = format!("{api}/releases/tags/{}", offer.tag);
-    let request = |token| {
-        fetch(
-            &url,
-            destination,
-            token,
-            Response::Metadata,
-            false,
-            None,
-            cancelled,
-        )
-    };
+    let request = |token| fetch_release_metadata(&url, destination, token, cancelled);
     let mut token = None;
-    let mut status = request(None)?;
-    if matches!(status, 401 | 403 | 404) {
+    let mut response = request(None)?;
+    if matches!(response.status, 401 | 403 | 404) {
         token = get_token();
         if cancelled() {
             return Err("The update check was cancelled.".into());
         }
         if let Some(token) = token.as_deref() {
-            status = request(Some(token))?;
+            response = request(Some(token))?;
         }
     }
+    let status = response.check_rate_limit()?;
     if status == 404 {
         return Ok((None, token));
     }
@@ -977,15 +1057,8 @@ fn fetch_macos_previews(
     let mut releases = Vec::new();
     loop {
         let url = format!("{api}/releases?per_page={PAGE_SIZE}&page={page}");
-        let status = fetch(
-            &url,
-            destination,
-            token,
-            Response::Metadata,
-            false,
-            None,
-            &cancelled,
-        )?;
+        let status =
+            fetch_release_metadata(&url, destination, token, &cancelled)?.check_rate_limit()?;
         if status != 200 {
             return Err(
                 format!("GitHub could not check for macOS Previews (HTTP {status}).").into(),
@@ -1183,7 +1256,7 @@ fn update(
     installed_version: &Version,
     installation: &Installation,
     progress: Option<(Version, impl Fn(UpdateProgress))>,
-) -> Result<UpdateOutcome, String> {
+) -> Result<UpdateOutcome, UpdateError> {
     let Some(package) = package_for(std::env::consts::OS, std::env::consts::ARCH) else {
         return Ok(UpdateOutcome::UnsupportedInstall);
     };
@@ -1218,7 +1291,12 @@ fn update(
             || github_token(cancelled),
             cancelled,
         ),
-        None => latest_release(&api, &metadata.path().join("release.json"), cancelled),
+        None => latest_release(
+            &api,
+            &metadata.path().join("release.json"),
+            || github_token(cancelled),
+            cancelled,
+        ),
     };
     let release = release_result;
     let ((release, token), metadata) = retain_if_shutdown_unconfirmed(release, metadata)?;
@@ -1230,7 +1308,8 @@ fn update(
         if !offer.matches(&release, package) {
             return Err(format!(
                 "The Atelier {expected} release changed. Check for updates again."
-            ));
+            )
+            .into());
         }
         validate_selected_release(
             &release,
@@ -1368,7 +1447,7 @@ fn update(
             let _ = fs::remove_file(partial.parent().unwrap().join("manifest.json"));
             let _ = fs::remove_dir(partial.parent().unwrap());
         }
-        return Err(error);
+        return Err(error.into());
     }
     progress(UpdateProgress::Installing {
         version: version.clone(),
@@ -1407,7 +1486,7 @@ fn update(
 async fn run_update(
     window: tauri::WebviewWindow,
     request: Option<(Version, Channel<UpdateProgress>)>,
-) -> Result<UpdateOutcome, String> {
+) -> Result<UpdateOutcome, UpdateError> {
     if window.label() != "main" {
         return Err("Updates are available in the main window.".into());
     }
@@ -1485,7 +1564,7 @@ fn update_releases_url(
 }
 
 #[tauri::command]
-pub async fn check_for_update(window: tauri::WebviewWindow) -> Result<UpdateOutcome, String> {
+pub async fn check_for_update(window: tauri::WebviewWindow) -> Result<UpdateOutcome, UpdateError> {
     run_update(window, None).await
 }
 
@@ -1494,7 +1573,7 @@ pub async fn auto_update(
     window: tauri::WebviewWindow,
     expected_version: Version,
     on_progress: Channel<UpdateProgress>,
-) -> Result<UpdateOutcome, String> {
+) -> Result<UpdateOutcome, UpdateError> {
     run_update(window, Some((expected_version, on_progress))).await
 }
 
@@ -1519,6 +1598,7 @@ mod tests {
         path: &'static str,
         header: Option<&'static str>,
         status: u16,
+        response_headers: &'static str,
         body: &'static [u8],
     }
 
@@ -1554,9 +1634,10 @@ mod tests {
                 }
                 assert_eq!(matching_header, reply.header.is_some());
                 let mut response = format!(
-                    "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
                     reply.status,
-                    reply.body.len()
+                    reply.body.len(),
+                    reply.response_headers,
                 )
                 .into_bytes();
                 response.extend_from_slice(reply.body);
@@ -1564,6 +1645,59 @@ mod tests {
             }
         });
         (format!("http://{address}"), server)
+    }
+
+    #[test]
+    fn github_metadata_distinguishes_rate_limits_from_other_http_errors() {
+        let path = "/releases/latest";
+        for (status, response_headers, body, rate_limited) in [
+            (403, "X-RateLimit-Remaining: 0\r\n", b"".as_slice(), true),
+            (403, "Retry-After: 60\r\n", b"".as_slice(), true),
+            (
+                403,
+                "X-RateLimit-Remaining: 42\r\n",
+                br#"{"message":"You have exceeded a secondary rate limit."}"#.as_slice(),
+                true,
+            ),
+            (
+                403,
+                "",
+                br#"{"message":"API rate limit exceeded for 127.0.0.1."}"#.as_slice(),
+                true,
+            ),
+            (
+                403,
+                "X-RateLimit-Remaining: 42\r\n",
+                br#"{"message":"Resource not accessible."}"#.as_slice(),
+                false,
+            ),
+            (429, "", b"".as_slice(), true),
+            (503, "Retry-After: 60\r\n", b"".as_slice(), false),
+        ] {
+            let stage = tempfile::tempdir().unwrap();
+            let destination = stage.path().join("release.json");
+            let (api, server) = serve_responses(vec![HttpReply {
+                path,
+                header: None,
+                status,
+                response_headers,
+                body,
+            }]);
+            let response = latest_release(&api, &destination, || None, || false);
+            let error = match retain_if_shutdown_unconfirmed(response, stage) {
+                Err(error) => serde_json::to_value(error).unwrap(),
+                Ok(_) => panic!("HTTP {status} was accepted as release metadata"),
+            };
+            server.join().unwrap();
+            if rate_limited {
+                assert_eq!(error, serde_json::json!({"githubRateLimitStatus": status}));
+            } else {
+                assert_eq!(
+                    error,
+                    format!("GitHub could not check for updates (HTTP {status}).")
+                );
+            }
+        }
     }
 
     #[test]
@@ -1580,6 +1714,7 @@ mod tests {
                     path: BARE,
                     header: None,
                     status: 404,
+                    response_headers: "",
                     body: b"",
                 });
             }
@@ -1587,6 +1722,7 @@ mod tests {
                 path: BARE,
                 header: private.then_some("Authorization: Bearer fixture"),
                 status: 200,
+                response_headers: "",
                 body: RELEASE,
             });
             let (api, server) = serve_responses(replies);
@@ -1623,6 +1759,7 @@ mod tests {
                 path: PATH,
                 header: Some("Range: bytes=4-"),
                 status,
+                response_headers: "",
                 body: if status == 200 {
                     PAYLOAD
                 } else {
@@ -1634,6 +1771,7 @@ mod tests {
                     path: PATH,
                     header: None,
                     status: 200,
+                    response_headers: "",
                     body: PAYLOAD,
                 });
             }
