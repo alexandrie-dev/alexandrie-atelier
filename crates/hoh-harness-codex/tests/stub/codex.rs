@@ -37,6 +37,14 @@ fn log(value: &Value) {
     file.write_all(format!("{value}\n").as_bytes()).unwrap();
 }
 
+fn history_turn(seconds: i64, prompt: &str, answer: &str) -> Value {
+    json!({"id": format!("fixture-{seconds}"), "status":"completed", "startedAt":seconds,
+    "completedAt":seconds, "items":[
+        {"type":"userMessage","content":[{"type":"text","text":prompt}]},
+        {"type":"agentMessage","text":answer},
+    ]})
+}
+
 fn finish_turn(status: &str) {
     let scenario = std::env::var("CODEX_STUB_SCENARIO").unwrap_or_default();
     if status == "completed" && scenario == "malformed-agent-delta" {
@@ -558,7 +566,46 @@ fn main() {
                     send(json!({"id":id,"result":{"sourceTurnId":expected,"text":text}}));
                 }
             }
+            Some("thread/turns/list") if scenario.starts_with("shared-history") => {
+                let params = &message["params"];
+                assert_eq!(params["threadId"], "thread-stub");
+                assert_eq!(params["itemsView"], "summary");
+                assert_eq!(params["sortDirection"], "desc");
+                assert_eq!(params["limit"], 20);
+                if scenario == "shared-history-legacy" {
+                    send(json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}));
+                } else if params["cursor"].is_null() {
+                    let pending = |id, status, seconds| json!({
+                        "id": id, "status": status, "startedAt": seconds, "items": [
+                            {"type":"userMessage","content":[{"type":"text","text":"already recorded prompt"}]}
+                        ]
+                    });
+                    send(json!({"id":id,"result":{"data":[
+                        pending("still-running", "inProgress", 1053),
+                        pending("failed-native", "failed", 1052),
+                        history_turn(1051, "external question two", "external answer two")
+                    ],"nextCursor":"older"}}));
+                } else {
+                    assert_eq!(params["cursor"], "older");
+                    send(json!({"id":id,"result":{"data":[
+                        history_turn(1050, "external question one", "external answer one"),
+                        history_turn(1049, "already in Atelier", "already shown")
+                    ],"nextCursor":"stop-at-local-turn"}}));
+                }
+            }
+            Some("thread/read") if scenario == "shared-history-legacy" => {
+                assert_eq!(message["params"], json!({"threadId":"thread-stub","includeTurns":true}));
+                send(json!({"id":id,"result":{"thread":{"id":"thread-stub","turns":[
+                    history_turn(1049, "already in Atelier", "already shown"),
+                    history_turn(1050, "external question one", "external answer one"),
+                    history_turn(1051, "external question two", "external answer two"),
+                ]}}}));
+            }
             Some("thread/resume") => {
+                if scenario == "shared-history-active-writer" && !Path::new(&std::env::var("CODEX_STUB_RELEASE").unwrap()).exists() {
+                    send(json!({"id":id,"error":{"code":-32600,"message":"thread thread-stub already has an active writer"}}));
+                    continue;
+                }
                 if scenario == "resume-crash" {
                     eprintln!("dependency not found; credential sk-abcdefghijklmnopqrstuv");
                     std::process::exit(17);

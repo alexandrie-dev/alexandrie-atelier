@@ -2589,6 +2589,66 @@ async fn resume_maps_an_explicit_missing_thread_error() {
 }
 
 #[tokio::test]
+async fn shared_history_pages_or_falls_back_without_acquiring_the_writer() {
+    use hoh_external_harness::SharedHistoryMessage;
+
+    for scenario in ["shared-history-active-writer", "shared-history-legacy"] {
+        let temp = TempDir::new().unwrap();
+        let (harness, log) = harness(&temp, scenario);
+        let read = harness
+            .read_shared_history("thread-stub".into(), 1_049_500)
+            .await
+            .unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(
+            read[0].messages,
+            [
+                SharedHistoryMessage::User("external question one".into()),
+                SharedHistoryMessage::Assistant("external answer one".into())
+            ]
+        );
+        assert_eq!(
+            read[1].messages,
+            [
+                SharedHistoryMessage::User("external question two".into()),
+                SharedHistoryMessage::Assistant("external answer two".into())
+            ]
+        );
+        let ops = lines(&log);
+        assert!(ops.iter().all(|op| !matches!(
+            op["method"].as_str(),
+            Some("thread/start" | "thread/resume" | "turn/start")
+        )));
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op["method"] == "thread/turns/list")
+                .count(),
+            if scenario.ends_with("legacy") { 1 } else { 2 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_active_writer_refuses_resume_without_rebinding_the_thread() {
+    let temp = TempDir::new().unwrap();
+    let (harness, log) = harness(&temp, "shared-history-active-writer");
+    let resume = || start_params(&temp, Some("thread-stub".into()));
+    let first = harness
+        .start_or_resume(resume())
+        .await
+        .err()
+        .expect("writer conflict");
+    assert_eq!(first.code, code::THREAD_IN_USE);
+    assert!(first.message.contains("another app"));
+    fs::write(log.with_extension("release"), "").unwrap();
+    let second = harness.start_or_resume(resume()).await.unwrap();
+    assert!(second.result.resumed);
+    assert_eq!(second.result.native_session_id.as_ref(), "thread-stub");
+    second.session.terminate(Duration::from_millis(100)).await;
+    assert!(lines(&log).iter().all(|op| op["method"] != "thread/start"));
+}
+
+#[tokio::test]
 async fn resume_rejects_a_different_returned_thread_without_rebinding() {
     let temp = TempDir::new().unwrap();
     let (harness, _) = harness(&temp, "resume-mismatch");

@@ -47,6 +47,8 @@ pub mod code {
     pub const NOT_INSTALLED: &str = "not-installed";
     /// `resume` named a native session the harness no longer has.
     pub const SESSION_NOT_FOUND: &str = "session-not-found";
+    /// A different application holds the native thread's write lease.
+    pub const THREAD_IN_USE: &str = "native-thread-in-use";
     /// The peer broke the contract (bad frame, unknown version, unexpected answer).
     pub const PROTOCOL: &str = "protocol-error";
     /// A bounded harness operation did not answer before its deadline.

@@ -3636,6 +3636,135 @@ async fn sdk_stop_targets_the_claimed_prompt_even_after_new_queue_receipts() {
 }
 
 #[tokio::test]
+async fn reopening_restores_shared_history_through_the_window_without_a_native_writer() {
+    use hoh_external_harness::{SharedHistoryMessage, SharedHistoryTurn};
+
+    struct HistoryHarness {
+        stub: StdioHarness,
+        external_start: Option<i64>,
+    }
+
+    impl ExternalHarness for HistoryHarness {
+        fn discover(&self) -> BoxFuture<'static, HarnessResult<Discovery>> {
+            self.stub.discover()
+        }
+
+        fn start_or_resume(
+            &self,
+            params: StartParams,
+        ) -> BoxFuture<'static, HarnessResult<Started>> {
+            self.stub.start_or_resume(params)
+        }
+
+        fn read_shared_history(
+            &self,
+            native_session_id: String,
+            after_ms: i64,
+        ) -> BoxFuture<'static, HarnessResult<Vec<SharedHistoryTurn>>> {
+            assert_eq!(native_session_id, "native-1");
+            let start = self.external_start;
+            Box::pin(async move {
+                let Some(started_at) = start else {
+                    return Err(HarnessFailure::new(code::IO, "test transcript failure"));
+                };
+                Ok((started_at > after_ms)
+                    .then(|| SharedHistoryTurn {
+                        started_at,
+                        completed_at: started_at + 100,
+                        messages: vec![
+                            SharedHistoryMessage::User("A followed-up question".into()),
+                            SharedHistoryMessage::Assistant("An external answer".into()),
+                        ],
+                    })
+                    .into_iter()
+                    .collect())
+            })
+        }
+    }
+
+    let dirs = dirs();
+    let register = |window: &Window, external_start| {
+        let stub = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+            program: PathBuf::from(STUB),
+            args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+            ..ProcessSpec::default()
+        }));
+        window
+            .base
+            .harnesses
+            .register(
+                &window.base.ctx,
+                "history-test",
+                Arc::new(HistoryHarness {
+                    stub,
+                    external_start,
+                }),
+            )
+            .unwrap()
+    };
+    let first = window(&dirs, quick(), Host::Allows, |_| {}).await;
+    let _registration = register(&first, None);
+    let id = "shared-history";
+    let mut options = first.base.options();
+    options.provider = Some(Live::Value("history-test".into()));
+    let agent = first.base.create_with(id, options).await;
+    turn(&agent, "hello").await;
+    let last = agent
+        .session()
+        .snapshot_events(None, None)
+        .into_iter()
+        .find(|event| event.event_type() == "turn/end")
+        .unwrap()
+        .time();
+    assert_eq!(counter(&dirs, "starts"), 1);
+    first.close().await;
+
+    // A provider read failure leaves the existing journal available. The next restart recovers
+    // both external messages, and the following one neither duplicates them nor reserves a writer.
+    for (timestamp, expected_turns) in [(None, 1), (Some(last + 1000), 2), (Some(last + 1000), 2)] {
+        let reopened = window(&dirs, quick(), Host::Allows, |_| {}).await;
+        let _registration = register(&reopened, timestamp);
+        reopened
+            .call("session/resume", json!({"sessionId": id}))
+            .await
+            .unwrap();
+        let result = reopened
+            .call("session/events", json!({"sessionId": id, "limit": 100}))
+            .await
+            .unwrap();
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "turn/end")
+                .count(),
+            expected_turns
+        );
+        assert_eq!(counter(&dirs, "starts"), 1);
+        if expected_turns == 2 {
+            for (event_type, path, text) in [
+                (
+                    "user/message",
+                    "/data/content/0/text",
+                    "A followed-up question",
+                ),
+                (
+                    "assistant/message",
+                    "/data/message/content/0/text",
+                    "An external answer",
+                ),
+            ] {
+                assert!(events.iter().any(|event| {
+                    event["type"] == event_type
+                        && event.pointer(path).and_then(Value::as_str) == Some(text)
+                }));
+            }
+        }
+        reopened.close().await;
+    }
+}
+
+#[tokio::test]
 async fn window_reads_only_the_selected_commands_redacted_live_output() {
     let dirs = dirs();
     let window = window(&dirs, quick(), Host::Allows, |_| {}).await;

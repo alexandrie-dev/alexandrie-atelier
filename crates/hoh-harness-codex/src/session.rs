@@ -23,6 +23,7 @@ use crate::permissions::{ModeSettings, Requirements, permission_override_failure
 use crate::title::{self, TitleLauncher, TitleRoute};
 
 mod goal;
+mod history;
 mod subagents;
 use goal::{GoalState, PendingGoalObservation};
 
@@ -544,7 +545,12 @@ impl CodexSession {
         };
         let result = session.request(method, params).await.map_err(|failure| {
             let failure = permission_override_failure(failure);
-            if resumed
+            if resumed && failure.message.contains("already has an active writer") {
+                HarnessFailure::new(
+                    code::THREAD_IN_USE,
+                    "This Codex chat is open in another app. Close the chat there or exit that app, then retry here.",
+                )
+            } else if resumed
                 && failure.code == code::HARNESS
                 && (failure.message.contains("not found")
                     || failure.message.contains("No rollout found")

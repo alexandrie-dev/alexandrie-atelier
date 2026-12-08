@@ -17,6 +17,20 @@ use crate::{ProcessSpec, Supervisor, SupervisorLimits};
 
 pub type HarnessResult<T> = Result<T, HarnessFailure>;
 
+/// A finished turn read from the provider's shared transcript.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedHistoryTurn {
+    pub started_at: i64,
+    pub completed_at: i64,
+    pub messages: Vec<SharedHistoryMessage>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SharedHistoryMessage {
+    User(String),
+    Assistant(String),
+}
+
 pub struct AccountLimits {
     pub windows: Vec<crate::ExecutorLimitWindow>,
     pub reset_credits: Option<crate::ExecutorResetCredits>,
@@ -130,6 +144,15 @@ pub trait ExternalHarness: Send + Sync + 'static {
             code::POLICY_UNAVAILABLE,
             "This provider does not support earned quota resets.",
         ))))
+    }
+
+    /// Read completed native messages without resuming the thread or acquiring its writer.
+    fn read_shared_history(
+        &self,
+        _native_session_id: String,
+        _after_ms: i64,
+    ) -> BoxFuture<'static, HarnessResult<Vec<SharedHistoryTurn>>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     /// Start a native session for one HoH session, or continue `params.resume`. A `resume` the

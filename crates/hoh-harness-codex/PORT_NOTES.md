@@ -44,3 +44,12 @@ of the parent conversation. Older journals retain the assignment and any reporte
 Process retirement records an interruption for any subagents still active in the journal.
 An edited chat settles inherited active subagents at its fork boundary.
 Cold recovery also settles active records left by an engine crash.
+
+## Shared chat history
+
+When Atelier restores a saved chat, it reads completed native turns after the last
+turn recorded in the local journal. It imports the prompts and replies using the
+read-only `thread/turns/list` summary, with `thread/read` as a fallback for older
+Codex binaries. If the provider read fails, Atelier opens the saved journal.
+A separate app-server can keep the thread's write lease while Atelier reads it. To send
+a turn in Atelier, release the lease from the other application and retry.

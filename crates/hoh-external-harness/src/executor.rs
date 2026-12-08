@@ -462,15 +462,31 @@ async fn restore(
     seed.extend(added);
     let native = recorded_native(&seed);
     let count = seed.len();
-    let session = shared.sessions.prepare(
-        Some(id.clone()),
-        PrepareSessionOptions::Restored(RestoredSessionOptions {
-            seed,
-            meta: serde_json::to_value(handle.header())?,
-            inherited_event_count: handle.inherited_event_count(),
-            event_state: read.event_state,
-        }),
-    )?;
+    let prepare = |seed| -> Result<Session, BoxError> {
+        Ok(shared.sessions.prepare(
+            Some(id.clone()),
+            PrepareSessionOptions::Restored(RestoredSessionOptions {
+                seed,
+                meta: serde_json::to_value(handle.header())?,
+                inherited_event_count: handle.inherited_event_count(),
+                event_state: read.event_state,
+            }),
+        )?)
+    };
+    if let Some(native) = &native {
+        let recovered = crate::history::recover(shared, &seed, native).await;
+        if !recovered.is_empty() {
+            let restored = seed.iter().cloned().chain(recovered).collect();
+            match prepare(restored) {
+                // The normal restore path persists the validated suffix before publishing it.
+                Ok(session) => return Ok((session, count, Some(native.clone()))),
+                Err(error) => shared.ctx.logger().debug(format_args!(
+                    "could not restore the shared transcript: {error}"
+                )),
+            }
+        }
+    }
+    let session = prepare(seed)?;
     Ok((session, count, native))
 }
 

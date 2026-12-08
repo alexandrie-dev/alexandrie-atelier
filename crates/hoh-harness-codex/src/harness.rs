@@ -12,7 +12,8 @@ use hoh_external_harness::{
     AccessMode, AccountLimits, AuthState, Discovery, ExecutorLimitWindow,
     ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorResetCredits, ExternalHarness,
     HarnessCommand, HarnessCommands, HarnessEffort, HarnessFailure, HarnessModel, HarnessPolicy,
-    HarnessResult, ProcessSpec, StartParams, StartResult, Started, Supervisor, SupervisorLimits,
+    HarnessResult, ProcessSpec, SharedHistoryTurn, StartParams, StartResult, Started, Supervisor,
+    SupervisorLimits,
     VersionStatus, code,
 };
 use serde_json::{Value, json};
@@ -501,6 +502,27 @@ impl ExternalHarness for CodexHarness {
                 skills: skills_from(&result, cwd_string)?,
                 skills_error: None,
             })
+        })
+    }
+
+    fn read_shared_history(
+        &self,
+        native_session_id: String,
+        after_ms: i64,
+    ) -> BoxFuture<'static, HarnessResult<Vec<SharedHistoryTurn>>> {
+        let config = self.config.clone();
+        Box::pin(async move {
+            let config = config.with_installation().await?;
+            let cwd = std::env::temp_dir();
+            let supervisor = spawn(&config, &cwd)?;
+            CodexSession::read_shared_history(
+                supervisor,
+                config.request_timeout,
+                cwd.to_string_lossy().into_owned(),
+                &native_session_id,
+                after_ms,
+            )
+            .await
         })
     }
 

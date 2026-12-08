@@ -18,9 +18,10 @@ pub mod contract;
 mod entries;
 mod executor;
 mod harness;
+mod history;
 mod queued_prompts;
-mod skills;
 pub mod redact;
+mod skills;
 mod stdio;
 pub mod supervisor;
 mod trust;
@@ -44,8 +45,9 @@ use serde::{Deserialize, Serialize};
 pub use contract::*;
 pub use executor::BINDING_RECORD;
 pub use harness::{
-    AccountLimits, ExternalHarness, HarnessResult, HarnessSession, Started, TitleRequest,
-    TitleRouteBinding, TitleWorkspace, title_route_digest,
+    AccountLimits, ExternalHarness, HarnessResult, HarnessSession, SharedHistoryMessage,
+    SharedHistoryTurn, Started, TitleRequest, TitleRouteBinding, TitleWorkspace,
+    title_route_digest,
 };
 pub use hoh_protocol::{
     ExecutorLimitWindow, ExecutorLimitsResetParams, ExecutorLimitsResetResult, ExecutorResetCredits,
