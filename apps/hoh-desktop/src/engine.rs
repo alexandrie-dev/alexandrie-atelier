@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    ffi::OsString,
     io::{self, BufReader},
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
@@ -160,6 +161,7 @@ impl ProcessConfig {
         generation: u64,
         inbox: mpsc::Sender<Message>,
     ) -> Result<Box<dyn Transport>, String> {
+        configure_inherited_environment(&mut command, std::env::vars_os());
         command
             .envs(
                 self.env
@@ -179,11 +181,6 @@ impl ProcessConfig {
                     .map_err(|_| "Не удалось открыть журнал ошибок Помощника".to_owned())?,
                 None => Stdio::null(),
             });
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("TELEGRAM_") {
-                command.env_remove(name);
-            }
-        }
         let mut child = command
             .spawn()
             .map_err(|error| spawn_problem(error.kind()))?;
@@ -225,6 +222,35 @@ impl ProcessConfig {
             disconnected,
             closed: None,
         }))
+    }
+}
+
+fn configure_inherited_environment(
+    command: &mut Command,
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+) {
+    for (name, value) in inherited {
+        if name.to_string_lossy().starts_with("TELEGRAM_") {
+            command.env_remove(name);
+        } else if cfg!(target_os = "linux")
+            && (name.to_str().is_none() || value.to_str().is_none())
+            && !command.get_envs().any(|(key, _)| key == name)
+        {
+            // A shell can export the desktop's raw launch path in `_` or `PATH`.
+            // Codex uses Rust's UTF-8-only environment iterator when preparing tools.
+            if name == "PATH" {
+                let paths: Vec<_> = std::env::split_paths(&value)
+                    .filter(|path| path.to_str().is_some())
+                    .collect();
+                if !paths.is_empty()
+                    && let Ok(path) = std::env::join_paths(paths)
+                {
+                    command.env(name, path);
+                    continue;
+                }
+            }
+            command.env_remove(name);
+        }
     }
 }
 struct StdioTransport {
@@ -930,6 +956,39 @@ mod process_shutdown_tests {
 #[cfg(all(test, unix))]
 mod telegram_environment_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn engine_drops_non_utf8_launcher_environment_and_keeps_valid_path_entries() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let legacy_dir = OsStr::from_bytes(b"/tmp/\xc7\xe0\xe3\xf0\xf3\xe7\xea\xe8");
+        let launcher = PathBuf::from(legacy_dir).join("hoh-desktop");
+        let valid_path = PathBuf::from("/tmp/Загрузки/Codex");
+        let path = std::env::join_paths([PathBuf::from(legacy_dir), valid_path.clone()]).unwrap();
+        let invalid_name = OsStr::from_bytes(b"HOH_PATH_\xff");
+        let mut command = Command::new(&launcher);
+
+        configure_inherited_environment(
+            &mut command,
+            [
+                ("_".into(), launcher.clone().into_os_string()),
+                (invalid_name.into(), "example".into()),
+                ("PATH".into(), path),
+                ("HOME".into(), "/tmp/Загрузки".into()),
+            ],
+        );
+
+        let edits: HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(edits.get(OsStr::new("_")), Some(&None));
+        assert_eq!(edits.get(invalid_name), Some(&None));
+        assert_eq!(
+            edits.get(OsStr::new("PATH")),
+            Some(&Some(valid_path.as_os_str()))
+        );
+        assert!(!edits.contains_key(OsStr::new("HOME")));
+        assert_eq!(command.get_program(), launcher.as_os_str());
+    }
 
     #[test]
     fn repeated_early_exit_keeps_terminal_failure_visible() {
