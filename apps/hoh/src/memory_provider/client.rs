@@ -323,7 +323,7 @@ impl ProviderClient {
                     if status != 200 {
                         return Err("Managed memory provider rejected the lookup".into());
                     }
-                    Ok(serde_json::from_value(data.unwrap_or_default())?)
+                    Ok::<_, Error>(serde_json::from_value(data.unwrap_or_default())?)
                 }
                 #[cfg(unix)]
                 Transport::Socket {
