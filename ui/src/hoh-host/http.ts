@@ -10,13 +10,14 @@ export const HOH_SCOPES = [
 ] as const;
 
 interface LocalCapabilities {
+  readonly lanClient?: boolean;
   readonly canSaveWorkspacePlan?: boolean;
   readonly canEditWorkspaceText?: boolean;
   readonly localGitWrite?: boolean;
   readonly localTerminal?: boolean;
 }
 
-export function authSessionState({ canSaveWorkspacePlan, canEditWorkspaceText, localGitWrite, localTerminal }: LocalCapabilities = {}) {
+export function authSessionState({ lanClient, canSaveWorkspacePlan, canEditWorkspaceText, localGitWrite, localTerminal }: LocalCapabilities = {}) {
   return {
     authenticated: true,
     auth: {
@@ -26,7 +27,7 @@ export function authSessionState({ canSaveWorkspacePlan, canEditWorkspaceText, l
       sessionCookieName: 'hoh_session',
     },
     scopes: [
-      ...HOH_SCOPES,
+      ...(lanClient ? ['orchestration:read', 'orchestration:operate'] : HOH_SCOPES),
       ...(canSaveWorkspacePlan || canEditWorkspaceText ? ['filesystem:write'] : []),
       ...(localGitWrite ? ['source-control:write'] : []),
       ...(localTerminal ? ['terminal:read', 'terminal:operate'] : []),
@@ -41,11 +42,22 @@ const json = (status: number, body: unknown) =>
 /** The answer of the HoH environment to one HTTP request. */
 export function hohHttpResponse(method: string, pathname: string, platform?: EnvironmentPlatform, capabilities?: LocalCapabilities): Response {
   if (method === 'GET' && pathname === '/api/auth/session') return json(200, authSessionState(capabilities));
-  if (method === 'GET' && pathname === '/.well-known/t3/environment') return json(200, environmentDescriptor(platform));
+  if (method === 'GET' && pathname === '/.well-known/t3/environment') {
+    const descriptor = environmentDescriptor(platform);
+    return json(200, capabilities?.lanClient ? lanDescriptor(descriptor) : descriptor);
+  }
   // Client tracing: accepted and dropped, nothing leaves the window.
   if (pathname.startsWith('/api/observability/')) return json(200, {});
   // Shell and thread snapshots, uploads, previews: the socket has them (or the feature is hidden).
   return new Response(null, { status: 503 });
+}
+
+export function lanDescriptor<T extends { capabilities: object }>(descriptor: T) {
+  const { capabilities: _local, ...environment } = descriptor;
+  return {
+    ...environment,
+    capabilities: { connectionProbe: true, threadForceStop: true, commandOutputStreaming: true },
+  };
 }
 
 /** Replace `globalThis.fetch` for the HoH environment's origin. Returns a function that restores it. */

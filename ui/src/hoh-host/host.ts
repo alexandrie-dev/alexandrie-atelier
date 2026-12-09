@@ -50,6 +50,7 @@ import { isNativeSubagentThreadId, nativeSubagentRoute } from './native-subagent
 import { delegatedMessageId, delegatedThreadId } from './delegated-tasks.ts';
 import type { ExecutorAccessGetResult, ExecutorPromptSuggestionResult, SessionChatTitle, SessionChatTitleSetResult, SessionDelegatedCompletionWakeResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
 import { RpcFailure, type Handlers, type StreamSink } from './wire.ts';
+import { lanDescriptor } from './http.ts';
 import { readDurabilityWarning, readThreadWorktree, ThreadMetadataStore, threadTag, type ThreadMetadata, type ThreadOrganization, type ThreadWorktree } from './thread-metadata.ts';
 import { applyPendingWindowTransfer, mergeProjectSnapshots, STORAGE_CORRUPT_BACKUP_KEY, STORAGE_KEY, STORAGE_WARNING_EVENT } from './local-transfer.ts';
 import {
@@ -128,6 +129,10 @@ interface HomeDisposition {
 
 /** The reasoning level goes to the engine as `effort` of `session/prompt` (agreed with the engine's writer). */
 const effortParam = (effort: string | null) => effort ? { effort } : {};
+const lanId = (value: unknown) => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+const lanText = (message: { text?: unknown; context?: { records?: unknown[] }; attachments?: unknown[] } | undefined) =>
+  typeof message?.text === 'string' && message.text.length <= 64 * 1024 && !!message.text.trim()
+    && !message.attachments?.length && !message.context?.records?.length;
 const isInteractionMode = (value: unknown): value is T3InteractionMode => value === 'default' || value === 'plan';
 const interactionModeOf = (value: unknown): T3InteractionMode => {
   if (value === undefined) return 'default';
@@ -3793,36 +3798,47 @@ export class HohHost {
     }
   }
 
-  private config() {
-    const defaultExecutor = this.defaultExecutor();
-    const bindings = this.localSettings?.keybindingState();
-    return serverConfig({
+  private config(lan = false) {
+    const localExecutor = this.defaultExecutor();
+    const defaultExecutor = lan && isFullAccessExecutor(localExecutor)
+      ? HOH_EXECUTORS.find(executor => !isFullAccessExecutor(executor) && this.readyProvider(executor)) ?? 'codex'
+      : localExecutor;
+    const bindings = lan ? undefined : this.localSettings?.keybindingState();
+    const config = serverConfig({
       cwd: this.workspaceRoot,
       localWorktrees: this.supportsWorktrees(),
       localGitWrite: this.supportsGitWrite(),
       localPullRequestLinks: this.supportsPullRequestLinks(),
       localProjectIcons: this.supportsProjectIcons(),
-      newProjectsRoot: this.newProjectsRoot,
+      newProjectsRoot: lan ? undefined : this.newProjectsRoot,
       platform: this.platform,
-      availableEditors: this.availableEditors,
+      availableEditors: lan ? [] : this.availableEditors,
       claudeDiscovery: this.discoveries.claude,
       codexDiscovery: this.discoveries.codex,
       fullAccessDiscovery: this.discoveries,
       discoveryFailures: this.discoveryFailures,
       checkedAt: this.checkedAt,
-      defaultMode: this.defaultMode,
+      defaultMode: lan ? 'confirm' : this.defaultMode,
       defaultInstanceId: instanceOf(defaultExecutor),
       defaultModel: this.model(defaultExecutor),
       accessKnown: this.mode !== null,
-      settingsOverrides: this.settingsOverrides,
-      windowPreferences: this.localSettings?.windowPreferences(),
+      settingsOverrides: lan ? undefined : this.settingsOverrides,
+      windowPreferences: lan ? undefined : this.localSettings?.windowPreferences(),
       keybindings: bindings?.keybindings,
       keybindingsConfigPath: bindings?.path,
       issues: bindings?.issues,
-      sessionDiagnostics: this.sessionDiagnostics,
-      ...(this.sessionListFailure ? { sessionListFailure: this.sessionListFailure } : {}),
+      sessionDiagnostics: lan ? [] : this.sessionDiagnostics,
+      ...(!lan && this.sessionListFailure ? { sessionListFailure: this.sessionListFailure } : {}),
       now: this.iso(),
     });
+    if (!lan) return config;
+    return {
+      ...config, environment: lanDescriptor(config.environment),
+      providers: config.providers.map(provider => ({
+        ...provider, slashCommands: [], skills: [], supportsFreshContext: false,
+        supportedRuntimeModes: provider.supportedRuntimeModes.filter(mode => mode === 'approval-required'),
+      })),
+    };
   }
 
   private settings() {
@@ -4197,6 +4213,7 @@ export class HohHost {
     interactionMode?: unknown,
     automaticTitle?: boolean,
     workspaceStrategy?: WorktreeStrategy,
+    lan?: AbortSignal,
   ) {
     const interaction = interactionModeOf(interactionMode);
     this.requireReadyProviderForNewChat();
@@ -4207,6 +4224,7 @@ export class HohHost {
     this.failedLocalImageContexts.delete(threadId);
     try {
       return await this.withSelectionMutation(async () => {
+        lan?.throwIfAborted();
         const executor = executorOf(providerInstanceId ?? instanceOf(this.defaultExecutor()));
         this.requireInteraction(executor, interaction);
         if (isFullAccessExecutor(executor) && mode !== 'full-access') throw new Error(fullAccessRequired(executor));
@@ -4216,6 +4234,7 @@ export class HohHost {
         if (this.stopped || processGeneration !== this.accessProcessGeneration) throw new Error(this.accessError ?? 'Executor access mode is unknown while the engine is unavailable.');
         const already = this.threads.get(threadId);
         if (already) {
+          if (lan) throw new Error('This chat already exists. Open it to continue.');
           if (typeof projectId === 'string' && projectId !== already.projectId) {
             throw new Error('A conversation cannot change its project folder. Start a new chat.');
           }
@@ -4232,17 +4251,32 @@ export class HohHost {
           throw new Error('This draft already has a worktree. Select it before resuming the draft.');
         }
         const worktree = workspaceStrategy ? await this.prepareThreadWorktree(threadId, folder, workspaceStrategy) : null;
-        await this.applyModelLocked(executor, chosenModel);
+        if (lan) {
+          const access: ExecutorAccessGetResult = await this.engine.request('hoh/executor/access/get', { executor });
+          const persisted = await this.readSessionSummary(threadId);
+          lan.throwIfAborted();
+          if (persisted || this.threads.has(threadId)) throw new Error('This chat already exists. Open it to continue.');
+          if (access.selected.executor !== executor || access.selected.model !== chosenModel) {
+            throw new Error('Choose a different agent or model on the host before starting this chat.');
+          }
+          if (folder && (this.folders.get(folder.id) !== folder || folder.archivedAt !== null)) {
+            throw new Error('This project is unavailable.');
+          }
+        } else {
+          await this.applyModelLocked(executor, chosenModel);
+        }
         // working-directory/get creates the SDK session. Keep select → create → binding check →
         // per-session access under this lock: the engine's global selection must not be changed by
         // another Claude/Codex launch in between.
         const directory = await this.engine.request('session/working-directory/get', { sessionId: threadId });
+        lan?.throwIfAborted();
         this.resumedSessions.add(threadId);
         this.setWorkspaceRoot(directory?.cwd);
         const bound = await this.engine.request('hoh/executor/access/get', { executor, sessionId: threadId });
         if (bound?.session?.executor !== executor || bound?.session?.model !== chosenModel) {
           throw new Error('The engine bound the new conversation to a different executor or model. The message was not sent.');
         }
+        lan?.throwIfAborted();
         if (worktree) {
           await this.bindThreadWorktree(threadId, worktree);
         } else if (folder) {
@@ -4272,6 +4306,7 @@ export class HohHost {
         thread.cwd = worktree?.path ?? (folder ? folder.workspaceRoot : folderPath(directory?.cwd) || null);
         thread.loaded = true;
         await this.requireAccess();
+        lan?.throwIfAborted();
         await this.setSessionMode(thread, chosenMode, processGeneration);
         const verified = await this.engine.request('hoh/executor/access/get', { executor, sessionId: threadId });
         if (verified?.session?.executor !== executor || verified?.session?.model !== chosenModel || verified?.session?.runtimeMode !== thread.mode) {
@@ -4836,13 +4871,13 @@ export class HohHost {
    * Send the staged attachments and prompt. The engine admits the bytes to its attachment store
    * before giving the prompt to the selected harness.
    */
-  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false) {
+  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal) {
     if (!thread.builtin) await this.requireAccess();
     if (!this.sessionAccessKnown.has(thread.id)) await this.notificationAccess.get(thread.id);
     if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) {
       throw new Error('The prompt was cancelled before sending.');
     }
-    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext);
+    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext, lan);
   }
 
   private async promptContext(reference: ChatContextReference, limit: number) {
@@ -4971,7 +5006,7 @@ export class HohHost {
     this.changed(thread.id);
   }
 
-  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false) {
+  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal) {
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
     this.requireWorktreeAvailable(thread.worktree);
@@ -4987,6 +5022,7 @@ export class HohHost {
     const userText = stripAttachedImageReferences(text, imageIds, context);
     const expanded = edit?.context ?? await expandLocalPromptContext(userText, text, context?.records, (reference, limit) => this.promptContext(reference, limit));
     if (thread.worktree) await this.requireThreadWorktree(thread);
+    lan?.throwIfAborted();
     if (this.deletingThreads.has(thread.id) || this.threads.get(thread.id) !== thread) throw new Error('This chat is no longer available.');
     if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) throw new Error('The prompt was cancelled before sending.');
     const titleInput = !edit && thread.automaticTitlePending && this.canApplyEngineTitle(thread)
@@ -6529,7 +6565,7 @@ export class HohHost {
     return { sequence: this.sequence };
   }
 
-  private async launch(input: Record<string, any>) {
+  private async launch(input: Record<string, any>, lan?: AbortSignal) {
     const stopGeneration = this.stopGeneration;
     // Validate the restrictive interaction choice before startup/loading can read or mutate the
     // engine. In particular, an invalid mode must not widen global access on an existing thread.
@@ -6540,6 +6576,7 @@ export class HohHost {
       if (isNativeSubagentThreadId(threadId)) throw new Error('This provider subagent chat is read-only.');
       await this.start();
       const existing = await this.loaded(threadId);
+      if (lan && existing) throw new Error('This chat already exists. Open it to continue.');
       if (!existing) this.requireReadyProviderForNewChat();
       const requestedExecutor = executorOf(input.modelSelection?.instanceId ?? instanceOf(this.defaultExecutor()));
       this.requireInteraction(requestedExecutor, interactionMode);
@@ -6556,7 +6593,7 @@ export class HohHost {
         if (this.autoTitlesEnabled) title = openingChatTitle(title) || openingChatTitle(message.text) || undefined;
         else if (typeof title !== 'string' || !title.trim()) title = titleSource(message.text).split('\n', 1)[0].slice(0, 80);
       }
-      const thread = existing ?? await this.createThread(threadId, title, input.modelSelection?.model, input.runtimeMode, input.projectId, input.modelSelection?.instanceId, interactionMode, automaticTitle, workspaceStrategy);
+      const thread = existing ?? await this.createThread(threadId, title, input.modelSelection?.model, input.runtimeMode, input.projectId, input.modelSelection?.instanceId, interactionMode, automaticTitle, workspaceStrategy, lan);
       if (existing && workspaceStrategy) await this.selectLaunchWorktree(existing, input.projectId, workspaceStrategy);
       else if (existing) await this.selectLaunchProject(existing, launchProject);
       if (existing && interactionMode !== undefined) { thread.setInteractionMode(interactionMode); this.interactions.set(thread.id, interactionMode); this.save(); }
@@ -6573,7 +6610,7 @@ export class HohHost {
           return { model: thread.model, options: thread.options ? structuredClone(thread.options) : undefined };
         });
         sendingInitialMessage = true;
-        await this.send(thread, stopGeneration, messageId, message.text, message.attachments, interactionMode, message.context, undefined, selection);
+        await this.send(thread, stopGeneration, messageId, message.text, message.attachments, interactionMode, message.context, undefined, selection, false, lan);
       } else if (existing) {
         await this.withSelectionMutation(() => this.applyMode(existing, input.runtimeMode));
       } else if (thread.composerTitleSeed) {
@@ -6595,6 +6632,112 @@ export class HohHost {
   }
 
   // ---- the methods T3 calls ----
+
+  /** LAN shares chat operations and state from this window. Native administration stays here. */
+  lanHandlers(): Handlers {
+    const { unary, stream } = this.handlers();
+    const readConfig = async () => { await this.start(); return this.config(true); };
+    const permission = (message: string) => new RpcFailure({
+      _tag: 'EnvironmentAuthorizationError', requiredScope: 'orchestration:operate', message,
+    });
+    const dispatch: Handlers['unary'][string] = async (command, signal) => {
+      await this.start();
+      signal?.throwIfAborted();
+      const thread = this.threads.get(command.threadId);
+      if (!thread || this.deletingThreads.has(thread.id)) throw dispatchError(command, 'This chat is unavailable.');
+      const { commandId, threadId, type } = command;
+      if (type === 'thread.stop' || type === 'run.interrupt') {
+        return this.dispatch({ commandId, threadId, type, runId: command.runId, holdQueue: command.holdQueue });
+      }
+      if (type === 'runtime-request.respond') {
+        if (thread.pendingRequest(command.requestId)?.kind !== 'user_input' || command.attachmentsByQuestionId) {
+          throw dispatchError(command, 'Answer permission or credential requests on the host.');
+        }
+        return this.dispatch({ commandId, threadId, type, requestId: command.requestId, answers: command.answers });
+      }
+      if (type !== 'message.dispatch') throw dispatchError(command, 'Change chat or project settings on the host.');
+      if (!lanText(command) || !lanId(command.messageId) || command.freshContext
+        || !['start_immediately', 'queue_after_active'].includes(command.dispatchMode?.type)
+        || thread.builtin || isSecretaryThreadId(thread.id) || thread.archivedAt !== null) {
+        throw dispatchError(command, 'Send text to an active agent chat from this window.');
+      }
+      const generation = this.stopGeneration;
+      const target = await this.loaded(thread.id);
+      if (!target || target !== thread) throw dispatchError(command, 'This chat is unavailable.');
+      try {
+        // The paired device can use the chat's current host mode and model. This path does not
+        // run the local dispatcher's model or access-mode changes.
+        await this.send(target, generation, command.messageId, command.text, [], undefined, undefined, undefined, undefined, false, signal);
+        this.flush();
+        return { sequence: this.sequence };
+      } catch (error) {
+        throw dispatchError(command, errorText(error));
+      }
+    };
+    return {
+      unary: {
+        'server.probe': unary['server.probe'],
+        'server.reportClientActivity': unary['server.reportClientActivity'],
+        'server.getConfig': readConfig,
+        'server.getSettings': async () => (await readConfig()).settings,
+        'server.refreshProviders': async () => ({ providers: (await readConfig()).providers }),
+        'projects.ensureScratch': unary['projects.ensureScratch'],
+        'orchestration.getArchivedShellSnapshot': unary['orchestration.getArchivedShellSnapshot'],
+        'orchestration.getThreadProjection': unary['orchestration.getThreadProjection'],
+        'orchestration.getTurnItem': unary['orchestration.getTurnItem'],
+        'orchestration.getThreadFamily': unary['orchestration.getThreadFamily'],
+        'orchestration.searchThread': unary['orchestration.searchThread'],
+        'orchestration.searchThreads': unary['orchestration.searchThreads'],
+        'orchestration.forceStopThread': unary['orchestration.forceStopThread'],
+        'orchestration.dispatchCommand': dispatch,
+        'orchestration.launchThread': async (input, signal) => {
+          await this.start();
+          signal?.throwIfAborted();
+          const project = this.folders.get(input.projectId);
+          const executor = HOH_EXECUTORS.find(candidate => instanceOf(candidate) === input.modelSelection?.instanceId);
+          const model = input.modelSelection?.model;
+          if (!lanId(input.threadId) || !input.initialMessage || !lanId(input.initialMessage.messageId)
+            || !lanText(input.initialMessage) || input.workspaceStrategy?.type !== 'root'
+            || (input.projectId !== HOH_PROJECT_ID && (!project || project.archivedAt !== null))
+            || !executor || !this.readyProvider(executor) || !this.provider(executor).models.some(option => option.slug === model)
+          ) throw permission('Choose an active project and a configured agent, then send a text message.');
+          if (isFullAccessExecutor(executor)) {
+            throw permission('Start chats that require Full access on the host.');
+          }
+          return this.launch({
+            threadId: input.threadId, commandId: input.commandId, projectId: input.projectId,
+            title: input.title.slice(0, 256), generateTitle: input.generateTitle,
+            modelSelection: { instanceId: instanceOf(executor), model },
+            runtimeMode: 'approval-required', interactionMode: input.interactionMode,
+            workspaceStrategy: { type: 'root' },
+            initialMessage: { messageId: input.initialMessage.messageId, text: input.initialMessage.text },
+          }, signal);
+        },
+        'atelier.lan.timeline': ({ threadId, cursor, throughEntryId, view }) =>
+          this.readTimeline(threadId, cursor, throughEntryId, view),
+      },
+      stream: {
+        subscribeServerConfig: (payload, sink) => stream.subscribeServerConfig(payload, {
+          ...sink,
+          emit: () => sink.emit({ version: 1, type: 'snapshot', config: this.config(true) }),
+        }),
+        subscribeServerLifecycle: (payload, sink) => stream.subscribeServerLifecycle(payload, {
+          ...sink,
+          emit: (...items) => sink.emit(...items.map(item => {
+            const event = item as ReturnType<HohHost['lifecycleWelcome']>;
+            return event.type === 'welcome'
+              ? { ...event, payload: { ...event.payload, environment: lanDescriptor(event.payload.environment) } }
+              : item;
+          })),
+        }),
+        'orchestration.subscribeShell': stream['orchestration.subscribeShell'],
+        'orchestration.subscribeThread': (payload, sink) =>
+          stream['orchestration.subscribeThread']({ ...payload, acceptBoundedSnapshot: true }, sink),
+        'orchestration.searchThreadStream': stream['orchestration.searchThreadStream'],
+        'orchestration.subscribeCommandOutput': stream['orchestration.subscribeCommandOutput'],
+      },
+    };
+  }
 
   supportsProjectActions() {
     return !!this.engine.projectActionRun && !!this.engine.projectActionStatus

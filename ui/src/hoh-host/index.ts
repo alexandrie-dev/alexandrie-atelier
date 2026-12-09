@@ -33,6 +33,7 @@ export interface InstallOptions extends WireServerOptions {
   readonly pluginAuthoringSkill?: string;
   readonly pluginAuthoringGuide?: string;
   readonly target?: any;
+  readonly lanSharing?: boolean;
 }
 
 /** Start the host and put its socket and fetch in place. Returns the host and a function that undoes it. */
@@ -77,6 +78,7 @@ export function installHohHost(options: InstallOptions) {
   // Stream handlers report a startup failure to their RPC client. The eager warm-up must
   // not create a second, unhandled rejection before the first request can observe it.
   void host.start().catch(() => undefined);
+  if (options.lanSharing) void import('./lan.ts').then(({ attachLanHost }) => attachLanHost(host)).catch(() => undefined);
   return {
     host,
     server,

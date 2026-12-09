@@ -11,9 +11,10 @@ export function DesktopUpdateReady() {
     select: (state) => state.status === 'idle' && !state.isLoading && state.matches.length > 0
       && state.matches.every((match) => match.status === 'success' && !match.globalNotFound),
   });
-  useDesktopUiReady(ready);
+  const remote = Boolean(document.documentElement.dataset.atelierLan);
+  useDesktopUiReady(ready && !remote);
   useEffect(() => {
-    if (!ready || !isTauri() || checkedConfigRecovery) return;
+    if (!ready || remote || !isTauri() || checkedConfigRecovery) return;
     checkedConfigRecovery = true;
     const request = (method: string) => invoke<string | null>('engine_request', { method, params: {} });
     void request('app/engine-config-warning').then(warning => {
@@ -31,6 +32,6 @@ export function DesktopUpdateReady() {
         },
       });
     }).catch(() => undefined);
-  }, [ready]);
+  }, [ready, remote]);
   return null;
 }

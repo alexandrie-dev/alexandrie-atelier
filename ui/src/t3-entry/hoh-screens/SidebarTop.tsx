@@ -9,6 +9,7 @@ import { externalUiError, openExternalUiPanel, useExternalUiCatalog } from './ex
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { toastManager } from '~/components/ui/toast';
 import { DesktopUpdateNotice } from '../DesktopUpdateNotice';
+import { LanClientConnection, lanAddress } from './LanAccessSettings';
 
 const WORKSPACE_PAGES = [
   ['plugins', PuzzleIcon],
@@ -23,10 +24,11 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
   const navigate = useNavigate();
   const onUsage = useLocation({ select: (location) => location.pathname === '/usage' });
   const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const lan = lanAddress();
   return (
     <div className="hoh-side" data-hoh-sidebar-top="">
-      <DesktopUpdateNotice />
-      <PageLayer workspace={catalog?.packages.find(item => item.workspaceLabel && page === workspacePage(item.id))} />
+      {lan ? <LanClientConnection /> : <DesktopUpdateNotice />}
+      {!lan && <PageLayer workspace={catalog?.packages.find(item => item.workspaceLabel && page === workspacePage(item.id))} />}
       <SidebarMenuButton
         type="button"
         className="hoh-side__action hoh-side__new"
@@ -39,7 +41,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
         <span data-hoh-rail-label="">New chat</span>
         {newThreadShortcutLabel ? <kbd className="hoh-side__kbd" data-hoh-rail-label="">{newThreadShortcutLabel}</kbd> : null}
       </SidebarMenuButton>
-      <div className="hoh-side__section">
+      {!lan && <div className="hoh-side__section">
         <div className="hoh-side__group" data-hoh-hide-in-rail="">Workspace</div>
         <div className="hoh-side__tray">
           {WORKSPACE_PAGES.map(([key, Icon]) => {
@@ -119,7 +121,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
             );
           })}
         </div>
-      </div>
+      </div>}
       <div className="hoh-side__section hoh-side__recent">
         <div className="hoh-side__group" data-hoh-hide-in-rail="">Recent chats</div>
         <div data-hoh-hide-in-rail="">

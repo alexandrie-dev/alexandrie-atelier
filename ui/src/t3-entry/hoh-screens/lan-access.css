@@ -1,0 +1,62 @@
+.atelier-lan-settings {
+  display: grid;
+  gap: 20px;
+  padding: 12px;
+  font-size: var(--text-sm);
+}
+.atelier-lan-group, .atelier-lan-form {
+  display: grid;
+  gap: 8px;
+}
+.atelier-lan-group + .atelier-lan-group {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.atelier-lan-settings h3, .atelier-lan-settings h4 {
+  font-weight: 500;
+}
+.atelier-lan-settings label {
+  display: grid;
+  gap: 4px;
+}
+.atelier-lan-note {
+  color: var(--muted-foreground);
+}
+.atelier-lan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.atelier-lan-invitation {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.atelier-lan-invitation textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  font: var(--text-xs) var(--font-mono);
+  resize: none;
+}
+.atelier-lan-invitation textarea:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.atelier-lan-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.atelier-lan-status {
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}

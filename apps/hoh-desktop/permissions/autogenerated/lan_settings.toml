@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lan-settings"
+description = "Enables the lan_settings command without any pre-configured scope."
+commands.allow = ["lan_settings"]
+
+[[permission]]
+identifier = "deny-lan-settings"
+description = "Denies the lan_settings command without any pre-configured scope."
+commands.deny = ["lan_settings"]

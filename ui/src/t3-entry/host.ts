@@ -16,6 +16,7 @@ export interface HohHostOptions {
   readonly createLocalSettings?: import('./local-settings').CreateHohLocalSettings;
   readonly pluginAuthoringSkill?: string;
   readonly pluginAuthoringGuide?: string;
+  readonly lanSharing?: boolean;
 }
 export type InstallHohHost = (options: HohHostOptions) => unknown;
 export type TauriEngine = () => HohEngineLike;

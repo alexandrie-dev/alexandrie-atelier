@@ -133,6 +133,7 @@ def main():
                 "LSMinimumSystemVersion": ".".join(map(str, deployment)),
                 "NSHighResolutionCapable": True,
                 "NSMicrophoneUsageDescription": f"{product} uses the microphone when you start dictation.",
+                "NSLocalNetworkUsageDescription": f"{product} connects to the Atelier host you choose on your local network.",
             }, plist)
         if signer:
             subprocess.run([signer, "sign", "--config-file", "/dev/null", str(app)], check=True)

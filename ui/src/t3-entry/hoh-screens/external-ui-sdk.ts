@@ -215,7 +215,7 @@ function completeInstall({ package: plugin, catalog }: InstalledPlugin) {
 }
 
 export function useExternalUiCatalog() {
-  const desktop = Boolean(globalThis.window?.__TAURI_INTERNALS__);
+  const desktop = Boolean(globalThis.window?.__TAURI_INTERNALS__ && !document.documentElement.dataset.atelierLan);
   const state = useSyncExternalStore(subscribeCatalog, readCatalog, readCatalog);
   useEffect(() => {
     if (desktop && !readCatalog().catalog && !readCatalog().error) void refreshExternalUiCatalog();

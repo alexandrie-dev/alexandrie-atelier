@@ -291,6 +291,48 @@
           "markdownDescription": "Enables the keybindings_write command without any pre-configured scope."
         },
         {
+          "description": "Enables the lan_client_address command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-client-address",
+          "markdownDescription": "Enables the lan_client_address command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_client_disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-client-disconnect",
+          "markdownDescription": "Enables the lan_client_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_client_pipe command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-client-pipe",
+          "markdownDescription": "Enables the lan_client_pipe command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_client_watch command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-client-watch",
+          "markdownDescription": "Enables the lan_client_watch command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_host_pipe command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-host-pipe",
+          "markdownDescription": "Enables the lan_host_pipe command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_host_watch command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-host-watch",
+          "markdownDescription": "Enables the lan_host_watch command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the lan_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-lan-settings",
+          "markdownDescription": "Enables the lan_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the layout_external_ui_workspace command without any pre-configured scope.",
           "type": "string",
           "const": "allow-layout-external-ui-workspace",
@@ -673,6 +715,48 @@
           "type": "string",
           "const": "deny-keybindings-write",
           "markdownDescription": "Denies the keybindings_write command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_client_address command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-client-address",
+          "markdownDescription": "Denies the lan_client_address command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_client_disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-client-disconnect",
+          "markdownDescription": "Denies the lan_client_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_client_pipe command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-client-pipe",
+          "markdownDescription": "Denies the lan_client_pipe command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_client_watch command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-client-watch",
+          "markdownDescription": "Denies the lan_client_watch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_host_pipe command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-host-pipe",
+          "markdownDescription": "Denies the lan_host_pipe command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_host_watch command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-host-watch",
+          "markdownDescription": "Denies the lan_host_watch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the lan_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-lan-settings",
+          "markdownDescription": "Denies the lan_settings command without any pre-configured scope."
         },
         {
           "description": "Denies the layout_external_ui_workspace command without any pre-configured scope.",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lan-client-address"
+description = "Enables the lan_client_address command without any pre-configured scope."
+commands.allow = ["lan_client_address"]
+
+[[permission]]
+identifier = "deny-lan-client-address"
+description = "Denies the lan_client_address command without any pre-configured scope."
+commands.deny = ["lan_client_address"]

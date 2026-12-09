@@ -51,6 +51,32 @@ fn capabilities_keep_main_and_approval_authority_disjoint() {
         BTreeSet::from(["approval-*".into()])
     );
     assert!(!"main".starts_with("approval-"));
+
+    let lan = capability(include_str!("../capabilities/lan-client.json"));
+    let lan_permissions = strings(&lan, "permissions");
+    assert_eq!(
+        strings(&lan, "windows"),
+        BTreeSet::from(["lan-client".into()])
+    );
+    assert_eq!(
+        lan_permissions,
+        BTreeSet::from([
+            "allow-lan-client-address".to_owned(),
+            "allow-lan-client-watch".to_owned(),
+            "allow-lan-client-pipe".to_owned(),
+            "allow-lan-client-disconnect".to_owned(),
+            "core:window:allow-start-dragging".to_owned(),
+            "core:window:allow-internal-toggle-maximize".to_owned(),
+        ])
+    );
+    for command in [
+        "allow-lan-settings",
+        "allow-lan-host-watch",
+        "allow-lan-host-pipe",
+    ] {
+        assert!(main_permissions.contains(command));
+        assert!(!approval_permissions.contains(command));
+    }
 }
 
 #[test]

@@ -2037,6 +2037,7 @@ function hohT3(): Plugin {
       }
       if (id === HOST_MODULE) {
         return `export { installHohHost } from ${JSON.stringify(resolve(HOST, 'index.ts'))};\n`
+          + `export { installLanClient } from ${JSON.stringify(resolve(HOST, 'lan.ts'))};\n`
           + `export { tauriEngine } from ${JSON.stringify(resolve(HOST, 'tauri.ts'))};\n`;
       }
       if (id === SCHEDULE_ROUTE) {
@@ -2159,8 +2160,9 @@ function hohT3(): Plugin {
           `export function GeneralSettingsPanel() {`,
         ], [
           '  return (\n    <SettingsPageContainer>\n      <SettingsSection id="notifications"',
-          `  return (\n    <SettingsPageContainer>\n      <HohModelConnection />\n      <SettingsSection id="notifications"`,
-        ]], `import { ModelConnectionSettings as HohModelConnection } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/ModelConnectionSettings.tsx'))};\n`),
+          `  return (\n    <SettingsPageContainer>\n      <LanAccessSettings />\n      {!lanAddress() && <HohModelConnection />}\n      <SettingsSection id="notifications"`,
+        ]], `import { ModelConnectionSettings as HohModelConnection } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/ModelConnectionSettings.tsx'))};\n`
+          + `import { LanAccessSettings, lanAddress } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/LanAccessSettings.tsx'))};\n`),
         map: null,
       };
       if (id === resolve(T3_WEB, 'components/KeybindingsConfigWarning.tsx')) return { code: keybindingConfigWarning(code), map: null };
@@ -2472,8 +2474,9 @@ function hohT3(): Plugin {
       if (id === resolve(T3_WEB, 'components/onboarding/WelcomePage.tsx')) return {
         code: anchorPatch('WelcomePage.tsx', welcomeAtelierLabels(welcomeProjectSuggestions(welcomeProviderActions(code))), [
           NATIVE_TITLEBAR,
-          ['            <TelemetryNotice environmentId={environmentId} />', '            <TelemetryNotice environmentId={environmentId} />\n            <DesktopUpdateReady />'],
-        ], TAURI_IMPORT + DESKTOP_UPDATE_READY), map: null,
+          ['            <TelemetryNotice environmentId={environmentId} />', '            <TelemetryNotice environmentId={environmentId} />\n            <LanConnectButton />\n            <DesktopUpdateReady />'],
+        ], TAURI_IMPORT + DESKTOP_UPDATE_READY
+          + `import { LanConnectButton } from ${JSON.stringify(resolve(UI, 'src/t3-entry/hoh-screens/LanAccessSettings.tsx'))};\n`), map: null,
       };
       if (id === resolve(T3_WEB, 'components/WorkspacePageHeader.tsx')) return {
         code: anchorPatch('WorkspacePageHeader.tsx', code, [

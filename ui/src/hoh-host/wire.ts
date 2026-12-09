@@ -49,6 +49,11 @@ export interface WireServerOptions {
   /** Observes ordinary request payloads for diagnostics. Credential answers are excluded. */
   readonly onRequest?: (method: string, payload: unknown) => void;
   readonly onError?: (method: string, error: unknown) => void;
+  readonly lan?: {
+    readonly maxPending: number;
+    readonly decode: (method: string, payload: unknown) => unknown;
+    readonly disconnect: () => void;
+  };
 }
 
 export class WireServer {
@@ -63,7 +68,7 @@ export class WireServer {
     // Replies carry the request id exactly as it came (effect encodes its bigint ids as strings).
     const unary = (id: unknown, method: string, payload: unknown) => {
       const key = String(id);
-      const handler = this.handlers.unary[method];
+      const handler = Object.hasOwn(this.handlers.unary, method) ? this.handlers.unary[method] : undefined;
       const controller = new AbortController();
       const interrupt = () => controller.abort();
       open.set(key, interrupt);
@@ -91,7 +96,7 @@ export class WireServer {
 
     const stream = (id: unknown, method: string, payload: unknown) => {
       const key = String(id);
-      const handler = this.handlers.stream[method];
+      const handler = Object.hasOwn(this.handlers.stream, method) ? this.handlers.stream[method] : undefined;
       // Hidden features keep their subscriptions open and quiet: no data, no error, no retry loop.
       if (!handler) { open.set(key, () => {}); return; }
       let done = false;
@@ -121,10 +126,31 @@ export class WireServer {
       switch (message?._tag) {
         case 'Ping': write({ _tag: 'Pong' }); return;
         case 'Request': {
-          const id = message.id; const method = String(message.tag);
-          if (method !== 'secrets.answerRequest') this.options.onRequest?.(method, message.payload);
-          if (STREAM_METHODS.has(method) || this.handlers.stream[method]) stream(id, method, message.payload);
-          else unary(id, method, message.payload);
+          const id: unknown = message.id;
+          const lan = this.options.lan;
+          if (lan) {
+            const validId = typeof id === 'number' ? Number.isSafeInteger(id) && id >= 0
+              : typeof id === 'string' && /^(?:\d{1,20}|lan-[0-9a-f-]{36})$/.test(id);
+            if (!validId || open.has(String(id)) || open.size >= lan.maxPending
+                || typeof message.tag !== 'string' || message.tag.length > 128) {
+              close();
+              lan.disconnect();
+              return;
+            }
+          }
+          const method = String(message.tag);
+          const streaming = STREAM_METHODS.has(method) || Object.hasOwn(this.handlers.stream, method);
+          let payload = message.payload;
+          if (lan && Object.hasOwn(streaming ? this.handlers.stream : this.handlers.unary, method)) {
+            try { payload = lan.decode(method, payload); }
+            catch {
+              write({ _tag: 'Exit', requestId: id, exit: exitFailure(new Error('Invalid Atelier LAN request.'), false) });
+              return;
+            }
+          }
+          if (method !== 'secrets.answerRequest') this.options.onRequest?.(method, payload);
+          if (streaming) stream(id, method, payload);
+          else unary(id, method, payload);
           return;
         }
         case 'Interrupt': {
@@ -136,19 +162,30 @@ export class WireServer {
       }
     };
 
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      for (const stop of open.values()) stop();
+      open.clear();
+    };
+
     return {
       receive: frame => {
         if (closed) return;
         let parsed: unknown;
         try { parsed = JSON.parse(frame); } catch { return; }
-        for (const message of Array.isArray(parsed) ? parsed : [parsed]) receiveOne(message);
+        const messages = Array.isArray(parsed) ? parsed : [parsed];
+        if (this.options.lan && messages.length > 32) {
+          close();
+          this.options.lan.disconnect();
+          return;
+        }
+        for (const message of messages) {
+          if (closed) break;
+          receiveOne(message);
+        }
       },
-      close: () => {
-        if (closed) return;
-        closed = true;
-        for (const stop of open.values()) stop();
-        open.clear();
-      },
+      close,
     };
   }
 }

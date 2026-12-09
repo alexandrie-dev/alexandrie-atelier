@@ -8,3 +8,4 @@ export const installHohHost: InstallHohHost = () => {
 export const tauriEngine: TauriEngine = () => ({
   request: async () => { throw new Error('HoH: нет хоста данных'); },
 });
+export const installLanClient = () => { throw new Error('Atelier LAN transport is unavailable.'); };

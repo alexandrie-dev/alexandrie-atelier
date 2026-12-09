@@ -1,6 +1,7 @@
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 // Install Atelier’s in-page transport before T3 starts its services and router.
-import { installHohHost, tauriEngine } from 'virtual:hoh-host';
+import { installHohHost, installLanClient, tauriEngine } from 'virtual:hoh-host';
 import pluginAuthoringGuide from '../../../docs/plugin-authoring-kit.md?raw';
 import pluginAuthoringSkill from './skills/hoh-plugin-authoring/SKILL.md?raw';
 import type { HohEngineLike } from './host';
@@ -32,7 +33,7 @@ declare global {
   }
 }
 
-export async function installDesktopHost() {
+async function installLocalHost() {
   const testEngine = !window.__TAURI_INTERNALS__ ? window.__HOH_T3_TEST_ENGINE__ : undefined;
   const engine = testEngine ?? tauriEngine();
   if (!testEngine && window.__TAURI_INTERNALS__) {
@@ -59,10 +60,23 @@ export async function installDesktopHost() {
     createLocalSettings: createHohLocalSettings,
     pluginAuthoringSkill,
     pluginAuthoringGuide,
+    lanSharing: Boolean(window.__TAURI_INTERNALS__),
     ...(testEngine ? { onRequest: (method: string, payload: unknown) => window.__HOH_T3_TEST_REQUESTS__?.push({ method, payload }) } : {}),
   });
   startUpdateChecks();
   installMacExternalLinks();
+}
+
+export async function installDesktopHost() {
+  const address = window.__TAURI_INTERNALS__
+    ? await invoke<string | null>('lan_client_address').catch(() => null)
+    : null;
+  if (address) {
+    document.documentElement.dataset.atelierLan = address;
+    installLanClient();
+  } else {
+    await installLocalHost();
+  }
   // Элементы, которые T3 рисует без условия (features.ts, HIDDEN_SELECTORS), скрываются стилем входа.
   const hidden = document.createElement('style');
   hidden.textContent = HIDDEN_SELECTORS.map((selector) => `${selector} { display: none !important; }`).join('\n');

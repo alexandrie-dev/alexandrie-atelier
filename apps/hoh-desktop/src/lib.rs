@@ -14,6 +14,8 @@ pub mod git_workspace;
 pub mod image_asset;
 #[cfg(feature = "desktop")]
 pub mod keybindings_file;
+#[cfg(all(feature = "lan", any(target_os = "linux", target_os = "macos")))]
+pub mod lan;
 #[cfg(feature = "desktop")]
 mod managed_projects;
 #[cfg(feature = "desktop")]

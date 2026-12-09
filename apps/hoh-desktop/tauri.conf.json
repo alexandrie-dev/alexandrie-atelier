@@ -26,7 +26,8 @@
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src ipc: http://ipc.localhost blob:; object-src 'none'; frame-src hoh-preview:; base-uri 'none'; form-action 'none'",
       "capabilities": [
         "main",
-        "approval"
+        "approval",
+        "lan-client"
       ]
     }
   },

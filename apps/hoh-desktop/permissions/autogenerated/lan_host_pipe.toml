@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lan-host-pipe"
+description = "Enables the lan_host_pipe command without any pre-configured scope."
+commands.allow = ["lan_host_pipe"]
+
+[[permission]]
+identifier = "deny-lan-host-pipe"
+description = "Denies the lan_host_pipe command without any pre-configured scope."
+commands.deny = ["lan_host_pipe"]

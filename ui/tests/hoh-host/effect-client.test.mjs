@@ -2,6 +2,7 @@
 // makeProtocolSocket + RpcSerialization.json over the host's in-memory WebSocket, exactly as
 // packages/client-runtime/src/rpc/session.ts builds it. Every answer is decoded by T3's own schemas.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { rm } from 'node:fs/promises';
 import * as Effect from 'effect/Effect';
@@ -19,10 +20,10 @@ import { FakeEngine } from './fake-engine.mjs';
 
 let built; let contracts; let mod; let WsRpcGroup;
 before(async () => {
-  built = await buildHost();
+  built = await buildHost({ lan: 'src/hoh-host/lan.ts' });
   contracts = await buildContracts();
   WsRpcGroup = (await contracts.load('index')).WsRpcGroup;
-  mod = { host: await built.load('host'), wire: await built.load('wire'), socket: await built.load('socket') };
+  mod = { host: await built.load('host'), wire: await built.load('wire'), socket: await built.load('socket'), lan: await built.load('lan') };
 });
 after(async () => {
   await rm(built.dir, { recursive: true, force: true });
@@ -30,11 +31,14 @@ after(async () => {
 });
 
 /** Runs `body(client, engine)` with a real T3 RPC client connected to a host over `engine`. */
-function withClient(engine, body, onRequest) {
+function withClient(engine, body, onRequest, lan = false) {
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
   const host = new mod.host.HohHost({ engine, storage, throttleMs: 0 });
-  const server = new mod.wire.WireServer(host.handlers(), { onError: () => {}, onRequest });
+  const server = new mod.wire.WireServer(lan ? host.lanHandlers() : host.handlers(), {
+    onError: () => {}, onRequest,
+    ...(lan ? { lan: { maxPending: 64, decode: mod.lan.decodeLanPayload, disconnect: () => {} } } : {}),
+  });
   const layerProtocol = Layer.effect(RpcClient.Protocol, RpcClient.makeProtocolSocket({ pingTimeout: '15 seconds', retryTransientErrors: false })).pipe(
     Layer.provide(Layer.mergeAll(
       Socket.layerWebSocket('ws://hoh.local/ws?frameParts=1', { openTimeout: '5 seconds' }).pipe(
@@ -111,6 +115,62 @@ test('T3 schema decodes an unknown conversation and its pending approval', () =>
     assert.equal(approval.projection.thread.runtimeMode, 'unknown');
     await thread.stop(); await shell.stop();
   });
+});
+
+test('LAN clients share host projects and chat operations with host-controlled permissions', () => {
+  const engine = new FakeEngine();
+  engine.seed('existing-chat', 'Host chat', []);
+  return withClient(engine, async (client, engine, host) => {
+    await host.handlers().unary['projects.mutate']({
+      type: 'project.create', commandId: randomUUID(), projectId: 'site', title: 'Site', workspaceRoot: '/home/person/Projects/site',
+    });
+    const shell = await collect(client['orchestration.subscribeShell']({ requestCompletionMarker: true }));
+    await shell.until(item => item.kind === 'snapshot'
+      && item.snapshot.projects.some(project => project.title === 'Site')
+      && item.snapshot.threads.some(thread => thread.id === 'existing-chat'));
+    const config = await run(client['server.getConfig']({}));
+    assert.equal(config.settings.defaultRuntimeMode, 'approval-required');
+    assert.equal(config.availableEditors.length, 0);
+    assert(!config.environment.capabilities.fileAttachments);
+    assert(Exit.isFailure(await runExit(client['server.updateSettings']({ patch: { defaultRuntimeMode: 'full-access' } }))));
+    const threadId = randomUUID();
+    const launch = {
+      commandId: randomUUID(), threadId, projectId: 'hoh-project', title: 'LAN chat',
+      modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'full-access',
+      interactionMode: 'default', workspaceStrategy: { type: 'root' },
+      initialMessage: { messageId: randomUUID(), text: 'Start on the host', attachments: [] },
+    };
+    const rejected = await runExit(client['orchestration.launchThread']({
+      ...launch, workspaceStrategy: { type: 'existing_worktree', worktreePath: '/private' },
+    }));
+    assert(Exit.isFailure(rejected));
+    assert(Exit.isFailure(await runExit(client['orchestration.launchThread']({
+      ...launch, modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' },
+    }))));
+    assert(!engine.requests.some(call => call.method === 'hoh/executor/select'));
+    assert(!engine.requests.some(call => call.method === 'session/prompt'));
+    assert.equal((await run(client['orchestration.launchThread'](launch))).threadId, threadId);
+    assert.equal(engine.sessionAccess.get(threadId), 'confirm');
+    assert(Exit.isFailure(await runExit(client['orchestration.launchThread']({
+      ...launch, commandId: randomUUID(), initialMessage: { ...launch.initialMessage, messageId: randomUUID() },
+    }))));
+    const dispatch = (type, fields) => client['orchestration.dispatchCommand']({ type, threadId, commandId: randomUUID(), ...fields });
+    const accessRequests = engine.requests.filter(call => call.method === 'hoh/executor/access/set').length;
+    await run(dispatch('message.dispatch', {
+      messageId: randomUUID(), text: 'Continue on the host', attachments: [],
+      createdBy: 'user', creationSource: 'web',
+      runtimeMode: 'full-access', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus' },
+      dispatchMode: { type: 'queue_after_active' },
+    }));
+    assert.equal(engine.requests.filter(call => call.method === 'hoh/executor/access/set').length, accessRequests);
+    assert.equal(engine.requests.filter(call => call.method === 'session/prompt').at(-1).params.executorModel, 'claude-sonnet');
+    engine.askApproval(threadId, 'host-approval', 'Allow this operation?');
+    assert(Exit.isFailure(await runExit(dispatch('runtime-request.respond', { requestId: 'host-approval', decision: 'accept' }))));
+    assert.equal(engine.decisions.length, 0);
+    await run(dispatch('thread.stop', {}));
+    assert.equal(engine.cancelled, 1);
+    await shell.stop();
+  }, undefined, true);
 });
 
 test('T3 decodes usage while an agent or subagent approval waits, and stop works', () => withClient(new FakeEngine(), async (client, engine) => {

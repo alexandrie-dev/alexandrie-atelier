@@ -58,6 +58,9 @@ fn show_startup_error(error: &str) {
 }
 
 fn setup_application(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    app.manage(hoh_desktop::lan::ipc::Lan::new(&app.path().app_data_dir()?));
+
     #[cfg(target_os = "macos")]
     hoh_desktop::html_preview::create_main_window(app)?;
 
@@ -231,6 +234,20 @@ fn main() {
         .plugin(hoh_desktop::native::main_security_plugin())
         .on_permission_request(hoh_desktop::native::webview_permission)
         .invoke_handler(tauri::generate_handler![
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_settings,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_host_watch,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_host_pipe,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_client_address,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_client_watch,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_client_pipe,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            hoh_desktop::lan::ipc::lan_client_disconnect,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hoh_desktop::auto_update::auto_update,
             #[cfg(any(target_os = "linux", target_os = "macos"))]

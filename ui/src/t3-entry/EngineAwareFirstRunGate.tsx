@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 import { FirstRunGate as T3FirstRunGate } from "../t3/base/web/components/onboarding/FirstRunGate";
 import { Button } from "../t3/base/web/components/ui/button";
 import type { EngineStatus } from "../hoh-host/engine";
+import { LanConnectButton } from "./hoh-screens/LanAccessSettings";
 
 declare global {
   interface Window {
@@ -80,6 +81,7 @@ export function FirstRunGate(props: ComponentProps<typeof T3FirstRunGate>) {
           <Button className="mt-5" size="sm" variant="outline" disabled={restarting} onClick={() => void restart()}>
             {restarting ? gt("Restarting engine…") : gt("Restart engine")}
           </Button>
+          <LanConnectButton className="mt-3" />
         </div>
       </main>
     );
@@ -125,6 +127,7 @@ export function FirstRunGate(props: ComponentProps<typeof T3FirstRunGate>) {
       <div className="flex max-w-sm flex-col items-center text-center">
         <h1 className="text-lg font-semibold">{gt("Starting Atelier")}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{gt("Atelier is connecting to its engine and checking this workspace.")}</p>
+        <LanConnectButton className="mt-3" />
       </div>
     </main>
   );

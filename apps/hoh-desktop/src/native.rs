@@ -1844,6 +1844,10 @@ pub fn approval_decide(
 }
 
 pub fn shutdown(handle: &tauri::AppHandle, host: &Host) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(lan) = handle.try_state::<crate::lan::ipc::Lan>() {
+        lan.shutdown();
+    }
     host.questions.clear();
     for (label, resolution) in host.approvals.cancel_all() {
         dispatch_resolution(handle, resolution);

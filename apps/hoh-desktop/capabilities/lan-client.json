@@ -1,0 +1,13 @@
+{
+  "identifier": "lan-client",
+  "description": "Bundled Atelier LAN client with an isolated webview and access to its authenticated connection.",
+  "windows": ["lan-client"],
+  "permissions": [
+    "allow-lan-client-address",
+    "allow-lan-client-watch",
+    "allow-lan-client-pipe",
+    "allow-lan-client-disconnect",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

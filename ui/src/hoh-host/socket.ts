@@ -2,7 +2,11 @@
 // (apps/web/src/lib/runtime.ts), i.e. `new globalThis.WebSocket(url)`. `installHohWebSocket` puts this
 // class there for the HoH environment's address, so the unchanged T3 client talks to the HoH host in
 // the page: no network, no server, no T3 file edited.
-import type { WireConnection, WireServer } from './wire.ts';
+import type { WireConnection } from './wire.ts';
+
+export interface WireConnector {
+  connect(receive: (frame: string) => void, disconnected: () => void): WireConnection | Promise<WireConnection>;
+}
 
 type Listener = (event: any) => void;
 
@@ -29,16 +33,27 @@ export class HohWebSocket {
   private readonly onceOf = new Map<Listener, Listener>();
   private connection: WireConnection | undefined;
 
-  constructor(readonly url: string, server: WireServer) {
+  constructor(readonly url: string, server: WireConnector) {
     // The socket opens on a later task, as a real one does: listeners are attached by then.
     setTimeout(() => {
       if (this.readyState !== HohWebSocket.CONNECTING) return;
-      this.connection = server.connect(frame => {
-        // Answers arrive asynchronously, never inside the client's own send().
-        setTimeout(() => { if (this.readyState === HohWebSocket.OPEN) this.emit('message', { type: 'message', data: frame }); }, 0);
-      });
-      this.readyState = HohWebSocket.OPEN;
-      this.emit('open', { type: 'open' });
+      const opened = (connection: WireConnection) => {
+        if (this.readyState !== HohWebSocket.CONNECTING) { connection.close(); return; }
+        this.connection = connection;
+        this.readyState = HohWebSocket.OPEN;
+        this.emit('open', { type: 'open' });
+      };
+      const failed = () => this.close(1006, 'Could not connect to Atelier.');
+      try {
+        const connection = server.connect(frame => {
+          // Answers arrive asynchronously, never inside the client's own send().
+          setTimeout(() => { if (this.readyState === HohWebSocket.OPEN) this.emit('message', { type: 'message', data: frame }); }, 0);
+        }, () => this.close(1006, 'The Atelier connection closed.'));
+        if (connection instanceof Promise) void connection.then(opened, failed);
+        else opened(connection);
+      } catch {
+        failed();
+      }
     }, 0);
   }
 
@@ -70,7 +85,7 @@ export class HohWebSocket {
     this.readyState = HohWebSocket.CLOSED;
     this.connection?.close();
     this.connection = undefined;
-    setTimeout(() => this.emit('close', { type: 'close', code, reason, wasClean: true }), 0);
+    setTimeout(() => this.emit('close', { type: 'close', code, reason, wasClean: code !== 1006 }), 0);
   }
 
   private emit(type: string, event: any) {
@@ -92,7 +107,7 @@ export function socketMatcher(hostname: string): (url: string) => boolean {
  * address is refused (the window has no network of its own). Returns a function that restores the
  * previous constructor.
  */
-export function installHohWebSocket(server: WireServer, isHohAddress: (url: string) => boolean, target: any = globalThis): () => void {
+export function installHohWebSocket(server: WireConnector, isHohAddress: (url: string) => boolean, target: any = globalThis): () => void {
   const previous = target.WebSocket;
   class RoutedWebSocket extends HohWebSocket {
     constructor(url: string | URL) {
