@@ -130,6 +130,11 @@ export class ThreadMetadataStore {
     }
     return Object.assign(Object.create(null), value as Record<string, ThreadMetadata>);
   }
+  /** A failed read is distinct from a profile with no saved chat metadata. */
+  readInventory(): Record<string, ThreadMetadata> | undefined {
+    if (!this.storage) return Object.create(null);
+    try { return this.read(); } catch { return undefined; }
+  }
   get(id: string): ThreadMetadata {
     try { return { ...this.read()[id] }; } catch { return {}; }
   }

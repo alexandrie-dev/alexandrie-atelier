@@ -13,9 +13,9 @@ function fixture() {
   engine.seed('chat', 'Original title', [['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }]]);
   const items = new Map();
   const storage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value) };
-  const open = async () => {
+  const open = async (options = {}) => {
     const e = new FakeEngine({ store });
-    const host = new hostModule.HohHost({ engine: e, storage, throttleMs: 0 });
+    const host = new hostModule.HohHost({ engine: e, storage, throttleMs: 0, ...options });
     const client = new WireClient(socketModule.HohWebSocket, new wireModule.WireServer(host.handlers()));
     await host.start(); return { host, client, engine: e };
   };
@@ -55,6 +55,50 @@ test('archive and unarchive survive separate host restarts', async () => {
   await command(second.client, 'thread.unarchive'); close(second); const third = await f.open();
   assert.equal((await projection(third.client)).archivedAt, null); close(third);
 });
+test('an unreadable archive record cannot make a saved chat active during startup', async t => {
+  const f = fixture();
+  const first = await f.open();
+  await command(first.client, 'thread.archive');
+  const timestamp = (await projection(first.client)).archivedAt;
+  close(first);
+
+  // The list cache can lag a committed archive command across an interrupted restart.
+  const key = hostModule.STORAGE_KEY;
+  const cached = JSON.parse(f.storage.getItem(key));
+  cached.sessions.find(thread => thread.id === 'chat').archivedAt = null;
+  const stale = JSON.stringify(cached);
+  f.storage.setItem(key, stale);
+  const read = f.storage.getItem;
+  f.storage.getItem = key => {
+    if (key === 'hoh-host.thread-metadata.v1') throw new Error('Storage unavailable');
+    return read(key);
+  };
+
+  const restarted = await f.open({ loadRetries: 0 });
+  t.after(() => close(restarted));
+  restarted.engine.emitEvent('chat', 'assistant/message', {
+    message: { id: 'early-answer', content: [{ type: 'text', text: 'Ready' }] },
+  });
+  const shell = await restarted.client.stream('orchestration.subscribeShell', {});
+  const initial = await shell.until(value => value.kind === 'snapshot');
+  assert.deepEqual(initial.snapshot.threads, []);
+  assert.deepEqual(restarted.host.home.projectCounts(), {});
+  assert.equal(f.storage.getItem(key), stale);
+  await assert.rejects(restarted.client.call('orchestration.getArchivedShellSnapshot', {}));
+
+  f.storage.getItem = read;
+  const archive = await restarted.client.call('orchestration.getArchivedShellSnapshot', {});
+  assert.deepEqual(archive.threads.map(thread => [thread.id, thread.archivedAt]), [['chat', timestamp]]);
+  const synchronized = await shell.until(value => value.kind === 'snapshot', 1);
+  assert.deepEqual(synchronized.snapshot.threads, []);
+  assert.deepEqual(synchronized.snapshot.archivedThreads.map(thread => thread.id), ['chat']);
+
+  await command(restarted.client, 'thread.unarchive');
+  const restored = await shell.until(value => value.kind === 'thread.updated' && value.location === 'active');
+  assert.deepEqual([restored.thread.id, restored.thread.archivedAt], ['chat', null]);
+  restarted.client.interrupt(shell);
+});
+
 test('delete removes the chat from the shell and home, including after restart', async () => {
   const f = fixture(); const first = await f.open();
   const shell = await first.client.stream('orchestration.subscribeShell', {});

@@ -514,6 +514,8 @@ export class HohHost {
   private projectShown = false;
   private readonly storage: HohStorage | null;
   private readonly threadMetadata: ThreadMetadataStore;
+  /** The initial rows are pending until their saved archive state can be read. */
+  private deferredSessionCache?: unknown[];
   /** Folders the person added as projects, by project id. */
   private readonly folders = new Map<string, FolderProject>();
   /** The project of each chat the host placed (thread id → project id). */
@@ -714,9 +716,16 @@ export class HohHost {
         });
       }
     }
-    // Last-known-good list metadata makes the first post-restart snapshot lossless even when the
-    // engine's first disk scan is temporarily incomplete. History still comes only from the engine.
-    for (const entry of Array.isArray(saved?.sessions) ? saved.sessions : []) {
+    const sessions = Array.isArray(saved?.sessions) ? saved.sessions : [];
+    const metadata = this.threadMetadata.readInventory();
+    if (metadata) this.restoreSessionCache(sessions, metadata);
+    else this.deferredSessionCache = sessions;
+  }
+
+  private restoreSessionCache(sessions: readonly any[], metadata: Record<string, ThreadMetadata>) {
+    // Last-known-good list rows can appear before the engine's first disk scan,
+    // once the window has checked their archive state against saved metadata.
+    for (const entry of sessions) {
       const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
       const title = typeof entry?.title === 'string' ? entry.title.trim() : '';
       const createdAt = timeOf(entry?.createdAt);
@@ -759,7 +768,7 @@ export class HohHost {
         };
       }
       if (typeof entry?.pluginCreator === 'boolean') thread.pluginCreator = entry.pluginCreator;
-      this.applyThreadMetadata(thread);
+      this.applyThreadMetadata(thread, metadata[id] ?? {});
       this.threads.set(id, thread);
       this.restored.add(id);
     }
@@ -804,9 +813,8 @@ export class HohHost {
     },
   };
 
-  private applyThreadMetadata(thread: ThreadModel) {
+  private applyThreadMetadata(thread: ThreadModel, metadata = this.threadMetadata.get(thread.id)) {
     thread.pluginAuthoringPrefixes = this.pluginAuthoringPrefixes;
-    const metadata = this.threadMetadata.get(thread.id);
     thread.pullRequests = readPullRequestLinks(metadata.pullRequests);
     const worktree = readThreadWorktree(metadata.worktree);
     if (worktree) {
@@ -887,6 +895,7 @@ export class HohHost {
   }
 
   private save() {
+    if (this.deferredSessionCache) return false;
     const storage = this.storage;
     if (!storage) {
       this.announceStorageWarning('Atelier cannot save these changes on this device. They are available only for this run and may be lost when the app closes.');
@@ -1106,13 +1115,14 @@ export class HohHost {
     subscribe: (listener: () => void) => { this.homeListeners.add(listener); return () => { this.homeListeners.delete(listener); }; },
     entry: (threadId: string): HomeEntry | null => {
       const thread = this.threads.get(threadId);
-      if (!thread || thread.archivedAt !== null) return null;
+      if (!thread || !this.sessionVisible(threadId) || thread.archivedAt !== null) return null;
       const entry = this.homeEntry(thread);
       return thread.sideChat && entry?.request === undefined ? null : entry;
     },
-    entries: (): HomeEntry[] => [...this.threads.values()].filter(thread => thread.archivedAt === null).map(thread => this.homeEntry(thread)).filter((entry): entry is HomeEntry => entry !== null && (!this.threads.get(entry.id)?.sideChat || entry.request !== undefined)),
+    entries: (): HomeEntry[] => [...this.threads.values()].filter(thread => this.sessionVisible(thread.id) && thread.archivedAt === null).map(thread => this.homeEntry(thread)).filter((entry): entry is HomeEntry => entry !== null && (!this.threads.get(entry.id)?.sideChat || entry.request !== undefined)),
     // Grouped Home uses the same visible chats as Recent chats, even before their turns replay.
     projectEntries: (): HomeEntry[] => [...this.threads.values()].flatMap(thread => {
+      if (!this.sessionVisible(thread.id)) return [];
       const shell = thread.shell();
       if (thread.archivedAt !== null || (!thread.sideChat && shell.latestUserMessageAt === null)) return [];
       const projected = this.homeEntry(thread);
@@ -1129,7 +1139,7 @@ export class HohHost {
     // This count is also consumed independently by the project view.
     projectCounts: (): Record<string, number> => {
       const counts: Record<string, number> = {};
-      for (const thread of this.threads.values()) if (!thread.sideChat && thread.archivedAt === null) counts[thread.projectId] = (counts[thread.projectId] ?? 0) + 1;
+      for (const thread of this.threads.values()) if (this.sessionVisible(thread.id) && !thread.sideChat && thread.archivedAt === null) counts[thread.projectId] = (counts[thread.projectId] ?? 0) + 1;
       return counts;
     },
     projectTitle: (projectId: string) => this.folders.get(projectId)?.title ?? NO_PROJECT_TITLE,
@@ -2074,7 +2084,7 @@ export class HohHost {
       }
       if (this.stopped || processGeneration !== this.accessProcessGeneration
         || inventoryGeneration !== this.sessionInventoryGeneration) return;
-      if (!answered) this.publishSessionListFailure('Atelier could not confirm the chat list after repeated attempts. Retry after the engine reconnects.');
+      if (!answered && !this.sessionListFailure) this.publishSessionListFailure('Atelier could not confirm the chat list after repeated attempts. Retry after the engine reconnects.');
     })().finally(() => {
       if (this.sessionRetryInFlight.get(inventoryGeneration) === promise) this.sessionRetryInFlight.delete(inventoryGeneration);
     });
@@ -2296,6 +2306,20 @@ export class HohHost {
       }
     } catch { return false; }
     if (!isCurrent()) return false;
+    const metadata = this.threadMetadata.readInventory();
+    if (!metadata) {
+      this.publishSessionListFailure('Atelier cannot read saved chat settings. Retry to load the chat list and archive.');
+      return false;
+    }
+    const deferredSessionCache = this.deferredSessionCache;
+    if (deferredSessionCache) {
+      for (const thread of this.threads.values()) this.applyThreadMetadata(thread, metadata[thread.id] ?? {});
+      this.restoreSessionCache(deferredSessionCache, metadata);
+      // A complete inventory can also prune absent rows from the newly hydrated cache.
+      for (const id of this.restored) pruneCandidates.set(id, this.threads.get(id)!);
+      this.deferredSessionCache = undefined;
+      this.homeChanged();
+    }
     this.publishSessionListFailure();
     if (inventoryGeneration !== undefined && inventoryGeneration < this.latestSessionListGeneration) return false;
     if (inventoryGeneration !== undefined) this.latestSessionListGeneration = inventoryGeneration;
@@ -2317,13 +2341,16 @@ export class HohHost {
         existing.sideChat = this.readSideChat(session.sideChat) ?? existing.sideChat;
         const forkChanged = existing.setForkOrigin(session.forkOrigin);
         const delegationChanged = existing.setDelegation(session.delegation);
+        const archivedAt = metadata[existing.id]?.archivedAt;
+        const archiveChanged = (typeof archivedAt === 'number' || archivedAt === null) && existing.archivedAt !== archivedAt;
+        if (archiveChanged) existing.archivedAt = archivedAt;
         if (this.restored.delete(session.id)) {
           this.applyListedTitle(existing, session);
-          this.applyThreadMetadata(existing);
+          this.applyThreadMetadata(existing, metadata[existing.id] ?? {});
           existing.updatedAt = Math.max(existing.updatedAt, at);
           inventoryChanged = true;
           if (this.sessionsKnown) this.changed(session.id);
-        } else if (this.applyListedTitle(existing, session, false) || forkChanged || delegationChanged) {
+        } else if (this.applyListedTitle(existing, session, false) || forkChanged || delegationChanged || archiveChanged) {
           inventoryChanged = true;
           this.changed(session.id);
         }
@@ -2338,7 +2365,7 @@ export class HohHost {
       provisional.setForkOrigin(session.forkOrigin);
       provisional.setDelegation(session.delegation);
       this.applyListedTitle(provisional, session);
-      this.applyThreadMetadata(provisional);
+      this.applyThreadMetadata(provisional, metadata[session.id] ?? {});
       this.threads.set(session.id, provisional);
       inventoryChanged = true;
       if (this.homeOf(session.id) === HOH_PROJECT_ID) this.showProject();
@@ -2949,7 +2976,7 @@ export class HohHost {
   private async loaded(threadId: string, preserveModel = false, allowCachedTimeline = false): Promise<ThreadModel | undefined> {
     const thread = this.threads.get(threadId);
     if (thread && !thread.options && this.levels.has(threadId)) thread.options = this.levels.get(threadId);
-    if (!thread) return;
+    if (!thread || !this.sessionVisible(threadId)) return;
     if (thread.loaded) {
       if (!this.engineReconnecting && this.kimiHistoryRecovery.has(thread)) await this.recoverKimiHistory(thread);
       const checking = thread.worktree?.removed ? undefined : this.readSelectedBinding(thread);
@@ -3402,9 +3429,9 @@ export class HohHost {
     this.scheduleFlush();
   }
 
-  private accessVisible(threadId: string) {
-    // A failed or pending access read must not hide the conversation or its Stop control.
-    return this.threads.has(threadId);
+  private sessionVisible(threadId: string) {
+    // Once archive metadata is known, executor access does not gate visibility or Stop.
+    return !this.deferredSessionCache && this.threads.has(threadId);
   }
 
   private offerDelegatedWake(thread: ThreadModel, idleAnnounced = false) {
@@ -3518,7 +3545,7 @@ export class HohHost {
     for (const id of ids) {
       const thread = this.threads.get(id);
       this.refreshPromptSuggestion(id);
-      if (!thread || !this.accessVisible(id)) continue;
+      if (!thread || !this.sessionVisible(id)) continue;
       this.sequence++;
       if (this.shellSinks.size) {
         const update = { kind: 'thread.updated', sequence: this.sequence, location: thread.archivedAt === null ? 'active' : 'archive', thread: thread.shell() };
@@ -3714,7 +3741,7 @@ export class HohHost {
   }
 
   private async *searchSources(projects?: ReadonlySet<string>, signal?: AbortSignal) {
-    const threads = [...this.threads.values()].filter(thread => !thread.sideChat && thread.archivedAt === null)
+    const threads = [...this.threads.values()].filter(thread => this.sessionVisible(thread.id) && !thread.sideChat && thread.archivedAt === null)
       .sort((left, right) => right.updatedAt - left.updatedAt);
     let read = 0;
     let failure: unknown;
@@ -3916,7 +3943,7 @@ export class HohHost {
   }
 
   private shellSnapshot() {
-    const threads = [...this.threads.values()].filter(thread => this.accessVisible(thread.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const threads = [...this.threads.values()].filter(thread => this.sessionVisible(thread.id)).sort((a, b) => b.updatedAt - a.updatedAt);
     return {
       kind: 'snapshot',
       snapshot: {
@@ -6877,7 +6904,7 @@ export class HohHost {
           await this.peekInFlight;
           return usageSummary(
             input,
-            [...this.threads.values()].filter(thread => this.accessVisible(thread.id)),
+            [...this.threads.values()].filter(thread => this.sessionVisible(thread.id)),
             this.peeked,
             this.localSettings?.windowPreferences(),
           );
