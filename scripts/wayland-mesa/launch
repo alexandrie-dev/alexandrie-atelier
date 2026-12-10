@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -eu
+
+if (( $# < 2 )); then
+  echo 'Usage: launch AMD_RENDER_NODE ATELIER_LAUNCHER [ARG...]' >&2
+  exit 2
+fi
+
+device=$1
+shift
+if [[ -z ${WAYLAND_DISPLAY:-} || ${GDK_BACKEND:-wayland} != wayland ]]; then
+  exec "$@"
+fi
+
+# Preserve explicit renderer and engine settings, including an empty override.
+for name in WEBKIT_WEB_RENDER_DEVICE_FILE WEBKIT_DMABUF_RENDERER_FORCE_SHM \
+            WEBKIT_FORCE_DMABUF_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER \
+            WEBKIT_DISABLE_COMPOSITING_MODE __EGL_VENDOR_LIBRARY_FILENAMES \
+            __EGL_VENDOR_LIBRARY_DIRS DRI_PRIME LIBGL_ALWAYS_SOFTWARE \
+            MESA_LOADER_DRIVER_OVERRIDE HOH_ENGINE_PATH HOH_TEST_ENGINE; do
+  if [[ -v $name ]]; then exec "$@"; fi
+done
+
+vendor=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+if ! node=$(readlink -e -- "$device") || [[ $node != /dev/dri/renderD* ||
+     ! -c $node || ! -r $node || ! -w $node || ! -r $vendor ]]; then
+  exec "$@"
+fi
+driver=$(readlink -- "/sys/class/drm/${node##*/}/device/driver") || exec "$@"
+if [[ ${driver##*/} != amdgpu ]]; then exec "$@"; fi
+
+script=$(readlink -e -- "${BASH_SOURCE[0]}")
+if [[ ! -x ${script%/*}/engine ]]; then exec "$@"; fi
+export HOH_ENGINE_PATH="${script%/*}/engine"
+export WEBKIT_WEB_RENDER_DEVICE_FILE="$node"
+export WEBKIT_DMABUF_RENDERER_FORCE_SHM=1
+export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
+exec "$@"

@@ -1183,6 +1183,46 @@ test('T3 history follows hasMore after a short byte-bounded page', async () => {
   }
 });
 
+test('switching into a partially replayed chat paints a byte-limited tail and keeps provisional rows bounded', async () => {
+  const id = 'byte-limited-tail';
+  const engine = new FakeEngine();
+  const seed = Array.from({ length: 205 }, (_, i) => [
+    'user/message', { id: 'm-' + i, source: { kind: 'user' }, content: [{ type: 'text', text: 'Message ' + i }] },
+  ]);
+  // The byte-capped tail contains three visible messages followed by more than a screenful of bookkeeping.
+  seed.push(...Array.from({ length: 95 }, () => ['plugin:hoh/context-usage', {}]));
+  const { events } = engine.seed(id, 'Chat with large tool output', seed);
+  const original = engine.request.bind(engine);
+  const readingSecondPage = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  engine.request = async (method, params) => {
+    if (method !== 'session/events' || params.sessionId !== id) return original(method, params);
+    if (params.tail) return { events: events.slice(-Math.min(98, params.limit)), nextSeq: events.at(-1).seq };
+    if (params.afterSeq === undefined) return { events: events.slice(0, 200), nextSeq: 199, hasMore: true };
+    readingSecondPage.resolve();
+    await proceed.promise;
+    return original(method, params);
+  };
+  const { client, host } = connectColdHistory(engine, id);
+  const options = { threadId: id, acceptBoundedSnapshot: true, requestCompletionMarker: true };
+  try {
+    await client.stream('orchestration.subscribeThread', options);
+    await readingSecondPage.promise;
+    const reopened = await client.stream('orchestration.subscribeThread', options);
+    const recent = await reopened.until(value => value.kind === 'snapshot'
+      && value.projection.messages.some(message => message.text === 'Message 204'));
+    assert.equal(recent.snapshotSequence, 0);
+    const previews = reopened.values.filter(value => value.kind === 'snapshot');
+    assert.ok(previews.some(value => value.projection.messages.some(message => message.text === 'Message 199')));
+    assert.ok(previews.every(value => value.projection.visibleTurnItems.length <= 80 && !value.historyCursor));
+    proceed.resolve();
+    await reopened.until(value => value.kind === 'synchronized');
+    const confirmed = lastSnapshot(reopened);
+    assert.ok(confirmed.snapshotSequence > 0 && confirmed.hasMoreHistory);
+    assert.ok(confirmed.projection.messages.some(message => message.text === 'Message 204'));
+  } finally { proceed.resolve(); host.stop(); client.close(); }
+});
+
 test('a cold 10k-message chat paints one bounded tail request before the full replay and merges late live events', async () => {
   const id = 'cold-ten-thousand';
   const engine = new FakeEngine();
@@ -4500,7 +4540,11 @@ test('manual rename uses the durable revision while reconnect inventory is delay
   assert.deepEqual(engine.requests.slice(requestStart).filter(({ method }) => method === 'session/list'),
     [{ method: 'session/list', params: { sessionId: id } }]);
   assert.equal(await title(original.client), 'Local uploader notes');
-  const processed = new Promise(resolve => { inventoryProcessed = resolve; });
+  const processed = new Promise((resolve, reject) => {
+    // Keep the fixture alive while the host's unrefed inventory retry runs.
+    const deadline = setTimeout(() => reject(new Error('Reconnect inventory was not processed')), 4000);
+    inventoryProcessed = () => { clearTimeout(deadline); resolve(); };
+  });
   releaseInventory();
   await processed;
   assert.equal(await title(original.client), 'Local uploader notes');
