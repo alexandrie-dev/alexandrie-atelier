@@ -219,6 +219,30 @@ mod tests {
     const CATALOG: &str = include_str!("marketplace.test.json");
 
     #[test]
+    fn discovers_unknown_plugin_directly_from_the_organization() {
+        let mut publication: serde_json::Value = serde_json::from_str::<serde_json::Value>(CATALOG).unwrap()[0].clone();
+        publication["id"] = "fresh-notes".into();
+        publication["repository"] = "alexandrie-dev/fresh-notes-repository".into();
+        let mut publication_read = false;
+        let discovered = read_listings(&mut |url, _| {
+            assert!(!url.contains("ah-plugins"), "discovery must not consult a central repository");
+            if url.starts_with("https://api.github.com/orgs/alexandrie-dev/repos?") {
+                return Ok(serde_json::to_vec(&serde_json::json!([{
+                    "name": "fresh-notes-repository", "full_name": "alexandrie-dev/fresh-notes-repository",
+                    "owner": { "login": "alexandrie-dev" }, "archived": false, "disabled": false,
+                    "topics": ["atelier-plugin"]
+                }])).unwrap());
+            }
+            assert_eq!(url, "https://api.github.com/repos/alexandrie-dev/fresh-notes-repository/contents/marketplace.json");
+            publication_read = true;
+            Ok(serde_json::to_vec(&publication).unwrap())
+        }).unwrap();
+        assert!(publication_read);
+        let result = serde_json::to_value(discovered).unwrap();
+        assert_eq!(result["listings"][0]["id"], "fresh-notes");
+    }
+
+    #[test]
     fn reads_the_optional_cover_from_the_plugins_pinned_repository() {
         let cover =
             include_bytes!("../../../../ui/src/t3-entry/hoh-screens/marketplace/cabinet.webp");
