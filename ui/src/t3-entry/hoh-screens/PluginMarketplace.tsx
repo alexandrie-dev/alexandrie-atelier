@@ -29,7 +29,7 @@ function MarketplaceCover({ plugin, enabled }: { plugin: MarketplaceListing; ena
     if (!enabled) return;
     let active = true;
     let url: string | undefined;
-    void readMarketplaceCover(plugin.id).then(result => {
+    void readMarketplaceCover(plugin).then(result => {
       if (active) {
         url = result;
         setCover({ plugin, url });

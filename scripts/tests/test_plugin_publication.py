@@ -54,6 +54,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(updated["previousDigests"], [first["digest"]])
         self.assertEqual(updated["name"], first["name"])
         self.assertEqual(catalog.publication(self.root), updated)
+        self.commit_publication(updated)
+        self.manifest["version"] = "1.0.0"
+        self.save()
+        self.assertEqual(catalog.publication(self.root)["digest"], first["digest"],
+                         "rolling back to the original immutable bytes remains valid")
+        self.save(b"export function mount(root) { root.textContent = 'Reused old version'; }")
+        with self.assertRaisesRegex(ValueError, "previously published version"):
+            catalog.publication(self.root)
 
     def test_rejects_modified_published_versions_and_mismatched_ui(self):
         first = catalog.publication(self.root, "Example")
@@ -77,6 +85,10 @@ class PublicationTests(unittest.TestCase):
             self.assertFalse(catalog.version_valid(version))
         for version in ["1.0.0", "0.1.0-alpha.1+build.2"]:
             self.assertTrue(catalog.version_valid(version))
+        self.git("remote", "set-url", "origin", "https://github.com/alexandrie-dev/example.git")
+        (self.root / ".git/shallow").write_bytes(self.git("rev-parse", "HEAD"))
+        with self.assertRaisesRegex(ValueError, "full history"):
+            catalog.publication(self.root, "Example")
 
 
 if __name__ == "__main__":

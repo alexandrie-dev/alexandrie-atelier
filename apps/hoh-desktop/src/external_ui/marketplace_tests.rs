@@ -208,30 +208,60 @@ fn invalid_release_metadata_never_retargets_its_source() {
 }
 
 #[test]
-fn reads_the_optional_cover_from_the_plugins_pinned_repository() {
+fn reads_a_cover_with_only_targeted_source_checks() {
     let image = include_bytes!("../../../../ui/src/t3-entry/hoh-screens/marketplace/cabinet.webp");
-    let listing = release("cabinet");
-    let bytes = read_cover("cabinet", |url, limit| {
-        if let Some(bytes) = feed(url, CATALOG.as_bytes()) {
-            return Ok(bytes);
+    let selected = release("cabinet");
+    let mut calls = 0;
+    let bytes = read_cover(&selected, |url, limit| {
+        calls += 1;
+        if url == "https://api.github.com/repos/alexandrie-dev/atelier-plugin-cabinet" {
+            return Ok(serde_json::to_vec(&repository("atelier-plugin-cabinet")).unwrap());
         }
         assert_eq!(
             url,
             format!(
                 "https://api.github.com/repos/{}/contents/marketplace-cover.webp?ref={}",
-                listing.repository, listing.commit
+                selected.repository, selected.commit
             )
         );
         assert_eq!(limit, COVER_MAX);
         Ok(image.to_vec())
     })
     .unwrap();
+    assert_eq!(
+        calls, 2,
+        "covers must not enumerate unrelated plugin repositories"
+    );
     assert_eq!(bytes.as_slice(), image);
-    assert!(read_cover("../escape", |_, _| panic!("invalid ID reached GitHub")).is_err());
+    for field in ["archived", "disabled", "topics", "owner"] {
+        let mut bad = repository("atelier-plugin-cabinet");
+        match field {
+            "topics" => bad["topics"] = serde_json::json!([]),
+            "owner" => bad["owner"]["login"] = "foreign-owner".into(),
+            _ => bad[field] = true.into(),
+        }
+        assert!(
+            read_cover(&selected, |url, _| {
+                assert_eq!(url, repository_url(&selected.repository));
+                Ok(serde_json::to_vec(&bad).unwrap())
+            })
+            .is_err()
+        );
+    }
+    let mut invalid = selected.clone();
+    invalid.repository = "other-org/plugin".into();
+    assert!(read_cover(&invalid, |_, _| panic!("foreign source reached GitHub")).is_err());
+    invalid = selected.clone();
+    invalid.commit = "main".into();
+    assert!(read_cover(&invalid, |_, _| panic!("mutable ref reached GitHub")).is_err());
     assert!(
-        read_cover("cabinet", |url, _| Ok(
-            feed(url, CATALOG.as_bytes()).unwrap_or_else(|| b"not webp".to_vec())
-        ))
+        read_cover(&selected, |url, _| {
+            if url == repository_url(&selected.repository) {
+                Ok(serde_json::to_vec(&repository("atelier-plugin-cabinet")).unwrap())
+            } else {
+                Ok(b"not webp".to_vec())
+            }
+        })
         .is_err()
     );
 }

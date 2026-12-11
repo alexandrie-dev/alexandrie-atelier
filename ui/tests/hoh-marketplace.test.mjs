@@ -121,6 +121,23 @@ test('shows release version and permissions before binding install to that exact
   h.unmount();
 });
 
+test('cover requests send only the exact release fields accepted by the native bridge', async () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/external-ui-sdk.ts');
+  let request;
+  const h = componentHarness(file, 'useExternalUiCatalog', {
+    '@tauri-apps/api/core': { invoke: async (method, args) => {
+      assert.equal(method, 'read_marketplace_cover');
+      request = args;
+      throw new Error('optional cover unavailable');
+    } },
+  });
+  await assert.rejects(h.exports.readMarketplaceCover(listings[0]), /optional cover unavailable/);
+  assert.equal(request.release.repository, listings[0].repository);
+  assert.equal(request.release.commit, listings[0].commit);
+  assert.deepEqual(Object.keys(request.release).sort(), ['id', 'repository', 'version', 'commit', 'digest', 'permissions'].sort());
+  h.unmount();
+});
+
 test('offers an update to installed Cabinet 0.0.4 with its existing permissions', async () => {
   const installed = {
     id: 'cabinet', version: '0.0.4', digest: 'sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f',

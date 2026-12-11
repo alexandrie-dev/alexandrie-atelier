@@ -62,6 +62,8 @@ fn discovers_and_installs_a_new_repository_then_upgrades_a_legacy_snapshot() {
         .iter()
         .find(|item| item.id == "cabinet")
         .expect("Cabinet publication missing");
+    let image = cover(&release(cabinet)).expect("pinned Cabinet cover download failed");
+    assert!(image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP"));
     let legacy_profile = tempfile::tempdir().unwrap();
     let mut token = crate::auto_update::github_token(|| false);
     // Historical runtime files are compatibility evidence, never a discovery source.

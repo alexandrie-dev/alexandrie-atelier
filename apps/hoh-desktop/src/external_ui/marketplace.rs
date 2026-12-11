@@ -40,6 +40,21 @@ fn publication_url(repository: &str) -> String {
     format!("https://api.github.com/repos/{repository}/contents/marketplace.json")
 }
 
+fn repository_url(repository: &str) -> String {
+    format!("https://api.github.com/repos/{repository}")
+}
+
+fn eligible_repository(entry: &Repository) -> Option<String> {
+    let repository = format!("{ORGANIZATION}/{}", entry.name);
+    (entry.owner.login == ORGANIZATION
+        && entry.full_name == repository
+        && valid_repository(&repository)
+        && !entry.archived
+        && !entry.disabled
+        && entry.topics.iter().any(|topic| topic == PLUGIN_TOPIC))
+    .then_some(repository)
+}
+
 fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
@@ -103,16 +118,10 @@ fn read_listings(
         }
         let last = entries.len() < PAGE_SIZE;
         for entry in entries {
-            let repository = format!("{ORGANIZATION}/{}", entry.name);
-            if entry.owner.login == ORGANIZATION
-                && entry.full_name == repository
-                && valid_repository(&repository)
-                && !entry.archived
-                && !entry.disabled
-                && entry.topics.iter().any(|topic| topic == PLUGIN_TOPIC)
-                && seen.insert(repository.to_ascii_lowercase())
-            {
-                repositories.push(repository);
+            if let Some(repository) = eligible_repository(&entry) {
+                if seen.insert(repository.to_ascii_lowercase()) {
+                    repositories.push(repository);
+                }
             }
         }
         if last {
@@ -154,10 +163,10 @@ fn read_listings(
 }
 
 fn github_download(url: &str, limit: u64, token: &mut Option<String>) -> Result<Vec<u8>, String> {
-    if url.starts_with("https://api.github.com/orgs/") {
-        crate::auto_update::download_github_plugin_json(url, limit, token)
-    } else {
+    if url.contains("/contents/") {
         crate::auto_update::download_github_plugin_file(url, limit, token)
+    } else {
+        crate::auto_update::download_github_plugin_json(url, limit, token)
     }
 }
 
@@ -166,24 +175,37 @@ pub(super) fn list() -> Result<MarketplaceDiscovery, String> {
     read_listings(&mut |url, limit| github_download(url, limit, &mut token))
 }
 
-pub(super) fn cover(id: &str) -> Result<Vec<u8>, String> {
+pub(super) fn cover(release: &MarketplaceRelease) -> Result<Vec<u8>, String> {
     let mut token = crate::auto_update::github_token(|| false);
-    read_cover(id, |url, limit| github_download(url, limit, &mut token))
+    read_cover(release, |url, limit| {
+        github_download(url, limit, &mut token)
+    })
 }
 
 fn read_cover(
-    id: &str,
+    release: &MarketplaceRelease,
     mut download: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
-    if !linux::valid_id(id) {
-        return Err("The Marketplace plugin ID is invalid.".into());
+    if !linux::valid_id(&release.id)
+        || !valid_repository(&release.repository)
+        || !valid_hex(&release.commit, 40)
+    {
+        return Err("The Marketplace cover source is invalid.".into());
     }
-    let listing = read_listings(&mut download)?
-        .listings
-        .into_iter()
-        .find(|listing| listing.id == id)
-        .ok_or("This plugin is no longer in the Marketplace.")?;
-    let url = file_url(&listing, "marketplace-cover.webp");
+    // Optional media only needs this source's eligibility. Executable installation still
+    // re-enumerates the organization and revalidates the full publication.
+    let entry: Repository = serde_json::from_slice(&download(
+        &repository_url(&release.repository),
+        ORG_PAGE_MAX,
+    )?)
+    .map_err(|_| "GitHub returned an invalid plugin repository.")?;
+    if eligible_repository(&entry).as_deref() != Some(release.repository.as_str()) {
+        return Err("This repository is no longer an official plugin source.".into());
+    }
+    let url = format!(
+        "https://api.github.com/repos/{}/contents/marketplace-cover.webp?ref={}",
+        release.repository, release.commit
+    );
     let bytes = download(&url, COVER_MAX)?;
     if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return Err("The Marketplace cover is not a WebP image.".into());

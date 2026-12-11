@@ -33,6 +33,8 @@ def publication(root, name=None, description=None):
     root = root.resolve()
     if Path(git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve() != root:
         raise ValueError("Run against the root of the standalone plugin repository.")
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise ValueError("Fetch the full history before preparing a publication.")
     origin = git(root, "remote", "get-url", "origin").decode().strip()
     repository = origin.removeprefix("https://github.com/").removesuffix(".git")
     if not origin.startswith("https://github.com/") or not re.fullmatch(
@@ -41,13 +43,13 @@ def publication(root, name=None, description=None):
         raise ValueError("origin must be an HTTPS plugin repository in alexandrie-dev.")
     commit = git(root, "rev-parse", "HEAD").decode().strip()
 
-    def blob(path, limit):
-        mode = git(root, "ls-tree", commit, "--", path).split(b" ", 1)[0]
+    def blob(path, limit, revision=commit):
+        mode = git(root, "ls-tree", revision, "--", path).split(b" ", 1)[0]
         if mode not in (b"100644", b"100755"):
             raise ValueError(f"Expected a committed regular file: {path}")
-        if int(git(root, "cat-file", "-s", f"{commit}:{path}")) > limit:
+        if int(git(root, "cat-file", "-s", f"{revision}:{path}")) > limit:
             raise ValueError(f"Plugin file is too large: {path}")
-        return git(root, "show", f"{commit}:{path}")
+        return git(root, "show", f"{revision}:{path}")
 
     manifest = blob("hoh-package.json", 256 * 1024)
     package = json.loads(manifest)
@@ -77,6 +79,16 @@ def publication(root, name=None, description=None):
     current_digest = digest(manifest)
     if previous.get("version") == version and previous.get("digest") != current_digest:
         raise ValueError("A published version must retain its manifest digest. Bump the version.")
+    # A pointer can roll back to unchanged bytes, but cannot rebind an older version.
+    for revision in git(root, "log", "--format=%H", "--full-history", "HEAD", "--", "marketplace.json").decode().splitlines():
+        try:
+            historical = json.loads(blob("marketplace.json", 256 * 1024, revision))
+        except (ValueError, subprocess.CalledProcessError):
+            continue  # An invalid/deleted file was not an installable publication.
+        if isinstance(historical, dict) and historical.get("id") == ident and historical.get("version") == version:
+            old_digest = historical.get("digest")
+            if isinstance(old_digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", old_digest) and old_digest != current_digest:
+                raise ValueError("This previously published version is bound to different manifest bytes. Bump the version.")
     history = previous.get("previousDigests", [])
     if not isinstance(history, list) or any(
         not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in history

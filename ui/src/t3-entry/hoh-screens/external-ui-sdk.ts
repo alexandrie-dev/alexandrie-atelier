@@ -113,8 +113,15 @@ export interface MarketplaceListing extends MarketplaceRelease {
   previousDigests?: string[];
 }
 
-export async function readMarketplaceCover(id: string) {
-  const bytes = await invoke<ArrayBuffer | number[]>('read_marketplace_cover', { id });
+function expectedMarketplaceRelease(release: MarketplaceRelease) {
+  return {
+    id: release.id, repository: release.repository, version: release.version,
+    commit: release.commit, digest: release.digest, permissions: release.permissions,
+  };
+}
+
+export async function readMarketplaceCover(release: MarketplaceRelease) {
+  const bytes = await invoke<ArrayBuffer | number[]>('read_marketplace_cover', { release: expectedMarketplaceRelease(release) });
   const image = bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes);
   return URL.createObjectURL(new Blob([image], { type: 'image/webp' }));
 }
@@ -164,14 +171,7 @@ export async function installMarketplacePlugin(
   repairRejected = false,
   approvedPermissions: string[] = [],
 ) {
-  const expectedRelease = {
-    id: release.id,
-    repository: release.repository,
-    version: release.version,
-    commit: release.commit,
-    digest: release.digest,
-    permissions: release.permissions,
-  };
+  const expectedRelease = expectedMarketplaceRelease(release);
   return completeInstall(await invoke<InstalledPlugin>('install_marketplace_plugin', {
     release: expectedRelease,
     installedDigest,
