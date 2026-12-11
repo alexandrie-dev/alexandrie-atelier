@@ -53,9 +53,11 @@ fn read_listings(
     let invalid = "The published Marketplace catalog is invalid.";
     let listings: Vec<MarketplaceListing> = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
     let mut ids = HashSet::new();
+    let mut repositories = HashSet::new();
     for item in &listings {
         if !linux::valid_id(&item.id)
             || !valid_repository(&item.repository)
+            || !repositories.insert(&item.repository)
             || !ids.insert(&item.id)
             || item.name.trim().is_empty()
             || semver::Version::parse(&item.version).is_err()
@@ -290,6 +292,9 @@ mod tests {
         }
         let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
         catalog[0].as_object_mut().unwrap().remove("repository");
+        assert!(read_listings(&mut |_, _| Ok(serde_json::to_vec(&catalog).unwrap())).is_err());
+        let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
+        catalog[1]["repository"] = catalog[0]["repository"].clone();
         assert!(read_listings(&mut |_, _| Ok(serde_json::to_vec(&catalog).unwrap())).is_err());
     }
 
