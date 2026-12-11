@@ -77,6 +77,7 @@ export function componentHarness(file, name, mocks = {}, props = {}, initialWind
     window.clearInterval = id => timers.delete(id);
     runInNewContext(source, {
       exports: module.exports, module, require: localRequire, window, Error,
+      document: props.__globals?.document ?? { documentElement: { dataset: {} } },
       navigator: props.__globals?.navigator,
       AudioWorkletNode: props.__globals?.AudioWorkletNode,
       sessionStorage,
