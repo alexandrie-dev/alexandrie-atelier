@@ -1,12 +1,44 @@
-use super::{MarketplaceListing, MarketplaceRelease, PagePlugin, linux};
+use super::{MarketplaceDiscovery, MarketplaceListing, MarketplaceRelease, PagePlugin, linux};
 use linux::InstallMode;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
-// Keep the v1 catalog available to older Atelier builds, which expect a monorepo.
-const CATALOG_URL: &str = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents/marketplace-v2.json?ref=marketplace";
-const CATALOG_MAX: u64 = 256 * 1024;
+const ORGANIZATION: &str = "alexandrie-dev";
+const PLUGIN_TOPIC: &str = "atelier-plugin";
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 100;
+const ORG_PAGE_MAX: u64 = 2 * 1024 * 1024;
+const PUBLICATION_MAX: u64 = 256 * 1024;
 const COVER_MAX: u64 = 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+struct Repository {
+    name: String,
+    full_name: String,
+    owner: RepositoryOwner,
+    archived: bool,
+    disabled: bool,
+    #[serde(default)]
+    topics: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RepositoryOwner {
+    login: String,
+}
+
+fn organization_url(page: usize) -> String {
+    format!(
+        "https://api.github.com/orgs/{ORGANIZATION}/repos?type=all&sort=full_name&direction=asc&per_page={PAGE_SIZE}&page={page}"
+    )
+}
+
+fn publication_url(repository: &str) -> String {
+    format!("https://api.github.com/repos/{repository}/contents/marketplace.json")
+}
 
 fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len
@@ -27,12 +59,9 @@ fn valid_repository(value: &str) -> bool {
             && name.len() <= 100
             && name != "."
             && name != ".."
-            && name != "ah-plugins"
-            && name.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'-' | b'_' | b'.')
-            })
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     })
 }
 
@@ -44,46 +73,102 @@ fn file_url(listing: &MarketplaceListing, path: &str) -> String {
     )
 }
 
-fn read_listings(
-    download: &mut impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
-) -> Result<Vec<MarketplaceListing>, String> {
-    let bytes = download(CATALOG_URL, CATALOG_MAX).map_err(
-        |_| "Could not check the Marketplace on GitHub. Try again when GitHub is reachable.",
-    )?;
-    let invalid = "The published Marketplace catalog is invalid.";
-    let listings: Vec<MarketplaceListing> = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
-    let mut ids = HashSet::new();
-    let mut repositories = HashSet::new();
-    for item in &listings {
-        if !linux::valid_id(&item.id)
-            || !valid_repository(&item.repository)
-            || !repositories.insert(&item.repository)
-            || !ids.insert(&item.id)
-            || item.name.trim().is_empty()
-            || semver::Version::parse(&item.version).is_err()
-            || !valid_hex(&item.commit, 40)
-            || !valid_digest(&item.digest)
-            || !item
-                .previous_digests
-                .iter()
-                .all(|old| valid_digest(old) && old != &item.digest)
-        {
-            return Err(invalid.into());
-        }
-    }
-    Ok(listings)
+fn valid_publication(item: &MarketplaceListing, repository: &str) -> bool {
+    linux::valid_id(&item.id)
+        && valid_repository(&item.repository)
+        && item.repository.eq_ignore_ascii_case(repository)
+        && !item.name.trim().is_empty()
+        && semver::Version::parse(&item.version).is_ok()
+        && valid_hex(&item.commit, 40)
+        && valid_digest(&item.digest)
+        && item
+            .previous_digests
+            .iter()
+            .all(|old| valid_digest(old) && old != &item.digest)
 }
 
-pub(super) fn list() -> Result<Vec<MarketplaceListing>, String> {
-    read_listings(&mut |url, limit| {
-        crate::auto_update::download_github_plugin_file(url, limit, &mut None)
-    })
+fn read_listings(
+    download: &mut impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<MarketplaceDiscovery, String> {
+    let mut repositories = Vec::new();
+    let mut seen = HashSet::new();
+    let mut complete = false;
+    for page in 1..=MAX_PAGES {
+        let bytes = download(&organization_url(page), ORG_PAGE_MAX)
+            .map_err(|_| "Could not check the plugin repositories in alexandrie-dev. Try again when GitHub is reachable.")?;
+        let entries: Vec<Repository> = serde_json::from_slice(&bytes)
+            .map_err(|_| "GitHub returned an invalid organization repository list.")?;
+        if entries.len() > PAGE_SIZE {
+            return Err("GitHub returned an oversized organization repository page.".into());
+        }
+        let last = entries.len() < PAGE_SIZE;
+        for entry in entries {
+            let repository = format!("{ORGANIZATION}/{}", entry.name);
+            if entry.owner.login == ORGANIZATION
+                && entry.full_name == repository
+                && valid_repository(&repository)
+                && !entry.archived
+                && !entry.disabled
+                && entry.topics.iter().any(|topic| topic == PLUGIN_TOPIC)
+                && seen.insert(repository.to_ascii_lowercase())
+            {
+                repositories.push(repository);
+            }
+        }
+        if last {
+            complete = true;
+            break;
+        }
+    }
+    if !complete {
+        return Err("The organization repository list is too large to check completely.".into());
+    }
+    let mut listings = Vec::new();
+    let mut warnings = Vec::new();
+    for repository in repositories {
+        let publication = download(&publication_url(&repository), PUBLICATION_MAX)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<MarketplaceListing>(&bytes).ok());
+        match publication {
+            Some(mut item) if valid_publication(&item, &repository) => {
+                // The organization response determines the source, never a self-claimed URL.
+                item.repository = repository;
+                listings.push(item);
+            }
+            _ => warnings.push(format!("Could not read a valid publication in {repository}. Check for updates after its publisher fixes marketplace.json.")),
+        }
+    }
+    let mut counts = HashMap::new();
+    for item in &listings {
+        *counts.entry(item.id.clone()).or_insert(0) += 1;
+    }
+    listings.retain(|item| counts[&item.id] == 1);
+    for (id, count) in counts {
+        if count > 1 {
+            warnings.push(format!("Multiple repositories publish plugin {id}. It is unavailable until its publishers resolve the conflicting ID."));
+        }
+    }
+    listings.sort_by(|left, right| left.id.cmp(&right.id));
+    warnings.sort();
+    Ok(MarketplaceDiscovery { listings, warnings })
+}
+
+fn github_download(url: &str, limit: u64, token: &mut Option<String>) -> Result<Vec<u8>, String> {
+    if url.starts_with("https://api.github.com/orgs/") {
+        crate::auto_update::download_github_plugin_json(url, limit, token)
+    } else {
+        crate::auto_update::download_github_plugin_file(url, limit, token)
+    }
+}
+
+pub(super) fn list() -> Result<MarketplaceDiscovery, String> {
+    let mut token = crate::auto_update::github_token(|| false);
+    read_listings(&mut |url, limit| github_download(url, limit, &mut token))
 }
 
 pub(super) fn cover(id: &str) -> Result<Vec<u8>, String> {
-    read_cover(id, |url, limit| {
-        crate::auto_update::download_github_plugin_file(url, limit, &mut None)
-    })
+    let mut token = crate::auto_update::github_token(|| false);
+    read_cover(id, |url, limit| github_download(url, limit, &mut token))
 }
 
 fn read_cover(
@@ -94,6 +179,7 @@ fn read_cover(
         return Err("The Marketplace plugin ID is invalid.".into());
     }
     let listing = read_listings(&mut download)?
+        .listings
         .into_iter()
         .find(|listing| listing.id == id)
         .ok_or("This plugin is no longer in the Marketplace.")?;
@@ -112,14 +198,14 @@ pub(super) fn install(
     repair_rejected: bool,
     approved_permissions: &[String],
 ) -> Result<PagePlugin, String> {
-    let mut token = None;
+    let mut token = crate::auto_update::github_token(|| false);
     install_with(
         profile,
         release,
         installed_digest,
         repair_rejected,
         approved_permissions,
-        |url, limit| crate::auto_update::download_github_plugin_file(url, limit, &mut token),
+        |url, limit| github_download(url, limit, &mut token),
     )
 }
 
@@ -133,6 +219,7 @@ fn install_with(
 ) -> Result<PagePlugin, String> {
     // Re-read the publication at click time so withdrawn or changed releases cannot be installed.
     let listing = read_listings(&mut download)?
+        .listings
         .into_iter()
         .find(|listing| listing.id == release.id)
         .ok_or("This plugin is no longer in the Marketplace. Check for updates.")?;
@@ -214,396 +301,9 @@ fn install_with(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    const CATALOG: &str = include_str!("marketplace.test.json");
+#[path = "marketplace_tests.rs"]
+mod tests;
 
-    #[test]
-    fn discovers_unknown_plugin_directly_from_the_organization() {
-        let mut publication: serde_json::Value = serde_json::from_str::<serde_json::Value>(CATALOG).unwrap()[0].clone();
-        publication["id"] = "fresh-notes".into();
-        publication["repository"] = "alexandrie-dev/fresh-notes-repository".into();
-        let mut publication_read = false;
-        let discovered = read_listings(&mut |url, _| {
-            assert!(!url.contains("ah-plugins"), "discovery must not consult a central repository");
-            if url.starts_with("https://api.github.com/orgs/alexandrie-dev/repos?") {
-                return Ok(serde_json::to_vec(&serde_json::json!([{
-                    "name": "fresh-notes-repository", "full_name": "alexandrie-dev/fresh-notes-repository",
-                    "owner": { "login": "alexandrie-dev" }, "archived": false, "disabled": false,
-                    "topics": ["atelier-plugin"]
-                }])).unwrap());
-            }
-            assert_eq!(url, "https://api.github.com/repos/alexandrie-dev/fresh-notes-repository/contents/marketplace.json");
-            publication_read = true;
-            Ok(serde_json::to_vec(&publication).unwrap())
-        }).unwrap();
-        assert!(publication_read);
-        let result = serde_json::to_value(discovered).unwrap();
-        assert_eq!(result["listings"][0]["id"], "fresh-notes");
-    }
-
-    #[test]
-    fn reads_the_optional_cover_from_the_plugins_pinned_repository() {
-        let cover =
-            include_bytes!("../../../../ui/src/t3-entry/hoh-screens/marketplace/cabinet.webp");
-        let selected = release("cabinet");
-        let media = read_cover("cabinet", |url, limit| {
-            if url == CATALOG_URL {
-                assert_eq!(limit, CATALOG_MAX);
-                return Ok(CATALOG.as_bytes().to_vec());
-            }
-            assert_eq!(
-                url,
-                format!(
-                    "https://api.github.com/repos/{}/contents/marketplace-cover.webp?ref={}",
-                    selected.repository, selected.commit
-                )
-            );
-            assert_eq!(limit, COVER_MAX);
-            Ok(cover.to_vec())
-        });
-        assert_eq!(media.unwrap().as_slice(), cover);
-        let invalid_id = read_cover("../release-board", |_, _| {
-            panic!("invalid IDs must not reach GitHub")
-        });
-        assert!(invalid_id.is_err());
-        assert!(
-            read_cover("cabinet", |url, _| if url == CATALOG_URL {
-                Ok(CATALOG.as_bytes().to_vec())
-            } else {
-                Ok(b"<svg/>".to_vec())
-            })
-            .is_err()
-        );
-        assert!(read_cover("cabinet", |_, _| Err("Not found".into())).is_err());
-        let mut calls = 0;
-        assert!(
-            read_cover("withdrawn", |url, _| {
-                calls += 1;
-                assert_eq!(url, CATALOG_URL);
-                Ok(CATALOG.as_bytes().to_vec())
-            })
-            .is_err()
-        );
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn rejects_catalog_repositories_outside_the_official_organization_or_with_url_syntax() {
-        for repository in [
-            "other-org/atelier-plugin-cabinet",
-            "alexandrie-dev/ah-plugins",
-            "https://github.com/alexandrie-dev/cabinet",
-            "alexandrie-dev/../cabinet",
-            "alexandrie-dev/.",
-            "alexandrie-dev/..",
-            "alexandrie-dev/",
-            "alexandrie-dev/cabinet?ref=main",
-            "alexandrie-dev/cabinet#main",
-            "alexandrie-dev/cabinet%2fother",
-            "alexandrie-dev/cabinet/contents",
-        ] {
-            let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
-            catalog[0]["repository"] = repository.into();
-            assert!(
-                read_listings(&mut |url, _| {
-                    assert_eq!(url, CATALOG_URL);
-                    Ok(serde_json::to_vec(&catalog).unwrap())
-                })
-                .is_err(),
-                "accepted repository {repository}"
-            );
-        }
-        let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
-        catalog[0].as_object_mut().unwrap().remove("repository");
-        assert!(read_listings(&mut |_, _| Ok(serde_json::to_vec(&catalog).unwrap())).is_err());
-        let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
-        catalog[1]["repository"] = catalog[0]["repository"].clone();
-        assert!(read_listings(&mut |_, _| Ok(serde_json::to_vec(&catalog).unwrap())).is_err());
-    }
-
-    fn release(id: &str) -> MarketplaceRelease {
-        let listing = serde_json::from_str::<Vec<MarketplaceListing>>(CATALOG)
-            .unwrap()
-            .into_iter()
-            .find(|listing| listing.id == id)
-            .unwrap();
-        MarketplaceRelease {
-            id: listing.id,
-            repository: listing.repository,
-            version: listing.version,
-            commit: listing.commit,
-            digest: listing.digest,
-            permissions: listing.permissions,
-        }
-    }
-
-    #[test]
-    fn installs_and_updates_a_release_found_only_in_the_published_catalog() {
-        let profile = tempfile::tempdir().unwrap();
-        let id = "release-board";
-        let script = b"export function mount(root) { root.textContent = 'Release board'; }";
-        let entry_digest = format!(
-            "sha256:{}",
-            hoh_protocol::approval::hex(&Sha256::digest(script))
-        );
-        let mut previous = Vec::new();
-        for (version, commit) in [("1.0.0", "a".repeat(40)), ("1.1.0", "b".repeat(40))] {
-            let permissions = vec!["page".to_owned()];
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "formatVersion": 2, "id": id, "version": version,
-                "ui": { "entry": "dist/ui.js" }, "digest": entry_digest,
-                "requestedPermissions": { "ui": permissions },
-                "contributes": { "ui": { "pages": [{ "id":"main", "handler":"mount", "name":"Release board" }] } },
-                "requires": { "services": { "ui": { "protocolVersions": [1] } } }
-            }))
-            .unwrap();
-            let release = MarketplaceRelease {
-                id: id.into(),
-                repository: "alexandrie-dev/atelier-plugin-release-board".into(),
-                version: version.into(),
-                commit,
-                digest: format!(
-                    "sha256:{}",
-                    hoh_protocol::approval::hex(&Sha256::digest(&manifest))
-                ),
-                permissions,
-            };
-            let feed = serde_json::to_vec(&serde_json::json!([{
-                "id": id, "name": "Release board", "description": "Releases",
-                "repository": release.repository,
-                "version": version, "digest": release.digest, "commit": release.commit,
-                "permissions": release.permissions, "previousDigests": previous,
-            }]))
-            .unwrap();
-            let package = install_with(
-                profile.path(),
-                &release,
-                previous.first().map(String::as_str),
-                false,
-                &[],
-                |url, limit| {
-                    if url == CATALOG_URL {
-                        assert_eq!(limit, CATALOG_MAX);
-                        return Ok(feed.clone());
-                    }
-                    if url
-                        == format!(
-                            "https://api.github.com/repos/{}/contents/dist/ui.js?ref={}",
-                            release.repository, release.commit
-                        )
-                    {
-                        return Ok(script.to_vec());
-                    }
-                    assert_eq!(
-                        url,
-                        format!(
-                            "https://api.github.com/repos/{}/contents/hoh-package.json?ref={}",
-                            release.repository, release.commit
-                        )
-                    );
-                    Ok(manifest.clone())
-                },
-            )
-            .unwrap();
-            assert_eq!(package.version, version);
-            assert_eq!(package.digest, entry_digest);
-            assert_eq!(package.marketplace_digest(), release.digest);
-            previous.push(package.marketplace_digest().to_owned());
-        }
-    }
-
-    #[test]
-    fn a_changed_or_unavailable_publication_stops_before_downloading_any_package() {
-        let profile = tempfile::tempdir().unwrap();
-        let selected = release("cabinet");
-        let mut reverted: Vec<MarketplaceListing> = serde_json::from_str(CATALOG).unwrap();
-        reverted[0].version = "0.0.4".into();
-        reverted[0].digest = reverted[0].previous_digests.pop().unwrap();
-        let mut invalid: Vec<MarketplaceListing> = serde_json::from_str(CATALOG).unwrap();
-        invalid[0].commit = "main".into();
-        let mut moved: Vec<MarketplaceListing> = serde_json::from_str(CATALOG).unwrap();
-        moved[0].repository = "alexandrie-dev/another-plugin".into();
-        for response in [
-            Err("offline".to_owned()),
-            Ok(b"[]".to_vec()),
-            Ok(serde_json::to_vec(&reverted).unwrap()),
-            Ok(serde_json::to_vec(&invalid).unwrap()),
-            Ok(serde_json::to_vec(&moved).unwrap()),
-        ] {
-            let mut fetches = 0;
-            assert!(
-                install_with(profile.path(), &selected, None, false, &[], |url, _| {
-                    assert_eq!(url, CATALOG_URL);
-                    fetches += 1;
-                    response.clone()
-                })
-                .is_err()
-            );
-            assert_eq!(fetches, 1);
-        }
-        assert!(!profile.path().join("external_plugins").exists());
-    }
-
-    #[test]
-    fn downloads_only_the_selected_packages_runtime_files() {
-        for (id, manifest, entry) in [
-            (
-                "cabinet",
-                r#"{
-  "formatVersion": 2,
-  "id": "cabinet",
-  "version": "0.0.5",
-  "digest": "sha256:6762b4ec86b28cf120db5b69cb2bc4d15312e0419cd88b7c260070897ba00ecb",
-  "ui": {
-    "entry": "dist/ui.js"
-  },
-  "requestedPermissions": {
-    "ui": [
-      "page",
-      "secretaryChat",
-      "storage",
-      "reportPreview"
-    ]
-  },
-  "contributes": {
-    "ui": {
-      "pages": [
-        {
-          "id": "main",
-          "name": "Кабинет",
-          "handler": "mount",
-          "sidebarLabel": "Кабинет"
-        }
-      ]
-    }
-  },
-  "requires": {
-    "services": {
-      "ui": {
-        "protocolVersions": [
-          6
-        ]
-      }
-    }
-  }
-}
-"#
-                .as_bytes(),
-                Some("dist/ui.js"),
-            ),
-            (
-                "carousel",
-                r#"{
-  "formatVersion": 2,
-  "id": "carousel",
-  "version": "0.3.0",
-  "requestedPermissions": {
-    "ui": ["homeReviewCarousel", "reviewQueue", "openQuickView"]
-  },
-  "contributes": {
-    "ui": {
-      "homeReviewCarousel": { "title": "Tasks for review" }
-    }
-  },
-  "requires": {
-    "services": { "ui": { "protocolVersions": [6] } }
-  }
-}
-"#
-                .as_bytes(),
-                None,
-            ),
-        ] {
-            let profile = tempfile::tempdir().unwrap();
-            let release = release(id);
-            let mut urls = Vec::new();
-            let result = install_with(profile.path(), &release, None, false, &[], |url, _limit| {
-                if url == CATALOG_URL {
-                    return Ok(CATALOG.as_bytes().to_vec());
-                }
-                urls.push(url.to_owned());
-                if urls.len() == 1 {
-                    return Ok(manifest.to_vec());
-                }
-                Ok(b"changed script".to_vec())
-            });
-            let listing = serde_json::from_str::<Vec<MarketplaceListing>>(CATALOG)
-                .unwrap()
-                .into_iter()
-                .find(|listing| listing.id == id)
-                .unwrap();
-            let expected: Vec<_> = std::iter::once("hoh-package.json")
-                .chain(entry)
-                .map(|path| file_url(&listing, path))
-                .collect();
-            assert_eq!(urls, expected);
-            if entry.is_some() {
-                assert!(result.is_err());
-                assert!(!profile.path().join("external_plugins").join(id).exists());
-            } else {
-                let package = result.unwrap();
-                assert_eq!(package.id, id);
-                assert_eq!(package.digest, listing.digest);
-            }
-        }
-    }
-
-    #[test]
-    fn stops_before_installing_unknown_or_modified_packages() {
-        let profile = tempfile::tempdir().unwrap();
-        let mut calls = 0;
-        let mut download = |url: &str, _: u64| {
-            if url == CATALOG_URL {
-                return Ok(CATALOG.as_bytes().to_vec());
-            }
-            calls += 1;
-            Ok(Vec::new())
-        };
-        assert!(
-            install_with(
-                profile.path(),
-                &MarketplaceRelease {
-                    id: "../cabinet".into(),
-                    repository: "alexandrie-dev/atelier-plugin-cabinet".into(),
-                    version: "0.0.4".into(),
-                    commit: "3baa38f22330adb1d712e5a001589ad421432b70".into(),
-                    digest: "sha256:invalid".into(),
-                    permissions: vec![],
-                },
-                None,
-                false,
-                &[],
-                &mut download
-            )
-            .is_err()
-        );
-        assert!(
-            install_with(
-                profile.path(),
-                &release("cabinet"),
-                Some("local-build"),
-                false,
-                &[],
-                &mut download
-            )
-            .is_err()
-        );
-        assert!(
-            install_with(
-                profile.path(),
-                &release("cabinet"),
-                None,
-                false,
-                &[],
-                &mut download
-            )
-            .is_err()
-        );
-        let mut stale = release("cabinet");
-        stale.version = "0.0.3".into();
-        assert!(install_with(profile.path(), &stale, None, false, &[], &mut download).is_err());
-        assert_eq!(calls, 1);
-        assert!(!profile.path().join("external_plugins").exists());
-    }
-}
+#[cfg(test)]
+#[path = "marketplace_live_tests.rs"]
+mod live_tests;

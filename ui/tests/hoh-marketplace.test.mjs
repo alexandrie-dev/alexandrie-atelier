@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { componentHarness, textOf } from './screens-a/component-harness.mjs';
 
 const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginMarketplace.tsx');
-const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
+const listings = JSON.parse(readFileSync(new URL('./fixtures/marketplace.json', import.meta.url), 'utf8'));
 
 function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error = '', install = async () => {}, refresh = async () => {} } = {}) {
   return {
@@ -27,7 +27,6 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
       useMarketplaceListings: () => ({ listings, status: 'ready', error: '' }),
       useExternalUiCatalog: () => ({ desktop: true, catalog, error }),
     },
-    './marketplace/official.json': { __esModule: true, default: listings },
     './marketplace/cabinet.webp': 'cabinet-cover',
     './marketplace/carousel.webp': 'carousel-cover',
     './marketplace/cabinet.md?raw': '### Permissions\n- Secretary chat uses Atelier chat.',
@@ -38,7 +37,7 @@ function mocks({ catalog = { packages: [], rejected: [], prepared: null }, error
 }
 
 test('discovers a new publication on open and installs it after a failed check is retried', async () => {
-  const release = { ...listings[0], id: 'release-board', name: 'Release Board', version: '2.0.0' };
+  const release = { ...listings[0], id: 'release-board', repository: 'alexandrie-dev/release-board', name: 'Release Board', version: '2.0.0' };
   const plugin = { id: release.id, name: release.name, version: release.version, digest: 'sha256:entry', manifestDigest: release.digest };
   let packages = [];
   let checks = 0;
@@ -48,7 +47,7 @@ test('discovers a new publication on open and installs it after a failed check i
   modules['@tauri-apps/api/core'] = { invoke: async (command, args) => {
     if (command === 'list_marketplace_plugins') {
       if (++checks === 1) throw new Error('GitHub unavailable');
-      return [release];
+      return { listings: [release], warnings: ['Could not read the publication in alexandrie-dev/unavailable.'] };
     }
     if (command === 'install_marketplace_plugin') {
       calls.push(args);
@@ -62,11 +61,13 @@ test('discovers a new publication on open and installs it after a failed check i
   await h.settle();
   h.forceRender();
   assert.match(h.text(), /GitHub unavailable/);
-  assert.ok(h.nodes().find(node => node.props['aria-label'] === 'Install Cabinet').disabled);
+  assert.ok(!h.nodes().some(node => node.props['aria-label']?.startsWith('Install ')),
+    'a failed org scan must not expose a bundled plugin allowlist');
   h.nodes().find(node => node.type === 'button' && textOf(node).includes('Check for updates')).props.onClick();
   await h.settle();
   h.forceRender();
   assert.equal(checks, 2);
+  assert.match(h.text(), /Could not read the publication in alexandrie-dev\/unavailable/);
   assert.doesNotMatch(h.text(), /GitHub unavailable|Review Carousel/);
   assert.ok(!h.nodes().some(node => node.type === 'img'));
   const install = h.nodes().find(node => node.props['aria-label'] === 'Install Release Board');

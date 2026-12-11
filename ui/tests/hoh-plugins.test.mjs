@@ -7,7 +7,7 @@ import { componentHarness, textOf } from './screens-a/component-harness.mjs';
 const page = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginsPage.tsx');
 const creatorPage = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginCreatorPage.tsx');
 const creatorCss = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/plugin-creator.css');
-const listings = JSON.parse(readFileSync(new URL('../src/t3-entry/hoh-screens/marketplace/official.json', import.meta.url), 'utf8'));
+const listings = JSON.parse(readFileSync(new URL('./fixtures/marketplace.json', import.meta.url), 'utf8'));
 const useMarketplaceListings = () => ({ listings });
 const pageMocks = {
   './ExternalUiPlugins': {

@@ -342,7 +342,7 @@ enum Response<'a> {
     Metadata,
     Archive(u64, Option<&'a File>),
     #[cfg(target_os = "linux")]
-    PluginFile(u64),
+    PluginFile(u64, bool),
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -546,7 +546,15 @@ fn fetch(
             ("application/octet-stream", None, size)
         }
         #[cfg(target_os = "linux")]
-        Response::PluginFile(size) => ("application/vnd.github.raw+json", Some(20), size),
+        Response::PluginFile(size, raw) => (
+            if raw {
+                "application/vnd.github.raw+json"
+            } else {
+                "application/vnd.github+json"
+            },
+            Some(20),
+            size,
+        ),
     };
     if !matches!(response, Response::Metadata) {
         unsafe {
@@ -582,7 +590,7 @@ fn fetch(
         command.stdin(Stdio::null());
     }
     #[cfg(target_os = "linux")]
-    let follow_redirects = !matches!(response, Response::PluginFile(_));
+    let follow_redirects = !matches!(response, Response::PluginFile(..));
     #[cfg(not(target_os = "linux"))]
     let follow_redirects = true;
     if follow_redirects {
@@ -734,7 +742,7 @@ fn download_archive(
     Ok(())
 }
 
-fn github_token(cancelled: impl Fn() -> bool) -> Option<String> {
+pub(crate) fn github_token(cancelled: impl Fn() -> bool) -> Option<String> {
     // Finder launches with a restricted PATH, so also look in the Homebrew bin directories.
     for binary in ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
         match Command::new(binary)
@@ -781,13 +789,32 @@ pub(crate) fn download_github_plugin_file(
     limit: u64,
     token: &mut Option<String>,
 ) -> Result<Vec<u8>, String> {
+    download_github_plugin_resource(url, limit, token, true)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn download_github_plugin_json(
+    url: &str,
+    limit: u64,
+    token: &mut Option<String>,
+) -> Result<Vec<u8>, String> {
+    download_github_plugin_resource(url, limit, token, false)
+}
+
+#[cfg(target_os = "linux")]
+fn download_github_plugin_resource(
+    url: &str,
+    limit: u64,
+    token: &mut Option<String>,
+    raw: bool,
+) -> Result<Vec<u8>, String> {
     let staging = tempfile::tempdir().map_err(|_| "Could not prepare the plugin download.")?;
     let destination = staging.path().join("download");
     let mut result = fetch(
         url,
         &destination,
         token.as_deref(),
-        Response::PluginFile(limit),
+        Response::PluginFile(limit, raw),
         false,
         None,
         || false,
@@ -799,7 +826,7 @@ pub(crate) fn download_github_plugin_file(
                 url,
                 &destination,
                 Some(token),
-                Response::PluginFile(limit),
+                Response::PluginFile(limit, raw),
                 false,
                 None,
                 || false,
@@ -820,7 +847,7 @@ pub(crate) fn download_github_plugin_file(
     match status {
         200 => fs::read(destination).map_err(|_| "Could not read the downloaded plugin file.".into()),
         401 | 403 | 404 => Err(
-            "GitHub could not provide this plugin. For a private repository, run gh auth login with an account that has access to the catalog and this plugin's repository in alexandrie-dev."
+            "GitHub could not provide this plugin. For private repositories, run gh auth login with an account that has access to the plugin repositories in alexandrie-dev."
                 .into(),
         ),
         status => Err(format!("GitHub returned HTTP {status} while downloading the plugin.")),

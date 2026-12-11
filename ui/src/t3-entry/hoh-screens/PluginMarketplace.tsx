@@ -53,7 +53,7 @@ export function PluginMarketplace() {
   const { desktop, catalog, error: catalogError } = useExternalUiCatalog();
   const platform = usePrimaryEnvironment()?.serverConfig?.environment.platform.os;
   const supported = platform === 'linux' || (platform === undefined && catalog !== null);
-  const { listings, status, error: marketplaceError } = useMarketplaceListings(desktop && supported);
+  const { listings, status, warnings = [], error: marketplaceError } = useMarketplaceListings(desktop && supported);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -136,6 +136,7 @@ export function PluginMarketplace() {
       <Mem0Setup />
       {platform && !supported ? <p className="hoh-marketplace__notice">Other Marketplace plugins are available in Atelier for Linux.</p> : null}
       {marketplaceError && supported ? <p className="hoh-marketplace__notice" role="alert">{marketplaceError}</p> : null}
+      {supported ? warnings.map(warning => <p className="hoh-marketplace__notice" role="status" key={warning}>{warning}</p>) : null}
       {failure && !listings.some(plugin => plugin.id === failure.id) ? <p className="hoh-marketplace__notice" role="alert">{failure.message}</p> : null}
       {catalogError ? <div className="hoh-marketplace__catalog-error" role="alert">
         <p>{catalogError}</p>

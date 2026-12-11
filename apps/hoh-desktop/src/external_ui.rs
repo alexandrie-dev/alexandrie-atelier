@@ -95,6 +95,12 @@ pub struct MarketplaceListing {
     previous_digests: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct MarketplaceDiscovery {
+    listings: Vec<MarketplaceListing>,
+    warnings: Vec<String>,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceBounds {
@@ -407,7 +413,7 @@ mod marketplace;
 #[tauri::command]
 pub async fn list_marketplace_plugins(
     window: WebviewWindow,
-) -> Result<Vec<MarketplaceListing>, String> {
+) -> Result<MarketplaceDiscovery, String> {
     ensure_main(&window)?;
     #[cfg(target_os = "linux")]
     {

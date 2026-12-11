@@ -3,7 +3,6 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { HomeEntry } from '../../hoh-host/threads';
 import { isHomeReviewEntry } from './home-review-queue';
 import { createPanelQueueDelivery } from './panel-queue-delivery.mjs';
-import bundledListings from './marketplace/official.json';
 
 export interface PagePlugin {
   id: string;
@@ -122,11 +121,12 @@ export async function readMarketplaceCover(id: string) {
 
 interface MarketplaceCatalog {
   listings: MarketplaceListing[];
+  warnings: string[];
   status: 'initial' | 'checking' | 'ready' | 'error';
   error: string;
 }
 
-let marketplace: MarketplaceCatalog = { listings: bundledListings, status: 'initial', error: '' };
+let marketplace: MarketplaceCatalog = { listings: [], warnings: [], status: 'initial', error: '' };
 let marketplaceRequest: Promise<void> | undefined;
 const marketplaceListeners = new Set<() => void>();
 const readMarketplace = () => marketplace;
@@ -141,8 +141,8 @@ function publishMarketplace(state: MarketplaceCatalog) {
 
 export function refreshMarketplaceListings() {
   if (marketplaceRequest) return marketplaceRequest;
-  marketplaceRequest = invoke<MarketplaceListing[]>('list_marketplace_plugins')
-    .then(listings => publishMarketplace({ listings, status: 'ready', error: '' }))
+  marketplaceRequest = invoke<{ listings: MarketplaceListing[]; warnings: string[] }>('list_marketplace_plugins')
+    .then(({ listings, warnings }) => publishMarketplace({ listings, warnings, status: 'ready', error: '' }))
     .catch(error => publishMarketplace({
       ...marketplace, status: 'error',
       error: externalUiError(error, 'Could not check the Marketplace on GitHub.'),
