@@ -833,6 +833,20 @@ fn download_github_plugin_resource(
             );
         }
     }
+    if token.is_some() && matches!(result, Ok(401)) {
+        // A saved CLI credential can expire while public plugins remain accessible.
+        // Forget it for the rest of this operation and retry without authentication.
+        *token = None;
+        result = fetch(
+            url,
+            &destination,
+            None,
+            Response::PluginFile(limit, raw),
+            false,
+            None,
+            || false,
+        );
+    }
     let (status, _staging) =
         retain_if_shutdown_unconfirmed(result, staging).map_err(|error| match error {
             UpdateError::Failed(message) => message,
@@ -1672,6 +1686,40 @@ mod tests {
             }
         });
         (format!("http://{address}"), server)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plugin_download_recovers_from_a_rejected_saved_token() {
+        for raw in [false, true] {
+            let (api, server) = serve_responses(vec![
+                HttpReply {
+                    path: "/public-plugin",
+                    header: Some("Authorization: Bearer expired-fixture"),
+                    status: 401,
+                    response_headers: "",
+                    body: b"Bad credentials",
+                },
+                HttpReply {
+                    path: "/public-plugin",
+                    header: None,
+                    status: 200,
+                    response_headers: "",
+                    body: b"public plugin bytes",
+                },
+            ]);
+            let mut token = Some("expired-fixture".to_owned());
+            let bytes = download_github_plugin_resource(
+                &format!("{api}/public-plugin"),
+                1024,
+                &mut token,
+                raw,
+            )
+            .expect("a rejected saved token must not block public plugins");
+            assert_eq!(bytes, b"public plugin bytes");
+            assert!(token.is_none(), "do not reuse the rejected credential");
+            server.join().unwrap();
+        }
     }
 
     #[test]
