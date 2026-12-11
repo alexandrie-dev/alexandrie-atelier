@@ -168,9 +168,7 @@ impl ProviderClient {
                 id: "mem0".into(),
                 name: "Mem0 Memory".into(),
                 version: install.version,
-                repository: Some(
-                    "https://github.com/alexandrie-dev/ah-plugins/tree/main/mem0".into(),
-                ),
+                repository: Some("https://github.com/alexandrie-dev/atelier-plugin-mem0".into()),
                 token: String::new(),
                 credential_ref: ready.credential_ref,
                 package_digest: None,

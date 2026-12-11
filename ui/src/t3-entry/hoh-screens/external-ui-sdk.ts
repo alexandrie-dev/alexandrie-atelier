@@ -101,6 +101,7 @@ export async function installExternalUiPlugin(prepared?: PagePlugin, replace?: P
 
 export interface MarketplaceRelease {
   id: string;
+  repository: string;
   version: string;
   commit: string;
   digest: string;
@@ -165,6 +166,7 @@ export async function installMarketplacePlugin(
 ) {
   const expectedRelease = {
     id: release.id,
+    repository: release.repository,
     version: release.version,
     commit: release.commit,
     digest: release.digest,

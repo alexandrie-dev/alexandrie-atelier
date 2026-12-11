@@ -3,22 +3,46 @@
     "id": "cabinet",
     "name": "Cabinet",
     "description": "An executive workspace for tracking projects and working with your AI secretary.",
-    "version": "0.0.5",
-    "commit": "28d816aef3e90f48b35a029e88f2500455c49ac9",
-    "digest": "sha256:225a7adfacbf38e4dfba77e85ccbd11e134e3389d201c9914d0e600a996e1e9a",
-    "permissions": ["page", "secretaryChat", "storage", "reportPreview"],
+    "version": "0.0.6",
+    "commit": "770042e075101fa7a44e0f5bdb500f6a62ecc7ed",
+    "digest": "sha256:17018e2bfa6a478f94e07d803bf4524939cf2e66f58d7c1b4c2ec8224a5a44c6",
+    "permissions": [
+      "page",
+      "secretaryChat",
+      "storage",
+      "reportPreview"
+    ],
     "previousDigests": [
+      "sha256:225a7adfacbf38e4dfba77e85ccbd11e134e3389d201c9914d0e600a996e1e9a",
       "sha256:8e9c9719be4c1139a9a4a37dbe0dbdef8629bcac5648f06bfabb41cddd529264",
       "sha256:d79053dab0bca62bab2069621323bdc344a005cdca0b1f62db436e7fb6fdbd9f"
-    ]
+    ],
+    "repository": "alexandrie-dev/atelier-plugin-cabinet"
   },
   {
     "id": "carousel",
     "name": "Review Carousel",
     "description": "Work through conversations waiting for your review, right from Home.",
     "version": "0.3.0",
-    "commit": "3baa38f22330adb1d712e5a001589ad421432b70",
+    "commit": "35d553d3ff0fa725f621452d08b792d3f88f57c6",
     "digest": "sha256:afdceaa6e75a00418d92564b66db57777cce3e77a5ec17f820875ddac982d787",
-    "permissions": ["homeReviewCarousel", "reviewQueue", "openQuickView"]
+    "permissions": [
+      "homeReviewCarousel",
+      "reviewQueue",
+      "openQuickView"
+    ],
+    "repository": "alexandrie-dev/atelier-plugin-carousel"
+  },
+  {
+    "id": "mem0",
+    "name": "Mem0 Memory",
+    "description": "Personal and project memory. Requires an Atelier build with external memory provider support.",
+    "version": "0.1.0",
+    "commit": "499fb92b517df4e5e2582f238c8d8643fdff52f6",
+    "digest": "sha256:59c562a6a2855c476c78ecb529e36d3a66650f446e2a4bf07cc11fe115d70987",
+    "permissions": [
+      "page"
+    ],
+    "repository": "alexandrie-dev/atelier-plugin-mem0"
   }
 ]

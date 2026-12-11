@@ -820,7 +820,7 @@ pub(crate) fn download_github_plugin_file(
     match status {
         200 => fs::read(destination).map_err(|_| "Could not read the downloaded plugin file.".into()),
         401 | 403 | 404 => Err(
-            "GitHub could not provide this plugin. For the private catalog, run gh auth login with an account that has access to alexandrie-dev/ah-plugins."
+            "GitHub could not provide this plugin. For a private repository, run gh auth login with an account that has access to the catalog and this plugin's repository in alexandrie-dev."
                 .into(),
         ),
         status => Err(format!("GitHub returned HTTP {status} while downloading the plugin.")),

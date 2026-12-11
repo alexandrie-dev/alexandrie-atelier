@@ -73,6 +73,7 @@ impl PagePlugin {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketplaceRelease {
     pub(super) id: String,
+    pub(super) repository: String,
     pub(super) version: String,
     pub(super) commit: String,
     pub(super) digest: String,
@@ -83,6 +84,7 @@ pub struct MarketplaceRelease {
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceListing {
     id: String,
+    repository: String,
     name: String,
     description: String,
     version: String,

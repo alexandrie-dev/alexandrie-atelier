@@ -12,7 +12,7 @@ use std::{
 use tauri::{Manager, WebviewWindow, ipc::Channel};
 
 const RELEASE: &str = include_str!("../../hoh/assets/managed-mem0-release.json");
-const PROJECT: &str = "alexandrie-dev/ah-plugins";
+const PROJECT: &str = "alexandrie-dev/atelier-plugin-mem0";
 const MARKER: &str = "atelier-memory-managed.json";
 const SETTINGS: &str = "atelier-memory.json";
 const JOURNAL: &str = "atelier-memory-setup-pending.json";

@@ -77,7 +77,10 @@ test('discovers a new publication on open and installs it after a failed check i
   h.forceRender();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].release.commit, release.commit);
+  assert.equal(calls[0].release.repository, release.repository);
   assert.equal(calls[0].release.version, '2.0.0');
+  assert.ok(h.nodes().some(node => node.type === 'a' &&
+    node.props.href === `https://github.com/${release.repository}/tree/${release.commit}`));
   assert.ok(h.nodes().some(node => node.props.role === 'status' && textOf(node).includes('Installed')));
   h.unmount();
 });
@@ -233,6 +236,22 @@ test('a changed repair release requires review of the newly published permission
   await h.settle();
   assert.match(h.text(), /cabinet · v1\.2\.0/);
   assert.doesNotMatch(h.text(), /Secretary chat —/);
+  h.unmount();
+});
+
+test('moving a release to another repository invalidates an open repair confirmation', async () => {
+  let published = listings;
+  const modules = mocks({
+    catalog: { packages: [], rejected: [{ id: 'cabinet', reason: 'Unreadable manifest' }], prepared: null },
+  });
+  modules['./external-ui-sdk'].useMarketplaceListings = () => ({ listings: published, status: 'ready', error: '' });
+  const h = componentHarness(page, 'PluginMarketplace', modules);
+  h.nodes().find(node => node.type === 'button' && textOf(node).trim() === 'Repair Cabinet').props.onClick();
+  await h.settle();
+  assert.match(h.text(), /Repair Cabinet\?/);
+  published = [{ ...listings[0], repository: 'alexandrie-dev/new-cabinet' }, ...listings.slice(1)];
+  h.forceRender();
+  assert.doesNotMatch(h.text(), /Repair Cabinet\?/);
   h.unmount();
 });
 

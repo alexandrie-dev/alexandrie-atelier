@@ -19,7 +19,7 @@ import { pages } from './pages';
 import { Mem0Setup } from './Mem0Setup';
 import './plugin-marketplace.css';
 
-const repository = 'https://github.com/alexandrie-dev/ah-plugins';
+const organization = 'https://github.com/alexandrie-dev';
 const bundledCovers: Record<string, string> = { cabinet: cabinetCover, carousel: carouselCover };
 const readmes: Record<string, string> = { cabinet: cabinetReadme, carousel: carouselReadme };
 
@@ -64,7 +64,8 @@ export function PluginMarketplace() {
   useEffect(() => {
     if (!repairTarget || status !== 'ready') return;
     const current = listings.find(item => item.id === repairTarget.id);
-    if (!current || current.commit !== repairTarget.commit || current.digest !== repairTarget.digest ||
+    if (!current || current.repository !== repairTarget.repository ||
+        current.commit !== repairTarget.commit || current.digest !== repairTarget.digest ||
         current.version !== repairTarget.version || current.permissions.length !== repairTarget.permissions.length ||
         current.permissions.some((permission, index) => permission !== repairTarget.permissions[index])) {
       setRepairTarget(null);
@@ -127,7 +128,7 @@ export function PluginMarketplace() {
             disabled={status === 'checking' || pending !== null} onClick={() => void checkForUpdates()}>
             <RefreshCw aria-hidden="true" /> {status === 'checking' ? 'Checking…' : 'Check for updates'}
           </button> : null}
-          <a className="hoh-marketplace__source" href={repository} target="_blank" rel="noopener noreferrer">
+          <a className="hoh-marketplace__source" href={organization} target="_blank" rel="noopener noreferrer">
             Official plugins <ArrowUpRight aria-hidden="true" />
           </a>
         </div>
@@ -220,7 +221,7 @@ export function PluginMarketplace() {
                 <summary aria-label={`${readme ? 'README' : 'Source'} for ${plugin.name}`}>{readme ? 'README' : 'Source'} <ChevronDown aria-hidden="true" /></summary>
                 <div className="hoh-marketplace-card__markdown">
                   {readme ? <ReactMarkdown skipHtml>{readme}</ReactMarkdown> : null}
-                  <a href={`${repository}/tree/${plugin.commit}/${plugin.id}`}
+                  <a href={`https://github.com/${plugin.repository}/tree/${plugin.commit}`}
                     target="_blank" rel="noopener noreferrer">View source <ArrowUpRight aria-hidden="true" /></a>
                 </div>
               </details>
