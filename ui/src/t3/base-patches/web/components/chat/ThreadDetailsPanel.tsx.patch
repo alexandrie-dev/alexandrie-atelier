@@ -1,11 +1,13 @@
 --- a/web/components/chat/ThreadDetailsPanel.tsx
 +++ b/web/components/chat/ThreadDetailsPanel.tsx
-@@ -47,0 +48,2 @@
+@@ -47,0 +48,4 @@
 +import * as DateTime from "effect/DateTime";
 +import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
-@@ -94,0 +97 @@
++
++import { SubagentsPanel } from "../../../../../t3-entry/hoh-screens/SubagentsPanel";
+@@ -94,0 +99 @@
 +  projection: ThreadStructure | null;
-@@ -99,40 +102,9 @@
+@@ -99,40 +104,9 @@
 -  const gt = useGT();
 -  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
 -  const fileScripts = useT3ProjectFileScripts(
@@ -55,7 +57,7 @@
 +  const total = (key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "reasoningOutputTokens") => {
 +    const values = usageTurns.map((turn) => turn.tokenUsage?.[key]).filter((value): value is number => typeof value === "number");
 +    return values.length ? values.reduce((sum, value) => sum + value, 0) : undefined;
-@@ -140 +112,23 @@
+@@ -140 +114,23 @@
 -
 +  const number = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("en-US");
 +  const context = props.usage.contextWindow;
@@ -80,7 +82,7 @@
 +      <span className="ml-auto max-w-44 truncate font-normal text-muted-foreground tabular-nums">{value}</span>
 +    </ThreadDetailsControl>
 +  );
-@@ -142,195 +136,38 @@
+@@ -142,195 +138,41 @@
 -    <ThreadDetailsCard
 -      threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
 -      anchor={props.anchor}
@@ -313,4 +315,7 @@
 +          {toolCalls ? row("Tool calls", number(toolCalls)) : null}
 +          {completed.length ? row("Run time", `${Math.floor(completed.reduce((a, b) => a + b, 0) / 1000)} s`) : null}
 +        </ThreadDetailsSection> : null}
++        {props.isServerThread && visible.lineage && projection && projection.subagents.length === 0 ? (
++          <SubagentsPanel key={props.threadId} items={projection.turnItems} />
++        ) : null}
 +      </div>}
