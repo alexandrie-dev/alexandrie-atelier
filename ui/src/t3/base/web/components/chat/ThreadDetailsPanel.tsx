@@ -48,6 +48,8 @@ import { Menu, MenuPopup } from "../ui/menu";
 import * as DateTime from "effect/DateTime";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 
+import { SubagentsPanel } from "../../../../../t3-entry/hoh-screens/SubagentsPanel";
+
 const GitActionsControl = memo(BaseGitActionsControl);
 
 interface ThreadDetailsPanelProps extends Pick<
@@ -170,6 +172,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           {toolCalls ? row("Tool calls", number(toolCalls)) : null}
           {completed.length ? row("Run time", `${Math.floor(completed.reduce((a, b) => a + b, 0) / 1000)} s`) : null}
         </ThreadDetailsSection> : null}
+        {props.isServerThread && visible.lineage && projection && projection.subagents.length === 0 ? (
+          <SubagentsPanel key={props.threadId} items={projection.turnItems} />
+        ) : null}
       </div>}
     </ThreadDetailsCard>
   );

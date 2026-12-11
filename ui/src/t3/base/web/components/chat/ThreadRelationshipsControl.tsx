@@ -102,7 +102,7 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
 
-const THREAD_LINEAGE_INITIAL_COUNT = 6;
+const THREAD_LINEAGE_INITIAL_COUNT = 4;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
 
 function resolveThreadLineageWindow<Row>(
@@ -124,7 +124,8 @@ function ThreadLineageRowList(props: {
       {/* ScrollArea's max-height viewport measures badly inside this scrolling panel. */}
       <ul
         aria-label={gt("Related chats")}
-        className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
+        tabIndex={0}
+        className="m-0 max-h-[min(15rem,35dvh)] list-none overflow-y-auto overscroll-contain rounded-lg p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {props.children}
       </ul>
