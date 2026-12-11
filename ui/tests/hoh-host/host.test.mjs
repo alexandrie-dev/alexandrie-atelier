@@ -11129,38 +11129,51 @@ test('a late Codex binding starts the pending automatic title after the first tu
   assert.deepEqual(session.chatTitle, { kind: 'automatic', title: 'Workspace selection' });
 });
 
-test('manual chat title generation joins the pending binding lookup of a newly discovered chat', async t => {
-  const threadId = 'manual-title-pending-binding';
-  const engine = new FakeEngine();
-  const binding = Promise.withResolvers();
-  const lookup = Promise.withResolvers();
-  const request = engine.request.bind(engine);
-  const executors = [];
-  engine.request = async (method, params) => {
-    if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
-      lookup.resolve();
-      await binding.promise;
-    }
-    if (method === 'hoh/executor/title/generate') {
-      executors.push(params.executor);
-      return { title: 'Workspace selection' };
-    }
-    return request(method, params);
-  };
-  const { host, client } = connect(engine, { loadRetries: 0 });
-  t.after(() => { binding.resolve(); host.stop(); client.close(); });
-  await client.call('server.getConfig', {});
-  const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
-  engine.open.add(threadId);
-  engine.emitEvent(threadId, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
-  await lookup.promise;
+for (const initialBinding of ['pending', 'failed', 'empty', 'unavailable']) {
+  test(`manual chat title generation recovers the ${initialBinding} binding lookup of a newly discovered chat`, async t => {
+    const threadId = 'manual-title-' + initialBinding + '-binding';
+    const engine = new FakeEngine();
+    const binding = Promise.withResolvers();
+    const lookup = Promise.withResolvers();
+    const request = engine.request.bind(engine);
+    const executors = [];
+    let bindingReads = 0;
+    engine.request = async (method, params) => {
+      if (method === 'hoh/executor/access/get' && params.sessionId === threadId) {
+        bindingReads++;
+        if (bindingReads === 1) {
+          lookup.resolve();
+          await binding.promise;
+          if (initialBinding === 'failed') throw new Error('Temporary binding failure');
+          if (initialBinding === 'empty') return { session: null };
+        }
+        if (initialBinding === 'unavailable') return { session: null };
+      }
+      if (method === 'hoh/executor/title/generate') {
+        executors.push(params.executor);
+        return { title: 'Workspace selection' };
+      }
+      return request(method, params);
+    };
+    const { host, client } = connect(engine, { loadRetries: 0 });
+    t.after(() => { binding.resolve(); host.stop(); client.close(); });
+    await client.call('server.getConfig', {});
+    const session = Object.assign(engine.seed(threadId, 'New chat', []), { executor: 'codex', model: 'gpt-test', runtimeMode: 'confirm' });
+    engine.open.add(threadId);
+    engine.emitEvent(threadId, 'user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the workspace selection' }] });
+    await lookup.promise;
 
-  const rename = host.chatTitles.rename(threadId);
-  void rename.catch(() => {});
-  await tick(0);
-  assert.deepEqual(executors, []);
-  binding.resolve();
-  assert.equal(await rename, 'Workspace selection');
-  assert.deepEqual(executors, ['codex']);
-  assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
-});
+    const rename = host.chatTitles.rename(threadId);
+    void rename.catch(() => {});
+    binding.resolve();
+    if (initialBinding === 'unavailable') {
+      await assert.rejects(rename, /unavailable for title generation/);
+      assert.deepEqual(executors, []);
+      assert.equal(session.chatTitle, undefined);
+      return;
+    }
+    assert.equal(await rename, 'Workspace selection');
+    assert.deepEqual(executors, ['codex']);
+    assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
+  });
+}

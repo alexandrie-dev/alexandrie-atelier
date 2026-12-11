@@ -5676,7 +5676,12 @@ export class HohHost {
       if (!current()) throw new Error('The title request was superseded.');
       if (!automatic) {
         await this.loaded(thread.id, true);
-        if (current() && !thread.bindingKnown && !thread.builtin) await this.notificationAccess.get(thread.id);
+        if (current() && !thread.bindingKnown && !thread.builtin) {
+          await this.notificationAccess.get(thread.id)?.catch(() => {});
+          // A notification's first lookup can fail or return before its binding is available.
+          // Explicit naming must revalidate that cached unknown binding before giving up.
+          if (current() && !thread.bindingKnown && !thread.builtin) await this.readSelectedBinding(thread, true);
+        }
       }
       if (!current()) throw new Error('The title request was superseded.');
       if (!thread.bindingKnown && !thread.builtin) throw new Error('This chat is unavailable for title generation.');
