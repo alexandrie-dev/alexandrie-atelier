@@ -1314,6 +1314,42 @@ fn main() {
                     );
                     continue;
                 }
+                if scenario == "subagent-approval" {
+                    // After thread/resume, followup_task reports interacted without thread/started.
+                    send(json!({"method":"item/started","params":{
+                        "threadId":"thread-stub","turnId":"turn-stub","item":{
+                            "type":"subAgentActivity","id":"followup","kind":"interacted",
+                            "agentThreadId":"child","agentPath":"/root/worker"
+                        }
+                    }}));
+                    send(json!({"method":"turn/started","params":{"threadId":"child",
+                        "turn":{"id":"child-turn","rootTurnId":"turn-stub"}}}));
+                    for (thread, turn, command) in [
+                        ("thread-stub", "turn-stub", "printf hello"),
+                        ("child", "child-turn", "printf child"),
+                    ] {
+                        send(json!({"method":"item/started","params":{
+                            "threadId":thread,"turnId":turn,"item":{
+                                "type":"commandExecution","id":"cmd-1","command":command,"cwd":"/work"
+                            }
+                        }}));
+                    }
+                    // A replayed lifecycle from a previous parent turn must not replace the
+                    // active child or discard its command while approval is in flight.
+                    send(json!({"method":"turn/started","params":{"threadId":"child",
+                        "turn":{"id":"old-child-turn","rootTurnId":"old-parent-turn"}}}));
+                    send(json!({"method":"turn/completed","params":{"threadId":"child",
+                        "turn":{"id":"old-child-turn","rootTurnId":"old-parent-turn","status":"completed"}}}));
+                    send(json!({"method":"thread/status/changed","params":{
+                        "threadId":"child","status":{"type":"active","activeFlags":["waitingOnApproval"]}
+                    }}));
+                    send(
+                        json!({"id":42,"method":"item/commandExecution/requestApproval","params":{
+                            "threadId":"child","turnId":"child-turn","itemId":"cmd-1","command":"printf child","cwd":"/work"
+                        }}),
+                    );
+                    continue;
+                }
                 if scenario == "subagent-notifications" {
                     let parent_item = |item: Value| {
                         send(json!({"method":"item/completed","params":{
@@ -1546,6 +1582,24 @@ fn main() {
                 }
                 send(json!({"id":id,"result":{}}));
                 finish_turn("interrupted");
+            }
+            None if scenario == "subagent-approval" && id == Some(json!(42)) => {
+                assert_eq!(message["result"]["decision"], "decline");
+                send(
+                    json!({"method":"serverRequest/resolved","params":{"threadId":"child","requestId":42}}),
+                );
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}),
+                );
+                send(
+                    json!({"id":"42","method":"item/commandExecution/requestApproval","params":{
+                        "threadId":"thread-stub","turnId":"turn-stub","itemId":"cmd-1","command":"printf hello"
+                    }}),
+                );
+            }
+            None if scenario == "subagent-approval" && id == Some(json!("42")) => {
+                assert_eq!(message["result"]["decision"], "accept");
+                finish_turn("completed");
             }
             None if scenario == "scoped-approval"
                 && id

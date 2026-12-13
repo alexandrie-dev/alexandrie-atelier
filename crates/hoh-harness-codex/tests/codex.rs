@@ -2849,6 +2849,171 @@ async fn subagent_notifications_leave_the_parent_turn_and_its_output_intact() {
 }
 
 #[tokio::test]
+async fn subagent_approval_is_isolated_from_a_parent_command_with_the_same_id() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "subagent-approval");
+    let mut started = harness
+        .start_with_access(
+            start_params(&temp, Some("thread-stub".into())),
+            AccessMode::Full,
+        )
+        .await
+        .unwrap();
+    started
+        .session
+        .prompt(PromptParams {
+            session_id: "hoh-session".into(),
+            turn_id: "parent-turn".into(),
+            text: "fixture".into(),
+            images: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut commands = Vec::new();
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::ApprovalRequested {
+                request_id,
+                item_id,
+                action,
+                ..
+            } => {
+                let hoh_external_harness::HarnessAction::Command { command, .. } = action else {
+                    panic!("expected a command approval")
+                };
+                let decision = if command == "printf child" {
+                    assert_ne!(item_id.as_deref(), Some("cmd-1"));
+                    ApprovalDecision::Deny
+                } else {
+                    assert_eq!(item_id.as_deref(), Some("cmd-1"));
+                    ApprovalDecision::Allow
+                };
+                commands.push(command);
+                started
+                    .session
+                    .respond(RespondParams {
+                        session_id: "hoh-session".into(),
+                        request_id,
+                        response: HarnessResponse::Approval { decision },
+                    })
+                    .await
+                    .unwrap();
+            }
+            HarnessEvent::TurnCompleted { turn_id } => {
+                assert_eq!(turn_id, "parent-turn");
+                break;
+            }
+            HarnessEvent::SessionEnded { message, .. } => panic!("parent stopped: {message:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(commands, ["printf child", "printf hello"]);
+}
+
+#[tokio::test]
+async fn subagent_requests_are_withdrawn_when_either_turn_ends() {
+    for child_ends_first in [true, false] {
+        let temp = TempDir::new().unwrap();
+        let mut frames = vec![
+            replay_notification(
+                "item/started",
+                json!({"item":{
+                    "type":"subAgentActivity","kind":"started","agentThreadId":"child"
+                }}),
+            ),
+            json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}),
+            json!({"method":"item/started","params":{
+                "threadId":"child","turnId":"child-turn","item":{"type":"fileChange",
+                    "id":"edit","changes":[{"path":"child.rs","kind":"update"}]}
+            }}),
+            json!({"id":88,"method":"item/fileChange/requestApproval","params":{
+                "threadId":"child","turnId":"child-turn","itemId":"edit"
+            }}),
+        ];
+        if child_ends_first {
+            frames.push(
+                json!({"method":"turn/completed","params":{"threadId":"child",
+                "turn":{"id":"child-turn","status":"interrupted"}}}),
+            );
+        }
+        frames.push(replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ));
+        let (mut started, _) = start_recorded_codex_turn(&temp, frames).await;
+        let mut pending = None;
+        let mut withdrawn = false;
+        loop {
+            match event(&mut started.events).await {
+                HarnessEvent::ApprovalRequested { request_id, .. } => pending = Some(request_id),
+                HarnessEvent::RequestResolved { request_id } => {
+                    assert_eq!(pending.take(), Some(request_id.clone()));
+                    assert!(
+                        started
+                            .session
+                            .respond(RespondParams {
+                                session_id: "hoh-session".into(),
+                                request_id,
+                                response: HarnessResponse::Approval {
+                                    decision: ApprovalDecision::Allow
+                                }
+                            })
+                            .await
+                            .is_err()
+                    );
+                    withdrawn = true;
+                }
+                HarnessEvent::TurnCompleted { .. } => break,
+                HarnessEvent::SessionEnded { message, .. } => panic!("parent stopped: {message:?}"),
+                _ => {}
+            }
+        }
+        assert!(withdrawn);
+    }
+}
+
+#[tokio::test]
+async fn subagent_from_an_earlier_parent_turn_cannot_prompt_the_current_user() {
+    let temp = TempDir::new().unwrap();
+    let (mut started, log) = start_recorded_codex_turn(&temp, vec![
+        json!({"method":"thread/started","params":{"thread":{"id":"child","parentThreadId":"thread-stub"}}}),
+        json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"late","rootTurnId":"old"}}}),
+        json!({"id":100,"method":"item/commandExecution/requestApproval","params":{
+            "threadId":"child","turnId":"late","itemId":"cmd","command":"old"
+        }}),
+    ]).await;
+    loop {
+        match event(&mut started.events).await {
+            HarnessEvent::ApprovalRequested { .. } => panic!("a prior turn requested approval"),
+            HarnessEvent::SessionEnded { message, .. } => panic!("parent stopped: {message:?}"),
+            HarnessEvent::TurnCompleted { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(
+        lines(&log)
+            .iter()
+            .any(|entry| entry["id"] == 100 && entry["result"]["decision"] == "cancel")
+    );
+}
+
+#[tokio::test]
+async fn subagent_approval_cannot_borrow_a_parent_action_or_a_different_turn() {
+    for turn in ["child-turn", "old-turn"] {
+        let temp = TempDir::new().unwrap();
+        let (mut started, _) = start_recorded_codex_turn(&temp, vec![
+            json!({"method":"thread/started","params":{"thread":{"id":"child","parentThreadId":"thread-stub"}}}),
+            json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}),
+            replay_notification("item/started", json!({"item":{"type":"commandExecution","id":"cmd","command":"parent"}})),
+            json!({"id":"foreign","method":"item/commandExecution/requestApproval","params":{
+                "threadId":"child","turnId":turn,"itemId":"cmd","command":"parent"
+            }}),
+        ]).await;
+        protocol_end_without_a_request_card(&mut started.events, turn).await;
+    }
+}
+
+#[tokio::test]
 async fn foreign_thread_requests_and_resolutions_fail_before_showing_a_card() {
     for (scenario, forbidden_id) in [
         ("foreign-thread-request", Some("foreign-approval")),

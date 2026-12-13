@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use hoh_external_harness::{
-    HarnessEvent, HarnessSubagentItem, HarnessSubagentItemKind as ItemKind,
+    HarnessAction, HarnessEvent, HarnessSubagentItem, HarnessSubagentItemKind as ItemKind,
     HarnessSubagentStatus as Status, HarnessSubagentUpdate,
 };
 use serde_json::Value;
@@ -21,20 +21,28 @@ pub(super) struct Subagents {
 
 struct ChildTurn {
     id: String,
+    // Only turn/started can bind approvals to a parent. Transcript items alone cannot.
+    parent_turn: Option<String>,
     pending: Vec<HarnessSubagentItem>,
     completed: HashSet<String>,
+    // Approval checks need the original command/cwd or complete file list, not the display text.
+    actions: HashMap<String, HarnessAction>,
 }
 
 impl ChildTurn {
     fn new(id: &str) -> Self {
         Self {
             id: id.to_owned(),
+            parent_turn: None,
             pending: Vec::new(),
             completed: HashSet::new(),
+            actions: HashMap::new(),
         }
     }
 
     fn finish(&mut self, thread_id: &str, completed: bool) -> Vec<HarnessSubagentUpdate> {
+        self.parent_turn = None;
+        self.actions.clear();
         std::mem::take(&mut self.pending)
             .into_iter()
             .filter(|item| item.kind == ItemKind::Tool || !item.text.is_empty())
@@ -128,6 +136,22 @@ fn active(status: Status) -> bool {
 }
 
 impl Subagents {
+    pub(super) fn knows(&self, thread: &str) -> bool {
+        self.statuses.contains_key(thread)
+    }
+
+    pub(super) fn active_turn(&self, thread: &str, parent: Option<&str>) -> Option<&str> {
+        self.statuses
+            .get(thread)
+            .filter(|status| active(**status))?;
+        let turn = self.turns.get(thread)?;
+        (turn.parent_turn.as_deref() == Some(parent?)).then_some(turn.id.as_str())
+    }
+
+    pub(super) fn actions(&self, thread: &str) -> Option<&HashMap<String, HarnessAction>> {
+        self.turns.get(thread).map(|turn| &turn.actions)
+    }
+
     fn transcript(&mut self, method: &str, params: &Value) -> Option<HarnessSubagentUpdate> {
         let thread_id = params["threadId"].as_str()?;
         if !self.statuses.contains_key(thread_id) {
@@ -151,6 +175,7 @@ impl Subagents {
                 let completed = method == "item/completed";
                 let mut item = transcript_item(turn_id, &params["item"], item_id, completed)?;
                 if completed {
+                    turn.actions.remove(item_id);
                     turn.completed.insert(item_id.to_owned());
                     if let Some(index) = index {
                         let buffered = turn.pending.remove(index);
@@ -159,6 +184,13 @@ impl Subagents {
                         }
                     }
                     return Some(item_update(thread_id, item));
+                }
+                if matches!(
+                    params["item"]["type"].as_str(),
+                    Some("commandExecution" | "fileChange")
+                ) && let Ok(Some((id, action))) = super::action_of(&params["item"])
+                {
+                    turn.actions.entry(id).or_insert(action);
                 }
                 if index.is_some() || turn.pending.len() >= MAX_OPEN_ITEMS {
                     return None;
@@ -206,7 +238,12 @@ impl Subagents {
         }
     }
 
-    fn track_turn(&mut self, method: &str, params: &Value) -> Vec<HarnessSubagentUpdate> {
+    fn track_turn(
+        &mut self,
+        method: &str,
+        params: &Value,
+        parent: Option<&str>,
+    ) -> Vec<HarnessSubagentUpdate> {
         let Some(thread_id) = params["threadId"]
             .as_str()
             .filter(|id| self.statuses.contains_key(*id))
@@ -227,17 +264,22 @@ impl Subagents {
             return Vec::new();
         };
         if method == "turn/started" {
-            if self
+            let turn = self
                 .turns
-                .get(thread_id)
-                .is_none_or(|turn| turn.id != turn_id)
-            {
-                return self
-                    .turns
-                    .insert(thread_id.to_owned(), ChildTurn::new(turn_id))
-                    .map_or_else(Vec::new, |mut turn| turn.finish(thread_id, false));
-            }
-            return Vec::new();
+                .entry(thread_id.to_owned())
+                .or_insert_with(|| ChildTurn::new(turn_id));
+            let finished = if turn.id != turn_id {
+                let finished = turn.finish(thread_id, false);
+                *turn = ChildTurn::new(turn_id);
+                finished
+            } else {
+                Vec::new()
+            };
+            let root = &params["turn"]["rootTurnId"];
+            turn.parent_turn = parent
+                .filter(|id| root.is_null() || root.as_str() == Some(*id))
+                .map(str::to_owned);
+            return finished;
         }
         let Some(turn) = self
             .turns
@@ -342,6 +384,13 @@ impl Subagents {
             "thread/closed" => update.status = Some(Status::Interrupted),
             "turn/started" => update.status = Some(Status::Running),
             "turn/completed" => {
+                if self
+                    .turns
+                    .get(&update.id)
+                    .is_some_and(|turn| params["turn"]["id"].as_str() != Some(turn.id.as_str()))
+                {
+                    return None;
+                }
                 update.status = match params.pointer("/turn/status").and_then(Value::as_str) {
                     Some("completed") => Some(Status::Completed),
                     Some("failed") => Some(Status::Failed),
@@ -361,7 +410,8 @@ impl Subagents {
         match item.get("type").and_then(Value::as_str) {
             Some("subAgentActivity") => {
                 let status = match item.get("kind").and_then(Value::as_str) {
-                    Some("started") => Status::Running,
+                    // A follow-up after thread/resume can be the first sight of this child.
+                    Some("started" | "interacted") => Status::Running,
                     Some("completed") => Status::Completed,
                     Some("interrupted") => Status::Interrupted,
                     _ => return Vec::new(),
@@ -419,7 +469,7 @@ impl Subagents {
                                     .flatten(),
                                 ..Default::default()
                             },
-                            spawn && succeeded,
+                            (spawn && succeeded) || restart,
                             restart,
                         )
                     })
@@ -466,27 +516,60 @@ fn thread_status(status: Option<&Value>) -> Option<Status> {
     }
 }
 
+// A closed or replaced child turn can no longer receive a human answer. Remove the
+// request under the same lock as the lifecycle change, before publishing any updates.
+fn withdraw_finished(state: &mut State) -> Vec<String> {
+    state
+        .server
+        .extract_if(|_, request| {
+            let context = &request.context;
+            context.thread_id != state.thread_id
+                && state
+                    .subagents
+                    .active_turn(&context.thread_id, state.native_turn.as_deref())
+                    != Some(context.native_turn.as_str())
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 pub(super) async fn thread_notification(inner: &Inner, method: &str, params: &Value) {
-    let (items, update) = {
+    let (items, update, withdrawn) = {
         let mut state = lock(&inner.state);
         if state.closed || state.thread_id.is_empty() {
+            return;
+        }
+        // A replayed start from another parent turn must not replace the live turn
+        // or withdraw its pending approvals.
+        let parent = state.native_turn.as_deref();
+        if method == "turn/started"
+            && let Some(thread) = params["threadId"].as_str()
+            && let Some(root) = params["turn"]["rootTurnId"].as_str()
+            && Some(root) != parent
+            && state.subagents.active_turn(thread, parent).is_some()
+        {
             return;
         }
         let State {
             thread_id,
             subagents,
+            native_turn,
             ..
         } = &mut *state;
         let items = if matches!(method, "turn/started" | "turn/completed" | "thread/closed") {
-            subagents.track_turn(method, params)
+            subagents.track_turn(method, params, native_turn.as_deref())
         } else {
             Vec::new()
         };
         (
             items,
             subagents.thread_notification(thread_id, method, params),
+            withdraw_finished(&mut state),
         )
     };
+    for request_id in withdrawn {
+        emit_event(inner, HarnessEvent::RequestResolved { request_id }).await;
+    }
     for update in items {
         emit_event(inner, HarnessEvent::SubagentUpdated { update }).await;
     }
@@ -516,7 +599,7 @@ pub(super) async fn item_notification(inner: &Inner, params: &Value, completed: 
     if !matches!(kind, Some("subAgentActivity" | "collabAgentToolCall")) {
         return false;
     }
-    let updates = {
+    let (updates, withdrawn) = {
         let mut state = lock(&inner.state);
         if state.closed || params["threadId"].as_str() != Some(state.thread_id.as_str()) {
             return true;
@@ -536,8 +619,14 @@ pub(super) async fn item_notification(inner: &Inner, params: &Value, completed: 
             subagents,
             ..
         } = &mut *state;
-        subagents.item(thread_id, item)
+        (
+            subagents.item(thread_id, item),
+            withdraw_finished(&mut state),
+        )
     };
+    for request_id in withdrawn {
+        emit_event(inner, HarnessEvent::RequestResolved { request_id }).await;
+    }
     for update in updates {
         emit_event(inner, HarnessEvent::SubagentUpdated { update }).await;
     }

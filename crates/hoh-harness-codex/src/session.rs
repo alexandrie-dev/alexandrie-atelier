@@ -167,6 +167,56 @@ fn context_is_current(state: &State, context: &RequestContext) -> bool {
         && state.hoh_turn.as_deref() == Some(context.hoh_turn.as_str())
 }
 
+// Only server requests can use a verified child's turn. Parent notifications, steering and
+// interrupts must always pass the stricter root-only checks above.
+fn server_request_context(
+    state: &State,
+    method: &str,
+    params: &Value,
+) -> Result<Option<RequestContext>, String> {
+    let mcp = method == "mcpServer/elicitation/request";
+    let Some(thread) = params["threadId"]
+        .as_str()
+        .filter(|id| state.subagents.knows(id))
+    else {
+        return if mcp {
+            elicitation_context(state, params)
+        } else {
+            active_context(state, params).map(Some)
+        };
+    };
+    let Some(turn) = state
+        .subagents
+        .active_turn(thread, state.native_turn.as_deref())
+    else {
+        return Ok(None);
+    };
+    if !(mcp && params["turnId"].is_null()) && native_turn_of(params).as_deref() != Some(turn) {
+        return Err("Codex subagent request belongs to another turn".to_owned());
+    }
+    let Ok(parent) = owned_native_context(state) else {
+        return Ok(None);
+    };
+    Ok(Some(RequestContext {
+        thread_id: thread.to_owned(),
+        native_turn: turn.to_owned(),
+        hoh_turn: parent.hoh_turn,
+    }))
+}
+
+fn request_is_current(state: &State, context: &RequestContext) -> bool {
+    if context.thread_id == state.thread_id {
+        return context_is_current(state, context);
+    }
+    !state.closed
+        && state.turn_opened
+        && state.hoh_turn.as_ref() == Some(&context.hoh_turn)
+        && state
+            .subagents
+            .active_turn(&context.thread_id, state.native_turn.as_deref())
+            == Some(context.native_turn.as_str())
+}
+
 struct HostReply {
     sender: oneshot::Sender<Result<Value, HarnessFailure>>,
     goal: Option<PendingGoalObservation>,
@@ -197,6 +247,7 @@ impl ServerRequestKind {
 #[derive(Clone)]
 struct ServerRequest {
     id: Value,
+    method: &'static str,
     kind: ServerRequestKind,
     context: RequestContext,
 }
@@ -233,9 +284,8 @@ struct State {
     /// answered. `serverRequest/resolved` has no turn id, so reuse across turns is ambiguous and
     /// must fail closed rather than letting a late notification resolve a newer request.
     server_seen: HashMap<String, RequestContext>,
-    /// Standalone MCP elicitations without an active turn are cancelled on their exact native id.
-    /// Their ids remain reserved for the lifetime of this app-server process too.
-    server_standalone_seen: HashSet<String>,
+    /// Requests cancelled outside a turn also reserve their id and originating thread.
+    server_standalone_seen: HashMap<String, String>,
     goal_interrupted_turns: HashSet<RequestContext>,
     items: HashMap<String, HarnessAction>,
     /// Parent tool call carried by a nested item. Later output, approvals and completion often
@@ -1477,7 +1527,7 @@ impl HarnessSession for CodexSession {
         state.hoh_session_id == session_id
             && state.server.get(request_id).is_some_and(|pending| {
                 pending.kind.offers_session_approval()
-                    && context_is_current(&state, &pending.context)
+                    && request_is_current(&state, &pending.context)
             })
     }
 
@@ -1509,7 +1559,7 @@ impl HarnessSession for CodexSession {
                         "Codex did not offer this session approval",
                     ));
                 }
-                if !context_is_current(&state, &pending.context) {
+                if !request_is_current(&state, &pending.context) {
                     None
                 } else {
                     Some(
@@ -1592,18 +1642,7 @@ impl HarnessSession for CodexSession {
                 (ServerRequestKind::McpElicitation, HarnessResponse::Approval { decision }) => {
                     json!({"action": if decision == ApprovalDecision::Allow {"accept"} else {"decline"}})
                 }
-                (ServerRequestKind::CommandOrFile { .. }, HarnessResponse::Cancelled) => {
-                    json!({"decision":"cancel"})
-                }
-                (ServerRequestKind::Permissions { .. }, HarnessResponse::Cancelled) => {
-                    json!({"permissions":{},"scope":"turn"})
-                }
-                (ServerRequestKind::Question { .. }, HarnessResponse::Cancelled) => {
-                    json!({"answers":{}})
-                }
-                (ServerRequestKind::McpElicitation, HarnessResponse::Cancelled) => {
-                    json!({"action":"cancel"})
-                }
+                (_, HarnessResponse::Cancelled) => cancelled_result(pending.method),
                 _ => {
                     return Err(HarnessFailure::new(
                         code::PROTOCOL,
@@ -1879,6 +1918,19 @@ fn dynamic_tool_result(success: bool, content: impl Into<String>) -> Value {
     json!({"success":success,"contentItems":[{"type":"inputText","text":content.into()}]})
 }
 
+fn cancelled_result(method: &str) -> Value {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({"decision":"cancel"})
+        }
+        "item/permissions/requestApproval" => json!({"permissions":{},"scope":"turn"}),
+        "item/tool/requestUserInput" => json!({"answers":{}}),
+        "item/tool/call" => dynamic_tool_result(false, "The request was cancelled."),
+        "mcpServer/elicitation/request" => json!({"action":"cancel"}),
+        _ => unreachable!("only supported server requests are registered"),
+    }
+}
+
 async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, params: Value) {
     enum Registration {
         Event(HarnessEvent),
@@ -1886,21 +1938,21 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
         InvalidToolInput(&'static str),
     }
 
-    if !matches!(
-        method,
-        "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval"
-            | "item/tool/requestUserInput"
-            | "item/tool/call"
-            | "mcpServer/elicitation/request"
-    ) {
+    const METHODS: [&str; 6] = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/permissions/requestApproval",
+        "item/tool/requestUserInput",
+        "item/tool/call",
+        "mcpServer/elicitation/request",
+    ];
+    let Some(method) = METHODS.into_iter().find(|supported| *supported == method) else {
         let _ = inner
             .supervisor
             .send(&json!({"id":id,"error":{"code":-32601,"message":"unsupported client request"}}))
             .await;
         return;
-    }
+    };
     if !is_typed_request_id(&id) {
         protocol_violation(inner, "Codex server request has a non-string/non-int64 id").await;
         return;
@@ -1910,15 +1962,11 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
     let reason = string(&params, "reason");
     let registered = {
         let mut state = lock(&inner.state);
-        let context = if method == "mcpServer/elicitation/request" {
-            elicitation_context(&state, &params)
-        } else {
-            active_context(&state, &params).map(Some)
-        };
+        let context = server_request_context(&state, method, &params);
         context.and_then(|context| {
             let Some(context) = context else {
                 if state.server_seen.contains_key(&request_id)
-                    || state.server_standalone_seen.contains(&request_id)
+                    || state.server_standalone_seen.contains_key(&request_id)
                     || state.server.contains_key(&request_id)
                 {
                     return Err(format!(
@@ -1926,27 +1974,37 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         rpc_key(&id)
                     ));
                 }
-                state.server_standalone_seen.insert(request_id.clone());
+                let thread = string(&params, "threadId").ok_or("Codex request has no threadId")?;
+                state.server_standalone_seen.insert(request_id.clone(), thread);
                 return Ok(Registration::CancelStandalone);
             };
             if state.server_seen.contains_key(&request_id)
-                || state.server_standalone_seen.contains(&request_id)
+                || state.server_standalone_seen.contains_key(&request_id)
             {
                 return Err(format!(
                     "Codex app-server reused JSON-RPC request id in one process: {}",
                     rpc_key(&id)
                 ));
             }
-            let request_parent = item_id
-                .as_deref()
-                .and_then(|item| state.item_parents.get(item).cloned())
-                .or_else(|| parent_item_id(&params));
+            // The external harness indexes allowed actions by parent item id. Never register
+            // a child's decision under a possibly identical parent id.
+            let child = context.thread_id != state.thread_id;
+            let (items, approval_item, request_parent) = if child {
+                let items = state.subagents.actions(&context.thread_id)
+                    .ok_or_else(|| "Codex subagent has no active turn".to_owned())?;
+                (items, None, None)
+            } else {
+                let parent = item_id.as_deref()
+                    .and_then(|item| state.item_parents.get(item).cloned())
+                    .or_else(|| parent_item_id(&params));
+                (&state.items, item_id.clone(), parent)
+            };
             let (kind, event) = match method {
                 "item/commandExecution/requestApproval" => {
                     let item = item_id
                         .as_deref()
                         .ok_or_else(|| "Codex command approval has no itemId".to_owned())?;
-                    let action = state.items.get(item).cloned().ok_or_else(|| {
+                    let action = items.get(item).cloned().ok_or_else(|| {
                         "Codex command approval names an item outside the active turn".to_owned()
                     })?;
                     match &action {
@@ -1972,7 +2030,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         ServerRequestKind::CommandOrFile { can_allow_for_session },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
-                            item_id: item_id.clone(),
+                            item_id: approval_item,
                             action,
                             reason: reason.clone(),
                             parent_item_id: request_parent.clone(),
@@ -1983,7 +2041,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                     let item = item_id
                         .as_deref()
                         .ok_or_else(|| "Codex file approval has no itemId".to_owned())?;
-                    let action = state.items.get(item).cloned().ok_or_else(|| {
+                    let action = items.get(item).cloned().ok_or_else(|| {
                         "Codex file approval names an item outside the active turn".to_owned()
                     })?;
                     match &action {
@@ -2010,7 +2068,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         ServerRequestKind::CommandOrFile { can_allow_for_session },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
-                            item_id: item_id.clone(),
+                            item_id: approval_item,
                             action,
                             reason: reason.clone(),
                             parent_item_id: request_parent.clone(),
@@ -2028,7 +2086,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
-                            item_id: item_id.clone(),
+                            item_id: approval_item,
                             action: HarnessAction::Permission {
                                 description: reason
                                     .clone()
@@ -2157,6 +2215,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                 Entry::Vacant(entry) => {
                     entry.insert(ServerRequest {
                         id: id.clone(),
+                        method,
                         kind,
                         context,
                     });
@@ -2174,7 +2233,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
         Ok(Registration::CancelStandalone) => {
             let _ = inner
                 .supervisor
-                .send(&json!({"id":id,"result":{"action":"cancel"}}))
+                .send(&json!({"id":id,"result":cancelled_result(method)}))
                 .await;
         }
         Ok(Registration::InvalidToolInput(message)) => {
@@ -2486,10 +2545,30 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
                     .ok_or_else(|| "Codex serverRequest/resolved has no threadId".to_owned());
                 match thread_id {
                     Err(message) => Err(message),
-                    Ok(thread_id) if thread_id != state.thread_id => {
+                    Ok(thread_id)
+                        if state.server_standalone_seen.get(&request_id) == Some(&thread_id) =>
+                    {
+                        Ok(false)
+                    }
+                    Ok(thread_id)
+                        if state
+                            .server_seen
+                            .get(&request_id)
+                            .is_some_and(|seen| seen.thread_id != thread_id) =>
+                    {
                         Err("Codex serverRequest/resolved belongs to another thread".to_owned())
                     }
-                    Ok(_) if state.server_standalone_seen.contains(&request_id) => Ok(false),
+                    Ok(thread_id) if thread_id != state.thread_id => {
+                        // A child may settle after the parent turn, including after a local
+                        // cancellation. Only its exact typed request id can withdraw a card.
+                        if state.server_seen.get(&request_id).is_some_and(|seen| {
+                            native_turn_of(&params).is_none_or(|turn| turn == seen.native_turn)
+                        }) {
+                            Ok(state.server.remove(&request_id).is_some())
+                        } else {
+                            Err("Codex serverRequest/resolved belongs to another thread".to_owned())
+                        }
+                    }
                     Ok(_)
                         if state.server_seen.get(&request_id).is_some_and(|context| {
                             state.goal_interrupted_turns.contains(context)
@@ -2579,14 +2658,21 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
             return;
         };
         let settling = state.goal.interrupting.as_ref() == Some(&context);
-        if state
-            .server
-            .values()
-            .any(|request| !settling || request.context != context)
-        {
+        if state.server.values().any(|request| {
+            request.context.thread_id == state.thread_id
+                && (!settling || request.context != context)
+        }) {
             Err("Codex completed a turn while a human request was still pending".to_owned())
         } else {
-            let retired: Vec<_> = state.server.drain().map(|(id, _)| id).collect();
+            let retired: Vec<_> = state
+                .server
+                .drain()
+                .map(|(id, request)| {
+                    let cancel =
+                        (request.context.thread_id != context.thread_id).then_some(request);
+                    (id, cancel)
+                })
+                .collect();
             state.prompt_sample =
                 (status == "completed" && !settling && !state.interrupt_requested).then(|| {
                     Arc::new(PromptSample {
@@ -2670,7 +2756,16 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
             return;
         }
     };
-    for request_id in retired {
+    for (request_id, cancel) in retired {
+        // A child can outlive its parent turn. No approval card survives that turn boundary.
+        if let Some(request) = cancel {
+            let _ = inner
+                .supervisor
+                .send(&json!({
+                    "id": request.id, "result": cancelled_result(request.method)
+                }))
+                .await;
+        }
         emit_event(inner, HarnessEvent::RequestResolved { request_id }).await;
     }
     inner.goal_activity.notify_waiters();
