@@ -1,0 +1,7 @@
+{
+  "name": "atelier-electron",
+  "productName": "Atelier Electron",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs"
+}

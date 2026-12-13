@@ -1,22 +1,26 @@
 use crate::engine::Engine;
+#[cfg(feature = "desktop")]
 use gtk::{glib, prelude::*};
 use hoh_protocol::{SECRETARY_PROPOSE_METHOD, validate_params};
+#[cfg(feature = "desktop")]
 use javascriptcore::ValueExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(test, feature = "desktop"))]
 use std::{
     cell::Cell,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
+use std::{rc::Rc, sync::Arc};
+#[cfg(feature = "desktop")]
 use webkit2gtk::{LoadEvent, UserContentManager, UserContentManagerExt, WebView, WebViewExt};
 
+#[cfg(feature = "desktop")]
 const HANDLER: &str = "hohSecretaryPropose";
 const MAX_REQUEST_BYTES: usize = 128 * 1024;
+#[cfg(any(test, feature = "desktop"))]
 const GESTURE_LIFETIME: Duration = Duration::from_millis(750);
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -56,12 +60,14 @@ impl Drop for RequestSlot {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 #[derive(Default)]
 struct State {
     activation: Cell<Option<Instant>>,
     document: Cell<u64>,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 impl State {
     fn reset_document(&self) {
         self.activation.take();
@@ -75,10 +81,12 @@ impl State {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn active(view: &WebView) -> bool {
     view.is_mapped() && super::linux::owns_workspace_view(view)
 }
 
+#[cfg(feature = "desktop")]
 fn publish(view: &WebView, reply: Value) {
     view.evaluate_javascript(
         &format!(
@@ -113,6 +121,23 @@ fn model_unavailable(id: u32) -> Value {
     )
 }
 
+#[cfg(feature = "electron")]
+pub(super) fn propose(engine: &Engine, wire: &str) -> Result<Value, String> {
+    let request = Request::parse(wire).ok_or("Invalid secretary request.")?;
+    if !request.has_valid_params() {
+        return Ok(error(request.id, "invalid_request", "Некорректный запрос."));
+    }
+    let Some(_slot) = RequestSlot::acquire() else {
+        return Ok(error(
+            request.id,
+            "busy",
+            "Дождитесь ответа на предыдущий запрос.",
+        ));
+    };
+    Ok(request_model(engine, request))
+}
+
+#[cfg(feature = "desktop")]
 pub(super) fn attach(
     view: &WebView,
     manager: &UserContentManager,

@@ -120,16 +120,22 @@ pub(crate) use unix::PrivateDirectory;
 pub(crate) use unix::open_project_entry;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use unix::open_project_file;
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(feature = "desktop", feature = "electron")
+))]
 pub(crate) use unix::{
-    available_editors, list, open_editor, open_project_directory, project_root, read_icon, read_text,
-    save_plan, search_contents, write_text,
+    available_editors, list, open_editor, open_project_directory, project_root, read_icon,
+    read_text, save_plan, search_contents, write_text,
 };
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
-#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "desktop")))]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", any(feature = "desktop", feature = "electron"))
+))]
 fn entry_stat(parent: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<libc::stat> {
     use std::{io, mem::MaybeUninit, os::fd::AsRawFd};
 
@@ -152,7 +158,7 @@ fn entry_stat(parent: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     use super::entry_stat;
     #[cfg(target_os = "macos")]
     use super::macos::{descriptor_path, visit_directory};
@@ -358,7 +364,7 @@ mod unix {
         Ok(entry)
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     struct StagedFile<'a> {
         directory: &'a File,
         name: std::ffi::CString,
@@ -366,7 +372,7 @@ mod unix {
         published: bool,
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     impl<'a> StagedFile<'a> {
         fn create(directory: &'a File, prefix: &str, bytes: &[u8]) -> Result<Self, FileError> {
             use std::{io::Write, os::fd::FromRawFd};
@@ -414,7 +420,7 @@ mod unix {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     impl Drop for StagedFile<'_> {
         fn drop(&mut self) {
             if !self.published {
@@ -424,7 +430,7 @@ mod unix {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn check_replacement_attributes(file: &File) -> Result<(), FileError> {
         // SAFETY: fd is live. A zero-sized buffer asks for the number of bytes needed.
         let fd = file.as_raw_fd();
@@ -445,7 +451,7 @@ mod unix {
         Ok(())
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn open_plan_parent(
         root_handle: &File,
         root: &Path,
@@ -480,7 +486,9 @@ mod unix {
             }
             .map_err(entry_error)?;
             if !next.metadata().map_err(entry_error)?.is_dir() {
-                return Err(FileError::operation("An existing file blocks the plan folder."));
+                return Err(FileError::operation(
+                    "An existing file blocks the plan folder.",
+                ));
             }
             directory = next;
             directory_path.push(child);
@@ -490,7 +498,7 @@ mod unix {
 
     /// Save a new Markdown plan, creating missing parent folders beneath the authorized root.
     /// Publishing does not overwrite an existing entry.
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     pub(crate) fn save_plan(
         root: &Path,
         identity: ProjectRootIdentity,
@@ -549,7 +557,7 @@ mod unix {
         })
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     pub(crate) fn write_text(
         root: &Path,
         root_identity: ProjectRootIdentity,
@@ -559,7 +567,7 @@ mod unix {
         write_text_before_publish(root, root_identity, input, private, || {})
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn exchange_names(
         directory: &File,
         first: &std::ffi::CStr,
@@ -588,7 +596,7 @@ mod unix {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn same_replacement_contents(
         file: &File,
         before: &Metadata,
@@ -613,7 +621,7 @@ mod unix {
             && unchanged(observed, &file.metadata()?))
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn write_text_before_publish(
         root: &Path,
         root_identity: ProjectRootIdentity,
@@ -1174,7 +1182,7 @@ mod unix {
         })
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     pub(crate) fn read_icon(
         root: &Path,
         identity: ProjectRootIdentity,
@@ -1207,7 +1215,9 @@ mod unix {
                 || before.nlink() != 1
                 || !(1..=MAX_ICON_BYTES).contains(&before.len())
             {
-                return Err(FileError::operation("Choose a regular image file up to 1 MiB."));
+                return Err(FileError::operation(
+                    "Choose a regular image file up to 1 MiB.",
+                ));
             }
             let file = open_regular(&handle, &before).map_err(entry_error)?;
             let mut bytes = Vec::new();
@@ -1514,7 +1524,7 @@ mod unix {
             }
         }
 
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         #[test]
         fn save_plan_creates_markdown_once_inside_the_authorized_folder() {
             let fixture = Fixture::new();
@@ -1562,7 +1572,7 @@ mod unix {
         }
 
         #[test]
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         fn save_plan_creates_missing_parents_and_refuses_a_replaced_directory() {
             let fixture = Fixture::new();
             let workspace = fixture.0.join("workspace");
@@ -1599,7 +1609,7 @@ mod unix {
         }
 
         #[test]
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         fn editor_saves_only_matching_existing_text_and_keeps_plan_exclusive() {
             use std::{os::unix::fs::PermissionsExt, sync::Barrier};
 
@@ -1690,7 +1700,7 @@ mod unix {
         }
 
         #[test]
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         fn editor_preserves_external_text_changed_during_publish() {
             for replace in [false, true] {
                 let fixture = Fixture::new();
@@ -1745,7 +1755,7 @@ mod unix {
         }
 
         #[test]
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         fn editor_keeps_late_directory_and_links_at_original_path() {
             for kind in ["directory", "symlink", "hard link"] {
                 let fixture = Fixture::new();

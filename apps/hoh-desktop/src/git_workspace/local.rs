@@ -43,7 +43,7 @@ pub(crate) fn ignored_content_paths(
         .collect())
 }
 
-pub(super) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Value, String> {
+pub(crate) fn query(directory: File, root: &Path, query: GitQuery) -> Result<Value, String> {
     let cwd = root.to_str().ok_or("The project path is not UTF-8.")?;
     let Some(repo) = Repository::discover(directory, root)? else {
         return no_repository(query, cwd);
@@ -139,17 +139,17 @@ struct Repository {
 struct CheckoutPath {
     path: String,
     branch: Option<String>,
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     head: Option<String>,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 mod worktrees;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 pub(crate) use worktrees::checkout_worktree;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 mod mutations;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 pub(crate) use mutations::mutate;
 
 struct GitOutput {
@@ -196,7 +196,7 @@ struct Preview<'a> {
     file: Option<&'a DiffFile>,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 pub(crate) fn require_checkout_identity(
     directory: &File,
     root: &Path,
@@ -209,7 +209,7 @@ pub(crate) fn require_checkout_identity(
 }
 
 impl Repository {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     fn verify_identity(&self, expected: &CheckoutIdentity) -> Result<(), String> {
         if worktrees::common_id(self)? != expected.repository_id
             || worktrees::file_id(&self.directory)? != expected.checkout_id
@@ -654,21 +654,17 @@ impl Repository {
     }
 
     fn repository_remotes(&self, identity: Option<CheckoutIdentity>) -> Result<Value, String> {
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         if let Some(expected) = identity {
             self.verify_identity(&expected)?;
         }
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(any(feature = "desktop", feature = "electron")))]
         if identity.is_some() {
             return Err("The worktree identity cannot be checked.".into());
         }
         let names = self.required(["remote"])?;
         let mut remotes = Vec::new();
-        for name in names
-            .lines()
-            .filter(|name| !name.starts_with('-'))
-            .take(32)
-        {
+        for name in names.lines().filter(|name| !name.starts_with('-')).take(32) {
             let urls = self.required(["remote", "get-url", "--all", "--", name])?;
             remotes.extend(
                 urls.lines()
@@ -693,9 +689,9 @@ impl Repository {
                 default == current || default.strip_prefix("origin/") == Some(current)
             });
         let remotes = self.required(["remote"])?;
-        #[cfg(feature = "desktop")]
+        #[cfg(any(feature = "desktop", feature = "electron"))]
         let has_push_remote = mutations::has_push_remote(self, status.branch.as_deref(), &remotes);
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(any(feature = "desktop", feature = "electron")))]
         let has_push_remote = false;
         Ok(json!({
             "isRepo": true, "hasPrimaryRemote": remotes.lines().any(|name| name == "origin"),
@@ -791,7 +787,7 @@ impl Repository {
                     return None;
                 }
                 let mut branch = None;
-                #[cfg(feature = "desktop")]
+                #[cfg(any(feature = "desktop", feature = "electron"))]
                 let mut head = None;
                 for field in fields {
                     if field.starts_with("prunable")
@@ -802,7 +798,7 @@ impl Repository {
                     if let Some(name) = field.strip_prefix("branch refs/heads/") {
                         branch = Some(name.to_owned());
                     }
-                    #[cfg(feature = "desktop")]
+                    #[cfg(any(feature = "desktop", feature = "electron"))]
                     if let Some(commit) = field.strip_prefix("HEAD ") {
                         head = Some(commit.to_owned());
                     }
@@ -810,7 +806,7 @@ impl Repository {
                 Some(CheckoutPath {
                     path: path.to_owned(),
                     branch,
-                    #[cfg(feature = "desktop")]
+                    #[cfg(any(feature = "desktop", feature = "electron"))]
                     head,
                 })
             })
@@ -1457,7 +1453,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     #[test]
     fn repository_remotes_are_read_locally_and_scrubbed_for_pull_request_links() {
         let project = Checkout::new();
@@ -1475,9 +1471,7 @@ mod tests {
             "git@gitlab.example.invalid:team/group/project.git",
         ]);
         project.git(&["remote", "add", "local", "/tmp/private/repository.git"]);
-        let actual = project
-            .read(json!({"action":"repositoryRemotes"}))
-            .unwrap();
+        let actual = project.read(json!({"action":"repositoryRemotes"})).unwrap();
         assert_eq!(
             actual["remotes"],
             json!([
@@ -1495,7 +1489,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     #[test]
     fn git_write_commits_selected_files_and_switches_only_the_verified_checkout() {
         let project = Checkout::new();
@@ -1609,7 +1603,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     #[test]
     fn git_write_syncs_a_bare_file_remote_and_preserves_a_diverged_checkout() {
         let project = Checkout::new();
@@ -1671,7 +1665,7 @@ mod tests {
         assert!(project.git(&["stash", "list"]).is_empty());
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     #[test]
     fn removes_only_the_clean_owned_worktree_and_keeps_its_branch() {
         use crate::git_workspace::WorktreeRequest;
@@ -1700,17 +1694,26 @@ mod tests {
         })
         .unwrap();
         let path = Path::new(&created.path);
-        let remove = |id: &str, path: &str, checkout_id: &str| run(WorktreeRequest::Remove {
-            thread_id: id.into(),
-            worktree_path: path.into(),
-            identity: CheckoutIdentity {
-                repository_id: created.repository_id.clone(),
-                checkout_id: checkout_id.into(),
-            },
-        });
+        let remove = |id: &str, path: &str, checkout_id: &str| {
+            run(WorktreeRequest::Remove {
+                thread_id: id.into(),
+                worktree_path: path.into(),
+                identity: CheckoutIdentity {
+                    repository_id: created.repository_id.clone(),
+                    checkout_id: checkout_id.into(),
+                },
+            })
+        };
         let selected = || remove("worktree-owner", &created.path, &created.checkout_id);
         assert!(remove("another-chat", &created.path, &created.checkout_id).is_err());
-        assert!(remove("worktree-owner", project.0.to_str().unwrap(), &created.checkout_id).is_err());
+        assert!(
+            remove(
+                "worktree-owner",
+                project.0.to_str().unwrap(),
+                &created.checkout_id
+            )
+            .is_err()
+        );
         assert!(remove("worktree-owner", &created.path, "1:9").is_err());
 
         for extra in ["untracked.txt", "ignored.tmp"] {
@@ -1729,7 +1732,12 @@ mod tests {
             project.git(&command);
         };
         run_in_worktree(&["update-index", "--assume-unchanged", "tracked.txt"]);
-        assert!(selected().err().unwrap().contains("excluded from Git's change checks"));
+        assert!(
+            selected()
+                .err()
+                .unwrap()
+                .contains("excluded from Git's change checks")
+        );
         run_in_worktree(&["update-index", "--no-assume-unchanged", "tracked.txt"]);
         run_in_worktree(&["switch", "--detach"]);
         assert!(selected().err().unwrap().contains("Check out a branch"));
@@ -1742,12 +1750,22 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(removed.checkout_id, created.checkout_id);
         assert_eq!(project.git(&["rev-parse", "HEAD"]), project_head);
-        assert_eq!(project.git(&["rev-parse", removed.branch.as_deref().unwrap()]), project_head);
-        assert!(!project.git(&["worktree", "list", "--porcelain"]).contains(&created.path));
-        assert_eq!(fs::read_to_string(project.0.join("tracked.txt")).unwrap(), "first\n");
+        assert_eq!(
+            project.git(&["rev-parse", removed.branch.as_deref().unwrap()]),
+            project_head
+        );
+        assert!(
+            !project
+                .git(&["worktree", "list", "--porcelain"])
+                .contains(&created.path)
+        );
+        assert_eq!(
+            fs::read_to_string(project.0.join("tracked.txt")).unwrap(),
+            "first\n"
+        );
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "electron"))]
     #[test]
     fn launches_and_reuses_local_worktrees_with_the_selected_commit() {
         use crate::git_workspace::WorktreeRequest;

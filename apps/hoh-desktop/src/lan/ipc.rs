@@ -5,6 +5,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
+#[cfg(feature = "desktop")]
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, ipc::Channel};
 use tokio::{
     sync::{Semaphore, mpsc, oneshot},
@@ -23,6 +24,10 @@ use super::{
     transport::{self, CONNECT_TIMEOUT, Frame, Invitation, MAX_CLIENT_FRAME},
 };
 
+#[cfg(feature = "electron")]
+mod electron;
+
+#[cfg(feature = "desktop")]
 const CLIENT_WINDOW: &str = "lan-client";
 const MAX_CLIENT_SOCKETS: usize = 6;
 
@@ -37,6 +42,9 @@ struct ClientProfile {
 #[derive(Default)]
 struct ClientState {
     profile: Option<Arc<ClientProfile>>,
+    // Electron keeps this value in the main process. It distinguishes late
+    // callbacks from a previous client window, even on the same host.
+    window_key: Option<String>,
     sockets: HashMap<String, ClientSocket>,
 }
 
@@ -89,6 +97,14 @@ impl Lan {
         self.client
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn client_for(&self, key: Option<&str>) -> Result<MutexGuard<'_, ClientState>> {
+        let client = self.client();
+        if client.window_key.as_deref() != key {
+            return Err("The connected Atelier window closed.".into());
+        }
+        Ok(client)
     }
 
     fn forget_window(&self) {
@@ -163,6 +179,7 @@ pub struct Settings {
     client_open: bool,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn lan_settings(
     window: WebviewWindow,
@@ -170,13 +187,70 @@ pub async fn lan_settings(
     action: SettingsAction,
 ) -> std::result::Result<Settings, String> {
     main_only(&window)?;
-    settings_action(&window, &state, action)
+    settings_action(Windows::Tauri(window), &state, action)
         .await
         .map_err(|error| error.to_string())
 }
 
+enum Windows {
+    #[cfg(feature = "desktop")]
+    Tauri(WebviewWindow),
+    #[cfg(feature = "electron")]
+    Electron,
+}
+
+impl Windows {
+    async fn open(&self, state: &Lan, profile: ClientProfile) -> Result<()> {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Tauri(window) => open_window(window, state, profile).await,
+            #[cfg(feature = "electron")]
+            Self::Electron => {
+                let key = hoh_protocol::approval::hex(&super::random::<16>()?);
+                *state.client() = ClientState {
+                    profile: Some(Arc::new(profile)),
+                    window_key: Some(key),
+                    ..ClientState::default()
+                };
+                Ok(())
+            }
+        }
+    }
+
+    fn focus_existing(&self, _state: &Lan) -> Result<bool> {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Tauri(window) => {
+                if let Some(remote) = window.get_webview_window(CLIENT_WINDOW) {
+                    remote.set_focus()?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            // Electron performs native window operations in its main process
+            // after receiving a successful settings response.
+            #[cfg(feature = "electron")]
+            Self::Electron => Ok(_state.client().profile.is_some()),
+        }
+    }
+
+    fn close(&self) -> Result<()> {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Tauri(window) => {
+                if let Some(remote) = window.get_webview_window(CLIENT_WINDOW) {
+                    remote.destroy()?;
+                }
+            }
+            #[cfg(feature = "electron")]
+            Self::Electron => (),
+        }
+        Ok(())
+    }
+}
+
 async fn settings_action(
-    window: &WebviewWindow,
+    windows: Windows,
     state: &Lan,
     action: SettingsAction,
 ) -> Result<Settings> {
@@ -251,12 +325,11 @@ async fn settings_action(
             };
             probe_host(&profile).await?;
             state.store.write(CLIENT_PROFILE, &profile)?;
-            open_window(window, state, profile).await?;
+            windows.open(state, profile).await?;
         }
         SettingsAction::Connect => {
             let _transition = state.client_transition.lock().await;
-            if let Some(remote) = window.get_webview_window(CLIENT_WINDOW) {
-                remote.set_focus()?;
+            if windows.focus_existing(state)? {
                 return state.status(None);
             }
             let profile = state
@@ -264,15 +337,13 @@ async fn settings_action(
                 .read::<ClientProfile>(CLIENT_PROFILE)?
                 .ok_or("Pair with an Atelier host first.")?;
             probe_host(&profile).await?;
-            open_window(window, state, profile).await?;
+            windows.open(state, profile).await?;
         }
         SettingsAction::Forget => {
             let _transition = state.client_transition.lock().await;
             state.store.forget_client()?;
             state.forget_window();
-            if let Some(remote) = window.get_webview_window(CLIENT_WINDOW) {
-                remote.destroy()?;
-            }
+            windows.close()?;
         }
     }
     state.status(invitation)
@@ -286,6 +357,7 @@ async fn probe_host(profile: &ClientProfile) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 async fn open_window(window: &WebviewWindow, state: &Lan, profile: ClientProfile) -> Result<()> {
     let address = profile.address;
     let profile = Arc::new(profile);
@@ -340,18 +412,21 @@ async fn open_window(window: &WebviewWindow, state: &Lan, profile: ClientProfile
     }
 }
 
+#[cfg(feature = "desktop")]
 fn main_only(window: &WebviewWindow) -> std::result::Result<(), String> {
     (window.label() == "main")
         .then_some(())
         .ok_or_else(|| "LAN sharing is managed on the host.".into())
 }
 
+#[cfg(feature = "desktop")]
 fn client_only(window: &WebviewWindow) -> std::result::Result<(), String> {
     (window.label() == CLIENT_WINDOW)
         .then_some(())
         .ok_or_else(|| "This is not the connected Atelier window.".into())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_host_watch(
     window: WebviewWindow,
@@ -373,6 +448,7 @@ pub enum PipeAction {
     Close,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_host_pipe(
     window: WebviewWindow,
@@ -381,17 +457,22 @@ pub fn lan_host_pipe(
     action: PipeAction,
 ) -> std::result::Result<(), String> {
     main_only(&window)?;
+    host_pipe(&state, &connection, action)
+}
+
+fn host_pipe(state: &Lan, connection: &str, action: PipeAction) -> std::result::Result<(), String> {
     match action {
         PipeAction::Send { text } => state
             .relay
-            .send(&connection, text)
+            .send(connection, text)
             .map_err(|error| error.to_string())?,
-        PipeAction::Processed { sequence } => state.relay.processed(&connection, sequence),
-        PipeAction::Close => state.relay.drop_connection(&connection),
+        PipeAction::Processed { sequence } => state.relay.processed(connection, sequence),
+        PipeAction::Close => state.relay.drop_connection(connection),
     }
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_client_address(window: WebviewWindow, state: tauri::State<'_, Lan>) -> Option<Ipv4Addr> {
     client_only(&window).ok()?;
@@ -409,6 +490,7 @@ pub enum ClientEvent {
     Close,
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn lan_client_watch(
     window: WebviewWindow,
@@ -416,15 +498,19 @@ pub async fn lan_client_watch(
     events: Channel<ClientEvent>,
 ) -> std::result::Result<String, String> {
     client_only(&window)?;
-    client_watch(&state, events)
+    client_watch(&state, None, move |event| Ok(events.send(event)?))
         .await
         .map_err(|error| error.to_string())
 }
 
-async fn client_watch(state: &Lan, events: Channel<ClientEvent>) -> Result<String> {
+async fn client_watch(
+    state: &Lan,
+    window_key: Option<&str>,
+    send: impl Fn(ClientEvent) -> Result<()> + Send + 'static,
+) -> Result<String> {
     let _transition = state.client_transition.lock().await;
     let profile = {
-        let mut client = state.client();
+        let mut client = state.client_for(window_key)?;
         client
             .sockets
             .retain(|_, socket| !socket.task.is_finished());
@@ -469,12 +555,12 @@ async fn client_watch(state: &Lan, events: Channel<ClientEvent>) -> Result<Strin
                         *processing = Processing { sequence, ack: Some(ack) };
                         (sequence, received)
                     };
-                    if events.send(ClientEvent::Frame { sequence, text }).is_err()
+                    if send(ClientEvent::Frame { sequence, text }).is_err()
                         || !matches!(timeout(CONNECT_TIMEOUT, received).await, Ok(Ok(()))) { break; }
                 }
             }
         }
-        let _ = events.send(ClientEvent::Close);
+        let _ = send(ClientEvent::Close);
     });
     client.sockets.insert(
         connection.clone(),
@@ -487,6 +573,7 @@ async fn client_watch(state: &Lan, events: Channel<ClientEvent>) -> Result<Strin
     Ok(connection)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_client_pipe(
     window: WebviewWindow,
@@ -495,14 +582,25 @@ pub fn lan_client_pipe(
     action: PipeAction,
 ) -> std::result::Result<(), String> {
     client_only(&window)?;
-    let mut client = state.client();
+    client_pipe(&state, None, &connection, action)
+}
+
+fn client_pipe(
+    state: &Lan,
+    window_key: Option<&str>,
+    connection: &str,
+    action: PipeAction,
+) -> std::result::Result<(), String> {
+    let mut client = state
+        .client_for(window_key)
+        .map_err(|error| error.to_string())?;
     if matches!(action, PipeAction::Close) {
-        client.sockets.remove(&connection);
+        client.sockets.remove(connection);
         return Ok(());
     }
     let socket = client
         .sockets
-        .get(&connection)
+        .get(connection)
         .ok_or("Atelier LAN connection closed.")?;
     match action {
         PipeAction::Send { text } => {
@@ -525,6 +623,7 @@ pub fn lan_client_pipe(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_client_disconnect(
     window: WebviewWindow,

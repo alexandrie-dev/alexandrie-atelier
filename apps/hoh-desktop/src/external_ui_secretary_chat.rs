@@ -1,19 +1,28 @@
 //! A gesture-gated bridge from one isolated Workspace page to the main chat UI.
+#[cfg(feature = "desktop")]
 use super::linux;
+#[cfg(feature = "desktop")]
 use gtk::prelude::*;
+#[cfg(feature = "desktop")]
 use javascriptcore::ValueExt;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
 use tauri::ipc::Channel;
+#[cfg(feature = "desktop")]
 use webkit2gtk::{LoadEvent, UserContentManager, UserContentManagerExt, WebView, WebViewExt};
 
+#[cfg(feature = "desktop")]
 const HANDLER: &str = "hohSecretaryChat";
 const MAX_REQUEST_BYTES: usize = 128 * 1024;
+#[cfg(feature = "desktop")]
 const ACTIVATION_WINDOW: Duration = Duration::from_millis(750);
+#[cfg(feature = "desktop")]
 const REPLY_WINDOW: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize, Serialize)]
@@ -31,7 +40,7 @@ pub(super) struct SecretaryContext {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum Request {
+pub(super) enum Request {
     OpenChat {
         request_id: u32,
         input: SecretaryContext,
@@ -67,7 +76,7 @@ pub(super) enum WorkspaceEvent {
 }
 
 impl Request {
-    fn parse(wire: &str) -> Option<WorkspaceEvent> {
+    pub(super) fn parse(wire: &str) -> Option<WorkspaceEvent> {
         if wire.len() > MAX_REQUEST_BYTES {
             return None;
         }
@@ -90,6 +99,7 @@ impl Request {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy)]
 struct Pending {
     request_id: u32,
@@ -98,6 +108,7 @@ struct Pending {
     started: Instant,
 }
 
+#[cfg(feature = "desktop")]
 pub(super) struct Bridge {
     id: Cell<u32>,
     events: RefCell<Channel<WorkspaceEvent>>,
@@ -106,6 +117,7 @@ pub(super) struct Bridge {
     sequence: Cell<u32>,
 }
 
+#[cfg(feature = "desktop")]
 impl Bridge {
     pub(super) fn new(id: u32, events: Channel<WorkspaceEvent>) -> Rc<Self> {
         Rc::new(Self {
@@ -235,6 +247,7 @@ impl Bridge {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn publish(view: &WebView, request_id: u32, value: Option<&str>, error: Option<&str>) {
     let detail = serde_json::json!({ "requestId": request_id, "value": value, "error": error });
     view.evaluate_javascript(
@@ -248,6 +261,7 @@ fn publish(view: &WebView, request_id: u32, value: Option<&str>, error: Option<&
     );
 }
 
+#[cfg(feature = "desktop")]
 pub(super) fn attach(
     view: &WebView,
     manager: &UserContentManager,
@@ -308,6 +322,7 @@ pub(super) fn attach(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn only_a_current_unexpired_reply_can_open_chat() {
         let bridge = Bridge::new(1, Channel::new(|_| Ok(())));

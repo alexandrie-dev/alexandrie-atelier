@@ -164,19 +164,19 @@ fn read_listings(
 
 fn github_download(url: &str, limit: u64, token: &mut Option<String>) -> Result<Vec<u8>, String> {
     if url.contains("/contents/") {
-        crate::auto_update::download_github_plugin_file(url, limit, token)
+        crate::github_download::download_github_plugin_file(url, limit, token)
     } else {
-        crate::auto_update::download_github_plugin_json(url, limit, token)
+        crate::github_download::download_github_plugin_json(url, limit, token)
     }
 }
 
 pub(super) fn list() -> Result<MarketplaceDiscovery, String> {
-    let mut token = crate::auto_update::github_token(|| false);
+    let mut token = crate::github_download::github_token(|| false);
     read_listings(&mut |url, limit| github_download(url, limit, &mut token))
 }
 
 pub(super) fn cover(release: &MarketplaceRelease) -> Result<Vec<u8>, String> {
-    let mut token = crate::auto_update::github_token(|| false);
+    let mut token = crate::github_download::github_token(|| false);
     read_cover(release, |url, limit| {
         github_download(url, limit, &mut token)
     })
@@ -220,7 +220,7 @@ pub(super) fn install(
     repair_rejected: bool,
     approved_permissions: &[String],
 ) -> Result<PagePlugin, String> {
-    let mut token = crate::auto_update::github_token(|| false);
+    let mut token = crate::github_download::github_token(|| false);
     install_with(
         profile,
         release,

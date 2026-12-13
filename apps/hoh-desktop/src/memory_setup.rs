@@ -1,14 +1,16 @@
+#[cfg(feature = "desktop")]
 use crate::native::Host;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
 use tauri::{Manager, WebviewWindow, ipc::Channel};
 
 const RELEASE: &str = include_str!("../../hoh/assets/managed-mem0-release.json");
@@ -176,8 +178,11 @@ impl Operation {
             use std::os::windows::process::CommandExt;
             let root =
                 std::env::var_os("SystemRoot").ok_or("Windows system directory is unavailable.")?;
-            let mut command =
-                Command::new(PathBuf::from(root).join("System32").join(&self.executable));
+            let mut command = Command::new(
+                std::path::PathBuf::from(root)
+                    .join("System32")
+                    .join(&self.executable),
+            );
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             command
         };
@@ -576,7 +581,8 @@ fn install(
     Ok(())
 }
 
-fn engine_home(window: &WebviewWindow) -> Result<PathBuf, String> {
+#[cfg(feature = "desktop")]
+fn engine_home(window: &WebviewWindow) -> Result<std::path::PathBuf, String> {
     if window.label() != "main" {
         return Err("Mem0 setup is only available to the main Atelier window.".into());
     }
@@ -589,11 +595,13 @@ fn engine_home(window: &WebviewWindow) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn memory_setup_plan(window: WebviewWindow) -> Result<Plan, String> {
-    Package::current()?.plan(&engine_home(&window)?)
+    plan(&engine_home(&window)?)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_setup(
     window: WebviewWindow,
@@ -601,22 +609,41 @@ pub async fn memory_setup(
     on_progress: Channel<Progress>,
 ) -> Result<(), String> {
     let home = engine_home(&window)?;
-    let version = Package::current()?.version;
     let engine = window.state::<Host>().engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        install(&home, connection, |event| { let _ = on_progress.send(event); }, || {
-            let result = engine.request("hoh/plugins/list", json!({}))?;
-            if result.as_array().is_some_and(|plugins| plugins.iter().any(|plugin|
+        setup(&engine, &home, connection, |event| {
+            let _ = on_progress.send(event);
+        })
+    })
+    .await
+    .map_err(|_| "Mem0 setup was interrupted.")?
+}
+
+pub(crate) fn plan(home: &Path) -> Result<Plan, String> {
+    Package::current()?.plan(home)
+}
+
+pub(crate) fn setup(
+    engine: &crate::engine::Engine,
+    home: &Path,
+    connection: Connection,
+    progress: impl Fn(Progress),
+) -> Result<(), String> {
+    let version = Package::current()?.version;
+    install(home, connection, progress, || {
+        let result = engine.request("hoh/plugins/list", json!({}))?;
+        if result.as_array().is_some_and(|plugins| {
+            plugins.iter().any(|plugin| {
                 plugin["id"] == "mem0"
                     && plugin["manifest"]["managed"] == true
                     && plugin["manifest"]["version"] == version.as_str()
-            )) {
-                Ok(())
-            } else {
-                Err("Atelier could not start the installed Mem0 service. Check the connection settings and try again.".into())
-            }
-        })
-    }).await.map_err(|_| "Mem0 setup was interrupted.")?
+            })
+        }) {
+            Ok(())
+        } else {
+            Err("Atelier could not start the installed Mem0 service. Check the connection settings and try again.".into())
+        }
+    })
 }
 
 #[cfg(test)]

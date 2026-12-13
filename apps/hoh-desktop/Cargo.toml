@@ -11,6 +11,7 @@ resolver = "3"
 
 [features]
 default = ["desktop"]
+electron = ["lan", "dep:zstd"]
 desktop = ["lan", "dep:tauri", "dep:webkit2gtk", "dep:gtk", "dep:javascriptcore-rs", "dep:soup3", "dep:tauri-build", "dep:tempfile", "dep:getrandom", "dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:windows", "dep:dunce", "dep:zstd"]
 lan = [
     "dep:futures-util", "dep:getrandom", "dep:http-body-util",
@@ -79,3 +80,8 @@ windows = { version = "=0.62.2", features = ["Win32_Storage_FileSystem", "Win32_
 [profile.dev]
 debug = 0
 incremental = false
+
+[[bin]]
+name = "atelier-server"
+path = "src/server.rs"
+required-features = ["electron"]

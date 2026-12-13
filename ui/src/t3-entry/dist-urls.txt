@@ -74,6 +74,9 @@ https://github.com/${TZe(n
 https://github.com/${e.owner}/${e.name}.git
 https://github.com/${e.owner}/${e.name}/pull/${e.number}
 https://github.com/${owt}
+# PluginMarketplace.tsx links to the organization and a validated repository at a pinned commit.
+https://github.com/alexandrie-dev
+https://github.com/${plugin.repository}/tree/${plugin.commit}
 https://github.com/alexandrie-dev/ah-plugins
 https://github.com/apps/t3-code-for-github/installations/new
 https://github.com/ggml-org/whisper.cpp/tree/master/examples/server

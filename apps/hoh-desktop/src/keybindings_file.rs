@@ -1,14 +1,17 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop")]
+use std::path::PathBuf;
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
-const NAME: &str = "keybindings.json";
+pub(crate) const NAME: &str = "keybindings.json";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize)]
@@ -20,6 +23,7 @@ pub struct KeybindingsFileSnapshot {
     read_error: Option<&'static str>,
 }
 
+#[cfg(feature = "desktop")]
 fn configuration_file(window: &tauri::WebviewWindow) -> Result<PathBuf, String> {
     if window.label() != "main" {
         return Err("Keybindings are available in the main window only.".into());
@@ -57,7 +61,7 @@ fn regular_file(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     }
 }
 
-fn snapshot(path: &Path) -> io::Result<KeybindingsFileSnapshot> {
+pub(crate) fn snapshot(path: &Path) -> io::Result<KeybindingsFileSnapshot> {
     let path_text = path.to_str().ok_or(io::ErrorKind::InvalidData)?.to_owned();
     let file = match regular_file(OpenOptions::new().read(true), path) {
         Ok(file) => file,
@@ -90,7 +94,7 @@ fn snapshot(path: &Path) -> io::Result<KeybindingsFileSnapshot> {
     })
 }
 
-fn write(
+pub(crate) fn write(
     path: &Path,
     expected_revision: Option<String>,
     contents: String,
@@ -116,11 +120,11 @@ fn write(
     if snapshot(path)?.revision != expected_revision {
         return Ok(None);
     }
-    crate::native::write_atomic(path, contents.as_bytes())?;
+    crate::host_config::write_atomic(path, contents.as_bytes())?;
     snapshot(path).map(Some)
 }
 
-fn open(path: &Path, editor: &str) -> Result<(), String> {
+pub(crate) fn open(path: &Path, editor: &str) -> Result<(), String> {
     let file = regular_file(OpenOptions::new().read(true), path)
         .map_err(|error| format!("Could not open keybindings.json: {error}"))?;
     if editor == "file-manager" {
@@ -164,6 +168,7 @@ fn open(path: &Path, editor: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn keybindings_read(
     window: tauri::WebviewWindow,
@@ -174,6 +179,7 @@ pub async fn keybindings_read(
         .map_err(|_| "The keybindings read was interrupted.".to_owned())?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn keybindings_write(
     window: tauri::WebviewWindow,
@@ -188,6 +194,7 @@ pub async fn keybindings_write(
     .map_err(|_| "The keybindings write was interrupted.".to_owned())?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn keybindings_open(window: tauri::WebviewWindow, editor: String) -> Result<(), String> {
     let path = configuration_file(&window)?;

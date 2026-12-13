@@ -1,5 +1,5 @@
 //! Private, bounded copies of the external images shown in conversations.
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "desktop", feature = "electron", test))]
 use super::IMAGE_SNAPSHOT_DIRECTORY;
 use super::MAX_IMAGE_BYTES;
 use sha2::{Digest, Sha256};
@@ -11,9 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "desktop", feature = "electron", test))]
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "desktop", feature = "electron", test))]
 const MAX_ENTRIES: usize = 2048;
 const PENDING: &str = "writing";
 
@@ -24,7 +24,7 @@ pub(crate) struct ImageSnapshots {
 }
 
 impl ImageSnapshots {
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(any(feature = "desktop", feature = "electron", test))]
     pub(crate) fn new(app_data: &Path) -> Self {
         Self {
             directory: app_data.join(IMAGE_SNAPSHOT_DIRECTORY),

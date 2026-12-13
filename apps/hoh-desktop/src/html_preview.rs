@@ -4,20 +4,22 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::Url;
+use url::Url;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "desktop"))]
 mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "desktop"))]
 pub use macos::create_main_window;
 
 const SCHEME: &str = "hoh-preview";
 const LIMIT: usize = 12;
 const TTL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+#[cfg(feature = "desktop")]
 const PERMISSIONS: &str =
     "clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()";
 const LAYOUT: &str = include_str!("html_preview/layout.html");
+#[cfg(any(feature = "desktop", test))]
 const NOT_FOUND: &[u8] = b"<!doctype html><meta charset=\"utf-8\"><p>Preview unavailable. Reload the preview.</p><script>window.parent.postMessage('hoh-preview-unavailable','*')</script>";
 
 struct Document {
@@ -48,6 +50,17 @@ impl HtmlPreviews {
             inserted: Instant::now(),
         });
         Ok(format!("{SCHEME}://localhost/{token}"))
+    }
+
+    /// Only the main process' preview protocol handler can request a document.
+    #[cfg(feature = "electron")]
+    pub(crate) fn document(&self, raw: &str) -> Option<String> {
+        let url = Url::parse(raw).ok()?;
+        let key = token(&url)?;
+        if raw != format!("{SCHEME}://localhost/{key}") {
+            return None;
+        }
+        String::from_utf8(self.get(key)?).ok()
     }
 
     fn get(&self, token: &str) -> Option<Vec<u8>> {
@@ -90,7 +103,7 @@ fn preview_action_allowed(source: Option<&Url>, destination: Option<&Url>, subfr
     true
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 pub fn install(view: &webkit2gtk::WebView, previews: HtmlPreviews) {
     use gtk::gio::MemoryInputStream;
     use gtk::glib::{Bytes, prelude::*};
@@ -182,6 +195,24 @@ mod tests {
             previews.store(index.to_string()).unwrap();
         }
         assert_eq!(previews.get(first_token), None);
+    }
+
+    #[cfg(feature = "electron")]
+    #[test]
+    fn electron_protocol_resolves_only_the_exact_issued_handle() {
+        let previews = HtmlPreviews::default();
+        let issued = previews.store("body".into()).unwrap();
+        assert_eq!(previews.document(&issued), Some(format!("body{LAYOUT}")));
+        for other in [
+            issued.replace("hoh-preview:", "https:"),
+            issued.replace("localhost/", "localhost/part/../"),
+            issued.replace("localhost/", "user@localhost/"),
+            format!("{issued}?other"),
+            format!("{issued}#other"),
+        ] {
+            assert!(previews.document(&other).is_none());
+        }
+        assert!(HtmlPreviews::default().document(&issued).is_none());
     }
 
     #[test]

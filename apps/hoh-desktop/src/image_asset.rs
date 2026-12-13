@@ -1194,7 +1194,10 @@ impl Raster {
     }
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(feature = "desktop", feature = "electron")
+))]
 pub(crate) fn validate_project_icon(
     bytes: Vec<u8>,
     path: PathBuf,
@@ -1284,7 +1287,10 @@ fn open_external_media_parent(
     open_directory(parent, None)
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(feature = "desktop", feature = "electron")
+))]
 pub(crate) fn read_external_image(
     path: &str,
     home: &Path,
@@ -1301,11 +1307,16 @@ pub fn read_chat_image(
     requested: &str,
     home: &Path,
 ) -> Result<ImageAsset, String> {
-    read_chat_raster(project_root, expected_root, requested, home, None, false).map(|raster| {
-        raster
-            .expect("a display read returns a raster")
-            .into_asset()
-    })
+    read_chat_raster(
+        project_root,
+        expected_root,
+        requested,
+        home,
+        &crate::project_files::PrivateDirectory::default(),
+        None,
+        false,
+    )
+    .map(|raster| raster.expect("a display read returns a raster"))
 }
 
 #[cfg(all(target_os = "linux", any(feature = "desktop", test)))]
@@ -1322,21 +1333,22 @@ pub(crate) fn read_chat_raster_with_snapshots(
         expected_root,
         requested,
         home,
+        &crate::project_files::PrivateDirectory::default(),
         Some(snapshots),
         snapshot_only,
     )
-    .map(|raster| raster.map(Raster::into_asset))
 }
 
 #[cfg(target_os = "linux")]
-fn read_chat_raster(
+pub(crate) fn read_chat_raster(
     project_root: &Path,
     expected_root: ProjectRootIdentity,
     requested: &str,
     home: &Path,
+    private: &crate::project_files::PrivateDirectory,
     snapshots: Option<(&ImageSnapshots, &str)>,
     snapshot_only: bool,
-) -> Result<Option<Raster>, String> {
+) -> Result<Option<ImageAsset>, String> {
     let root = open_root_directory(project_root, expected_root)?;
     let path = Path::new(requested);
     let external = path.is_absolute()
@@ -1345,18 +1357,17 @@ fn read_chat_raster(
     if snapshot_only && !external {
         return Ok(None);
     }
-    let private = crate::project_files::PrivateDirectory::default();
     let live = if external {
-        read_external_raster(requested, home, &private)
+        read_external_raster(requested, home, private)
     } else {
-        read_raster(&root, requested, home, &private)
+        read_raster(&root, requested, home, private)
     };
     match live {
         Ok(raster) => {
             if external && let Some((store, session_id)) = snapshots {
                 store.remember(session_id, requested, &raster.bytes);
             }
-            Ok((!snapshot_only).then_some(raster))
+            Ok((!snapshot_only).then(|| raster.into_asset()))
         }
         Err(error)
             if !snapshot_only
@@ -1372,7 +1383,7 @@ fn read_chat_raster(
                     metadata,
                 )
             {
-                return Ok(Some(raster));
+                return Ok(Some(raster.into_asset()));
             }
             Err(error)
         }
@@ -1512,7 +1523,10 @@ pub(crate) fn encode_clipboard_image(bytes: &[u8], mime: &str) -> Result<String,
     Ok(encode_base64(bytes))
 }
 
-#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteImage {
@@ -1521,7 +1535,10 @@ pub struct RemoteImage {
     pub size_bytes: u64,
 }
 
-#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) fn validate_remote_image(bytes: Vec<u8>, mime: &str) -> Result<RemoteImage, String> {
     let size_bytes = bytes.len() as u64;
     if !(1..=MAX_IMAGE_BYTES).contains(&size_bytes) {
@@ -1953,7 +1970,10 @@ mod tests {
         assert_ne!(changed_image.file_revision, image.file_revision);
     }
 
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desktop"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(feature = "desktop", feature = "electron")
+    ))]
     #[test]
     fn project_icons_bind_the_saved_file_to_the_registered_root() {
         let scratch = Scratch::new("project-icon");
@@ -2127,6 +2147,18 @@ mod tests {
         assert_eq!(image.mime_type, "image/png");
         assert_eq!(Path::new(&image.source_path), raster);
         assert_refused(preview(&private), "protected");
+        assert_refused(
+            read_chat_raster(
+                &project,
+                project_identity(&project),
+                raster.to_str().unwrap(),
+                &scratch.0,
+                &crate::project_files::PrivateDirectory::new(&artifacts),
+                None,
+                false,
+            ),
+            "protected",
+        );
         let disguised = artifacts.join("disguised.png");
         std::fs::write(&disguised, "not a raster").unwrap();
         assert_refused(preview(&disguised), "do not match its image type");
@@ -2444,7 +2476,10 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        any(feature = "desktop", feature = "electron"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn a_remote_raster_requires_matching_mime_and_bounded_decode() {
         let data = png(2, 2);
@@ -2457,7 +2492,10 @@ mod tests {
         assert!(validate_remote_image(png(MAX_IMAGE_DIMENSION + 1, 2), "image/png").is_err());
     }
 
-    #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        any(feature = "desktop", feature = "electron"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn remote_raster_validation_normalizes_mime_without_changing_content_or_size() {
         for (declared, expected, bytes) in [

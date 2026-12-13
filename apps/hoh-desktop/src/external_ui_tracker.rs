@@ -1,22 +1,31 @@
 //! Native capabilities for a Workspace page that declares UI SDK v6.
-use super::{WorkspaceBounds, linux, storage};
+#[cfg(feature = "desktop")]
+use super::linux;
+use super::{WorkspaceBounds, storage};
+#[cfg(feature = "desktop")]
 use gtk::{glib, prelude::*};
+#[cfg(feature = "desktop")]
 use javascriptcore::ValueExt;
 use serde::Deserialize;
+#[cfg(feature = "desktop")]
 use serde_json::{Value, json};
+#[cfg(feature = "desktop")]
 use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
 use webkit2gtk::{LoadEvent, UserContentManager, UserContentManagerExt, WebView, WebViewExt};
 
+#[cfg(feature = "desktop")]
 const HANDLER: &str = "hohWorkspaceTracker";
 // A valid JSON document can contain quotes, backslashes and whitespace; reserve space
 // for their escaping when that document is sent as the bridge's data string.
-const MAX_WIRE_BYTES: usize = 2 * storage::MAX_DATA_BYTES + 4096;
-const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_WIRE_BYTES: usize = 2 * storage::MAX_DATA_BYTES + 4096;
+pub(super) const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(feature = "desktop")]
 const ACTIVATION_WINDOW: Duration = Duration::from_millis(750);
 
 #[derive(Deserialize)]
@@ -26,7 +35,7 @@ const ACTIVATION_WINDOW: Duration = Duration::from_millis(750);
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum Request {
+pub(super) enum Request {
     UseHostBackground {
         request_id: u32,
     },
@@ -49,6 +58,7 @@ enum Request {
     ReportClose,
 }
 
+#[cfg(feature = "desktop")]
 enum StorageRequest {
     Load,
     Save {
@@ -57,6 +67,7 @@ enum StorageRequest {
     },
 }
 
+#[cfg(feature = "desktop")]
 pub(super) struct Bridge {
     profile: PathBuf,
     package_id: String,
@@ -65,6 +76,7 @@ pub(super) struct Bridge {
     storage_busy: Cell<bool>,
 }
 
+#[cfg(feature = "desktop")]
 impl Bridge {
     pub(super) fn new(profile: PathBuf, package_id: String) -> Rc<Self> {
         Rc::new(Self {
@@ -195,7 +207,7 @@ impl Bridge {
     }
 }
 
-fn valid_bounds(rect: &WorkspaceBounds) -> bool {
+pub(super) fn valid_bounds(rect: &WorkspaceBounds) -> bool {
     rect.x.is_finite()
         && rect.y.is_finite()
         && [rect.width, rect.height]
@@ -203,6 +215,7 @@ fn valid_bounds(rect: &WorkspaceBounds) -> bool {
             .all(|value| value > 0.0 && value <= 32_768.0)
 }
 
+#[cfg(feature = "desktop")]
 fn publish_error(view: &WebView, request_id: u32, code: &str, error: &str) {
     publish(
         view,
@@ -210,6 +223,7 @@ fn publish_error(view: &WebView, request_id: u32, code: &str, error: &str) {
     );
 }
 
+#[cfg(feature = "desktop")]
 fn publish(view: &WebView, detail: Value) {
     view.evaluate_javascript(
         &format!("window.dispatchEvent(new CustomEvent('hoh-workspace-tracker-reply', {{detail: {detail}}}));"),
@@ -220,6 +234,7 @@ fn publish(view: &WebView, detail: Value) {
     );
 }
 
+#[cfg(feature = "desktop")]
 pub(super) fn attach(
     view: &WebView,
     manager: &UserContentManager,

@@ -26,7 +26,7 @@ use std::{
         },
     },
     path::Path,
-    process::{Child, ExitStatus, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -39,8 +39,8 @@ const RECOVER_UPDATE: &str = "--hoh-recover-update";
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const START_STABILITY: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-const HELPER_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const WAIT_STEP: Duration = Duration::from_millis(75);
+use crate::github_download::WAIT_STEP;
+pub(super) use crate::github_download::{ChildWaitError, stop_child_group, wait_for_child_group};
 const CHECK_READY: u8 = 1;
 const COMMIT_COMPLETE: u8 = 2;
 const USER_QUIT: u64 = u64::MAX;
@@ -913,59 +913,6 @@ fn await_parent_exit(parent: &mut UnixStream) -> io::Result<()> {
         io::ErrorKind::InvalidData,
         "could not confirm the previous HoH shut down",
     ))
-}
-
-pub(super) enum ChildWaitError {
-    Interrupted,
-    ShutdownUnconfirmed(io::Error),
-}
-
-pub(super) fn wait_for_child_group(
-    child: &mut Child,
-    stopped: impl Fn() -> bool,
-) -> Result<ExitStatus, ChildWaitError> {
-    loop {
-        if stopped() {
-            stop_child_group(child).map_err(ChildWaitError::ShutdownUnconfirmed)?;
-            return Err(ChildWaitError::Interrupted);
-        }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(ChildWaitError::ShutdownUnconfirmed)?
-        {
-            confirm_child_group_stopped(child).map_err(ChildWaitError::ShutdownUnconfirmed)?;
-            return Ok(status);
-        }
-        thread::sleep(WAIT_STEP);
-    }
-}
-
-pub(super) fn stop_child_group(child: &mut Child) -> io::Result<()> {
-    if unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } < 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error);
-        }
-    }
-    confirm_child_group_stopped(child)
-}
-
-fn confirm_child_group_stopped(child: &mut Child) -> io::Result<()> {
-    let deadline = Instant::now() + HELPER_STOP_TIMEOUT;
-    let group = -(child.id() as libc::pid_t);
-    loop {
-        if child.try_wait()?.is_some() && unsafe { libc::kill(group, 0) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(());
-            }
-            return Err(error);
-        }
-        if Instant::now() >= deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        thread::sleep(WAIT_STEP);
-    }
 }
 
 #[cfg(test)]

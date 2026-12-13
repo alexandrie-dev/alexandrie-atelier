@@ -218,11 +218,22 @@ pub async fn project_git(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
 
-#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) use local::checkout_worktree;
-#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) use local::find_git;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use local::ignored_content_paths;
-#[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(feature = "electron", target_os = "linux"))]
+pub(crate) use local::query;
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) use local::{mutate, require_checkout_identity};

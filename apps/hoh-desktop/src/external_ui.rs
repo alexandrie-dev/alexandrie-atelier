@@ -1,7 +1,8 @@
 //! Desktop-owned catalog for isolated pages, workspace screens and chat panels.
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 use tauri::Manager;
+#[cfg(feature = "desktop")]
 use tauri::{WebviewWindow, ipc::JavaScriptChannelId};
 
 #[cfg(target_os = "linux")]
@@ -241,6 +242,7 @@ struct Rejection {
     reason: String,
 }
 
+#[cfg(feature = "desktop")]
 fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
         return Err("External plugins can only be opened from the main HoH window.".into());
@@ -248,6 +250,7 @@ fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_external_ui_plugins(window: WebviewWindow) -> Result<Catalog, String> {
     ensure_main(&window)?;
@@ -266,6 +269,7 @@ pub async fn list_external_ui_plugins(window: WebviewWindow) -> Result<Catalog, 
     Err("External UI plugins require the isolated Linux WebKit view.".into())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn install_external_ui_plugin(
     window: WebviewWindow,
@@ -317,6 +321,7 @@ pub async fn install_external_ui_plugin(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn preview_external_ui_plugin(
     window: WebviewWindow,
@@ -344,6 +349,7 @@ pub async fn preview_external_ui_plugin(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn confirm_external_ui_replacement(
     window: WebviewWindow,
@@ -379,6 +385,7 @@ pub async fn confirm_external_ui_replacement(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn rollback_external_ui_plugin(
     window: WebviewWindow,
@@ -410,6 +417,10 @@ pub async fn rollback_external_ui_plugin(
 #[cfg(target_os = "linux")]
 mod marketplace;
 
+#[cfg(all(feature = "electron", target_os = "linux"))]
+pub(crate) mod electron;
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_marketplace_plugins(
     window: WebviewWindow,
@@ -425,6 +436,7 @@ pub async fn list_marketplace_plugins(
     Err("Marketplace plugins require the isolated Linux WebKit view.".into())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn read_marketplace_cover(
     window: WebviewWindow,
@@ -446,6 +458,7 @@ pub async fn read_marketplace_cover(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn install_marketplace_plugin(
     window: WebviewWindow,
@@ -488,6 +501,7 @@ pub async fn install_marketplace_plugin(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_external_ui_plugin(
     window: WebviewWindow,
@@ -501,9 +515,13 @@ pub async fn remove_external_ui_plugin(
             .path()
             .app_data_dir()
             .map_err(|error| error.to_string())?;
-        tauri::async_runtime::spawn_blocking(move || linux::remove(&profile, &package, app))
-            .await
-            .map_err(|_| "The plugin removal was interrupted.")?
+        tauri::async_runtime::spawn_blocking(move || {
+            linux::remove(&profile, &package, |id| {
+                linux::close_before_removal(app, id)
+            })
+        })
+        .await
+        .map_err(|_| "The plugin removal was interrupted.")?
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -512,6 +530,7 @@ pub async fn remove_external_ui_plugin(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_rejected_external_ui_plugin(
     window: WebviewWindow,
@@ -525,9 +544,11 @@ pub async fn remove_rejected_external_ui_plugin(
             .path()
             .app_data_dir()
             .map_err(|error| error.to_string())?;
-        tauri::async_runtime::spawn_blocking(move || linux::remove_rejected(&profile, &id, app))
-            .await
-            .map_err(|_| "The unavailable plugin could not be removed.")?
+        tauri::async_runtime::spawn_blocking(move || {
+            linux::remove_rejected(&profile, &id, |id| linux::close_before_removal(app, id))
+        })
+        .await
+        .map_err(|_| "The unavailable plugin could not be removed.")?
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -536,6 +557,7 @@ pub async fn remove_rejected_external_ui_plugin(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn open_external_ui_plugin(
     window: WebviewWindow,
@@ -643,15 +665,12 @@ pub async fn open_external_ui_plugin(
     }
 }
 
-#[tauri::command]
-pub async fn reply_external_ui_secretary(
-    window: WebviewWindow,
+fn validate_reply(
     workspace_id: u32,
     request_id: u32,
-    value: Option<String>,
-    error: Option<String>,
-) -> Result<bool, String> {
-    ensure_main(&window)?;
+    value: &Option<String>,
+    error: &Option<String>,
+) -> Result<(), String> {
     if workspace_id == 0
         || request_id == 0
         || (value.is_some() && error.is_some())
@@ -662,6 +681,20 @@ pub async fn reply_external_ui_secretary(
     {
         return Err("Invalid Cabinet chat reply.".into());
     }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn reply_external_ui_secretary(
+    window: WebviewWindow,
+    workspace_id: u32,
+    request_id: u32,
+    value: Option<String>,
+    error: Option<String>,
+) -> Result<bool, String> {
+    ensure_main(&window)?;
+    validate_reply(workspace_id, request_id, &value, &error)?;
     #[cfg(target_os = "linux")]
     {
         let (send, mut receive) = tauri::async_runtime::channel(1);
@@ -680,15 +713,11 @@ pub async fn reply_external_ui_secretary(
     Ok(false)
 }
 
-#[tauri::command]
-pub fn layout_external_ui_workspace(
-    window: WebviewWindow,
-    id: String,
-    bounds: Option<WorkspaceBounds>,
-    backdrop: Option<WorkspaceBackdrop>,
+fn validate_layout(
+    bounds: &Option<WorkspaceBounds>,
+    backdrop: &Option<WorkspaceBackdrop>,
 ) -> Result<(), String> {
-    ensure_main(&window)?;
-    if let Some(bounds) = &bounds
+    if let Some(bounds) = bounds
         && (![bounds.x, bounds.y, bounds.width, bounds.height]
             .into_iter()
             .all(|value| (0.0..=32_768.0).contains(&value))
@@ -703,6 +732,19 @@ pub fn layout_external_ui_workspace(
     {
         return Err("Invalid workspace background.".into());
     }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn layout_external_ui_workspace(
+    window: WebviewWindow,
+    id: String,
+    bounds: Option<WorkspaceBounds>,
+    backdrop: Option<WorkspaceBackdrop>,
+) -> Result<(), String> {
+    ensure_main(&window)?;
+    validate_layout(&bounds, &backdrop)?;
     #[cfg(target_os = "linux")]
     window
         .run_on_main_thread(move || linux::layout_workspace(&id, bounds, backdrop))
@@ -712,14 +754,7 @@ pub fn layout_external_ui_workspace(
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_external_ui_panel(
-    window: WebviewWindow,
-    panel_id: u32,
-    revision: u32,
-    queue: Vec<QueueItem>,
-) -> Result<(), String> {
-    ensure_main(&window)?;
+fn validate_panel(queue: &[QueueItem]) -> Result<(), String> {
     if queue.len() > 512
         || queue.iter().any(|item| {
             item.thread_id.is_empty()
@@ -734,6 +769,19 @@ pub fn update_external_ui_panel(
     {
         return Err("Invalid plugin queue snapshot.".into());
     }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn update_external_ui_panel(
+    window: WebviewWindow,
+    panel_id: u32,
+    revision: u32,
+    queue: Vec<QueueItem>,
+) -> Result<(), String> {
+    ensure_main(&window)?;
+    validate_panel(&queue)?;
     #[cfg(target_os = "linux")]
     window
         .run_on_main_thread(move || linux::update_panel(panel_id, revision, queue))
@@ -749,8 +797,13 @@ mod linux {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
+    #[cfg(feature = "desktop")]
     use std::{
         cell::{Cell, RefCell},
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+    use std::{
         ffi::CString,
         fs::{self, File, OpenOptions},
         io::Read,
@@ -762,12 +815,12 @@ mod linux {
             },
         },
         path::{Path, PathBuf},
-        rc::Rc,
         sync::{Mutex, OnceLock},
-        time::{Duration, Instant},
     };
+    #[cfg(feature = "desktop")]
     use tauri::ipc::Channel;
 
+    #[cfg(feature = "desktop")]
     const SCHEME: &str = "hoh-local-ui";
     const MAX_PACKAGES: usize = 64;
     pub(super) const MANIFEST_MAX: u64 = 32 * 1024;
@@ -847,10 +900,10 @@ mod linux {
     }
 
     pub(super) struct Snapshot {
-        package: PagePlugin,
-        script: String,
-        secretary_model: bool,
-        tracker: bool,
+        pub(super) package: PagePlugin,
+        pub(super) script: String,
+        pub(super) secretary_model: bool,
+        pub(super) tracker: bool,
     }
 
     impl Snapshot {
@@ -858,6 +911,7 @@ mod linux {
             self.package.workspace_label.is_some()
         }
 
+        #[cfg(feature = "desktop")]
         fn secretary_chat_bridge(
             &self,
             channel: Option<(u32, Channel<secretary_chat::WorkspaceEvent>)>,
@@ -1869,6 +1923,28 @@ mod linux {
         Ok(snapshot)
     }
 
+    pub(super) fn plugin_document(script: &str, workspace: bool, panel: bool) -> (String, String) {
+        let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+        let style = if workspace || panel {
+            "'unsafe-inline'"
+        } else {
+            "'none'"
+        };
+        let placement = if workspace {
+            r#" data-hoh-placement="workspace""#
+        } else {
+            ""
+        };
+        let csp = format!(
+            "default-src 'none'; script-src 'sha256-{hash}'; style-src {style}; img-src data:; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts"
+        );
+        let body = format!(
+            r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><main id="hoh-plugin-root"{placement}></main><script type="module">{script}</script>"#
+        );
+        (body, csp)
+    }
+
+    #[cfg(feature = "desktop")]
     struct PanelView {
         id: u32,
         package_id: String,
@@ -1877,6 +1953,7 @@ mod linux {
         bridge: Rc<PanelBridge>,
     }
 
+    #[cfg(feature = "desktop")]
     struct PanelBridge {
         events: Channel<PanelEvent>,
         queue: RefCell<Vec<QueueItem>>,
@@ -1884,6 +1961,7 @@ mod linux {
         activation: Cell<Option<Instant>>,
     }
 
+    #[cfg(feature = "desktop")]
     thread_local! {
         static PANEL: RefCell<Option<PanelView>> = const { RefCell::new(None) };
         static WORKSPACE: RefCell<Option<WorkspaceView>> = const { RefCell::new(None) };
@@ -1891,6 +1969,7 @@ mod linux {
         static NEXT_PLUGIN_WINDOW_ID: Cell<u64> = const { Cell::new(0) };
     }
 
+    #[cfg(feature = "desktop")]
     struct WorkspaceView {
         overlay: gtk::Overlay,
         host: webkit2gtk::WebView,
@@ -1900,11 +1979,13 @@ mod linux {
     }
 
     #[derive(Default)]
+    #[cfg(feature = "desktop")]
     struct WorkspaceMount {
         failed: Cell<bool>,
         events: RefCell<Option<Channel<secretary_chat::WorkspaceEvent>>>,
     }
 
+    #[cfg(feature = "desktop")]
     struct WorkspacePage {
         package: PagePlugin,
         mount: Rc<WorkspaceMount>,
@@ -1914,11 +1995,13 @@ mod linux {
         host_background: Cell<bool>,
     }
 
+    #[cfg(feature = "desktop")]
     struct ReportPreview {
         view: webkit2gtk::WebView,
         bounds: Option<WorkspaceBounds>,
     }
 
+    #[cfg(feature = "desktop")]
     fn detach_workspace(overlay: &gtk::Overlay, view: &webkit2gtk::WebView) {
         use gtk::prelude::*;
         view.hide();
@@ -1927,6 +2010,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     impl WorkspaceView {
         fn new(parent: &gtk::Box) -> Result<Self, String> {
             use gtk::prelude::*;
@@ -1950,6 +2034,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn open_workspace(
         parent: &gtk::Box,
         snapshot: Snapshot,
@@ -2023,7 +2108,7 @@ mod linux {
     pub(super) fn remove(
         profile: &Path,
         expected: &PagePlugin,
-        app: tauri::AppHandle,
+        close: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<Catalog, String> {
         let (_, directory) = folder(profile)?;
         let directory = directory.ok_or(
@@ -2039,17 +2124,7 @@ mod linux {
             return Err("The plugin changed since the catalog was read. Refresh the list before removing it.".into());
         }
 
-        let id = expected.id.clone();
-        let (send, receive) = std::sync::mpsc::channel();
-        app.run_on_main_thread(move || {
-            close_surface(&id);
-            let _ = send.send(());
-        })
-        .map_err(|_| "The plugin surface could not be closed.")?;
-        receive
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .map_err(|_| "The plugin surface could not be closed.")?;
-
+        close(&expected.id)?;
         retire_plugin(&directory, &expected.id)?;
         catalog_with_prepared(profile)
     }
@@ -2057,7 +2132,7 @@ mod linux {
     pub(super) fn remove_rejected(
         profile: &Path,
         id: &str,
-        app: tauri::AppHandle,
+        close: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<Catalog, String> {
         if !valid_id(id) {
             return Err(
@@ -2079,16 +2154,7 @@ mod linux {
                     .into(),
             );
         }
-        let id_owned = id.to_owned();
-        let (send, receive) = std::sync::mpsc::channel();
-        app.run_on_main_thread(move || {
-            close_surface(&id_owned);
-            let _ = send.send(());
-        })
-        .map_err(|_| "The plugin surface could not be closed.")?;
-        receive
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .map_err(|_| "The plugin surface could not be closed.")?;
+        close(id)?;
         retire_plugin(&directory, id)?;
         catalog_with_prepared(profile)
     }
@@ -2116,6 +2182,21 @@ mod linux {
         Ok(())
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn close_before_removal(app: tauri::AppHandle, id: &str) -> Result<(), String> {
+        let id = id.to_owned();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            close_surface(&id);
+            let _ = send.send(());
+        })
+        .map_err(|_| "The plugin surface could not be closed.")?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| "The plugin surface could not be closed.".into())
+    }
+
+    #[cfg(feature = "desktop")]
     fn close_surface(id: &str) {
         use gtk::prelude::*;
 
@@ -2162,6 +2243,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn owns_workspace_view(view: &webkit2gtk::WebView) -> bool {
         WORKSPACE.with_borrow(|workspace| {
             workspace
@@ -2171,6 +2253,7 @@ mod linux {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn reply_secretary(
         workspace_id: u32,
         request_id: u32,
@@ -2189,6 +2272,7 @@ mod linux {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn layout_workspace(
         id: &str,
         bounds: Option<WorkspaceBounds>,
@@ -2222,6 +2306,7 @@ mod linux {
         });
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn use_host_background(view: &webkit2gtk::WebView) {
         WORKSPACE.with_borrow(|workspace| {
             if let Some(workspace) = workspace.as_ref()
@@ -2233,6 +2318,7 @@ mod linux {
         });
     }
 
+    #[cfg(feature = "desktop")]
     fn paint_workspace_background(workspace: &WorkspaceView, page: &WorkspacePage) {
         use serde_json::json;
         use webkit2gtk::WebViewExt;
@@ -2272,6 +2358,7 @@ mod linux {
         );
     }
 
+    #[cfg(feature = "desktop")]
     fn position_view(
         workspace: &WorkspaceView,
         view: &webkit2gtk::WebView,
@@ -2297,6 +2384,7 @@ mod linux {
         view.show();
     }
 
+    #[cfg(any(feature = "desktop", test))]
     fn clip_report(page: WorkspaceBounds, region: WorkspaceBounds) -> Option<WorkspaceBounds> {
         let x = region.x.max(0.0);
         let y = region.y.max(0.0);
@@ -2310,6 +2398,7 @@ mod linux {
         })
     }
 
+    #[cfg(feature = "desktop")]
     fn layout_report(workspace: &WorkspaceView, page: &WorkspacePage) {
         let Some(preview) = &page.preview else {
             return;
@@ -2329,6 +2418,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     fn remove_report(overlay: &gtk::Overlay, page: &WorkspacePage) {
         if let Some(preview) = page
             .preview
@@ -2339,6 +2429,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn open_report(
         owner: &webkit2gtk::WebView,
         html: String,
@@ -2378,6 +2469,7 @@ mod linux {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn resize_report(owner: &webkit2gtk::WebView, bounds: Option<WorkspaceBounds>) {
         WORKSPACE.with_borrow(|workspace| {
             let Some(workspace) = workspace.as_ref() else {
@@ -2395,6 +2487,7 @@ mod linux {
         });
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn close_report(owner: &webkit2gtk::WebView) {
         // WebKit can announce an initial load while open_workspace is still
         // installing the page. There is no old preview to close in that case.
@@ -2408,6 +2501,7 @@ mod linux {
         });
     }
 
+    #[cfg(feature = "desktop")]
     fn publish(view: &webkit2gtk::WebView, bridge: &PanelBridge) {
         use webkit2gtk::WebViewExt;
         let Ok(queue) = serde_json::to_string(&*bridge.queue.borrow()) else {
@@ -2424,6 +2518,7 @@ mod linux {
         );
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn update_panel(id: u32, revision: u32, queue: Vec<QueueItem>) {
         PANEL.with_borrow(|active| {
             if let Some(panel) = active.as_ref().filter(|panel| panel.id == id)
@@ -2436,6 +2531,7 @@ mod linux {
         });
     }
 
+    #[cfg(feature = "desktop")]
     fn close_panel(parent: &gtk::Box) {
         use gtk::prelude::*;
         if let Some(panel) = PANEL.with_borrow_mut(Option::take) {
@@ -2446,6 +2542,7 @@ mod linux {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn show_panel(
         parent: &gtk::Box,
         snapshot: Snapshot,
@@ -2521,6 +2618,7 @@ mod linux {
     }
 
     #[derive(Default)]
+    #[cfg(feature = "desktop")]
     struct ViewBridges {
         panel: Option<Rc<PanelBridge>>,
         secretary_engine: Option<std::sync::Arc<crate::engine::Engine>>,
@@ -2529,6 +2627,7 @@ mod linux {
         mount: Option<Rc<WorkspaceMount>>,
     }
 
+    #[cfg(feature = "desktop")]
     fn isolated_view(
         script: String,
         panel: Option<Rc<PanelBridge>>,
@@ -2538,23 +2637,9 @@ mod linux {
         tracker: Option<Rc<tracker::Bridge>>,
         mount: Option<Rc<WorkspaceMount>>,
     ) -> Result<(webkit2gtk::WebView, String), String> {
-        let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
-        let style = if workspace || panel.is_some() {
-            "'unsafe-inline'"
-        } else {
-            "'none'"
-        };
-        let placement = if workspace {
-            r#" data-hoh-placement="workspace""#
-        } else {
-            ""
-        };
-        let csp = format!(
-            "default-src 'none'; script-src 'sha256-{hash}'; style-src {style}; img-src data:; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts"
-        );
-        let body = format!(r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><main id="hoh-plugin-root"{placement}></main><script type="module">{script}</script>"#).into_bytes();
+        let (body, csp) = plugin_document(&script, workspace, panel.is_some());
         isolated_document(
-            body,
+            body.into_bytes(),
             csp,
             ViewBridges {
                 panel,
@@ -2566,6 +2651,7 @@ mod linux {
         )
     }
 
+    #[cfg(feature = "desktop")]
     fn isolated_document(
         body: Vec<u8>,
         csp: String,
@@ -2793,6 +2879,7 @@ mod linux {
         Ok((view, url))
     }
 
+    #[cfg(feature = "desktop")]
     pub(super) fn show(parent: &gtk::ApplicationWindow, snapshot: Snapshot) -> Result<(), String> {
         use gtk::prelude::*;
         use webkit2gtk::WebViewExt;
@@ -2835,6 +2922,7 @@ mod linux {
         use super::*;
         use std::os::unix::fs::symlink;
 
+        #[cfg(feature = "desktop")]
         fn has_workspace_chat_bridge(snapshot: &Snapshot) -> bool {
             snapshot
                 .secretary_chat_bridge(Some((1, Channel::new(|_| Ok(())))))
@@ -3241,6 +3329,7 @@ mod linux {
             let snapshot = open(&profile.0, &page).unwrap();
             assert!(snapshot.tracker);
             assert!(!snapshot.secretary_model);
+            #[cfg(feature = "desktop")]
             assert!(has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.script.contains("hohWorkspaceTracker"));
 
@@ -3309,6 +3398,7 @@ mod linux {
             assert_ne!(Some(page.digest.as_str()), manifest["digest"].as_str());
             let snapshot = open(&profile.0, &page).unwrap();
             assert!(snapshot.script.contains("hohSecretaryChat"));
+            #[cfg(feature = "desktop")]
             assert!(has_workspace_chat_bridge(&snapshot));
 
             manifest["requestedPermissions"]["ui"] = serde_json::json!(["secretaryChat", "page"]);
@@ -3357,6 +3447,7 @@ mod linux {
             let v4 = catalog(&profile.0).unwrap().packages.pop().unwrap();
             let snapshot = open(&profile.0, &v4).unwrap();
             assert!(snapshot.secretary_model);
+            #[cfg(feature = "desktop")]
             assert!(!has_workspace_chat_bridge(&snapshot));
             assert!(snapshot.is_workspace_page());
             assert!(snapshot.script.contains("hohSecretaryPropose"));

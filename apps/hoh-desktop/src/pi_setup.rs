@@ -490,7 +490,7 @@ pub(super) fn save(dir: &Path, change: Change) -> Result<(), String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("Pi's {file} would exceed 8 MiB."));
     }
-    super::native::write_atomic(&dir.join(file), &bytes)
+    super::host_config::write_atomic(&dir.join(file), &bytes)
         .map_err(|_| format!("Could not save Pi's {file}."))
 }
 

@@ -5,7 +5,7 @@ mod storage;
 mod tls;
 mod transport;
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "electron"))]
 pub mod ipc;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

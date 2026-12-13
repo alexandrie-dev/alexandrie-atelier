@@ -318,32 +318,27 @@ mod unix {
         Ok(identity)
     }
 
-    pub(super) async fn launch(
-        window: tauri::WebviewWindow,
-        host: tauri::State<'_, crate::native::Host>,
-        request: ActionRequest,
-    ) -> Result<Option<ActionSnapshot>, String> {
-        use tauri::Manager;
-
-        check_request(&request)?;
-        let actions = window.state::<ProjectActions>().inner().clone();
-        if actions.dialog_open.swap(true, Ordering::AcqRel) {
-            return Err("Finish the open action confirmation first.".into());
-        }
-        struct DialogSlot(Arc<AtomicBool>);
-        impl Drop for DialogSlot {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+    impl ProjectActions {
+        pub(crate) fn run_confirmed(
+            &self,
+            engine: &crate::engine::Engine,
+            private: &Path,
+            request: ActionRequest,
+            confirm: impl FnOnce(String, String) -> Result<bool, String>,
+        ) -> Result<Option<ActionSnapshot>, String> {
+            check_request(&request)?;
+            if self.dialog_open.swap(true, Ordering::AcqRel) {
+                return Err("Finish the open action confirmation first.".into());
             }
-        }
-        let dialog_slot = DialogSlot(actions.dialog_open.clone());
-        let engine = host.engine.clone();
-        let private = host.chat_secret_directory().to_owned();
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _slot = dialog_slot;
-            let expected = verify_directory(&engine, &private, &request)?;
-            if actions
+            struct DialogSlot<'a>(&'a AtomicBool);
+            impl Drop for DialogSlot<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _slot = DialogSlot(&self.dialog_open);
+            let expected = verify_directory(engine, private, &request)?;
+            if self
                 .find(&request.thread_id)
                 .is_some_and(|run| run.active())
             {
@@ -355,21 +350,11 @@ mod unix {
                 display_text(&request.cwd),
                 display_text(&request.command)
             );
-            let (send, receive) = std::sync::mpsc::channel();
-            app.run_on_main_thread(move || {
-                let reply = window.is_focused().unwrap_or(false)
-                    && show_confirmation(&window, &title, &details).unwrap_or(false);
-                let _ = send.send(reply);
-            })
-            .map_err(|_| "Could not open the action confirmation.".to_owned())?;
-            if !receive
-                .recv()
-                .map_err(|_| "Action confirmation was interrupted.")?
-            {
+            if !confirm(title, details)? {
                 return Ok(None);
             }
 
-            let actual = verify_directory(&engine, &private, &request)?;
+            let actual = verify_directory(engine, private, &request)?;
             if actual != expected {
                 return Err(
                     "The working folder changed during confirmation. Select it again.".into(),
@@ -380,24 +365,46 @@ mod unix {
             if let Some(identity) = &request.identity {
                 crate::git_workspace::require_checkout_identity(&directory, root, identity)?;
             }
-            actions.start(request, directory).map(Some)
+            self.start(request, directory).map(Some)
+        }
+
+        pub(crate) fn status(&self, thread_id: &str, stop: Option<u64>) -> Option<ActionSnapshot> {
+            let run = self.find(thread_id)?;
+            if stop == Some(run.id) && run.active() {
+                run.stopping.store(true, Ordering::Release);
+            }
+            Some(run.snapshot())
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) async fn launch(
+        window: tauri::WebviewWindow,
+        host: tauri::State<'_, crate::native::Host>,
+        request: ActionRequest,
+    ) -> Result<Option<ActionSnapshot>, String> {
+        use tauri::Manager;
+
+        let actions = window.state::<ProjectActions>().inner().clone();
+        let engine = host.engine.clone();
+        let private = host.chat_secret_directory().to_owned();
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            actions.run_confirmed(&engine, &private, request, move |title, details| {
+                let (send, receive) = std::sync::mpsc::channel();
+                app.run_on_main_thread(move || {
+                    let reply = window.is_focused().unwrap_or(false)
+                        && show_confirmation(&window, &title, &details).unwrap_or(false);
+                    let _ = send.send(reply);
+                })
+                .map_err(|_| "Could not open the action confirmation.".to_owned())?;
+                receive
+                    .recv()
+                    .map_err(|_| "Action confirmation was interrupted.".to_owned())
+            })
         })
         .await
         .map_err(|_| "The project action was interrupted.".to_owned())?
-    }
-
-    pub(super) fn status(
-        window: &tauri::WebviewWindow,
-        thread_id: &str,
-        stop: Option<u64>,
-    ) -> Option<ActionSnapshot> {
-        use tauri::Manager;
-
-        let run = window.state::<ProjectActions>().find(thread_id)?;
-        if stop == Some(run.id) && run.active() {
-            run.stopping.store(true, Ordering::Release);
-        }
-        Some(run.snapshot())
     }
 
     fn display_text(value: &str) -> String {
@@ -486,7 +493,7 @@ mod unix {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
     fn show_confirmation(
         window: &tauri::WebviewWindow,
         title: &str,
@@ -526,7 +533,7 @@ mod unix {
         Ok(accepted)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
     fn show_confirmation(
         _window: &tauri::WebviewWindow,
         title: &str,
@@ -549,6 +556,7 @@ mod unix {
 #[cfg(unix)]
 pub(crate) use unix::ProjectActions;
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn project_action_run(
     window: tauri::WebviewWindow,
@@ -567,6 +575,7 @@ pub async fn project_action_run(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn project_action_status(
     window: tauri::WebviewWindow,
@@ -577,7 +586,10 @@ pub fn project_action_status(
         return Err("Project actions are available in the main window only.".into());
     }
     #[cfg(unix)]
-    return Ok(unix::status(&window, &thread_id, stop));
+    {
+        use tauri::Manager;
+        Ok(window.state::<ProjectActions>().status(&thread_id, stop))
+    }
     #[cfg(not(unix))]
     {
         let _ = (thread_id, stop);

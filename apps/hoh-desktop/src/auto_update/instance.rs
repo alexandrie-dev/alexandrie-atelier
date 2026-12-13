@@ -4,16 +4,13 @@ use std::{
     io,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
+        unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::Path,
     process::Command,
 };
 
-const FIRST_NON_STDIO_FD: RawFd = 3;
+use crate::github_download::{FIRST_NON_STDIO_FD, inherit_fd};
 
 pub(super) struct InstanceLock(File);
 
@@ -67,24 +64,6 @@ pub(super) fn pass_fd(command: &mut Command, file: &impl AsRawFd) -> io::Result<
     let descriptor = inherit_fd(command, file)?;
     command.arg(descriptor.to_string());
     Ok(())
-}
-
-pub(super) fn inherit_fd(command: &mut Command, file: &impl AsRawFd) -> io::Result<RawFd> {
-    let descriptor =
-        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, FIRST_NON_STDIO_FD) };
-    if descriptor < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let inherited = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    Ok(descriptor)
 }
 
 pub(super) fn take_fd(argument: Option<&OsStr>) -> io::Result<OwnedFd> {

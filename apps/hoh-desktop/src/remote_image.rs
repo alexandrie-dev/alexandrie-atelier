@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::Url;
+use url::Url;
 
 use crate::image_asset::{MAX_IMAGE_BYTES, RemoteImage, validate_remote_image};
 
@@ -180,6 +180,7 @@ fn download(mut url: Url, deadline: Instant) -> Result<RemoteImage, String> {
     Err("The image download timed out or redirected too many times.".into())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn read_remote_image(
     window: tauri::WebviewWindow,
@@ -188,7 +189,16 @@ pub async fn read_remote_image(
     if window.label() != "main" || !window.is_focused().unwrap_or(false) {
         return Err("External images can be loaded from the active main window.".into());
     }
-    let url = image_url(&url)?;
+    tauri::async_runtime::spawn_blocking(image_loader(&url)?)
+        .await
+        .map_err(|_| "The image download was interrupted.".to_owned())?
+}
+
+/// The native shell checks that its main window is focused before scheduling a download.
+pub(crate) fn image_loader(
+    raw: &str,
+) -> Result<impl FnOnce() -> Result<RemoteImage, String> + Send + 'static, String> {
+    let url = image_url(raw)?;
     static LOADING: AtomicBool = AtomicBool::new(false);
     if LOADING.swap(true, Ordering::AcqRel) {
         return Err("Another image is loading. Try again in a moment.".into());
@@ -201,7 +211,7 @@ pub async fn read_remote_image(
     }
     let slot = DownloadSlot;
     let deadline = Instant::now() + FETCH_TIMEOUT;
-    tauri::async_runtime::spawn_blocking(move || {
+    Ok(move || {
         let (send, receive) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("atelier-image-download".to_owned())
@@ -219,8 +229,6 @@ pub async fn read_remote_image(
                 RecvTimeoutError::Disconnected => "The image download was interrupted.",
             })?
     })
-    .await
-    .map_err(|_| "The image download was interrupted.".to_owned())?
 }
 
 #[cfg(test)]

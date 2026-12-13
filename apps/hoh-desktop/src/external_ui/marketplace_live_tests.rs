@@ -65,11 +65,11 @@ fn discovers_and_installs_a_new_repository_then_upgrades_a_legacy_snapshot() {
     let image = cover(&release(cabinet)).expect("pinned Cabinet cover download failed");
     assert!(image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP"));
     let legacy_profile = tempfile::tempdir().unwrap();
-    let mut token = crate::auto_update::github_token(|| false);
+    let mut token = crate::github_download::github_token(|| false);
     // Historical runtime files are compatibility evidence, never a discovery source.
     let old_base = "https://api.github.com/repos/alexandrie-dev/ah-plugins/contents/cabinet";
     let old_commit = "28d816aef3e90f48b35a029e88f2500455c49ac9";
-    let old_manifest = crate::auto_update::download_github_plugin_file(
+    let old_manifest = crate::github_download::download_github_plugin_file(
         &format!("{old_base}/hoh-package.json?ref={old_commit}"),
         linux::MANIFEST_MAX,
         &mut token,
@@ -81,7 +81,7 @@ fn discovers_and_installs_a_new_repository_then_upgrades_a_legacy_snapshot() {
         old_manifest,
         InstallMode::KeepExisting(None),
         |path| {
-            crate::auto_update::download_github_plugin_file(
+            crate::github_download::download_github_plugin_file(
                 &format!("{old_base}/{}?ref={old_commit}", path.to_str().unwrap()),
                 linux::ENTRY_MAX,
                 &mut token,
