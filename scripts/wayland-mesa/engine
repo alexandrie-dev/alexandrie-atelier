@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+# An update can retarget the install symlink while the old desktop is still open.
+desktop=$(readlink -e -- "/proc/$PPID/exe")
+if [ "${desktop##*/}" != hoh-desktop ]; then
+  echo 'Expected the bundled hoh-desktop to start the Atelier engine.' >&2
+  exit 1
+fi
+unset HOH_ENGINE_PATH WEBKIT_WEB_RENDER_DEVICE_FILE WEBKIT_DMABUF_RENDERER_FORCE_SHM __EGL_VENDOR_LIBRARY_FILENAMES
+exec "${desktop%/*}/hoh" "$@"
