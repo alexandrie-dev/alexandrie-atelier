@@ -5326,6 +5326,111 @@ test('Claude decline feedback stays on the exact pending request', async t => {
   assert.ok(!engine.requests.some(entry => entry.method === 'session/prompt'));
 });
 
+test('Codex async questions stay open after completion and send one follow-up or dismiss without replying', async t => {
+  const threadId = 'async-codex';
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
+  const question = { turn: 1, sessionId: threadId, itemId: 'ask', questions: [
+    { id: '0', question: 'Next YAML?', options: [{ label: 'Project and permissions' }, { label: 'Project only' }] },
+    { id: '1', question: 'Why?', options: [] },
+  ] };
+  engine.seed(threadId, 'Codex question', [
+    ['plugin:external-harness/session', { harness: 'codex', model: 'gpt-6-sol' }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'active', source: { kind: 'user' }, content: [{ type: 'text', text: 'Ask me' }] }],
+    ['plugin:external-harness/message-questions', question],
+    ['plugin:external-harness/message-questions', { ...question, itemId: 'dismiss' }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ]);
+  const open = async () => {
+    const { host, client } = connect(engine, { storage });
+    t.after(() => { client.close(); host.stop(); });
+    const stream = await client.stream('orchestration.subscribeThread', { threadId });
+    const { projection } = await stream.until(value => value.kind === 'snapshot');
+    return { client, projection, host };
+  };
+  const { client, projection, host } = await open();
+  assert.equal(projection.runs[0].status, 'completed');
+  const cards = projection.turnItems.filter(item => item.type === 'user_input_request');
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].responseMode, 'message');
+  assert.equal(cards[0].questions[1].allowCustomAnswer, true);
+  assert.deepEqual(cards[0].questions[0].options.map(option => option.label), ['Project and permissions', 'Project only']);
+  assert.deepEqual(projection.runtimeRequests.map(r => [r.status, r.responseCapability.type]), [['pending', 'message'], ['pending', 'message']]);
+  const respond = answers => client.call('orchestration.dispatchCommand', {
+    type: 'runtime-request.respond', threadId, commandId: 'answer', requestId: cards[0].requestId, answers,
+  });
+  await assert.rejects(respond({ 0: 'Project only' }), /Answer each question/);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.user-input.dismiss', threadId, commandId: 'dismiss', requestId: cards[1].requestId,
+  });
+  const recorded = new Promise(resolve => {
+    void engine.subscribe(({ method, params }) => {
+      if (method === 'session.event' && params.sessionId === threadId && params.event.type === 'user/message') resolve();
+    });
+  });
+  await respond({ 0: 'Project only', 1: 'Choose each time' });
+  await assert.rejects(respond({ 0: 'Project only', 1: 'Twice' }), /no longer waiting/);
+  assert.deepEqual(engine.answers, []);
+  const sent = engine.requests.filter(r => r.method === 'session/prompt');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].params.contentBlocks, [{ type: 'text', text: 'Next YAML?\nProject only\n\nWhy?\nChoose each time' }]);
+  await recorded;
+  client.close(); host.stop();
+  assert.deepEqual((await open()).projection.runtimeRequests.map(r => r.status), ['resolved', 'cancelled']);
+});
+
+test('a live Codex question replaces its own preview and steers only the current turn', async t => {
+  const threadId = 'codex-live-question';
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  engine.seed(threadId, 'Codex question', [
+    ['plugin:external-harness/session', { harness: 'codex', model: 'gpt-6-sol' }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'active', source: { kind: 'user' }, content: [{ type: 'text', text: 'Start' }] }],
+    ['plugin:external-harness/steering-ready', { sessionId: threadId, messageId: 'active', turn: 1 }],
+  ]);
+  const { host, client } = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitStatus(threadId, 'running');
+  engine.emitFrame(threadId, { type: 'start', turn: 1, step: 1, attemptId: 'preview' });
+  engine.emitFrame(threadId, { type: 'chunk', attemptId: 'preview', index: 0, chunk: { type: 'text-delta', text: 'Which?' } });
+  engine.emitEvent(threadId, 'plugin:external-harness/message-questions', {
+    turn: 1, sessionId: threadId, itemId: 'ask', attemptId: 'preview', questions: [{ id: '0', question: 'Which?', options: [] }],
+  });
+  const { projection } = await stream.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.length);
+  assert.equal(projection.runs[0].status, 'running');
+  assert.equal(projection.turnItems.some(item => item.type === 'assistant_message'), false);
+  const original = engine.request.bind(engine);
+  const calls = [];
+  let refuse = true;
+  engine.request = async (method, params) => {
+    if (method === 'session/prompt') {
+      if (refuse) throw new Error('Offline');
+      calls.push(params);
+      return { messageId: params.messageId };
+    }
+    if (method === 'session/queue/steer') {
+      calls.push(params);
+      return { steered: false }; // The native turn ended after admission. The queued reply remains.
+    }
+    return original(method, params);
+  };
+  const answer = () => client.call('orchestration.dispatchCommand', {
+    type: 'runtime-request.respond', threadId, commandId: 'answer', requestId: projection.runtimeRequests[0].id, answers: { 0: 'Other' },
+  });
+  await assert.rejects(answer(), /Offline/);
+  refuse = false;
+  await answer();
+  const after = await client.call('orchestration.getThreadProjection', { threadId });
+  assert.equal(after.messages.filter(message => message.text === 'Which?\nOther').length, 1);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].contentBlocks, [{ type: 'text', text: 'Which?\nOther' }]);
+  assert.deepEqual(calls[1], { sessionId: threadId, commandId: 'answer', messageId: calls[0].messageId, targetMessageId: 'active' });
+});
+
 test('question of Claude: T3 question card, answers in the engine\'s form', async () => {
   const engine = new FakeEngine();
   engine.seed('chat-q', 'Q', [['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'спроси меня' }] }]]);

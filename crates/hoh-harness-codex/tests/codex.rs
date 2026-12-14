@@ -5156,6 +5156,43 @@ async fn t3_codex_replay_uses_latest_request_usage_and_ignores_other_threads() {
 }
 
 #[tokio::test]
+async fn t3_codex_async_questions_replace_the_fallback_message_only() {
+    use serde_json::json;
+    let seen = replay_codex_turn(vec![
+        replay_notification("item/completed", json!({"item":{
+            "type":"agentMessage","id":"ask","phase":"final_answer","delivery":"async",
+            "text":"Next YAML?\n- Project and permissions\n- Project only",
+            "questions":[{"title":"Next YAML?","options":["Project and permissions","Project only"]},
+                         {"title":"Why?","options":null}]
+        }})),
+        replay_notification("item/completed", json!({"item":{
+            "type":"agentMessage","id":"update","delivery":"async","text":"Still working","questions":[]
+        }})),
+        replay_notification("turn/completed", json!({"turn":{"id":"turn-stub","status":"completed"}})),
+    ]).await;
+    let [
+        HarnessEvent::TurnStarted { .. },
+        HarnessEvent::MessageQuestions {
+            message_id,
+            questions,
+        },
+        HarnessEvent::TextFinal { text, .. },
+        HarnessEvent::TurnCompleted { .. },
+    ] = seen.as_slice()
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(message_id, "ask");
+    assert_eq!(text, "Still working");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].id, "0");
+    assert_eq!(questions[0].question, "Next YAML?");
+    assert_eq!(questions[0].options[1].label, "Project only");
+    assert_eq!(questions[1].id, "1");
+    assert!(questions[1].options.is_empty());
+}
+
+#[tokio::test]
 async fn t3_codex_question_answer_preserves_the_native_question_id_verbatim() {
     use serde_json::json;
 

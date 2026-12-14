@@ -840,6 +840,7 @@ export class HohHost {
       thread.automaticTitlePending = true;
     }
     thread.restorePromptTimes(metadata.promptTimes);
+    thread.restoreDismissedQuestions(metadata.dismissedQuestions);
     thread.restoreStopTimes(metadata.stopTimes);
     thread.applyOrganization(metadata);
     this.applyLocalTitle(thread, metadata);
@@ -6082,6 +6083,32 @@ export class HohHost {
     if (request.kind === 'secret') throw dispatchError(command, 'Use the private credential form.');
     if (request.kind === 'user_input') {
       const answers = command.answers && typeof command.answers === 'object' ? command.answers as Record<string, unknown> : {};
+      if (request.messageQuestions) {
+        if (request.sending) throw dispatchError(command, 'This answer is already being sent.');
+        if (Object.keys(command.attachmentsByQuestionId ?? {}).length) throw dispatchError(command, 'Remove the attachments to submit this answer.');
+        const replies = request.messageQuestions.map(question => {
+          const value = answers[question.id];
+          const values = Array.isArray(value) ? value : [value];
+          if (!values.length || values.some(part => typeof part !== 'string' || !part.trim())) throw dispatchError(command, 'Answer each question before sending.');
+          return question.question + '\n' + values.join(', ').trim();
+        });
+        const messageId = 'async-answer:' + requestId;
+        const targetMessageId = thread.activeNativeSteeringTarget();
+        request.sending = true;
+        try {
+          await this.send(thread, this.stopGeneration, messageId, replies.join('\n\n'));
+        } finally {
+          request.sending = false;
+        }
+        thread.questionClosed(requestId, answers, this.now());
+        this.changed(thread.id);
+        // Delivery was admitted once. If this turn has ended, the engine keeps
+        // the message in its normal queue. Never resend on a lost steer receipt.
+        if (targetMessageId && thread.activeNativeSteeringTarget() === targetMessageId) {
+          await this.engine.request('session/queue/steer', { sessionId: thread.id, commandId: command.commandId, messageId, targetMessageId });
+        }
+        return;
+      }
       await this.answerUserQuestion(thread.id, requestId, command, answers);
       thread.questionClosed(requestId, answers, this.now());
       this.changed(thread.id);
@@ -6450,7 +6477,15 @@ export class HohHost {
         case 'runtime-request.respond': await this.respond(needThread(), command); break;
         case 'thread.user-input.dismiss': {
           const target = needThread(); const requestId = String(command.requestId ?? '');
-          if (target.pendingRequest(requestId) && this.engine.answerQuestion) {
+          const pending = target.pendingRequest(requestId);
+          if (pending?.messageQuestions) {
+            if (pending.sending) throw dispatchError(command, 'This answer is already being sent.');
+            const at = this.now();
+            const previous = this.threadMetadata.get(target.id).dismissedQuestions;
+            if (this.storage) this.threadMetadata.update(target.id, { dismissedQuestions: { ...previous, [requestId]: at } });
+            target.questionClosed(requestId, null, at);
+            this.changed(target.id);
+          } else if (pending && this.engine.answerQuestion) {
             await this.engine.answerQuestion(requestId, { cancelled: true });
             this.questions.delete(requestId);
             this.questionGenerations.delete(requestId);

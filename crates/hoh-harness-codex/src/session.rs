@@ -2807,15 +2807,21 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
             }
         }
         "agentMessage" => {
-            emit_event(
-                inner,
+            let event = if parent_item_id.is_none()
+                && let Some(questions) = message_questions(item)
+            {
+                HarnessEvent::MessageQuestions {
+                    message_id: item_id.clone(),
+                    questions,
+                }
+            } else {
                 HarnessEvent::TextFinal {
                     message_id: item_id.clone(),
                     text: string(item, "text").unwrap_or_default(),
-                    parent_item_id: parent_item_id.clone(),
-                },
-            )
-            .await;
+                    parent_item_id,
+                }
+            };
+            emit_event(inner, event).await;
             lock(&inner.state).item_parents.remove(&item_id);
         }
         "reasoning" => {
@@ -3001,6 +3007,45 @@ fn is_credential_file(path: &str) -> bool {
             .and_then(|name| name.to_str())
             .and_then(|name| name.strip_prefix("turn-"))
             .is_some_and(|nonce| nonce.len() == 64 && nonce.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+// Codex also sends a Markdown fallback in text. Only replace it when the whole
+// structured batch is usable. Ordinary async progress messages still use text.
+fn message_questions(item: &Value) -> Option<Vec<HarnessQuestion>> {
+    if item["delivery"] != "async" {
+        return None;
+    }
+    let entries = item["questions"]
+        .as_array()
+        .filter(|items| !items.is_empty())?;
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let options = match &entry["options"] {
+                Value::Null => Vec::new(),
+                Value::Array(labels) => labels
+                    .iter()
+                    .map(|value| {
+                        let label = value.as_str().filter(|label| !label.trim().is_empty())?;
+                        Some(QuestionOption {
+                            label: label.to_owned(),
+                            description: None,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                _ => return None,
+            };
+            Some(HarnessQuestion {
+                id: index.to_string(),
+                question: string(entry, "title").filter(|title| !title.trim().is_empty())?,
+                header: None,
+                options,
+                multi_select: false,
+                secret_file: false,
+            })
+        })
+        .collect()
 }
 
 fn questions(params: &Value) -> Vec<HarnessQuestion> {

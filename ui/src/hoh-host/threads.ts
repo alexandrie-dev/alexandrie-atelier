@@ -204,6 +204,8 @@ interface MessageJournal { seq: number; turn: JournalTurn | null; hasImage?: boo
 interface Request {
   id: string; kind: string; status: 'pending' | 'resolved' | 'expired' | 'cancelled';
   createdAt: number; resolvedAt: number | null; decision?: string; answers?: Record<string, unknown>;
+  messageQuestions?: EngineQuestion['questions'];
+  sending?: boolean;
   canAllowForSession?: boolean;
   supportsRejectionFeedback?: boolean;
 }
@@ -454,6 +456,8 @@ export class ThreadModel {
   private readonly messagesById = new Map<string, Message>();
   private userMessages = 0;
   private readonly requests: Request[] = [];
+  private dismissedQuestions: Record<string, number> = {};
+  restoreDismissedQuestions(saved?: Record<string, number>) { this.dismissedQuestions = saved ?? {}; }
   // A live request is immediately answerable, but older replayed turn/end events must not close it.
   private readonly deferredRequestIds = new Set<string>();
   private readonly plans: Record<string, any>[] = [];
@@ -716,6 +720,12 @@ export class ThreadModel {
    * as it went to the engine) is not shown again.
    */
   sendLocal(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], sent = value, explicitId = false, context?: readonly LocalContextRecord[], freshContext = false) {
+    // A card retry reuses its message ID for engine deduplication. Retire only
+    // the failed optimistic row, never an answer already in the journal.
+    if (messageId.startsWith('async-answer:') && this.runsById.get('run-' + messageId)?.status === 'failed'
+      && !this.hasJournalMessage(messageId) && !this.hasJournalQueuedMessage(messageId)) {
+      this.discardPendingPrompts(new Set([messageId]));
+    }
     const status = this.currentRun()?.status;
     const queued = this.executor === 'kimi' || (!this.builtin
       && (status === 'running' || status === 'waiting' || this.runs.at(-1)?.status === 'queued'));
@@ -1411,7 +1421,7 @@ export class ThreadModel {
     if (answerMessage) answerMessage.updatedAt = at;
     const subagents = new Set<Item>();
     for (const item of this.openItems) {
-      if ((item.type === 'user_message' && item.inputIntent === 'queued_turn') || this.deferredRequestIds.has(item.requestId)) continue;
+      if ((item.type === 'user_message' && item.inputIntent === 'queued_turn') || item.responseMode === 'message' || this.deferredRequestIds.has(item.requestId)) continue;
       if (item.type === 'secret_request' && item.secretStatus === 'pending') item.secretStatus = 'cancelled';
       this.settleItem(item, item.type === 'assistant_message' || status === 'completed' ? 'completed' : 'interrupted', at);
       let agent = isSubagentCall(item) ? item : this.item(item.parentItemId);
@@ -1440,7 +1450,7 @@ export class ThreadModel {
     }
     // Keep settled parts until their durable assistant/message replaces them. Stop may
     // publish turn/end before that message; discarding the mapping duplicates the answer.
-    for (const request of this.requests) if (request.status === 'pending' && !this.deferredRequestIds.has(request.id)) { request.status = 'cancelled'; request.resolvedAt = at; }
+    for (const request of this.requests) if (request.status === 'pending' && !request.messageQuestions && !this.deferredRequestIds.has(request.id)) { request.status = 'cancelled'; request.resolvedAt = at; }
     // Mark only an explicit Stop: the click supplies it live and the engine's user cause
     // reconstructs it from the journal after a restart.
     if (status === 'interrupted' && userStopped && run && !this.item('item-stop-' + run.id)) {
@@ -1553,6 +1563,14 @@ export class ThreadModel {
     this.seen.add(seq);
     const at = typeof event.time === 'number' && event.time > 0 ? event.time : Date.now();
     const data = record(event.data);
+    // An admitted user message is the durable receipt even if the window closed
+    // before session/prompt returned. A queued answer may later become a steer.
+    const answerId = queuedUser ? queuedUser.message.id : (event.type === 'user/message' && data.source?.kind === 'user' ? data.id : undefined);
+    if (text(answerId).startsWith('async-answer:')) {
+      const requestId = answerId.slice('async-answer:'.length);
+      const pending = this.pendingRequest(requestId);
+      if (pending?.messageQuestions && !pending.sending) this.questionClosed(requestId, {}, at);
+    }
     if (event.type === 'plugin:external-harness/steering-ready') {
       const messageId = text(data.messageId);
       if (this.executor !== 'codex' || data.sessionId !== this.id || !messageId
@@ -1880,6 +1898,31 @@ export class ThreadModel {
         this.running = true; this.settledByGuess = false;
         break;
       }
+      case 'plugin:external-harness/message-questions': {
+        if (this.executor !== 'codex' || data.sessionId !== this.id || !outputRun || data.turn !== turn?.id
+          || !Array.isArray(data.questions) || !data.questions.length || !data.questions.every((entry: any, index: number) =>
+            entry?.id === String(index) && text(entry.question).trim() && !entry.intent && !entry.secretFile
+            && Array.isArray(entry.options) && entry.options.every((option: any) => text(option?.label).trim()))) return false;
+        // A streamed Markdown preview belongs to this card, never to the next answer.
+        const attempt = text(data.attemptId);
+        if (attempt) {
+          const part = this.live.get(attempt)?.parts.text;
+          const preview = part && this.item(part.itemId);
+          if (preview) this.removeItem(preview);
+          const noticeId = this.streamGapNotices.get(attempt);
+          const notice = noticeId && this.item(noticeId);
+          if (notice) this.removeItem(notice);
+          this.streamGaps.delete(attempt);
+          this.streamGapNotices.delete(attempt);
+          this.live.delete(attempt);
+          this.retired.add(attempt);
+        }
+        const requestId = 'async:' + this.id + ':' + seq;
+        this.questionAsked({ sessionId: this.id, requestId, questions: data.questions }, at, false, 'message');
+        const dismissed = this.dismissedQuestions[requestId];
+        if (Number.isFinite(dismissed)) this.questionClosed(requestId, null, dismissed);
+        break;
+      }
       case 'plugin:external-harness/proposed-plan': {
         const markdown = text(data.markdown).trim();
         const itemId = text(data.itemId);
@@ -2029,7 +2072,7 @@ export class ThreadModel {
     // answer. The typed pending request is stronger evidence that the turn is still open; closing it
     // here would cancel the card before the native Broker's one-second read delay has elapsed.
     const open = !running && !!run && (run.status === 'running' || run.status === 'waiting')
-      && this.outgoing.length === 0 && !this.requests.some(request => request.status === 'pending');
+      && this.outgoing.length === 0 && !this.blockingRequest();
     if (this.running === running && !open) return engineChanged;
     this.running = running;
     if (open) { this.endTurn('completed', this.inferredEnd(run!, at)); this.settledByGuess = true; }
@@ -2277,18 +2320,18 @@ export class ThreadModel {
     else if (item) this.settleItem(item, request.status === 'resolved' ? 'completed' : 'cancelled', at);
     this.approvalDetails.delete(params.approvalId);
     const run = this.currentRun();
-    if (run && run.status === 'waiting' && !this.requests.some(entry => entry.status === 'pending')) run.status = 'running';
+    if (run && run.status === 'waiting' && !this.blockingRequest()) run.status = 'running';
     this.touch(at);
     return true;
   }
 
   /** The engine asks either an ordinary question or for a credential in a T3 card. */
-  questionAsked(question: EngineQuestion, at = Date.now(), deferAttribution = false) {
+  questionAsked(question: EngineQuestion, at = Date.now(), deferAttribution = false, responseMode?: 'message') {
     if (this.requests.some(request => request.id === question.requestId)) return false;
     if (deferAttribution) this.deferredRequestIds.add(question.requestId);
     const [entry] = question.questions;
     const secret = question.questions.length === 1 && entry?.intent?.kind === 'secret-file';
-    this.requests.push({ id: question.requestId, kind: secret ? 'secret' : 'user_input', status: 'pending', createdAt: at, resolvedAt: null });
+    this.requests.push({ id: question.requestId, kind: secret ? 'secret' : 'user_input', messageQuestions: responseMode ? question.questions : undefined, status: 'pending', createdAt: at, resolvedAt: null });
     if (secret) this.addItem({
       ...this.base('item-question-' + question.requestId, 'secret_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
@@ -2300,6 +2343,7 @@ export class ThreadModel {
     else this.addItem({
       ...this.base('item-question-' + question.requestId, 'user_input_request', 'waiting', at, deferAttribution ? null : undefined),
       requestId: question.requestId,
+      ...(responseMode ? { responseMode } : {}),
       questions: question.questions.map((entry, index) => {
         const approvalIntent = entry.intent?.kind === 'approval' ? entry.intent : undefined;
         const displayQuestion = localizedApprovalText(approvalIntent?.display?.question);
@@ -2319,7 +2363,7 @@ export class ThreadModel {
         };
       }),
     });
-    const run = deferAttribution ? undefined : this.currentRun();
+    const run = deferAttribution || responseMode ? undefined : this.currentRun();
     if (run && run.status === 'running') run.status = 'waiting';
     this.touch(at);
     return true;
@@ -2333,14 +2377,14 @@ export class ThreadModel {
     const resolved = request.kind === 'secret' ? !!secretStatus : !!answers;
     if (!resolved) this.deferredRequestIds.delete(requestId);
     request.status = resolved ? 'resolved' : 'cancelled'; request.resolvedAt = at;
-    if (request.kind !== 'secret' && answers) request.answers = answers;
+    if (request.kind !== 'secret' && answers && (!request.messageQuestions || Object.keys(answers).length)) request.answers = answers;
     const item = this.item('item-question-' + requestId);
     if (item) {
       if (item.type === 'secret_request') item.secretStatus = secretStatus ?? 'cancelled';
       this.settleItem(item, resolved ? 'completed' : 'cancelled', at);
     }
     const run = this.currentRun();
-    if (run && run.status === 'waiting' && !this.requests.some(entry => entry.status === 'pending')) run.status = 'running';
+    if (run && run.status === 'waiting' && !this.blockingRequest()) run.status = 'running';
     this.touch(at);
     return true;
   }
@@ -2378,6 +2422,10 @@ export class ThreadModel {
     return changed;
   }
 
+  private blockingRequest() { return this.requests.find(request => request.status === 'pending' && !request.messageQuestions); }
+  private firstPendingRequest() {
+    return this.blockingRequest() ?? this.requests.find(request => request.status === 'pending');
+  }
   pendingRequest(id: string) { return this.requests.find(request => request.id === id && request.status === 'pending'); }
   hasPendingApproval() {
     return this.requests.some(request => request.status === 'pending' && request.kind !== 'user_input' && request.kind !== 'secret');
@@ -2825,7 +2873,7 @@ export class ThreadModel {
       })),
       runtimeRequests: this.requests.filter(request => request.kind !== 'secret').map(request => ({
         id: request.id, nodeId: NODE_ID, providerTurnId: null, nativeRequestRef: null, kind: request.kind, status: request.status,
-        responseCapability: {
+        responseCapability: request.messageQuestions ? { type: 'message' } : {
           type: 'live', providerSessionId: 'hoh-' + this.id,
           ...(request.status === 'pending' && request.supportsRejectionFeedback ? { supportsFeedback: true } : {}),
         },
@@ -2898,7 +2946,7 @@ export class ThreadModel {
         result: agent.result,
       });
     }
-    const pending = this.requests.find(request => request.status === 'pending');
+    const pending = this.firstPendingRequest();
     const waitingItem = pending && this.items.find(item => item.requestId === pending.id);
     const open = run.status === 'queued' || run.status === 'running' || run.status === 'waiting';
     const question = pending?.kind === 'secret' ? text(waitingItem?.label) : text(waitingItem?.questions?.[0]?.question);
@@ -2928,7 +2976,7 @@ export class ThreadModel {
   shell() {
     const run = this.runs.at(-1);
     const active = this.activeRunId();
-    const pending = this.requests.find(request => request.status === 'pending');
+    const pending = this.firstPendingRequest();
     const visible = this.messages.findLast(message => message.text.trim());
     const lastUser = this.messages.findLast(message => message.role === 'user');
     return {
@@ -2945,7 +2993,7 @@ export class ThreadModel {
       pendingRuntimeRequest: pending ? {
         id: pending.id, kind: pending.kind === 'secret' ? 'user_input' : pending.kind,
         ...(pending.kind === 'secret' ? { userOnly: true } : {}),
-        createdAt: iso(pending.createdAt), blocking: true,
+        createdAt: iso(pending.createdAt), blocking: !pending.messageQuestions,
       } : null,
       latestVisibleMessage: visible ? { id: visible.id, role: visible.role, text: visible.text.slice(0, 400), updatedAt: iso(visible.updatedAt) } : null,
       // Null only for a chat made here that has no message yet (an empty draft): the window keeps it out of «Recent chats»

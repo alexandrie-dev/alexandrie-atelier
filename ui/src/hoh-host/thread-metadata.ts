@@ -29,6 +29,7 @@ export interface ThreadMetadata extends Partial<ThreadOrganization> {
   pinnedAt?: number | null;
   pinOrderKey?: string | null;
   archivedAt?: number | null;
+  dismissedQuestions?: Record<string, number>;
   promptTimes?: Record<string, number>;
   stopTimes?: Record<string, number>;
   appliedProjectTrust?: { cwd: string; executor: string } | null;

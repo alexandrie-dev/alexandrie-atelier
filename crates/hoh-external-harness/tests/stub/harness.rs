@@ -436,6 +436,16 @@ impl Stub {
                     "outputTokens": 9, "maxTokens": 200000}));
                 self.event(json!({"type": "turn-completed", "turnId": turn_id}));
             }
+            "message questions" => {
+                self.event(json!({"type": "text-delta", "messageId": "ask", "text": "Which? "}));
+                for _ in 0..2 {
+                    self.event(json!({"type": "message-questions", "messageId": "ask",
+                        "questions": [{"id": "0", "question": "Which?", "options": [{"label": "Blue"}]}]}));
+                }
+                self.text("ask", "Which? - Blue");
+                self.text("update", "Still working");
+                self.event(json!({"type": "turn-completed", "turnId": turn_id}));
+            }
             "double final" => {
                 self.event(json!({"type": "text-delta", "messageId": "m1", "text": "once"}));
                 self.text("m1", "once");

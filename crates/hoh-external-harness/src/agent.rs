@@ -2846,6 +2846,35 @@ impl TurnLog {
                 text,
                 parent_item_id,
             } => self.final_text(&message_id, text, parent_item_id.as_deref()),
+            HarnessEvent::MessageQuestions {
+                message_id,
+                questions,
+            } => {
+                if !self.opened || !self.settled.insert(format!("text:{message_id}")) {
+                    return None;
+                }
+                // A notification has no pending native request to close at turn/end.
+                let live = self
+                    .live
+                    .iter()
+                    .position(|part| part.kind == LiveKind::Text && part.message_id == message_id)
+                    .map(|index| self.live.remove(index));
+                let data = json!({
+                    "sessionId": self.agent.id, "turn": self.turn, "itemId": message_id,
+                    "attemptId": live.as_ref().map(|part| &part.attempt_id),
+                    "questions": redact_value(&json!(questions)),
+                });
+                if let Err(error) = append_plugin_record(
+                    &self.agent.session,
+                    "plugin:external-harness/message-questions",
+                    data,
+                ) {
+                    self.warn("cannot record message questions", error);
+                }
+                if let Some(live) = live {
+                    self.end_live(live, None);
+                }
+            }
             HarnessEvent::ReasoningDelta {
                 message_id,
                 text,

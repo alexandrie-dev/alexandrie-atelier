@@ -1392,6 +1392,23 @@ async fn a_withdrawn_request_gets_no_late_answer() {
 }
 
 #[tokio::test]
+async fn message_questions_replace_a_streamed_preview_without_opening_a_tool_call() {
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let agent = env.create("s-async").await;
+    turn(&agent, "message questions").await;
+    let cards = of_type(&agent, "plugin:external-harness/message-questions");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["sessionId"], "s-async");
+    assert!(cards[0]["attemptId"].is_string());
+    assert_eq!(cards[0]["questions"][0]["options"][0]["label"], "Blue");
+    assert!(of_type(&agent, "tool/call").is_empty());
+    assert_eq!(answers(&agent), ["Still working"]);
+    assert_eq!(last_turn_end(&agent), json!({"kind": "completed"}));
+    env.close().await;
+}
+
+#[tokio::test]
 async fn a_question_goes_to_the_user_and_back() {
     let dirs = dirs();
     let env = env(&dirs).await;

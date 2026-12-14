@@ -854,6 +854,11 @@ pub enum HarnessEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<String>,
     },
+    /// A non-blocking question. The answer is a user message, not a server RPC reply.
+    MessageQuestions {
+        message_id: String,
+        questions: Vec<HarnessQuestion>,
+    },
     ReasoningDelta {
         message_id: String,
         text: String,
