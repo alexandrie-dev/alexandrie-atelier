@@ -200,6 +200,44 @@ try {
   await page.getByText('Latest answer.', { exact: true }).waitFor();
   await page.getByText('Showing an earlier chat fragment.').waitFor({ state: 'detached' });
 
+  // The initial 80 rows start inside a completed turn. The first rendered row
+  // is its "Worked for…" disclosure, which has no journal entry of its own.
+  const folded = engine.open('folded-history', 'Folded history');
+  for (let turn = 1; turn <= 105; turn++) {
+    engine.append(folded, 'turn/start', { turn });
+    engine.append(folded, 'user/message', {
+      id: `prompt-${turn}`, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }],
+    });
+    for (let step = 0; step < (turn === 105 ? 3 : 2); step++) {
+      const callId = `call-${turn}-${step}`;
+      engine.append(folded, 'tool/call', { turn, callId, name: 'Bash', arguments: { command: 'ls' } });
+      engine.append(folded, 'tool/result', { turn, message: { toolCallId: callId, content: [{ type: 'text', text: 'ok' }] } });
+    }
+    engine.append(folded, 'assistant/message', {
+      turn, step: 1, message: { id: `reply-${turn}`, role: 'assistant', content: [{ type: 'text', text: `Reply ${turn}` }] },
+    });
+    engine.append(folded, 'turn/end', { turn, reason: { kind: 'completed' } });
+  }
+  await page.goto(`${origin}/hoh-local/${folded.id}`);
+  await page.getByText('Prompt 105', { exact: true }).waitFor();
+  const timeline = page.locator('.messages-timeline-scroll');
+  const earlier = page.getByRole('button', { name: 'Load earlier turns' });
+  await timeline.hover();
+  await page.mouse.wheel(0, -100000);
+  await page.waitForFunction(() => {
+    const saved = JSON.parse(localStorage.getItem('hoh.timeline-position.v1:hoh-local%3Afolded-history') ?? '{}');
+    return !saved.atEnd && saved.rowId?.startsWith('turn-fold:');
+  });
+  await page.reload();
+  await page.getByText('Reply 86', { exact: true }).waitFor();
+  for (const prompt of [85, 45, 5]) {
+    await earlier.click();
+    await page.getByText(`Prompt ${prompt}`, { exact: true }).waitFor();
+    await timeline.evaluate(node => { node.scrollTop = 0; });
+  }
+  await page.getByText('Prompt 1', { exact: true }).waitFor();
+  assert.equal(await earlier.count(), 0, 'history ends at the first prompt');
+
   assert.deepEqual(pageErrors, [], 'renderer exceptions');
   assert.deepEqual(externalRequests, [], 'no external requests');
   const historyRequests = engine.requests.filter(request => request.method === 'session/events' && request.params.sessionId === sessionId);

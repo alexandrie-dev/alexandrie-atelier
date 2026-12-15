@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { type ComponentProps, use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, use, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
@@ -75,8 +75,19 @@ export function ThreadTimeline({
   const requestedCitationEntryId = citationMessageId
     ? addressedCitationTarget(citationMessageId)
     : null;
-  const rememberedPosition = activeThreadKey ? readTimelinePosition(activeThreadKey) : undefined;
-  const rememberedMessageId = rememberedPosition?.atEnd === false ? rememberedPosition.rowId : null;
+  // Restore only the position saved when entering this chat. Scrolling updates
+  // position memory too, but must never start a new addressed navigation.
+  const rememberedPosition = useMemo(
+    () => activeThreadKey ? readTimelinePosition(activeThreadKey) : undefined,
+    [activeThreadKey],
+  );
+  // A folded work log is a local row. Its parent prompt can locate an older
+  // turn, while the list still restores the exact disclosure and pixel offset.
+  const rememberedMessageId = rememberedPosition?.atEnd !== false
+    ? null
+    : rememberedPosition.rowId.startsWith("turn-fold:")
+      ? rememberedPosition.fallbackRowId ?? null
+      : rememberedPosition.rowId;
   const attemptedPositionRestore = useRef(new Set<string>());
   const rememberedMessageIsVisible = rememberedMessageId !== null && visibleTurnItems.some(({ item }) =>
     item.id === rememberedMessageId || item.messageId === rememberedMessageId || item.sourceItemId === rememberedMessageId,
@@ -120,7 +131,9 @@ export function ThreadTimeline({
       find.registerReturnToLatest(() => timelineProps.listRef?.current?.scrollToEnd({ animated: true }));
     }
   }, [citedEntryId, find, timelineProps.listRef]);
-  const windowEntryId = find?.historyWindowEntryId ?? null;
+  // A stale saved row must not replace the live history controls with an empty window.
+  const windowEntryId = rememberedAddressSettled && !rememberedMessageIsVisible &&
+    find?.historyWindowEntryId === rememberedMessageId ? null : find?.historyWindowEntryId ?? null;
   const liveCursorOrdinal = /^\d+$/.test(timelineProps.historyControls?.historyCursor ?? "")
     ? Number(timelineProps.historyControls?.historyCursor)
     : null;
