@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionImportScanResult",
+  "type": "object",
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionImportCandidate"
+      }
+    },
+    "nextCursor": {
+      "type": "string"
+    },
+    "skipped": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "candidates",
+    "nextCursor",
+    "skipped"
+  ],
+  "$defs": {
+    "SessionImportCandidate": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "messages": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "locator": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "title",
+        "folder",
+        "updatedAt",
+        "messages",
+        "fingerprint",
+        "locator"
+      ]
+    }
+  },
+  "x-method": "session/import/scan"
+}

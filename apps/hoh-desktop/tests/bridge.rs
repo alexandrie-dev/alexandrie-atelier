@@ -887,7 +887,10 @@ fn window_may_call_only_the_listed_executor_methods() {
             "hoh/executor/trust/set"
         ]
     );
-    assert_eq!(bridge::WINDOW_METHODS.len(), 93);
+    assert_eq!(bridge::WINDOW_METHODS.len(), 95);
+    let scan = json!({"source":{"kind":"local","provider":"codex","cursor":""}});
+    assert!(bridge::check_main("main", "session/import/scan", &scan).is_ok());
+    assert!(bridge::check_main("approval-1", "session/import/scan", &scan).is_err());
     let reset = "hoh/executor/limits/reset";
     let params = json!({"executor":"codex","idempotencyKey":"reset-attempt"});
     assert!(bridge::check_main("main", reset, &params).is_ok());

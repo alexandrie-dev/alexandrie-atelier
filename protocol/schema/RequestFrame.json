@@ -272,6 +272,38 @@
       "properties": {
         "method": {
           "type": "string",
+          "const": "session/import/scan"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionImportScanParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "session/import"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionImportParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
           "const": "session/fork-for-edit"
         },
         "params": {
@@ -2232,6 +2264,82 @@
       "required": [
         "sessionId",
         "limit"
+      ]
+    },
+    "SessionImportScanParams": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SessionImportSource"
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "SessionImportSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "provider",
+            "cursor"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "file"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text"
+          ]
+        }
+      ]
+    },
+    "SessionImportParams": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SessionImportSource"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "executor": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "fingerprint",
+        "executor",
+        "model"
       ]
     },
     "SessionForkForEditParams": {

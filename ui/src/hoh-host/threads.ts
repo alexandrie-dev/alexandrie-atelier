@@ -77,6 +77,14 @@ function localizedApprovalText(value: { readonly en: string; readonly [locale: s
 export function contentText(blocks: unknown): string {
   return Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text').map(block => text(block.text)).join('') : '';
 }
+// Markdown also treats ordinary file links as images, and Atelier's visual references
+// become links after parsing. Encode their opening delimiters before Markdown sees them.
+// The journal stays intact. A tail read can start in the middle of an imported turn.
+function importedText(value: string) {
+  if (!/[\[<\uE200]/u.test(value)) return value;
+  return value.replace(/[&\\\[<\uE200]/gu, char => '&#' + char.charCodeAt(0) + ';');
+}
+
 function contentReasoning(blocks: unknown): string {
   return Array.isArray(blocks) ? blocks.filter(block => block?.type === 'reasoning').map(block => text(block.text)).filter(Boolean).join('\n\n') : '';
 }
@@ -468,6 +476,7 @@ export class ThreadModel {
   private readonly calls = new Map<string, string>();
   private readonly backgroundJobs = new Map<string, string>();
   private nativeSessionId: string | null = null;
+  private readingImport = false;
 
   codexFeedbackSessionId() {
     return this.bindingKnown && !this.builtin && this.executor === 'codex' ? this.nativeSessionId : null;
@@ -1686,6 +1695,7 @@ export class ThreadModel {
       return data.harness === 'claude' && this.updateLateClaudeSubagent(data.update, at);
     }
     if (event.type === 'session/end-seed' && data.inherited === true) {
+      this.readingImport = false;
       const changed = seq > this.inheritedThroughSeq;
       this.inheritedThroughSeq = Math.max(this.inheritedThroughSeq, seq);
       this.reportedCostChanged ||= changed;
@@ -1746,6 +1756,11 @@ export class ThreadModel {
       return true;
     }
     if (event.type === 'plugin:external-harness/session') {
+      if (seq === 0 && text(data.importedFrom)) {
+        this.readingImport = true;
+        // A placeholder title must not send the imported history to a provider on open.
+        if (this.id.startsWith('import-')) this.automaticTitlePending = false;
+      }
       const nativeSessionId = text(data.nativeSessionId) || null;
       const goalCleared = nativeSessionId !== this.nativeSessionId && this.goal !== null;
       if (nativeSessionId !== this.nativeSessionId) {
@@ -1798,7 +1813,8 @@ export class ThreadModel {
       return this.discardPendingPrompts(discarded);
     }
     if (event.type === 'session/title') {
-      if (!acceptEngineTitle || data.source?.kind === 'fallback') return false;
+      const importedTitle = this.readingImport && this.id.startsWith('import-') && !this.title.trim();
+      if ((!acceptEngineTitle && !importedTitle) || data.source?.kind === 'fallback') return false;
       const title = data.source?.kind === 'user' ? text(data.title).trim() : shortGeneratedTitle(data.title);
       if (!title || (title === this.title && !this.automaticTitlePending) || isAttachmentBootstrapTitle(title)) return false;
       this.title = title;
@@ -1853,7 +1869,9 @@ export class ThreadModel {
         this.journalQueue.delete(data.id);
         const hasImages = Array.isArray(data.content) && data.content.some(block => block?.type === 'image');
         const edit = typeof data.source.queuedEditText === 'string' ? { text: data.source.queuedEditText, hasImages } : undefined;
-        const run = this.userMessage(text(data.id), contentText(data.content), at, this.pendingTurnStart !== null, journalFiles(data.content).map(({ file }) => file), readPromptPresentation(data.source.promptPresentation), edit, data.source.freshContext === true, internal);
+        const body = contentText(data.content);
+        const shown = data.source.imported === true || this.readingImport ? importedText(body) : body;
+        const run = this.userMessage(text(data.id), shown, at, this.pendingTurnStart !== null, journalFiles(data.content).map(({ file }) => file), readPromptPresentation(data.source.promptPresentation), edit, data.source.freshContext === true, internal);
         if (run) {
           if (!internal) run.journalPromptSeq ??= seq;
           const transfer = readMergeBack(data.source.mergeBack);
@@ -1956,7 +1974,9 @@ export class ThreadModel {
         const key = String(data.turn ?? '') + ':' + String(data.step ?? '') + (text(data.parentCallId) ? ':' + text(data.parentCallId) : '');
         this.assistantReasoning(key, text(message.id), contentReasoning(message.content), at, parentItemId, outputRun?.id ?? null);
         const messageTurn = data.turn == null ? turn : this.journalTurnsById.get(data.turn) ?? turn;
-        this.assistantText(key, text(message.id), contentText(message.content), at, parentItemId, outputRun, data.interrupted === true, { seq, turn: messageTurn });
+        const body = contentText(message.content);
+        const shown = data.imported === true || this.readingImport ? importedText(body) : body;
+        this.assistantText(key, text(message.id), shown, at, parentItemId, outputRun, data.interrupted === true, { seq, turn: messageTurn });
         break;
       }
       case 'tool/call': this.toolCall(data, at, outputRun?.id ?? null); break;

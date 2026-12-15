@@ -137,6 +137,14 @@ pub fn typed_result(method: &str, value: Value) -> Value {
             serde_json::from_value::<SessionQuestionAttachmentsStatusResult>(value).unwrap(),
         )
         .unwrap(),
+        "session/import/scan" => {
+            serde_json::to_value(serde_json::from_value::<SessionImportScanResult>(value).unwrap())
+                .unwrap()
+        }
+        "session/import" => {
+            serde_json::to_value(serde_json::from_value::<SessionImportResult>(value).unwrap())
+                .unwrap()
+        }
         "session/fork-for-edit" => {
             serde_json::to_value(serde_json::from_value::<SessionForkForEditResult>(value).unwrap())
                 .unwrap()

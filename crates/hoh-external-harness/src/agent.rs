@@ -1212,8 +1212,13 @@ impl ExternalAgent {
         } else {
             text
         };
-        let mut text = if session.needs_branch_context {
-            branch_prompt(&self.session.snapshot_events(None, None), log.turn, text)
+        let mut text = if let Some(context) = session.branch_context {
+            branch_prompt(
+                &self.session.snapshot_events(None, None),
+                log.turn,
+                text,
+                context,
+            )
         } else {
             text
         };
@@ -1323,7 +1328,8 @@ impl ExternalAgent {
                 }), if !prompted => {
                     prompted = true;
                     match result {
-                        Ok(used_branch_context) => session.needs_branch_context &= !used_branch_context,
+                        Ok(true) => self.accept_branch_context(session),
+                        Ok(false) => {} // A goal command did not use the inherited context.
                         Err(failure) => {
                             if supports_goals {
                                 self.drain_status_updates(session);
@@ -1412,6 +1418,16 @@ impl ExternalAgent {
         }
     }
 
+    fn accept_branch_context(&self, session: &mut LiveSession) {
+        if session.branch_context.take() == Some(BranchContext::Import)
+            && let Err(error) = append_plugin_record(&self.session, IMPORT_ACCEPTED, json!({}))
+        {
+            self.ctx.logger().warn(format_args!(
+                "cannot record acceptance of imported context: {error}"
+            ));
+        }
+    }
+
     fn yield_goal_to_queued_prompt(
         &self,
         control: &Arc<dyn HarnessSession>,
@@ -1465,7 +1481,10 @@ impl ExternalAgent {
                     self.record_goal(result?);
                     return Ok(());
                 }
-                _ = async { pending_prompt.as_mut().expect("pending prompt").await }, if pending_prompt.is_some() => {
+                result = async { pending_prompt.as_mut().expect("pending prompt").await }, if pending_prompt.is_some() => {
+                    if matches!(result, Ok(true)) {
+                        self.accept_branch_context(session);
+                    }
                     pending_prompt = None;
                 }
                 () = &mut deadline => return Err(HarnessFailure::new(
@@ -1809,16 +1828,16 @@ impl ExternalAgent {
             )),
         }
         lock(&self.state).control = Some(started.session.clone());
-        let header = self.session.header();
         *live = Some(LiveSession {
             control: started.session,
             events: started.events,
             escalated,
             dead: false,
-            needs_branch_context: !started.result.resumed
-                && !has_fresh_context
-                && header["isSeeded"] == true
-                && header["parentSession"].is_string(),
+            branch_context: branch_context(
+                &self.session,
+                started.result.resumed,
+                has_fresh_context,
+            ),
             access,
             effort,
             service_tier,
@@ -2184,9 +2203,50 @@ fn standalone_user_text(message: &UserMessage) -> Option<&str> {
     content.text_value()
 }
 
-/// A new native session has no transcript of this branch. Give it the most recent
-/// conversation text as context without invoking any of the inherited tool calls.
-fn branch_prompt(events: &[Arc<SessionEvent>], turn: u64, prompt: String) -> String {
+const IMPORT_ACCEPTED: &str = "plugin:external-harness/import-accepted";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BranchContext {
+    Edit,
+    Import,
+}
+
+fn branch_context(session: &Session, resumed: bool, fresh: bool) -> Option<BranchContext> {
+    let header = session.header();
+    if fresh || header["isSeeded"] != true {
+        return None;
+    }
+    if header["parentSession"].is_string() {
+        return (!resumed).then_some(BranchContext::Edit);
+    }
+    let first = session.event_at(SessionSeq::default())?;
+    if first.event_type() != BINDING_RECORD || !first.data()["importedFrom"].is_string() {
+        return None;
+    }
+    // A native id is journaled at launch, before the first prompt can be refused.
+    // Only an accepted prompt consumes the import. Replacing a lost conversation
+    // starts over, but renaming the native id or switching models does not.
+    if resumed {
+        for event in session.own_events().iter().rev() {
+            if event.event_type() == IMPORT_ACCEPTED {
+                return None;
+            }
+            if event.event_type() == BINDING_RECORD && event.data()["replaces"].is_string() {
+                break;
+            }
+        }
+    }
+    Some(BranchContext::Import)
+}
+
+/// Pass conversation text as context without invoking inherited tool calls.
+/// The edit budget must not silently discard any part of an imported transcript.
+fn branch_prompt(
+    events: &[Arc<SessionEvent>],
+    turn: u64,
+    prompt: String,
+    context: BranchContext,
+) -> String {
     const MAX_HISTORY_BYTES: usize = 64 * 1024;
     let Some(start) = events
         .iter()
@@ -2221,7 +2281,7 @@ fn branch_prompt(events: &[Arc<SessionEvent>], turn: u64, prompt: String) -> Str
                 continue;
             }
             let line = json!({"role": role, "text": text}).to_string();
-            if bytes + line.len() + 1 > MAX_HISTORY_BYTES {
+            if context == BranchContext::Edit && bytes + line.len() + 1 > MAX_HISTORY_BYTES {
                 truncated = true;
                 break;
             }
@@ -2515,7 +2575,7 @@ pub(crate) struct LiveSession {
     events: mpsc::Receiver<HarnessEvent>,
     escalated: bool,
     dead: bool,
-    needs_branch_context: bool,
+    branch_context: Option<BranchContext>,
     /// The access mode it was started under: another choice in the window restarts it.
     access: AccessMode,
     /// The effort level it was started with: another one in a prompt restarts it.
@@ -4759,6 +4819,67 @@ mod tests {
     use super::*;
     use crate::contract::DEFAULT_ACCESS;
     use hoh_llm::{MessageSource, NewUserMessage, create_user_message};
+
+    #[test]
+    fn importing_retries_until_the_native_conversation_accepts_context() {
+        let first = Arc::new(SessionEvent::from_value(json!({
+            "type": BINDING_RECORD, "seq": 0, "time": 0, "ignorable": true,
+            "data": {"harness": "claude", "nativeSessionId": null, "importedFrom": "codex"}
+        })));
+        let session = Session::create(
+            "chat".into(),
+            Some(&[first]),
+            Some(json!({
+                "id": "chat", "createdAt": 0, "version": hoh_session::SESSION_FORMAT_VERSION,
+                "isSeeded": true
+            })),
+            Some(hoh_session::SessionLogOffset::new(1).unwrap()),
+            None,
+        )
+        .unwrap();
+        let import = Some(BranchContext::Import);
+        assert_eq!(branch_context(&session, false, false), import);
+        append_plugin_record(&session, BINDING_RECORD, json!({"nativeSessionId": "one"})).unwrap();
+        assert_eq!(branch_context(&session, true, false), import);
+        assert_eq!(branch_context(&session, true, true), None);
+        assert_eq!(branch_context(&session, false, true), None);
+        append_plugin_record(&session, IMPORT_ACCEPTED, json!({})).unwrap();
+        assert_eq!(branch_context(&session, true, false), None);
+        append_plugin_record(
+            &session,
+            BINDING_RECORD,
+            json!({"nativeSessionId": "two", "replaces": "one"}),
+        )
+        .unwrap();
+        assert_eq!(branch_context(&session, false, false), import);
+        assert_eq!(branch_context(&session, true, false), import);
+    }
+
+    #[test]
+    fn only_edits_limit_the_inherited_text() {
+        let large = "λ".repeat(40_000);
+        let events = [
+            Arc::new(SessionEvent::from_value(json!({
+                "type": "user/message", "data": {"source": {"kind":"user"},
+                    "content": [{"type":"text", "text": large}]}
+            }))),
+            Arc::new(SessionEvent::from_value(json!({
+                "type": "assistant/message", "data": {"message": {
+                    "content": [{"type":"text", "text":"answer"}]}}
+            }))),
+            Arc::new(SessionEvent::from_value(
+                json!({"type":"turn/start", "data":{"turn":2}}),
+            )),
+        ];
+        let imported = branch_prompt(&events, 2, "next".into(), BranchContext::Import);
+        assert!(imported.contains(&large));
+        assert!(imported.contains("answer"));
+        assert!(imported.ends_with("next"));
+        let edited = branch_prompt(&events, 2, "next".into(), BranchContext::Edit);
+        assert!(!edited.contains(&large));
+        assert!(edited.contains("older messages omitted"));
+        assert!(edited.contains("answer"));
+    }
 
     #[test]
     fn child_transcript_masks_secrets_after_joining_fragments() {

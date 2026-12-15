@@ -15,6 +15,8 @@ pub const WINDOW_METHODS: &[&str] = &[
     "session/trash/restore",
     "session/quarantine",
     "session/events",
+    "session/import/scan",
+    "session/import",
     "session/fork-for-edit",
     "session/attachment/read",
     "session/question/attachments/prepare",

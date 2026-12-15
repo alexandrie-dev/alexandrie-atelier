@@ -46,9 +46,9 @@ use std::{
 const MAX_EVENTS_PER_PAGE: u32 = 1000;
 // Leave most of the transport's 4 MiB output budget available to JSON-RPC
 // framing and concurrent control frames.
-const MAX_SESSION_EVENTS_PAGE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_SESSION_EVENTS_PAGE_BYTES: usize = 1024 * 1024;
 const DEFAULT_EMPLOYEE_ID: &str = "default";
-const TITLE_CHARS: usize = 80;
+pub(super) const TITLE_CHARS: usize = 80;
 const SIDE_CHAT_RECORD: &str = "plugin:hoh-window/side-chat";
 pub(super) const CHAT_TITLE_RECORD: &str = "plugin:hoh-window/chat-title";
 
@@ -217,7 +217,7 @@ pub(super) fn chat_title_of(
         })
 }
 
-fn summary_of(
+pub(super) fn summary_of(
     id: &SessionId,
     header: &Value,
     journal: Option<&[Arc<SessionEvent>]>,

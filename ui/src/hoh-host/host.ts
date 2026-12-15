@@ -48,7 +48,7 @@ import { folderProject, HOH_PROJECT_ID, hohProject, NO_PROJECT_TITLE, ThreadMode
 import { readProjectFaviconPath, readProjectIcon } from './project-icon.ts';
 import { isNativeSubagentThreadId, nativeSubagentRoute } from './native-subagents.ts';
 import { delegatedMessageId, delegatedThreadId } from './delegated-tasks.ts';
-import type { ExecutorAccessGetResult, ExecutorPromptSuggestionResult, SessionChatTitle, SessionChatTitleSetResult, SessionDelegatedCompletionWakeResult, SessionForkForEditResult, SessionSummary } from '../protocol.ts';
+import type { ExecutorAccessGetResult, ExecutorPromptSuggestionResult, SessionChatTitle, SessionChatTitleSetResult, SessionDelegatedCompletionWakeResult, SessionForkForEditResult, SessionImportResult, SessionImportScanResult, SessionImportSource, SessionSummary } from '../protocol.ts';
 import { RpcFailure, type Handlers, type StreamSink } from './wire.ts';
 import { lanDescriptor } from './http.ts';
 import { readDurabilityWarning, readThreadWorktree, ThreadMetadataStore, threadTag, type ThreadMetadata, type ThreadOrganization, type ThreadWorktree } from './thread-metadata.ts';
@@ -1318,6 +1318,57 @@ export class HohHost {
       const threadId = 'thread-' + (globalThis.crypto?.randomUUID?.() ?? this.now().toString(36));
       await this.launch({ threadId, commandId: 'home-' + threadId, projectId: projectId ?? HOH_PROJECT_ID, initialMessage: { messageId: 'msg-' + threadId, text: message, attachments: [] } });
       return threadId;
+    },
+  };
+
+  readonly sessionImport = {
+    scan: async (source: SessionImportSource): Promise<SessionImportScanResult> => {
+      try {
+        return await this.engine.request('session/import/scan', { source });
+      } catch (error) {
+        throw new Error(englishError(error, 'Could not read the session history.'));
+      }
+    },
+    save: async (source: SessionImportSource, fingerprint: string, executor: HohExecutor, projectId: string) => {
+      await this.start();
+      if (!isHohExecutor(executor)) throw new Error('Choose a harness.');
+      const folder = projectId === HOH_PROJECT_ID ? null : this.folders.get(projectId);
+      if (folder === undefined || folder?.archivedAt != null) throw new Error('Choose an active project.');
+      // The importer binds this session directly. It never changes the default executor or access mode.
+      const model = this.model(executor);
+      const { session, created }: SessionImportResult = await this.engine.request('session/import', {
+        source, fingerprint, executor, model,
+      });
+      const { id, title, createdAt, updatedAt } = session;
+      if (!id || this.deletedThreads.has(id) || this.deletingThreads.has(id)) throw new Error('Could not open the imported session.');
+      // Publish a shell immediately. Normal session/resume and paginated replay supply the history.
+      let thread = this.threads.get(id);
+      if (!thread) {
+        thread = new ThreadModel({ id, title, automaticTitle: false, createdAt: createdAt ?? updatedAt, updatedAt,
+          executor, model, mode: 'confirm', bindingKnown: false, projectId: this.homeOf(id) });
+        this.applyListedTitle(thread, session);
+        this.applyThreadMetadata(thread);
+        this.threads.set(id, thread);
+      }
+      let warning: string | undefined;
+      if (!created && thread.projectId !== projectId) {
+        warning = 'Already imported in ' + this.home.projectTitle(thread.projectId) + '.';
+      }
+      if (created && folder) {
+        try {
+          await this.ensureSessionResumed(id, true);
+          if (this.folders.get(projectId) !== folder || folder.archivedAt != null) throw new Error('The project changed.');
+          await this.selectLaunchProject(thread, folder);
+        } catch (error) {
+          warning = 'Imported to ' + NO_PROJECT_TITLE + '. ' + englishError(error, 'Could not set the project folder.');
+        }
+      }
+      if (thread.projectId === HOH_PROJECT_ID) this.showProject();
+      this.save();
+      this.changed(id);
+      this.flush();
+      this.schedulePeekToday();
+      return { id, created, warning };
     },
   };
 

@@ -1035,3 +1035,61 @@ test('a failed turn and an unconfirmed send are T3\'s English "error" items, nev
   const unsent = after.turnItems.at(-1);
   assert.deepEqual([unsent.type, unsent.title, unsent.failure.class, unsent.failure.message, unsent.failure.code], ['error', 'Delivery unconfirmed', 'transport_error', 'Atelier could not confirm whether this message was sent. Check the conversation before trying again.', 'connecting']);
 });
+
+test('import keeps the original project and global selection, and replays history without sending a prompt or requesting a title', async () => {
+  const storage = new MemoryStorage();
+  const selected = { executor: 'codex', model: 'gpt-6-sol' };
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected } });
+  const request = engine.request.bind(engine);
+  const id = 'import-claude-abc';
+  const original = '![image](local.png)\n\n[open](report.html "hoh-preview")\n\n\uE200visualize\uE202{"path":"report.html"}\uE201';
+  engine.request = async (method, params) => {
+    if (method !== 'session/import') return request(method, params);
+    const created = !engine.store.has(id);
+    if (created) {
+      const row = engine.seed(id, 'New chat', [
+        ['plugin:external-harness/session', { harness: 'claude', nativeSessionId: null, importedFrom: 'codex' }],
+        ['session/title', { title: 'New chat', source: { kind: 'user' } }],
+        ['turn/start', { turn: 1 }],
+        ['user/message', { id: 'm', source: { kind: 'user', imported: true }, content: [{ type: 'text', text: 'Earlier question [file](secret.png)' }] }],
+        ['assistant/message', { turn: 1, step: 1, imported: true, message: { id: 'a', content: [{ type: 'text', text: original }] } }],
+        ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+        ['session/end-seed', { inherited: true }],
+      ]);
+      row.model = params.model;
+      row.executor = params.executor;
+    }
+    const row = engine.store.get(id);
+    return { created, session: { id, title: row.title, updatedAt: row.updatedAt } };
+  };
+  const { host, client } = connect(engine, storage);
+  await host.start();
+  await client.call('projects.mutate', create('p-site', '/home/person/Projects/site'));
+  const source = { kind: 'file', text: '{"cwd":"/untrusted"}' };
+  const first = await host.sessionImport.save(source, 'abc', 'claude', 'p-site');
+  assert.equal(first.created, true);
+  assert.equal(first.warning, undefined);
+  const again = await host.sessionImport.save(source, 'abc', 'claude', 'hoh-project');
+  assert.equal(again.created, false);
+  assert.ok(again.warning);
+  assert.deepEqual(engine.requests.filter(r => r.method === 'session/working-directory/set').map(r => r.params.path), ['/home/person/Projects/site']);
+  assert.deepEqual(engine.access.selected, selected);
+  const history = await client.call('orchestration.getThreadProjection', { threadId: first.id });
+  assert.equal(history.thread.projectId, 'p-site');
+  assert.ok(history.messages[0].text.startsWith('Earlier question'));
+  assert.doesNotMatch(history.messages[0].text, /\[/);
+  const answer = history.messages[1].text;
+  assert.ok(answer.includes('local.png') && answer.includes('report.html'));
+  assert.doesNotMatch(answer, /\[|\uE200/);
+  host.stop();
+  const next = new FakeEngine({ store: engine.store });
+  const restarted = connect(next, storage);
+  const stream = await restarted.client.stream('orchestration.subscribeShell', {});
+  const { snapshot } = await stream.until(value => value.kind === 'snapshot');
+  assert.equal(snapshot.threads.find(thread => thread.id === id)?.projectId, 'p-site');
+  const replay = await restarted.client.call('orchestration.getThreadProjection', { threadId: id });
+  assert.equal(replay.messages[1].text, answer);
+  assert.deepEqual([...engine.requests, ...next.requests].filter(({ method }) =>
+    ['session/prompt', 'hoh/executor/title/generate', 'hoh/executor/select'].includes(method)), []);
+  restarted.host.stop();
+});

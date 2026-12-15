@@ -106,6 +106,10 @@ pub enum Request {
     SessionRecoveryRestore(SessionRecoveryRestoreParams),
     #[serde(rename = "session/events")]
     SessionEvents(SessionEventsParams),
+    #[serde(rename = "session/import/scan")]
+    SessionImportScan(SessionImportScanParams),
+    #[serde(rename = "session/import")]
+    SessionImport(SessionImportParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
     #[serde(rename = "session/attachment/read")]
@@ -292,6 +296,8 @@ impl Request {
             Self::SessionQuarantine(_) => "session/quarantine",
             Self::SessionRecoveryRestore(_) => "session/recovery/restore",
             Self::SessionEvents(_) => "session/events",
+            Self::SessionImportScan(_) => "session/import/scan",
+            Self::SessionImport(_) => "session/import",
             Self::SessionForkForEdit(_) => "session/fork-for-edit",
             Self::SessionAttachmentRead(_) => "session/attachment/read",
             Self::SessionQuestionAttachmentsPrepare(_) => "session/question/attachments/prepare",
@@ -433,6 +439,8 @@ pub const REQUEST_METHODS: &[&str] = &[
     "session/quarantine",
     "session/recovery/restore",
     "session/events",
+    "session/import/scan",
+    "session/import",
     "session/fork-for-edit",
     "session/attachment/read",
     "session/question/attachments/prepare",
@@ -559,6 +567,8 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         "session/quarantine" => admit::<SessionIdParams>(value),
         "session/recovery/restore" => admit::<SessionRecoveryRestoreParams>(value),
         "session/events" => admit::<SessionEventsParams>(value),
+        "session/import/scan" => admit::<SessionImportScanParams>(value),
+        "session/import" => admit::<SessionImportParams>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditParams>(value),
         "session/attachment/read" => admit::<SessionAttachmentReadParams>(value),
         "session/question/attachments/prepare" => {
@@ -687,6 +697,8 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         "session/quarantine" => admit::<Empty>(value),
         "session/recovery/restore" => admit::<SessionRecoveryRestoreResult>(value),
         "session/events" => admit::<SessionEventsResult>(value),
+        "session/import/scan" => admit::<SessionImportScanResult>(value),
+        "session/import" => admit::<SessionImportResult>(value),
         "session/fork-for-edit" => admit::<SessionForkForEditResult>(value),
         "session/attachment/read" => admit::<SessionAttachmentReadResult>(value),
         "session/question/attachments/prepare" => {
@@ -1067,6 +1079,30 @@ pub fn schemas() -> Vec<(String, Value)> {
             Value::String("session/attachment/read".into()),
         );
         schemas.push(("SessionAttachmentReadResult".into(), schema));
+    }
+    schemas.push((
+        "SessionImportScanParams".into(),
+        serde_json::to_value(schema_for!(SessionImportScanParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionImportScanResult)).unwrap();
+        schema.as_object_mut().unwrap().insert(
+            "x-method".into(),
+            Value::String("session/import/scan".into()),
+        );
+        schemas.push(("SessionImportScanResult".into(), schema));
+    }
+    schemas.push((
+        "SessionImportParams".into(),
+        serde_json::to_value(schema_for!(SessionImportParams)).unwrap(),
+    ));
+    {
+        let mut schema = serde_json::to_value(schema_for!(SessionImportResult)).unwrap();
+        schema
+            .as_object_mut()
+            .unwrap()
+            .insert("x-method".into(), Value::String("session/import".into()));
+        schemas.push(("SessionImportResult".into(), schema));
     }
     schemas.push((
         "SessionForkForEditParams".into(),
@@ -1918,6 +1954,10 @@ enum RequestDecode {
     SessionRecoveryRestore(SessionRecoveryRestoreParams),
     #[serde(rename = "session/events")]
     SessionEvents(SessionEventsParams),
+    #[serde(rename = "session/import/scan")]
+    SessionImportScan(SessionImportScanParams),
+    #[serde(rename = "session/import")]
+    SessionImport(SessionImportParams),
     #[serde(rename = "session/fork-for-edit")]
     SessionForkForEdit(SessionForkForEditParams),
     #[serde(rename = "session/attachment/read")]

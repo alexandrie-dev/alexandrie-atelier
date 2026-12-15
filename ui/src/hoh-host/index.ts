@@ -56,6 +56,7 @@ export function installHohHost(options: InstallOptions) {
     method === 'POST' ? host.receiveUpload(pathname, contentType, body) : Promise.resolve({ status: 404 }), options.target);
   // The home screen (src/t3-entry/hoh-screens) reads the host through this handle.
   (options.target ?? globalThis).__HOH_HOME__ = host.home;
+  (options.target ?? globalThis).__HOH_SESSION_IMPORT__ = host.sessionImport;
   (options.target ?? globalThis).__HOH_SECRETARY_CHAT__ = host.secretaryChat;
   (options.target ?? globalThis).__HOH_CHAT_TITLES__ = host.chatTitles;
   if (host.supportsProjectActions()) (options.target ?? globalThis).__HOH_PROJECT_ACTIONS__ = host.projectActions;
@@ -84,6 +85,7 @@ export function installHohHost(options: InstallOptions) {
     server,
     uninstall: () => {
       delete (options.target ?? globalThis).__HOH_PLUGINS__;
+      delete (options.target ?? globalThis).__HOH_SESSION_IMPORT__;
       delete (options.target ?? globalThis).__HOH_SECRETARY_CHAT__;
       delete (options.target ?? globalThis).__HOH_CHAT_TITLES__;
       delete (options.target ?? globalThis).__HOH_PROJECT_ACTIONS__;

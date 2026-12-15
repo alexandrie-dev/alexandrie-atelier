@@ -288,6 +288,37 @@ optional!(SessionEventsResult {
     #[schemars(required)]
     fragment: Option<SessionEventFragment>,
 });
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SessionImportSource {
+    Local { provider: String, cursor: String },
+    File { text: crate::SecretString },
+}
+object!(SessionImportScanParams {
+    source: SessionImportSource
+});
+object!(SessionImportCandidate {
+    provider: String,
+    title: String,
+    folder: String,
+    updated_at: i64,
+    messages: u64,
+    fingerprint: String,
+    locator: String
+});
+object!(SessionImportScanResult {
+    candidates: Vec<SessionImportCandidate>, next_cursor: String, skipped: u64
+});
+object!(SessionImportParams {
+    source: SessionImportSource,
+    fingerprint: String,
+    executor: String,
+    model: String
+});
+object!(SessionImportResult {
+    session: SessionSummary,
+    created: bool
+});
 object!(SessionForkForEditParams {
     session_id: String,
     message_id: String,

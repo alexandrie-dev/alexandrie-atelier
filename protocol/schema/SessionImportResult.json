@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionImportResult",
+  "type": "object",
+  "properties": {
+    "session": {
+      "$ref": "#/$defs/SessionSummary"
+    },
+    "created": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "session",
+    "created"
+  ],
+  "$defs": {
+    "SessionSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "employeeId": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sideChat": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "seedEndSeq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "seedEndSeq"
+          ]
+        },
+        "forkOrigin": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "rootSessionId": {
+              "type": "string"
+            },
+            "sourceTurnEndSeq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "rootSessionId",
+            "sourceTurnEndSeq"
+          ]
+        },
+        "delegation": {
+          "type": "object",
+          "properties": {
+            "parentSessionId": {
+              "type": "string"
+            },
+            "rootSessionId": {
+              "type": "string"
+            },
+            "modelInitiated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "parentSessionId",
+            "rootSessionId"
+          ]
+        },
+        "chatTitle": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/SessionChatTitleKind"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
+          ]
+        },
+        "chatTitleSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "chatTitleRead": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "employeeId",
+        "updatedAt"
+      ]
+    },
+    "SessionChatTitleKind": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "automatic",
+        "manual"
+      ]
+    }
+  },
+  "x-method": "session/import"
+}

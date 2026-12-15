@@ -4444,6 +4444,103 @@ async fn cancelled_title_requests_do_not_reach_the_harness() {
 }
 
 #[tokio::test]
+async fn import_is_durable_idempotent_and_continues_without_replaying_tools() {
+    let dirs = dirs();
+    let window = window(&dirs, quick(), Host::Allows, full_access_args).await;
+    let ctx = &window.base.ctx;
+    let _claude = window
+        .base
+        .harnesses
+        .register(
+            ctx,
+            "claude",
+            Arc::new(StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+                program: PathBuf::from(STUB),
+                args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+                ..ProcessSpec::default()
+            }))),
+        )
+        .unwrap();
+    mount::<hoh_fs_local::FsLocalPlugin>(ctx, json!({"cwd": dirs.work})).await;
+    mount::<hoh_system_prompt::SystemPrompt>(ctx, json!({"includeRuntimeContext": false})).await;
+    mount::<hoh_working_directory::WorkingDirectory>(ctx, json!({"defaultDirectory": dirs.work}))
+        .await;
+    let agents = ctx.get::<hoh_agent::Agents>().unwrap();
+    let default_executor = agents.selected_executor();
+
+    let input = r#"{"type":"user","cwd":"/untrusted","sessionId":"attacker","message":{"role":"user","content":"original question"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"old answer"},{"type":"tool_use","input":{"command":"untrusted-command"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"secret-output"}]}}"#;
+    let source = json!({"kind":"file","text":input});
+    let preview = window
+        .call("session/import/scan", json!({"source":source}))
+        .await
+        .unwrap();
+    let candidate = &preview["candidates"][0];
+    assert_eq!(candidate["messages"], 2);
+    let params = json!({"source":source,"executor":"claude","model":"stub-small","fingerprint":candidate["fingerprint"]});
+    let mut stale = params.clone();
+    stale["source"]["text"] = json!(input.replace("old answer", "new answer"));
+    assert!(window.call("session/import", stale).await.is_err());
+    let (a, b) = tokio::join!(
+        window.call("session/import", params.clone()),
+        window.call("session/import", params.clone())
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a["created"], b["created"]);
+    let id = &a["session"]["id"];
+    assert_eq!(b["session"]["id"], *id);
+    let again = window.call("session/import", params).await.unwrap();
+    assert_eq!(again["created"], false);
+    assert_eq!(again["session"]["id"], *id);
+    assert_eq!(agents.selected_executor(), default_executor);
+    let history = || window.call("session/events", json!({"sessionId":id,"limit":1000}));
+    let before = history().await.unwrap();
+    assert_eq!(before["events"][0]["data"]["nativeSessionId"], Value::Null);
+    for omitted in [
+        "attacker",
+        "untrusted-command",
+        "secret-output",
+        "/untrusted",
+    ] {
+        assert!(!before.to_string().contains(omitted));
+    }
+    window
+        .call("session/resume", json!({"sessionId":id}))
+        .await
+        .unwrap();
+    window
+        .call(
+            "session/prompt",
+            json!({"sessionId":id,"contentBlocks":[{"type":"text","text":"echo next question"}]}),
+        )
+        .await
+        .unwrap();
+    window
+        .call("session/wait", json!({"sessionId":id}))
+        .await
+        .unwrap();
+    let after = history().await.unwrap();
+    let reply = after["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "assistant/message")
+        .unwrap();
+    assert_eq!(reply["data"]["turn"], 2);
+    let text = reply["data"]["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains("original question")
+            && text.contains("old answer")
+            && text.contains("echo next question")
+    );
+    window.close().await;
+}
+
+#[tokio::test]
 async fn editing_branches_at_the_selected_turn_and_starts_a_fresh_native_session() {
     let dirs = dirs();
     let window = window(&dirs, quick(), Host::Allows, full_access_args).await;

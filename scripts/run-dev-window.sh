@@ -61,7 +61,7 @@ if [[ -n ${DISPLAY:-} && -z ${XAUTHORITY:-} && -n ${HOME:-} && -r $HOME/.Xauthor
 fi
 
 env -u DBUS_SESSION_BUS_ADDRESS -u HOH_TEST_ENGINE -u DSH_AGENTS_HOME \
-    -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u PI_CODING_AGENT_DIR -u KIMI_CODE_HOME \
+    -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u PI_CODING_AGENT_DIR -u KIMI_CODE_HOME -u KIMI_SHARE_DIR -u HOH_WINDOW_HOME \
     "HOME=$profile/home" "XDG_CONFIG_HOME=$profile/config" "XDG_CACHE_HOME=$profile/cache" \
     "XDG_DATA_HOME=$profile/data" "XDG_STATE_HOME=$profile/state" "XDG_RUNTIME_DIR=$runtime" \
     "HOH_ENGINE_PATH=$engine" PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=/nonexistent \

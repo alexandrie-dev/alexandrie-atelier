@@ -8,6 +8,7 @@ import { PageLayer, usePage } from './SidebarPages';
 import { externalUiError, openExternalUiPanel, useExternalUiCatalog } from './external-ui-sdk';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { toastManager } from '~/components/ui/toast';
+import { SessionImport } from './SessionImport';
 import { DesktopUpdateNotice } from '../DesktopUpdateNotice';
 import { LanClientConnection, lanAddress } from './LanAccessSettings';
 
@@ -41,6 +42,11 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
         <span data-hoh-rail-label="">New chat</span>
         {newThreadShortcutLabel ? <kbd className="hoh-side__kbd" data-hoh-rail-label="">{newThreadShortcutLabel}</kbd> : null}
       </SidebarMenuButton>
+      {!lan && <SessionImport onOpen={(threadId) => {
+        pages.close();
+        if (isMobile) setOpenMobile(false);
+        void navigate({ to: '/$environmentId/$threadId', params: { environmentId: HOH_ENVIRONMENT_ID, threadId } });
+      }} />}
       {!lan && <div className="hoh-side__section">
         <div className="hoh-side__group" data-hoh-hide-in-rail="">Workspace</div>
         <div className="hoh-side__tray">

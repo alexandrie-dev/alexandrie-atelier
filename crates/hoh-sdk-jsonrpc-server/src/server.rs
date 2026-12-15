@@ -65,6 +65,7 @@ mod attachments;
 mod delegate_task;
 pub use delegate_task::ModelDelegationRequest;
 mod merge_back;
+mod session_import;
 mod session_rpc;
 
 const HOH_PROTOCOL_VERSION: u32 = 1;
@@ -1933,6 +1934,8 @@ impl HarnessSdkJsonRpcServer {
             "session/quarantine" => self.session_quarantine(params).await,
             "session/recovery/restore" => self.session_recovery_restore(params).await,
             "session/events" => self.session_events(params).await,
+            "session/import/scan" => self.session_import_scan(params).await,
+            "session/import" => self.session_import(params).await,
             "session/fork-for-edit" => self.session_fork_for_edit(params).await,
             "session/attachment/read" => {
                 self.assert_initialized()?;
