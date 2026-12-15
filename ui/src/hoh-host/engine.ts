@@ -4,7 +4,7 @@ import type { EnvironmentPlatform } from './config.ts';
 
 import type { AgentSessionProjectCandidate, EditorId, ProjectListEntriesResult, ProjectReadFileResult, ProjectSearchContentsInput, ProjectSearchContentsResult, ProjectWriteFileResult } from '@t3tools/contracts';
 import type { WorkspaceGitMutation, WorkspaceGitQuery } from './workspace-git.ts';
-import type { WindowTerminalParams, WindowTerminalResult } from '../protocol.ts';
+import type { ApprovalPending, WindowTerminalParams, WindowTerminalResult } from '../protocol.ts';
 
 export interface EngineNotification { readonly method: string; readonly params: any }
 export type EngineStatus = {
@@ -73,6 +73,7 @@ export interface HohEngine {
   readProjectIcon?(input: { readonly cwd: string; readonly path: string | null }): Promise<LocalImageAsset | null>;
   confirmExternalImage?(input: { readonly sessionId: string; readonly path: string }): Promise<LocalImageAsset | null>;
   subscribe(listener: (notification: EngineNotification) => void): Promise<Unsubscribe>;
+  pendingApprovals?(): Promise<readonly ApprovalPending[]>;
   subscribeStatus?(listener: (status: EngineStatus) => void): Promise<Unsubscribe>;
   subscribeQuestions?(listener: (question: EngineQuestion) => void): Promise<Unsubscribe>;
   answerQuestion?(requestId: string, answer: EngineQuestionAnswer, generation?: number): Promise<void>;

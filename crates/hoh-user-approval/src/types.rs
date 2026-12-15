@@ -70,6 +70,8 @@ pub struct ApprovalRequestEvent {
     pub display_reason: Option<DisplayReason>,
     pub can_allow_for_session: bool,
     pub supports_rejection_feedback: bool,
+    /// Keep a native tool prompt open until answered or withdrawn by its turn.
+    pub wait_for_user: bool,
     pub signal: Option<AbortSignal>,
 }
 impl ApprovalRequestEvent {
@@ -83,6 +85,7 @@ impl ApprovalRequestEvent {
             display_reason: None,
             can_allow_for_session: false,
             supports_rejection_feedback: false,
+            wait_for_user: false,
             signal: None,
         }
     }

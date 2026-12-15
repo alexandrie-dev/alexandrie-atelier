@@ -1,4 +1,5 @@
 //! Native-only approval state. JavaScript sees a redacted view and never the key or MAC.
+use hoh_protocol::approval::MAX_APPROVAL_LIFETIME_MS as MAX_LIFETIME_MS;
 use hoh_protocol::{
     ApprovalOutcome, HostApprovalDecision, HostApprovalRequest, Risk, SecretString,
 };
@@ -14,7 +15,6 @@ use std::{
 };
 
 pub const ALLOW_DELAY: Duration = Duration::from_secs(1);
-const MAX_LIFETIME_MS: u64 = 300_000;
 /// A settings action the person confirmed lets the engine's own approval request for that very
 /// action through, once, within this time counted from the confirmation (arming the outgoing
 /// request does not extend it).
@@ -372,6 +372,7 @@ pub struct ApprovalView {
 pub struct OpenApproval {
     pub label: String,
     pub view: ApprovalView,
+    pub wait_for_user: bool,
 }
 
 pub enum Resolution {
@@ -414,6 +415,10 @@ struct ChatApproval<'a> {
 }
 
 impl Pending {
+    fn waits_for_user(&self) -> bool {
+        self.in_chat && hoh_protocol::approval::waits_for_user(&self.request)
+    }
+
     /// The channel the person answers through, as the journal names it.
     fn via(&self) -> &'static str {
         match (&self.destination, self.in_chat) {
@@ -737,6 +742,7 @@ impl Broker {
         method: &str,
         params: Value,
         now: u64,
+        in_chat: bool,
     ) -> Result<HostApprovalRequest, String> {
         if method != "approval/request" {
             return Err("Unsupported callback method".into());
@@ -745,7 +751,14 @@ impl Broker {
             .map_err(|_| "Received an invalid confirmation".to_owned())?;
         let request: HostApprovalRequest = serde_json::from_value(params)
             .map_err(|_| "Received an invalid confirmation".to_owned())?;
-        validate_time(&request, now)?;
+        // The computer may have slept in transit. An open tool prompt still
+        // requires a new signed answer, even if its first signing window elapsed.
+        if !(in_chat
+            && now >= request.expires_at
+            && hoh_protocol::approval::waits_for_user(&request))
+        {
+            validate_time(&request, now)?;
+        }
         Ok(request)
     }
 
@@ -758,7 +771,7 @@ impl Broker {
         params: Value,
         now: u64,
     ) -> Result<OpenApproval, String> {
-        let request = Self::parse_engine_request(method, params, now)?;
+        let request = Self::parse_engine_request(method, params, now, false)?;
         self.insert(request, Destination::Engine { generation, id }, false, None)
     }
 
@@ -799,7 +812,7 @@ impl Broker {
         now: u64,
         in_chat_at: Option<Instant>,
     ) -> Result<Begun, String> {
-        let request = Self::parse_engine_request(method, params, now)?;
+        let request = Self::parse_engine_request(method, params, now, in_chat_at.is_some())?;
         hoh_protocol::approval::validate_host_request(&request)
             .map_err(|_| "Invalid confirmation".to_owned())?;
         let Some(via) = self.take_grant(generation, &request, now) else {
@@ -813,6 +826,7 @@ impl Broker {
                 .map(Begun::Window);
         };
         let decision = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: request.approval_id.clone(),
             outcome: ApprovalOutcome::AllowedOnce,
             feedback: None,
@@ -874,15 +888,21 @@ impl Broker {
         if in_chat_at.is_none() && slot.iter().any(|pending| !pending.in_chat) {
             return Err("Another confirmation is already open".into());
         }
-        slot.push(Pending {
+        let pending = Pending {
             label: label.clone(),
             request,
             shown_at: in_chat_at,
             destination,
             blocks_allow,
             in_chat: in_chat_at.is_some(),
-        });
-        Ok(OpenApproval { label, view })
+        };
+        let wait_for_user = pending.waits_for_user();
+        slot.push(pending);
+        Ok(OpenApproval {
+            label,
+            view,
+            wait_for_user,
+        })
     }
 
     /// The T3 client shows the engine's permission request in its own conversation (founder 22.11 19:16):
@@ -1032,7 +1052,7 @@ impl Broker {
             return Err("Invalid response from the window".into());
         }
         let feedback = chat.and_then(|chat| chat.feedback);
-        let request = {
+        let (request, renewed_expires_at) = {
             let slot = self
                 .pending
                 .lock()
@@ -1078,19 +1098,21 @@ impl Broker {
             {
                 return Err("Read the confirmation first".into());
             }
-            pending.request.clone()
+            let renewed_expires_at = pending
+                .waits_for_user()
+                .then(|| now.saturating_add(MAX_LIFETIME_MS))
+                .filter(|expiry| *expiry > pending.request.expires_at);
+            (pending.request.clone(), renewed_expires_at)
         };
-        let mac = if let Some(feedback) = feedback {
-            hoh_protocol::approval::rejection_feedback_mac(&self.key, &request, feedback)
-        } else {
-            let outcome_text = serde_json::to_value(&outcome).expect("approval outcome serializes");
-            hoh_protocol::approval::mac(
-                &self.key,
-                &request,
-                outcome_text.as_str().expect("approval outcome is a string"),
-            )
-        };
+        let mac = hoh_protocol::approval::decision_mac(
+            &self.key,
+            &request,
+            &outcome,
+            feedback,
+            renewed_expires_at,
+        );
         let decision = HostApprovalDecision {
+            renewed_expires_at,
             approval_id: request.approval_id.clone(),
             outcome,
             feedback: feedback.map(SecretString::from),
@@ -1189,9 +1211,17 @@ impl Broker {
     /// is still valid (so it must run before `expiresAt`, see `EXPIRY_MARGIN_MS`). A settings-window
     /// question simply fails.
     pub fn expire(&self, label: &str, now: u64) -> Option<Resolution> {
-        let pending = self.take_label(label)?;
+        let pending = {
+            let mut slot = self.pending.lock().ok()?;
+            let index = slot.iter().position(|pending| pending.label == label)?;
+            if slot[index].waits_for_user() {
+                return None;
+            }
+            slot.remove(index)
+        };
         let via = pending.via();
         let decision = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: pending.request.approval_id.clone(),
             outcome: ApprovalOutcome::Cancelled,
             feedback: None,
@@ -1235,6 +1265,7 @@ impl Broker {
             "window closed or confirmation expired: declined",
         );
         let decision = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: pending.request.approval_id.clone(),
             outcome: ApprovalOutcome::Rejected,
             feedback: None,
@@ -1245,6 +1276,20 @@ impl Broker {
                 .map(|()| decision)
                 .map_err(|_| "The confirmation has expired".into());
         Some(resolve(pending.destination, verified, false))
+    }
+
+    /// Rebuild the live cards after a renderer reload. Never expose a signed
+    /// request or resurrect a consumed, withdrawn or prior-generation approval.
+    pub fn pending_chat_approvals(&self) -> Vec<hoh_protocol::ApprovalPending> {
+        self.pending
+            .lock()
+            .map(|slot| {
+                slot.iter()
+                    .filter(|pending| pending.waits_for_user())
+                    .map(|pending| (&pending.request).into())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Native received approval.resolved: the engine has already decided or withdrawn this ID.
@@ -1656,6 +1701,7 @@ mod tests {
             .begin_engine(1, json!(1), "approval/request", request("a", now), now)
             .unwrap();
         let decision = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: "a".into(),
             outcome: ApprovalOutcome::AllowedOnce,
             feedback: None,
@@ -1729,6 +1775,7 @@ mod tests {
             .remove("canAllowForSession");
         one_shot.action_hash = hoh_protocol::approval::action_hash(&one_shot.action);
         let forged = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: one_shot.approval_id.clone(),
             outcome: scoped,
             feedback: None,

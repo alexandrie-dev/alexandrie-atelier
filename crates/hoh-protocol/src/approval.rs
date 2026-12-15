@@ -1,7 +1,7 @@
 //! Shared native-host approval verification. See PORT_NOTES.md for canonical bytes.
 use crate::{
-    ApprovalOutcome, ExecutorFeedbackUploadParams, HostApprovalDecision, HostApprovalRequest,
-    ModelProbeParams,
+    ApprovalOutcome, ApprovalPending, ExecutorFeedbackUploadParams, HostApprovalDecision,
+    HostApprovalRequest, ModelProbeParams,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -118,8 +118,20 @@ pub fn hmac(key: &[u8; 32], text: &str) -> String {
 }
 /// MAC record has this FIXED key order; unlike action objects it is not sorted.
 pub fn mac(key: &[u8; 32], request: &HostApprovalRequest, outcome: &str) -> String {
-    let record = json!({"approvalId":request.approval_id,"outcome":outcome,"actionHash":request.action_hash,
+    signed_mac(key, request, outcome, None)
+}
+
+fn signed_mac(
+    key: &[u8; 32],
+    request: &HostApprovalRequest,
+    outcome: &str,
+    renewed_expires_at: Option<u64>,
+) -> String {
+    let mut record = json!({"approvalId":request.approval_id,"outcome":outcome,"actionHash":request.action_hash,
         "risk":request.risk,"humanText":request.human_text,"expiresAt":request.expires_at});
+    if let Some(expires_at) = renewed_expires_at {
+        record["renewedExpiresAt"] = json!(expires_at);
+    }
     hmac(
         key,
         &serde_json::to_string(&record).expect("MAC record serializes"),
@@ -131,8 +143,34 @@ pub fn rejection_feedback_mac(
     request: &HostApprovalRequest,
     feedback: &str,
 ) -> String {
-    let digest = hex(&Sha256::digest(feedback.as_bytes()));
-    mac(key, request, &format!("rejected:{digest}"))
+    decision_mac(
+        key,
+        request,
+        &ApprovalOutcome::Rejected,
+        Some(feedback),
+        None,
+    )
+}
+
+/// The original expiry remains authenticated even when the user answers later.
+pub fn decision_mac(
+    key: &[u8; 32],
+    request: &HostApprovalRequest,
+    outcome: &ApprovalOutcome,
+    feedback: Option<&str>,
+    renewed_expires_at: Option<u64>,
+) -> String {
+    let text = if let Some(feedback) = feedback {
+        let digest = hex(&Sha256::digest(feedback.as_bytes()));
+        format!("rejected:{digest}")
+    } else {
+        serde_json::to_value(outcome)
+            .expect("outcome")
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    signed_mac(key, request, &text, renewed_expires_at)
 }
 pub fn verify(expected: &str, actual: &str) -> bool {
     expected.len() == 64
@@ -219,6 +257,11 @@ pub fn validate_host_decision(decision: &HostApprovalDecision) -> Result<(), Str
     if !valid_id(&decision.approval_id) {
         return Err("invalid approvalId".into());
     }
+    if let Some(expiry) = decision.renewed_expires_at
+        && !(1..=9_007_199_254_740_991).contains(&expiry)
+    {
+        return Err("renewedExpiresAt must be a positive safe integer".into());
+    }
     if !is_hash(&decision.mac) {
         return Err("invalid mac".into());
     }
@@ -250,6 +293,36 @@ pub fn offers_rejection_feedback(request: &HostApprovalRequest) -> bool {
     tool_approval_option(request, "supportsRejectionFeedback")
 }
 
+/// Live delivery and recovery after a window reload expose the same fields.
+impl From<&HostApprovalRequest> for ApprovalPending {
+    fn from(request: &HostApprovalRequest) -> Self {
+        let can_allow_for_session = offers_session_approval(request);
+        Self {
+            approval_id: request.approval_id.clone(),
+            session_id: request.session_id.clone(),
+            risk: request.risk.clone(),
+            human_text: request.human_text.clone(),
+            expires_at: request.expires_at,
+            details: if can_allow_for_session && request.tool_name == "edit_file" {
+                request.details.clone()
+            } else {
+                None
+            },
+            can_allow_for_session,
+            supports_rejection_feedback: offers_rejection_feedback(request),
+        }
+    }
+}
+
+/// Only a live tool request can outlast the first signing window. A privileged
+/// method cannot opt in by including a similarly named argument.
+pub fn waits_for_user(request: &HostApprovalRequest) -> bool {
+    tool_approval_option(request, "waitForUser")
+        && request.action["params"]["toolName"].as_str() == Some(request.tool_name.as_str())
+}
+
+pub const MAX_APPROVAL_LIFETIME_MS: u64 = 300_000;
+
 fn tool_approval_option(request: &HostApprovalRequest, option: &str) -> bool {
     request.action["method"] == "approval/request"
         && request.action["params"]["sessionId"].as_str() == Some(request.session_id.as_str())
@@ -275,21 +348,33 @@ pub fn verify_decision(
     if decision.outcome == ApprovalOutcome::AllowedForSession && !offers_session_approval(request) {
         return Err("Session-scoped permission is unavailable for this request.".into());
     }
-    if now >= request.expires_at {
+    let expires_at = match decision.renewed_expires_at {
+        Some(expiry)
+            if waits_for_user(request)
+                && expiry > request.expires_at
+                && decision.outcome != ApprovalOutcome::Cancelled =>
+        {
+            expiry
+        }
+        Some(_) => return Err("approval cannot be renewed".into()),
+        None => request.expires_at,
+    };
+    if now >= expires_at {
         return Err("approval expired".into());
     }
-    if request.expires_at - now > 300_000 {
+    if expires_at - now > MAX_APPROVAL_LIFETIME_MS {
         return Err("approval lifetime exceeds five minutes".into());
     }
-    let expected_mac = if let Some(feedback) = &decision.feedback {
-        if !offers_rejection_feedback(request) {
-            return Err("Rejection feedback is unavailable for this request.".into());
-        }
-        rejection_feedback_mac(key, request, feedback.expose())
-    } else {
-        let outcome = serde_json::to_value(&decision.outcome).expect("outcome");
-        mac(key, request, outcome.as_str().unwrap())
-    };
+    if decision.feedback.is_some() && !offers_rejection_feedback(request) {
+        return Err("Rejection feedback is unavailable for this request.".into());
+    }
+    let expected_mac = decision_mac(
+        key,
+        request,
+        &decision.outcome,
+        decision.feedback.as_ref().map(|text| text.expose()),
+        decision.renewed_expires_at,
+    );
     if !verify(&expected_mac, &decision.mac) {
         return Err("invalid approval mac".into());
     }

@@ -45,6 +45,7 @@ export function tauriEngine(): HohEngine {
       listener(notification);
       captureImages(notification);
     }),
+    pendingApprovals: () => invoke('engine_request', { method: 'app/pending-approvals', params: {} }),
     async subscribeStatus(listener) {
       let receivedEvent = false;
       let active = true;

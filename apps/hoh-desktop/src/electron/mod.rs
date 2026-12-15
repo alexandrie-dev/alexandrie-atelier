@@ -237,9 +237,11 @@ impl Host {
                     ) {
                         Ok(Begun::Signed(res)) => return self.resolve(res),
                         Ok(Begun::Window(open)) => {
-                            let _ = self
-                                .out
-                                .send(json!({"expire":open.label,"at":open.view.expires_at}));
+                            if !open.wait_for_user {
+                                let _ = self
+                                    .out
+                                    .send(json!({"expire":open.label,"at":open.view.expires_at}));
+                            }
                             return;
                         }
                         Err(_) => {}
@@ -301,6 +303,7 @@ impl Host {
 
     fn request(&self, method: &str, mut params: Value) -> Result<Value, String> {
         match method {
+            "app/pending-approvals" => return Ok(json!(self.approvals.pending_chat_approvals())),
             "app/engine-status" => return Ok(self.status.lock().unwrap().clone()),
             "app/restart-engine" => return self.engine.restart().map(|_| Value::Null),
             "app/engine-config-warning" => return Ok(json!(self.notice)),

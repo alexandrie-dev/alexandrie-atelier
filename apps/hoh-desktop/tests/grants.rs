@@ -388,6 +388,92 @@ fn redaction_closes_only_the_secret_parts() {
 }
 
 #[test]
+fn chat_tool_approval_survives_expiry_and_only_a_fresh_answer_can_run_it() {
+    use hoh_desktop::approval::{ALLOW_DELAY, EXPIRY_MARGIN_MS};
+    let now = NOW;
+    let key = KEY;
+    let broker = broker();
+    let shown = Instant::now();
+    let mut params = engine_request(
+        "approval/request",
+        &json!({"sessionId":"s","toolName":"bash","waitForUser":true}),
+        "slow",
+        now,
+    );
+    params["toolName"] = json!("bash");
+    let request: HostApprovalRequest = serde_json::from_value(params.clone()).unwrap();
+    let Begun::Window(open) = broker
+        .begin_engine_in_chat(7, json!(81), "approval/request", params, now, shown)
+        .unwrap()
+    else {
+        panic!("expected an in-chat request");
+    };
+    assert!(open.wait_for_user);
+    let cards = broker.pending_chat_approvals();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].approval_id, "slow");
+    assert!(cards[0].details.is_none());
+    let late = now + 3_600_000;
+    assert!(
+        broker
+            .expire(&open.label, request.expires_at - EXPIRY_MARGIN_MS)
+            .is_none()
+    );
+    assert!(broker.expire(&open.label, late).is_none());
+    let answer = || {
+        broker.decide_in_chat(
+            "slow",
+            ApprovalOutcome::AllowedOnce,
+            late,
+            shown + ALLOW_DELAY,
+        )
+    };
+    let Resolution::Engine {
+        generation: 7,
+        id,
+        decision: Ok(decision),
+    } = answer().unwrap().resolution
+    else {
+        panic!("expected a signed answer")
+    };
+    assert_eq!(id, 81);
+    hoh_protocol::approval::verify_decision(&key, &request, &decision, late + 1).unwrap();
+    assert!(
+        hoh_protocol::approval::verify_decision(&key, &request, &decision, late + 300_000).is_err()
+    );
+    assert!(answer().is_err());
+    assert!(broker.pending_chat_approvals().is_empty());
+
+    // Delivery itself can be delayed by system sleep.
+    let mut slept = request.clone();
+    slept.approval_id = "slept".into();
+    assert!(
+        broker
+            .begin_engine(7, json!(82), "approval/request", json!(slept), late)
+            .is_err()
+    );
+    let Begun::Window(open) = broker
+        .begin_engine_in_chat(7, json!(82), "approval/request", json!(slept), late, shown)
+        .unwrap()
+    else {
+        panic!("expected an in-chat request");
+    };
+    assert!(open.wait_for_user);
+    broker.withdraw_chat("slept");
+    assert!(broker.pending_chat_approvals().is_empty());
+    assert!(
+        broker
+            .decide_in_chat(
+                "slept",
+                ApprovalOutcome::AllowedOnce,
+                late,
+                shown + ALLOW_DELAY
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn an_unanswered_window_cancels_with_a_valid_signature_before_the_deadline() {
     let broker = broker();
     let wd = json!({"sessionId":"window-main","path":"/home/u/x"});

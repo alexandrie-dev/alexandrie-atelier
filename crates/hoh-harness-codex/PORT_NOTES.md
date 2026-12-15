@@ -18,6 +18,8 @@ An accepted `turn/start` is not considered open until `turn/started`. If that no
 arrive within the request timeout, the adapter clears the pending turn and emits one `TurnFailed`
 event without replaying the submitted prompt. Terminal statuses are limited to `completed`,
 `failed`, `interrupted`, and `cancelled`; other or missing statuses become protocol failures.
+If Codex reports an error on an unsolicited interruption, the adapter passes that message
+to the chat. An explicit Stop and a planned goal suspension keep their usual behavior.
 
 Discovery exercises its read-only app-server methods. Because the adapter has no checked CLI
 version range and discovery does not start a chat, a successful probe reports `Unknown` compatibility

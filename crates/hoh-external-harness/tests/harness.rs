@@ -266,6 +266,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One permission question the window was asked.
 #[derive(Clone, Debug)]
 struct Asked {
+    wait_for_user: bool,
     tool: String,
     reason: String,
     headline: String,
@@ -276,6 +277,7 @@ struct Asked {
 #[derive(Clone, Copy)]
 enum Answer {
     Allow,
+    Cancel,
     Reject,
     /// Never answers a question whose details contain the text (the request ends only when it
     /// is withdrawn); allows the others.
@@ -420,6 +422,7 @@ async fn env_core(
     let (sink, mode) = (asked.clone(), answer.clone());
     ctx.on_waterfall::<ApprovalRequestEvent, Value, _>(move |request, next| {
         lock(&sink).push(Asked {
+            wait_for_user: request.wait_for_user,
             tool: request.tool_name.clone(),
             reason: request.reason.clone().unwrap_or_default(),
             headline: request
@@ -436,6 +439,7 @@ async fn env_core(
                 Answer::HangOn(text) if details.contains(text) => std::future::pending().await,
                 Answer::Allow | Answer::HangOn(_) => Ok(json!("allowed-once")),
                 Answer::Reject => Ok(json!("rejected")),
+                Answer::Cancel => Ok(json!("cancelled")),
                 Answer::Pass => next.run().await,
             }
         }
@@ -1252,6 +1256,7 @@ async fn a_harmless_command_is_asked_plainly_and_recorded_as_a_step() {
     turn(&agent, "run: ls").await;
     let asked = env.asked();
     assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].wait_for_user);
     assert_eq!(asked[0].tool, "bash");
     assert_eq!(asked[0].headline, "Stub asks to run: ls");
     assert_eq!(last_answer(&agent), "decision allow");
@@ -2015,6 +2020,20 @@ async fn without_an_answerer_a_permission_is_denied() {
     assert_eq!(last_answer(&agent), "decision deny");
     let (_, _, error) = results(&agent).pop().expect("result");
     assert_eq!(error["code"], "declined");
+    env.close().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_approval_declines_only_the_action_while_the_turn_is_live() {
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    env.set_answer(Answer::Cancel);
+    let agent = env.create("s-cancel-approval").await;
+    for prompt in ["run: ls", "delete: file.txt"] {
+        turn(&agent, prompt).await;
+        assert_eq!(last_answer(&agent), "decision deny");
+        assert_eq!(last_turn_end(&agent), json!({"kind": "completed"}));
+    }
     env.close().await;
 }
 

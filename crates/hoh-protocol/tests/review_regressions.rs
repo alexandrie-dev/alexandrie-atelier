@@ -14,6 +14,7 @@ fn request() -> HostApprovalRequest {
 }
 fn decision(request: &HostApprovalRequest) -> HostApprovalDecision {
     HostApprovalDecision {
+        renewed_expires_at: None,
         approval_id: request.approval_id.clone(),
         outcome: ApprovalOutcome::AllowedOnce,
         feedback: None,
@@ -70,6 +71,51 @@ fn every_signed_field_identity_hash_expiry_and_new_request_replay_are_checked() 
     wrong.approval_id = "wrong".into();
     assert!(verify_decision(&key(), &original, &wrong, original.expires_at - 1000).is_err());
 }
+
+#[test]
+fn renewal_is_authenticated_and_only_valid_for_the_waiting_tool() {
+    let mut tool = request();
+    tool.action = json!({"method":"approval/request","params":{
+        "sessionId":tool.session_id, "toolName":tool.tool_name,
+        "waitForUser": true, "supportsRejectionFeedback": true
+    }});
+    tool.action_hash = action_hash(&tool.action);
+    let late = tool.expires_at + 1_000_000;
+    let sign = |request: &HostApprovalRequest, expiry| {
+        let outcome = ApprovalOutcome::Rejected;
+        let feedback = "Use the project folder instead";
+        HostApprovalDecision {
+            approval_id: request.approval_id.clone(),
+            mac: decision_mac(&key(), request, &outcome, Some(feedback), Some(expiry)),
+            outcome,
+            feedback: Some(feedback.into()),
+            renewed_expires_at: Some(expiry),
+        }
+    };
+    let expiry = late + MAX_APPROVAL_LIFETIME_MS;
+    let answer = sign(&tool, expiry);
+    verify_decision(&key(), &tool, &answer, late).unwrap();
+    assert!(verify_decision(&key(), &tool, &answer, expiry).is_err());
+    assert!(verify_decision(&key(), &tool, &sign(&tool, expiry + 1), late).is_err());
+    let mut tampered = answer.clone();
+    tampered.renewed_expires_at = Some(expiry - 1);
+    assert!(verify_decision(&key(), &tool, &tampered, late).is_err());
+    let mut tampered = answer.clone();
+    tampered.feedback = Some("Different feedback".into());
+    assert!(verify_decision(&key(), &tool, &tampered, late).is_err());
+    tool.expires_at += 1;
+    assert!(verify_decision(&key(), &tool, &answer, late).is_err());
+    tool.action["params"]["waitForUser"] = json!(false);
+    tool.action_hash = action_hash(&tool.action);
+    assert!(verify_decision(&key(), &tool, &sign(&tool, expiry), late).is_err());
+
+    let privileged = request();
+    let mut answer = decision(&privileged);
+    answer.renewed_expires_at = Some(expiry);
+    answer.mac = decision_mac(&key(), &privileged, &answer.outcome, None, Some(expiry));
+    assert!(verify_decision(&key(), &privileged, &answer, late).is_err());
+}
+
 #[test]
 fn host_mode_requires_host_shapes_and_patterns() {
     let request = request();

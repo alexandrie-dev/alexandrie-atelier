@@ -4963,6 +4963,7 @@ async fn replay_codex_turn(frames: Vec<Value>) -> Vec<HarnessEvent> {
         let terminal = matches!(
             next,
             HarnessEvent::TurnCompleted { .. }
+                | HarnessEvent::TurnAborted { .. }
                 | HarnessEvent::TurnFailed { .. }
                 | HarnessEvent::SessionEnded { .. }
         );
@@ -4978,17 +4979,20 @@ async fn replay_codex_turn(frames: Vec<Value>) -> Vec<HarnessEvent> {
 #[tokio::test]
 async fn t3_codex_replay_accepts_unknown_error_info_and_preserves_provider_failure() {
     use serde_json::json;
-    let seen = replay_codex_turn(vec![replay_notification(
-        "turn/completed",
-        json!({"turn":{"id":"turn-stub","status":"failed","error":{
-            "message":"fixture provider failed", "codexErrorInfo":{"futureVariant":"opaque"}
-        }}}),
-    )])
-    .await;
-    assert!(
-        matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
-        if turn_id == "replay" && error.message == "fixture provider failed")
-    );
+    for status in ["failed", "interrupted", "cancelled"] {
+        let seen = replay_codex_turn(vec![replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":status,"error":{
+                "message":"fixture provider failed", "codexErrorInfo":{"futureVariant":"opaque"}
+            }}}),
+        )])
+        .await;
+        assert!(
+            matches!(seen.last(), Some(HarnessEvent::TurnFailed { turn_id, error })
+            if turn_id == "replay" && error.message == "fixture provider failed"),
+            "{status}: {seen:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -398,7 +398,9 @@ fn handle_event(
             };
             match begun {
                 Ok(Begun::Window(open)) if in_chat => {
-                    schedule_expiry(handle, approvals, open.label, open.view.expires_at);
+                    if !open.wait_for_user {
+                        schedule_expiry(handle, approvals, open.label, open.view.expires_at);
+                    }
                 }
                 Ok(Begun::Window(open)) => schedule_window(handle, approvals, open),
                 // Confirmed by the person a moment ago in the settings window: no second window.
@@ -1019,12 +1021,18 @@ pub async fn engine_request(
             .map_err(|message| crate::errors::engine_request_error(message, false))?;
         return Ok(json!({"provider": provider, "model": model, "restarting": true}));
     }
-    if matches!(method.as_str(), "app/engine-status" | "app/restart-engine") {
+    if matches!(
+        method.as_str(),
+        "app/engine-status" | "app/restart-engine" | "app/pending-approvals"
+    ) {
         if label != "main" {
             return Err(crate::errors::engine_request_error(
                 "The engine status is only available to the main window.".into(),
                 false,
             ));
+        }
+        if method == "app/pending-approvals" {
+            return Ok(json!(state.approvals.pending_chat_approvals()));
         }
         if method == "app/restart-engine" {
             return state

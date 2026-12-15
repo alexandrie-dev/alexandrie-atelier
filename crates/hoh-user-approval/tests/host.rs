@@ -69,6 +69,7 @@ fn signed(key: [u8; 32], outcome: ProtocolOutcome) -> Responder {
             .unwrap()
             .to_owned();
         let decision = HostApprovalDecision {
+            renewed_expires_at: None,
             approval_id: request.approval_id.clone(),
             outcome: outcome.clone(),
             feedback: None,
@@ -319,6 +320,7 @@ async fn second_install_is_rejected_and_replay_cannot_authorize_a_new_request() 
         let mut saved = lock(&saved);
         let answer = saved.get_or_insert_with(|| {
             serde_json::to_value(HostApprovalDecision {
+                renewed_expires_at: None,
                 approval_id: request.approval_id.clone(),
                 outcome: ProtocolOutcome::AllowedOnce,
                 feedback: None,
@@ -392,6 +394,63 @@ async fn invalid_mac_fails_closed_and_is_resolved_as_unavailable() {
         "unavailable"
     );
     assert_pair(agent.session(), ApprovalOutcome::Unavailable);
+    h.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_chat_tool_waits_past_the_deadline_and_stop_still_withdraws_it() {
+    let h = Harness::mounted().await;
+    let (key, key_hex) = key_pair(0x55);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let peer = Peer::new({
+        let entered = entered.clone();
+        let release = release.clone();
+        let allow = signed(key, ProtocolOutcome::AllowedOnce);
+        move |params, signal| {
+            assert_eq!(params["action"]["params"]["waitForUser"], true);
+            let release = release.clone();
+            let allow = allow.clone();
+            entered.notify_one();
+            Box::pin(async move {
+                release.notified().await;
+                allow(params, signal).await
+            })
+        }
+    });
+    h.service()
+        .install_host_mode(&key_hex, peer.clone())
+        .unwrap();
+    for (index, stop) in [false, true].into_iter().enumerate() {
+        let agent = h.open_agent();
+        let controller = AbortController::new();
+        let mut request = ApprovalRequest::new(agent.clone(), "bash");
+        request.wait_for_user = true;
+        request.signal = Some(controller.signal());
+        let pending = h.service().request(request);
+        entered.notified().await;
+        tokio::time::advance(std::time::Duration::from_secs(3_600)).await;
+        assert!(!lock(&peer.signals)[index].aborted());
+        assert_eq!(lock(&peer.notifications).len(), index * 2 + 1);
+        let expected = if stop {
+            controller.abort();
+            ApprovalOutcome::Cancelled
+        } else {
+            release.notify_one();
+            ApprovalOutcome::AllowedOnce
+        };
+        assert_eq!(pending.await.unwrap(), expected);
+        assert_pair(agent.session(), expected);
+        let notifications = lock(&peer.notifications);
+        assert_eq!(notifications.len(), index * 2 + 2);
+        let (method, resolved) = notifications.last().unwrap();
+        assert_eq!(*method, "approval.resolved");
+        assert_eq!(
+            resolved["approvalId"],
+            notifications[index * 2].1["approvalId"]
+        );
+        assert_eq!(resolved["outcome"], expected.as_str());
+    }
     h.close().await;
 }
 
@@ -770,6 +829,7 @@ async fn cross_session_host_decisions_fail_closed_and_do_not_poison_later_reques
                         .clone()
                 };
                 Ok(serde_json::to_value(HostApprovalDecision {
+                    renewed_expires_at: None,
                     approval_id: other.approval_id.clone(),
                     outcome: ProtocolOutcome::AllowedOnce,
                     feedback: None,

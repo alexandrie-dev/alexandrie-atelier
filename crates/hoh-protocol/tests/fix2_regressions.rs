@@ -158,6 +158,7 @@ fn dialog_text_and_expiry_admission_prevent_spoofing_and_unbounded_grants() {
     let now = req.expires_at - 1000;
     req.expires_at = now + 300001;
     let decision = HostApprovalDecision {
+        renewed_expires_at: None,
         approval_id: req.approval_id.clone(),
         outcome: ApprovalOutcome::AllowedOnce,
         feedback: None,

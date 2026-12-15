@@ -1832,6 +1832,44 @@ test('a later subscription retries a typed permanent history failure and publish
   }
 });
 
+for (const timing of ['before', 'after']) {
+  test(`reloaded chat restores live approvals ${timing} journal replay without reviving withdrawn requests`, async t => {
+    const engine = new FakeEngine();
+    const id = 'pending-on-reload';
+    engine.seed(id, 'Waiting', [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { id: 'target', source: { kind: 'user' }, content: [{ type: 'text', text: 'Work' }] }],
+      ['approval/asked', { id: 'waiting', toolName: 'bash', callId: 'call-1' }],
+    ]);
+    const snapshot = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    engine.pendingApprovals = () => { requested.resolve(); return snapshot.promise; };
+    const { client, host } = connect(engine, { loadRetries: 0 });
+    t.after(() => { host.stop(); client.close(); });
+    const read = () => client.call('orchestration.getThreadProjection', { threadId: id });
+    if (timing === 'after') await read();
+    else await client.call('server.getConfig', {});
+    await requested.promise;
+    engine.notify('approval.resolved', { approvalId: 'withdrawn', outcome: 'cancelled' });
+    snapshot.resolve(['withdrawn', 'waiting'].map(approvalId => ({
+      sessionId: id, approvalId, humanText: 'Allow?', expiresAt: 1,
+    })));
+    await snapshot.promise;
+    const shown = await read();
+    assert.deepEqual(shown.runtimeRequests.map(request => [request.id, request.status]), [['waiting', 'pending']]);
+    assert.equal(shown.runs.at(-1).status, 'waiting');
+    engine.askApproval(id, 'waiting', 'Duplicate');
+    assert.equal((await read()).runtimeRequests.length, 1);
+    if (timing === 'before') {
+      await client.call('orchestration.dispatchCommand', { type: 'runtime-request.respond', commandId: 'restored', threadId: id, requestId: 'waiting', decision: 'decline' });
+      assert.deepEqual(engine.decisions, [{ approvalId: 'waiting', outcome: 'rejected' }]);
+    } else {
+      engine.setStatus('restarting');
+      assert(!(await read()).runtimeRequests.some(request => request.status === 'pending'));
+    }
+  });
+}
+
 test('a cold conversation publishes an approval even while its access read never returns', async () => {
   const engine = new FakeEngine();
   engine.seed('cold-pending', 'Cold pending', []);

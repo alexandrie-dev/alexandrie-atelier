@@ -237,7 +237,7 @@ export type FileAttachmentRef = { "attachmentId": string; "name": string; "bytes
 
 export type FileTag = "file";
 
-export type HostApprovalDecision = { "approvalId": string; "outcome": ApprovalOutcome; "feedback"?: string; "mac": string; };
+export type HostApprovalDecision = { "approvalId": string; "outcome": ApprovalOutcome; "feedback"?: string; "renewedExpiresAt"?: number; "mac": string; };
 
 export type HostApprovalRequest = { "sessionId": string; "toolName": string; "callId"?: string; "reason"?: string; "details"?: string; "approvalId": string; "risk": Risk; "humanText": string; "actionHash": string; "expiresAt": number; "action": unknown; };
 

@@ -311,6 +311,7 @@ interface ListedBinding {
 }
 function newSessionInventory() {
   return {
+    restoringApprovals: undefined as Set<string> | null | undefined,
     checks: new WeakMap<ThreadModel, ListedBinding>(),
     queue: new Map<ThreadModel, ListedBinding>(),
     readers: 0,
@@ -2439,6 +2440,21 @@ export class HohHost {
         inventoryChanged = true;
       }
     }
+    // Restore only after inventory has created the cold threads, so the first
+    // notification cannot turn an existing conversation into a new, empty chat.
+    if (inventory.restoringApprovals === undefined && this.engine.pendingApprovals) {
+      const resolved = inventory.restoringApprovals = new Set<string>();
+      void this.engine.pendingApprovals().then(pending => {
+        if (this.stopped || processGeneration !== this.accessProcessGeneration || inventory !== this.sessionInventory) return;
+        for (const params of pending) {
+          if (resolved.has(params.approvalId)) continue;
+          // A live tool prompt is authoritative even if history already inferred a stop.
+          this.threads.get(params.sessionId)?.setRunning(true, this.now());
+          this.onNotification({ method: 'approval.pending', params });
+        }
+      }).catch(() => { /* Older hosts only support live delivery. */ })
+        .finally(() => { inventory.restoringApprovals = null; });
+    }
     onInventory?.();
     // The headers are authoritative independently of the slower per-chat access reads.
     for (const session of sessions) {
@@ -3295,6 +3311,7 @@ export class HohHost {
         return;
       }
       case 'approval.resolved':
+        this.sessionInventory.restoringApprovals?.add(params.approvalId);
         for (const thread of this.threads.values()) if (thread.approvalResolved(params, at)) this.changed(thread.id);
         return;
       case 'user-question.cancelled': {
@@ -3416,7 +3433,7 @@ export class HohHost {
     this.configChanged();
     for (const thread of this.threads.values()) {
       thread.clearDelegatedWakes();
-      if (thread.cancelDeferredRequests(this.now())) this.changed(thread.id);
+      if (thread.cancelEngineRequests(this.now())) this.changed(thread.id);
       if (thread.updatePersistenceWarning('interrupted', this.now())) {
         this.changed(thread.id);
         const warning = readDurabilityWarning(this.threadMetadata.get(thread.id).durabilityWarning);

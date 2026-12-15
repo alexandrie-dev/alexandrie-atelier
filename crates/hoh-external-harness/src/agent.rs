@@ -2884,7 +2884,7 @@ impl TurnLog {
                 } else {
                     TurnOutcome::Failed(HarnessFailure::new(
                         code::HARNESS,
-                        "the harness stopped the turn on its own",
+                        "The turn was interrupted without a reported reason.",
                     ))
                 });
             }
@@ -3853,6 +3853,7 @@ async fn answer_approval(
                 }
                 request.display_reason = Some(headline);
                 request.signal = Some(signal.clone());
+                request.wait_for_user = true;
                 // This policy requires a separate allow for every guarded native item.
                 let can_allow_for_session = agent.shared.config.policy.approval
                     != ApprovalMode::Never
@@ -3875,6 +3876,17 @@ async fn answer_approval(
                         ApprovalOutcome::Rejected
                         | ApprovalOutcome::Unavailable
                         | ApprovalOutcome::AllowedForSession => Some(ApprovalDecision::Deny),
+                        // An expired or dismissed command prompt from an older host must
+                        // not interrupt the entire turn. Actual Stop and withdrawal are
+                        // handled by the request signal below.
+                        ApprovalOutcome::Cancelled
+                            if matches!(
+                                action,
+                                HarnessAction::Command { .. } | HarnessAction::FileChange { .. }
+                            ) =>
+                        {
+                            Some(ApprovalDecision::Deny)
+                        }
                         ApprovalOutcome::Cancelled => None,
                     },
                     Err(error) => {

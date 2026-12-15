@@ -2278,7 +2278,7 @@ export class ThreadModel {
 
   /** History ended without the closing event of its last turn and the engine is not working on it. */
   settleUnfinished(at = Date.now()) {
-    if (this.engineRunning) return;
+    if (this.engineRunning || this.hasPendingApproval()) return;
     const journalRun = this.executor === 'kimi' ? this.kimiTurnRun(null) : null;
     const run = journalRun ?? this.currentRun();
     if (run && (run.status === 'running' || run.status === 'waiting')) {
@@ -2428,11 +2428,11 @@ export class ThreadModel {
     return true;
   }
 
-  cancelDeferredRequests(at: number) {
+  cancelEngineRequests(at: number) {
     let changed = false;
-    for (const id of this.deferredRequestIds) {
-      const request = this.pendingRequest(id);
-      if (!request) continue;
+    for (const request of this.requests) {
+      if (request.status !== 'pending' || request.messageQuestions) continue;
+      const id = request.id;
       const closed = request.kind === 'user_input' || request.kind === 'secret'
         ? this.questionClosed(id, null, at)
         : this.approvalResolved({ approvalId: id }, at);

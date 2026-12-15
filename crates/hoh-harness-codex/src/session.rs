@@ -2632,16 +2632,12 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
         .and_then(Value::as_str)
         .unwrap_or("unknown");
     let unsupported = !matches!(status, "completed" | "failed" | "interrupted" | "cancelled");
-    let failure = || {
-        HarnessFailure::new(
-            code::HARNESS,
-            params
-                .pointer("/turn/error/message")
-                .or_else(|| params.pointer("/error/message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Codex turn failed"),
-        )
-    };
+    let message = params
+        .pointer("/turn/error/message")
+        .or_else(|| params.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    let failure = || HarnessFailure::new(code::HARNESS, message.unwrap_or("Codex turn failed"));
     let terminal_failure = || {
         if unsupported {
             HarnessFailure::new(
@@ -2685,7 +2681,13 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
             }
             state.goal.interrupting = None;
             let stopped = matches!(status, "interrupted" | "cancelled");
-            let interrupted = stopped && !state.goal.suspending;
+            // Preserve a reason supplied by Codex on an unsolicited interruption.
+            // User Stop and an intentional goal handoff keep their normal semantics.
+            let reported_failure = stopped
+                && !state.goal.suspending
+                && !state.interrupt_requested
+                && message.is_some();
+            let interrupted = stopped && !state.goal.suspending && !reported_failure;
             state.native_turn = None;
             state.turn_opened = false;
             state.interrupt_sent = false;
@@ -2718,7 +2720,7 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
                     state.goal.next_hold += 1;
                     let hold = state.goal.next_hold;
                     state.goal.hold = Some(hold);
-                    if status == "failed" || unsupported {
+                    if status == "failed" || reported_failure {
                         state.goal.activation_error = Some(terminal_failure());
                     }
                     if interrupted {
@@ -2738,8 +2740,8 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
                         state.hoh_turn.take(),
                         interrupted,
                         None,
-                        if unsupported {
-                            Some(terminal_failure())
+                        if reported_failure {
+                            Some(failure())
                         } else {
                             activation_error
                         },

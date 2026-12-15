@@ -176,8 +176,11 @@ CARGO_TARGET_DIR=/mnt/toshiba/alexandrie/hoh/target-w4. Приостановле
 - В режиме host запрос обходит цепочку answerer'ов: `approval.pending` → обратный запрос
   `approval/request {approvalId,risk,humanText,actionHash,reason,expiresAt,…}` через `HostApprovalPeer` →
   `hoh_protocol::approval::verify_decision` (HMAC-SHA256, срок, совпадение id) → `approval.resolved`.
-  Любая ошибка/неверный mac/ответ после срока → `unavailable` (fail-closed); 5 минут → `cancelled`
-  (сигнал уходит транспорту); abort хода → `cancelled`. Новый `approvalId` на каждый запрос, поэтому
+  При ошибке, неверном MAC или просроченной подписи результатом будет `unavailable`.
+  Обычный запрос отменяется через пять минут. Для инструмента внешнего исполнителя с
+  `waitForUser` и сигналом отмены хода движок сначала отправляет `approval/request`,
+  затем публикует `approval.pending`. Отложенный ответ получает свежую подпись.
+  Остановка хода отменяет ожидание в обоих случаях. Новый `approvalId` на каждый запрос, поэтому
   повтор прежнего ответа новое подтверждение не авторизует. `humanText` строится из `displayReason.en`
   или из имени инструмента; текст модели (`reason`) в него не попадает.
 - GLUE-SHIM(2b): трейт `HostApprovalPeer` — сервер JSON-RPC реализует его и вызывает `install_host_mode`

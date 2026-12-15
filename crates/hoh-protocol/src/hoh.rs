@@ -967,6 +967,14 @@ pub struct HostApprovalDecision {
     )]
     #[schemars(required)]
     pub feedback: Option<SecretString>,
+    /// Fresh signature deadline for a tool decision made in a still-open chat.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    #[schemars(required, range(min = 1, max = 9007199254740991u64))]
+    pub renewed_expires_at: Option<u64>,
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
     pub mac: String,
 }

@@ -83,6 +83,7 @@ fn real_stub_rejects_bad_mac_then_accepts_the_native_broker_mac() {
     assert_eq!(method, "approval/request");
     let request: HostApprovalRequest = serde_json::from_value(params).unwrap();
     let invalid = HostApprovalDecision {
+        renewed_expires_at: None,
         approval_id: request.approval_id,
         outcome: ApprovalOutcome::AllowedOnce,
         feedback: None,

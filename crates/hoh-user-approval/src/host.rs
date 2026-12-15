@@ -14,7 +14,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const HOST_APPROVAL_LIFETIME: Duration = Duration::from_secs(300);
+const HOST_APPROVAL_LIFETIME: Duration =
+    Duration::from_millis(hoh_protocol::approval::MAX_APPROVAL_LIFETIME_MS);
 const HOST_APPROVAL_TIMEOUT_CODE: &str = "HOST_APPROVAL_EXPIRED";
 
 /// GLUE-SHIM(2b): the SDK JSON-RPC transport implements this without creating a
@@ -67,35 +68,23 @@ impl HostApprovalMode {
         request: HostApprovalRequest,
         signal: Option<&AbortSignal>,
     ) -> ApprovalAnswer {
-        let can_allow_for_session = hoh_protocol::approval::offers_session_approval(&request);
-        let pending = ApprovalPending {
-            approval_id: request.approval_id.clone(),
-            session_id: request.session_id.clone(),
-            risk: request.risk.clone(),
-            human_text: request.human_text.clone(),
-            expires_at: request.expires_at,
-            details: if can_allow_for_session && request.tool_name == "edit_file" {
-                request.details.clone()
-            } else {
-                None
-            },
-            can_allow_for_session,
-            supports_rejection_feedback: hoh_protocol::approval::offers_rejection_feedback(
-                &request,
-            ),
-        };
-        if let Err(error) = self.notify("approval.pending", &pending) {
+        let pending = ApprovalPending::from(&request);
+        let wait_for_user = hoh_protocol::approval::waits_for_user(&request);
+        if !wait_for_user && let Err(error) = self.notify("approval.pending", &pending) {
             context.logger().warn(format!(
                 "host approval pending notification failed: {error}"
             ));
             return ApprovalOutcome::Unavailable.into();
         }
 
-        let mut deadline = match deadline(
-            signal,
-            HOST_APPROVAL_LIFETIME.as_millis() as f64,
-            HOST_APPROVAL_TIMEOUT_CODE,
-        ) {
+        // Zero keeps the upstream abort signal without starting a timer. The
+        // host signs a fresh, short-lived decision when the person answers.
+        let timeout_ms = if wait_for_user {
+            0.0
+        } else {
+            HOST_APPROVAL_LIFETIME.as_millis() as f64
+        };
+        let mut deadline = match deadline(signal, timeout_ms, HOST_APPROVAL_TIMEOUT_CODE) {
             Ok(deadline) => deadline,
             Err(error) => {
                 context
@@ -124,6 +113,18 @@ impl HostApprovalMode {
         let answer = self
             .peer
             .request("approval/request", params, Some(deadline.signal.clone()));
+        // Register a long-lived prompt in the native broker before publishing the card.
+        // A reloading renderer can then always recover it from the broker snapshot.
+        if wait_for_user && let Err(error) = self.notify("approval.pending", &pending) {
+            context.logger().warn(format!(
+                "host approval pending notification failed: {error}"
+            ));
+            return self.finish(
+                context,
+                &request.approval_id,
+                ApprovalOutcome::Unavailable.into(),
+            );
+        }
         let reply = tokio::select! {
             biased;
             _ = deadline.signal.cancelled() => ApprovalOutcome::Cancelled.into(),
@@ -278,6 +279,9 @@ fn build_request(
     }
     if let Some(reason) = &reason {
         params.insert("reason".into(), Value::String(reason.clone()));
+    }
+    if approval.wait_for_user && approval.signal.is_some() {
+        params.insert("waitForUser".into(), Value::Bool(true));
     }
     if approval.can_allow_for_session {
         params.insert("canAllowForSession".into(), Value::Bool(true));
