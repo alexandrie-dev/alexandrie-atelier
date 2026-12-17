@@ -85,6 +85,25 @@ engine.append(approvalSession, 'user/message', { id: 'approval-user', source: { 
 engine.append(approvalSession, 'turn/start', { turn: 1 });
 const browser = await chromium.launch({ executablePath: process.env.HOH_CHROMIUM ?? '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-gpu', '--disable-background-networking'] });
 try {
+  const restored = await open(browser, engine, 1200, 900, '/hoh-local/history-long', {
+    'hoh.timeline-position.v1:hoh-local%3Ahistory-long': JSON.stringify({
+      rowId: 'msg-early-user', offsetWithinRow: 0, atEnd: false,
+    }),
+  });
+  try {
+    const earlier = restored.page.getByText('Earliest history question', { exact: true });
+    const latest = restored.page.getByText('Most recent history answer', { exact: true });
+    const error = restored.page.getByText('Something went wrong.', { exact: true });
+    await earlier.or(error).waitFor();
+    assert(await earlier.isVisible(), restored.problems.join('\n'));
+    assert.equal(await latest.count(), 0);
+    await restored.page.getByRole('button', { name: 'Return to latest' }).click();
+    await latest.or(error).waitFor();
+    assert(await latest.isVisible(), restored.problems.join('\n'));
+    assert.deepEqual(restored.problems, []);
+    assert.equal(await earlier.count(), 0);
+    console.log('Restoring an earlier fragment and returning to the live timeline passed');
+  } finally { restored.off(); await restored.context.close(); }
   const { page, context, off, problems } = await open(browser, engine, 1200, 900, '/hoh-local/history-one');
   try {
     await page.getByText('Question for History one', { exact: true }).waitFor();
@@ -144,7 +163,7 @@ try {
     emit('approval/asked', { id: 'approval-report', toolName: 'edit_file', callId: 'report-write' });
     engine.emit('approval.pending', { sessionId: approvalSession.id, approvalId: 'approval-report', humanText: 'Allow writing report.txt?', risk: 'unassessed', expiresAt: Date.now() + 60_000 });
     await approval.page.getByText('Allow writing report.txt?', { exact: true }).first().waitFor();
-    await approval.page.getByRole('button', { name: 'Approve', exact: true }).click();
+    await approval.page.getByRole('button', { name: 'Allow once', exact: true }).click();
     const deadline = setTimeout(() => engine.rejectApprovalDecision(new Error('Approval decision not dispatched')), 5_000);
     try { await engine.approvalDecisionReceived; } finally { clearTimeout(deadline); }
     assert.deepEqual(engine.approvalDecisions, [{ approvalId: 'approval-report', outcome: 'allowed-once' }]);

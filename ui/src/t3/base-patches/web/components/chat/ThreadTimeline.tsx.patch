@@ -127,12 +127,12 @@
 +      setLiveWindowBoundary({ threadKey: activeThreadKey!, ordinal: liveCursorOrdinal });
 +  }, [windowEntryId, activeThreadKey, liveWindowBoundary, liveBoundaryOrdinal, liveCursorOrdinal]);
 +  const windowEnd = windowEntryId === null ? -1 : addressedWindowEnd(visibleTurnItems, windowEntryId);
-+  const liveVisibleItems = liveBoundaryOrdinal === null
-+    ? visibleTurnItems
-+    : visibleTurnItems.filter(({ item }) => item.ordinal >= liveBoundaryOrdinal);
-+  const timelineItems = windowEnd >= 0
-+    ? visibleTurnItems.slice(0, addressedTurnEnd(visibleTurnItems, windowEnd))
-+    : liveVisibleItems;
++  // The incremental projection uses array identity to detect new history during render.
++  const timelineItems = useMemo(() => {
++    if (windowEnd >= 0) return visibleTurnItems.slice(0, addressedTurnEnd(visibleTurnItems, windowEnd));
++    if (liveBoundaryOrdinal === null) return visibleTurnItems;
++    return visibleTurnItems.filter(({ item }) => item.ordinal >= liveBoundaryOrdinal);
++  }, [visibleTurnItems, windowEnd, liveBoundaryOrdinal]);
 +  const liveHistoryControls = timelineProps.historyControls;
 +  const windowHistoryControls = windowEntryId !== null && liveHistoryControls
 +    ? {
