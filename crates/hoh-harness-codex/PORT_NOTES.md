@@ -35,6 +35,11 @@ read-only sandbox if the policy requires it. When Supervised is unavailable, the
 allowed preset before sending. A native rejection that arrives after discovery keeps the provider's
 diagnostic and asks the user to choose an allowed mode.
 
+Full access keeps MCP elicitations enabled so the adapter can return the same
+`accept` response as the Approve button for a verified active turn. Other modes,
+including a managed fallback to Supervised, still ask the user. User questions
+and secret requests follow their own paths.
+
 ## Subagents
 
 The adapter records the children of the current thread from Codex collaboration items

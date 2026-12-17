@@ -196,7 +196,9 @@ fn main() {
     let requirements = match scenario.as_str() {
         "managed-permissions" => json!({"allowedSandboxModes":["read-only","workspace-write"]}),
         "managed-read-only" => json!({"allowedSandboxModes":["read-only"]}),
-        "managed-approval" => json!({"allowedApprovalPolicies":["untrusted","on-request"]}),
+        "managed-approval" | "mcp-managed" => {
+            json!({"allowedApprovalPolicies":["untrusted","on-request"]})
+        }
         "managed-incompatible" => json!({
             "allowedSandboxModes":["read-only","workspace-write"],
             "allowedApprovalPolicies":["never"]
@@ -1507,7 +1509,7 @@ fn main() {
                     send(
                         json!({"id":"mcp-omitted","method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","message":"Allow fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
                     );
-                } else if scenario == "mcp-null" {
+                } else if matches!(scenario.as_str(), "mcp-null" | "mcp-managed") {
                     send(
                         json!({"id":909,"method":"mcpServer/elicitation/request","params":{"serverName":"fixture","threadId":"thread-stub","turnId":null,"message":"Allow fixture?","mode":"form","requestedSchema":{"type":"object","properties":{}}}}),
                     );

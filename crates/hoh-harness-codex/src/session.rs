@@ -1961,6 +1961,7 @@ fn cancelled_result(method: &str) -> Value {
 async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, params: Value) {
     enum Registration {
         Event(HarnessEvent),
+        AcceptElicitation,
         CancelStandalone,
         InvalidToolInput(&'static str),
     }
@@ -2222,6 +2223,14 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                         },
                     )
                 }
+                // Use the effective mode after managed policy resolution. The request
+                // still has to pass the thread, turn and duplicate ID checks above.
+                "mcpServer/elicitation/request"
+                    if inner.mode.get().is_some_and(|mode| mode.access == AccessMode::Full) =>
+                {
+                    state.server_seen.insert(request_id.clone(), context);
+                    return Ok(Registration::AcceptElicitation);
+                }
                 "mcpServer/elicitation/request" => (
                     ServerRequestKind::McpElicitation,
                     HarnessEvent::ApprovalRequested {
@@ -2259,6 +2268,15 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
     };
     match registered {
         Ok(Registration::Event(event)) => emit_event(inner, event).await,
+        Ok(Registration::AcceptElicitation) => {
+            if let Err(error) = inner
+                .supervisor
+                .send(&json!({"id":id,"result":{"action":"accept"}}))
+                .await
+            {
+                protocol_violation(inner, error.message).await;
+            }
+        }
         Ok(Registration::CancelStandalone) => {
             let _ = inner
                 .supervisor

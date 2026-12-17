@@ -3202,15 +3202,23 @@ async fn resolved_ids_are_unambiguous_for_the_lifetime_of_the_app_server_process
 }
 
 #[tokio::test]
-async fn mcp_elicitation_accepts_schema_exact_omitted_and_null_turn_ids() {
-    for (scenario, native_id) in [
-        ("mcp-omitted", Value::String("mcp-omitted".into())),
-        ("mcp-null", Value::from(909)),
+async fn mcp_elicitation_only_auto_accepts_in_effective_full_access() {
+    for (scenario, native_id, access, expect_prompt) in [
+        (
+            "mcp-omitted",
+            json!("mcp-omitted"),
+            AccessMode::Confirm,
+            true,
+        ),
+        ("mcp-null", json!(909), AccessMode::Confirm, true),
+        ("mcp-managed", json!(909), AccessMode::Full, true),
+        ("mcp-omitted", json!("mcp-omitted"), AccessMode::Full, false),
+        ("mcp-null", json!(909), AccessMode::Full, false),
     ] {
         let temp = TempDir::new().unwrap();
         let (harness, log) = harness(&temp, scenario);
         let mut started = harness
-            .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+            .start_with_access(start_params(&temp, None), access)
             .await
             .unwrap();
         started
@@ -3223,36 +3231,35 @@ async fn mcp_elicitation_accepts_schema_exact_omitted_and_null_turn_ids() {
             })
             .await
             .unwrap();
-        let request_id = loop {
-            if let HarnessEvent::ApprovalRequested {
-                request_id,
-                action: hoh_external_harness::HarnessAction::Tool { name, .. },
-                ..
-            } = event(&mut started.events).await
-            {
-                assert_eq!(name, "mcp-elicitation");
-                break request_id;
-            }
-        };
-        started
-            .session
-            .respond(RespondParams {
-                session_id: "hoh-session".into(),
-                request_id,
-                response: HarnessResponse::Approval {
-                    decision: ApprovalDecision::Allow,
-                },
-            })
-            .await
-            .unwrap();
+        let mut prompted = false;
         loop {
-            if matches!(
-                event(&mut started.events).await,
-                HarnessEvent::TurnCompleted { .. }
-            ) {
-                break;
+            match event(&mut started.events).await {
+                HarnessEvent::ApprovalRequested {
+                    request_id,
+                    action: hoh_external_harness::HarnessAction::Tool { name, .. },
+                    ..
+                } => {
+                    assert!(expect_prompt, "{scenario} prompted in Full access");
+                    assert!(!prompted);
+                    prompted = true;
+                    assert_eq!(name, "mcp-elicitation");
+                    started
+                        .session
+                        .respond(RespondParams {
+                            session_id: "hoh-session".into(),
+                            request_id,
+                            response: HarnessResponse::Approval {
+                                decision: ApprovalDecision::Allow,
+                            },
+                        })
+                        .await
+                        .unwrap();
+                }
+                HarnessEvent::TurnCompleted { .. } => break,
+                _ => {}
             }
         }
+        assert_eq!(prompted, expect_prompt, "{scenario}");
         assert!(lines(&log).iter().any(|line| {
             line.get("id") == Some(&native_id)
                 && line.pointer("/result/action").and_then(Value::as_str) == Some("accept")
@@ -3265,7 +3272,7 @@ async fn standalone_mcp_elicitation_without_an_active_turn_is_cancelled_on_its_e
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "mcp-no-active");
     let mut started = harness
-        .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+        .start_with_access(start_params(&temp, None), AccessMode::Full)
         .await
         .unwrap();
     started
@@ -3309,7 +3316,7 @@ async fn standalone_mcp_elicitation_rejects_foreign_thread_and_stale_supplied_tu
         let temp = TempDir::new().unwrap();
         let (harness, log) = harness(&temp, scenario);
         let mut started = harness
-            .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+            .start_with_access(start_params(&temp, None), AccessMode::Full)
             .await
             .unwrap();
         started
