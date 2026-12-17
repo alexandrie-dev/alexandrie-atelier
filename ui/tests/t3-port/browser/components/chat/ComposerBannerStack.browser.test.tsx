@@ -19,6 +19,31 @@ function notice(title: string, group?: ComposerBannerStackItem["group"]): Compos
   return { id: title, variant: "default", icon: <InfoIcon />, title, ...(group ? { group } : {}) };
 }
 
+it("keeps the banner content width stable across a one-pixel vertical overflow", async () => {
+  const banner = (height: number) => (
+    <ComposerBanner.Scroll style={{ width: 684, maxHeight: height }}>
+      <div data-testid="content" style={{ height: 199 }} />
+    </ComposerBanner.Scroll>
+  );
+  await using screen = await render(banner(199));
+  const content = screen.getByTestId("content").element();
+  const viewport = content.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  const width = content.getBoundingClientRect().width;
+  expect(width).toBeGreaterThan(0);
+  expect(viewport.scrollHeight).toBe(viewport.clientHeight);
+
+  // Changing the text width here can rewrap the options and reverse the overflow decision.
+  await screen.rerender(banner(198));
+  await vi.waitFor(() => expect(viewport.hasAttribute("data-has-overflow-y")).toBe(true));
+  expect(content.getBoundingClientRect().width).toBe(width);
+  viewport.scrollTop = 1;
+  expect(viewport.scrollTop).toBe(1);
+
+  await screen.rerender(banner(199));
+  await vi.waitFor(() => expect(viewport.hasAttribute("data-has-overflow-y")).toBe(false));
+  expect(content.getBoundingClientRect().width).toBe(width);
+});
+
 it("puts machine notices first, whatever order the notices arrive in", async () => {
   await using screen = await render(
     <ComposerBannerStack items={[notice("Branch changed"), notice("Offline", "environment")]} />,

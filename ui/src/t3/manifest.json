@@ -183,6 +183,7 @@
       "web/components/T3AppIcon.tsx": "значок приложения T3 не берём: на его месте эмблема HoH; файл T3 ссылается на картинку вне apps/web/src"
     },
     "patched": {
+      "web/components/chat/ComposerBanner.tsx": "постоянный отступ под полосу прокрутки предотвращает зацикливание замеров при переносе текста",
       "web/components/ProjectFavicon.tsx": "значок встроенной папки чатов доступен до загрузки каталога произвольных значков",
       "web/components/chat/useTallEnoughToFold.ts": "высота сворачиваемых сообщений проверяется общей подпиской после раскладки",
       "web/routes/_chat.settings.appearance.tsx": "редактор оформления загружается при переходе",

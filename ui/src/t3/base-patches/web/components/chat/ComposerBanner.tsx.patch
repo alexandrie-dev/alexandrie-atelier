@@ -1,0 +1,7 @@
+--- a/web/components/chat/ComposerBanner.tsx
++++ b/web/components/chat/ComposerBanner.tsx
+@@ -259,2 +259,2 @@
+-      {}
+-      <div className="[[data-has-overflow-y]>&]:pe-2">{children}</div>
++      {/* Reserve the scrollbar space even when hidden so measuring overflow cannot rewrap the text. */}
++      <div className="pe-2">{children}</div>

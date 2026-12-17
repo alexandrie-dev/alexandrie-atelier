@@ -348,6 +348,7 @@ Tailwind прежней оболочки её не сканирует (`@source 
 | `web/components/settings/SettingsScopeContext.tsx` | правка (`ui/src/t3/base-patches/web/components/settings/SettingsScopeContext.tsx.patch`) | не запрашивает неподдерживаемый файл настроек проекта через projects.readFile |
 | `web/state/projectClones.ts` | правка (`ui/src/t3/base-patches/web/state/projectClones.ts.patch`) | скрытая функция возвращает пустое состояние без неподдерживаемой подписки |
 | `web/state/device.ts` | правка (`ui/src/t3/base-patches/web/state/device.ts.patch`) | скрытая функция возвращает пустое состояние без неподдерживаемой подписки |
+| `web/components/chat/ComposerBanner.tsx` | правка (`ui/src/t3/base-patches/web/components/chat/ComposerBanner.tsx.patch`) | Отступ под полосу прокрутки остаётся постоянным, чтобы при измерении высоты не менялись переносы текста. |
 | `web/appInit.tsx` | правка (`ui/src/t3/base-patches/web/appInit.tsx.patch`) | не запускает скрытый просмотр устройств и неподдерживаемую подписку на них |
 | `web/components/settings/ArchivedThreadsPanel.tsx` | правка (`ui/src/t3/base-patches/web/components/settings/ArchivedThreadsPanel.tsx.patch`) | в архиве удаление обозначено Coming Soon до поддержки движком |
 

@@ -256,8 +256,8 @@ function Scroll({ className, children, ...props }: ComponentProps<typeof ScrollA
       className={cn("h-auto max-h-[min(24rem,40dvh)]", className)}
       {...props}
     >
-      {}
-      <div className="[[data-has-overflow-y]>&]:pe-2">{children}</div>
+      {/* Reserve the scrollbar space even when hidden so measuring overflow cannot rewrap the text. */}
+      <div className="pe-2">{children}</div>
     </ScrollArea>
   );
 }
