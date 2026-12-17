@@ -225,7 +225,7 @@ struct HostReply {
 
 #[derive(Clone)]
 enum ServerRequestKind {
-    CommandOrFile { can_allow_for_session: bool },
+    CommandOrFile { session_reply: Option<&'static str> },
     Permissions { requested: Value },
     Question { ids: Vec<String> },
     SecretFile,
@@ -238,8 +238,8 @@ impl ServerRequestKind {
         matches!(
             self,
             Self::CommandOrFile {
-                can_allow_for_session: true
-            }
+                session_reply: Some(_)
+            } | Self::Permissions { .. }
         )
     }
 }
@@ -280,6 +280,10 @@ impl PromptSample {
 struct State {
     host: HashMap<u64, HostReply>,
     server: HashMap<String, ServerRequest>,
+    // Codex remembers individual commands and paths. Like T3, also remember
+    // the action kind per native thread, including separate subagent threads.
+    // Changing access mode or restarting creates a fresh session.
+    session_approvals: HashSet<(String, &'static str)>,
     /// Native ids accepted during this app-server process, including requests the human already
     /// answered. `serverRequest/resolved` has no turn id, so reuse across turns is ambiguous and
     /// must fail closed rather than letting a late notification resolve a newer request.
@@ -1531,6 +1535,18 @@ impl HarnessSession for CodexSession {
             })
     }
 
+    fn has_session_approval(&self, session_id: &str, request_id: &str) -> bool {
+        let state = lock(&self.inner.state);
+        state.hoh_session_id == session_id
+            && state.server.get(request_id).is_some_and(|pending| {
+                pending.kind.offers_session_approval()
+                    && request_is_current(&state, &pending.context)
+                    && state
+                        .session_approvals
+                        .contains(&(pending.context.thread_id.clone(), pending.method))
+            })
+    }
+
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
         let session = Arc::new(Self {
             inner: self.inner.clone(),
@@ -1583,12 +1599,17 @@ impl HarnessSession for CodexSession {
             };
             let result = match (pending.kind, params.response) {
                 (
-                    ServerRequestKind::CommandOrFile { .. },
+                    ServerRequestKind::CommandOrFile { session_reply },
                     HarnessResponse::Approval { decision },
                 ) => {
                     let decision = match decision {
                         ApprovalDecision::Allow => "accept",
-                        ApprovalDecision::AllowForSession => "acceptForSession",
+                        ApprovalDecision::AllowForSession => {
+                            lock(&session.inner.state)
+                                .session_approvals
+                                .insert((pending.context.thread_id, pending.method));
+                            session_reply.expect("checked session approval")
+                        }
                         ApprovalDecision::Deny => "decline",
                     };
                     json!({"decision":decision})
@@ -1597,7 +1618,13 @@ impl HarnessSession for CodexSession {
                     ServerRequestKind::Permissions { requested },
                     HarnessResponse::Approval { decision },
                 ) => {
-                    json!({"permissions": if decision == ApprovalDecision::Allow {requested} else {json!({})}, "scope":"turn"})
+                    // A permission grant covers just the requested permissions.
+                    let scope = if decision == ApprovalDecision::AllowForSession {
+                        "session"
+                    } else {
+                        "turn"
+                    };
+                    json!({"permissions": if decision == ApprovalDecision::Deny {json!({})} else {requested}, "scope":scope})
                 }
                 (ServerRequestKind::Question { ids }, HarnessResponse::Answer { answers }) => {
                     let mut output = Map::new();
@@ -2020,14 +2047,18 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             );
                         }
                     }
+                    // Even when the server only accepts a one-shot reply, Atelier can
+                    // apply the user's command decision to later ordinary commands.
+                    let decisions = &params["availableDecisions"];
+                    let offers = |name: &str| decisions.as_array().is_some_and(|values| values.iter().any(|value| value == name));
+                    let native_session = decisions.is_null() || offers("acceptForSession");
                     let can_allow_for_session = (params["kind"].is_null() || params["kind"] == "command")
                         && params["networkApprovalContext"].is_null()
                         && params["additionalPermissions"].is_null()
-                        && params["availableDecisions"].as_array().is_some_and(|decisions| {
-                            decisions.iter().any(|decision| decision == "acceptForSession")
-                        });
+                        && (native_session || offers("accept"));
+                    let reply = if native_session { "acceptForSession" } else { "accept" };
                     (
-                        ServerRequestKind::CommandOrFile { can_allow_for_session },
+                        ServerRequestKind::CommandOrFile { session_reply: can_allow_for_session.then_some(reply) },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
                             item_id: approval_item,
@@ -2065,7 +2096,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             })
                         });
                     (
-                        ServerRequestKind::CommandOrFile { can_allow_for_session },
+                        ServerRequestKind::CommandOrFile { session_reply: can_allow_for_session.then_some("acceptForSession") },
                         HarnessEvent::ApprovalRequested {
                             request_id: request_id.clone(),
                             item_id: approval_item,
@@ -2088,9 +2119,7 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
                             request_id: request_id.clone(),
                             item_id: approval_item,
                             action: HarnessAction::Permission {
-                                description: reason
-                                    .clone()
-                                    .unwrap_or_else(|| requested.to_string()),
+                                description: requested.to_string(),
                             },
                             reason: reason.clone(),
                             parent_item_id: request_parent.clone(),

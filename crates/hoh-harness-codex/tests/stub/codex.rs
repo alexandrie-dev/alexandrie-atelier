@@ -1193,6 +1193,19 @@ fn main() {
                     let input = message["params"]["input"][0]["text"]
                         .as_str()
                         .unwrap_or_default();
+                    if input == "edit a file" {
+                        send(
+                            json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-stub","item":{
+                                "type":"fileChange","id":"file-2","status":"inProgress","changes":[{"path":"other.txt","kind":"update","diff":"+new"}]
+                            }}}),
+                        );
+                        send(
+                            json!({"id":"file-after-command","method":"item/fileChange/requestApproval","params":{
+                                "threadId":"thread-stub","turnId":"turn-stub","itemId":"file-2"
+                            }}),
+                        );
+                        continue;
+                    }
                     let command = if input.contains("different command") {
                         "printf different"
                     } else {
@@ -1601,6 +1614,10 @@ fn main() {
                 assert_eq!(message["result"]["decision"], "accept");
                 finish_turn("completed");
             }
+            None if scenario == "scoped-approval" && id == Some(json!("file-after-command")) => {
+                assert_eq!(message["result"]["decision"], "decline");
+                finish_turn("completed");
+            }
             None if scenario == "scoped-approval"
                 && id
                     .as_ref()
@@ -1608,6 +1625,9 @@ fn main() {
                     .is_some_and(|id| id.starts_with("scope-approval-")) =>
             {
                 let command = pending_scope_command.take().unwrap();
+                if command == "printf different" {
+                    assert_eq!(message["result"]["decision"], "accept");
+                }
                 match message["result"]["decision"].as_str() {
                     Some("acceptForSession") if command == "printf same" => {
                         scoped_command = Some(command)

@@ -184,7 +184,8 @@ enum Pending {
         /// The `toolUseID` of the answer: always a string, as in T3 (the request id if the CLI
         /// sent none).
         native_id: String,
-        feedback_turn: Option<String>,
+        approval_turn: Option<String>,
+        session_updates: Option<Vec<Value>>,
     },
     Question {
         input: Value,
@@ -207,7 +208,7 @@ struct State {
     host: HashMap<String, HostReply>,
     /// Requests the CLI sent here and still waits for, by the CLI's request id.
     pending: HashMap<String, Pending>,
-    feedback_approval_ids: HashSet<String>,
+    seen_approval_ids: HashSet<String>,
     started: HashSet<String>,
     /// Currently live, provider-native agent tasks in this CLI process. A task is stoppable only
     /// after a `task_started` frame identifies it as a local agent and ties it to a Claude tool
@@ -582,18 +583,13 @@ impl ClaudeSession {
 }
 
 impl Inner {
-    fn can_receive_rejection_feedback(
-        &self,
-        state: &State,
-        session_id: &str,
-        request_id: &str,
-    ) -> bool {
+    fn approval_is_current(&self, state: &State, session_id: &str, request_id: &str) -> bool {
         self.hoh_session_id.as_deref() == Some(session_id)
             && !state.released
             && !state.interrupting
             && matches!(
                 state.pending.get(request_id),
-                Some(Pending::Approval { feedback_turn: Some(turn), .. }) if state.turn.as_ref() == Some(turn)
+                Some(Pending::Approval { approval_turn: Some(turn), .. }) if state.turn.as_ref() == Some(turn)
             )
     }
 
@@ -1969,8 +1965,8 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
     let action = action_for(name, &input, &inner.cwd).await;
     {
         let mut state = lock(&inner.state);
-        // A reused native callback id is ambiguous for an outstanding signed comment.
-        let feedback_turn = if state.feedback_approval_ids.insert(request_id.to_owned()) {
+        // A reused native callback id is ambiguous for a signed decision.
+        let approval_turn = if state.seen_approval_ids.insert(request_id.to_owned()) {
             origin_turn
         } else {
             None
@@ -1981,7 +1977,8 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
                 input,
                 tool_use_id: tool_use_id.clone(),
                 native_id,
-                feedback_turn,
+                approval_turn,
+                session_updates: session_permission_updates(name, request),
             },
         );
     }
@@ -1994,6 +1991,28 @@ async fn can_use_tool(inner: &Inner, request_id: &str, request: &Value, parent: 
             parent_item_id,
         })
         .await;
+}
+
+/// Match T3's toSessionPermissionUpdates. Never write the CLI's suggested
+/// project/user settings, even if a suggestion names a persistent destination.
+fn session_permission_updates(name: &str, request: &Value) -> Option<Vec<Value>> {
+    if request["suppress_always_allow_rule"] == true || request["suppressAlwaysAllowRule"] == true {
+        return None;
+    }
+    let mut updates = match &request["permission_suggestions"] {
+        Value::Array(values) => values.clone(),
+        Value::Null => Vec::new(),
+        _ => return None,
+    };
+    if updates.is_empty() {
+        updates.push(json!({"type":"addRules","rules":[{"toolName":name}],"behavior":"allow"}));
+    }
+    for update in &mut updates {
+        update
+            .as_object_mut()?
+            .insert("destination".into(), json!("session"));
+    }
+    Some(updates)
 }
 
 /// Under bypass the CLI's removal warnings (T3 `:12494-12508`; the SDK omits the CLI's
@@ -2407,9 +2426,22 @@ impl HarnessSession for ClaudeSession {
         })
     }
 
+    fn can_allow_for_session(&self, session_id: &str, request_id: &str) -> bool {
+        let state = lock(&self.inner.state);
+        self.inner
+            .approval_is_current(&state, session_id, request_id)
+            && matches!(
+                state.pending.get(request_id),
+                Some(Pending::Approval {
+                    session_updates: Some(_),
+                    ..
+                })
+            )
+    }
+
     fn supports_rejection_feedback(&self, session_id: &str, request_id: &str) -> bool {
         self.inner
-            .can_receive_rejection_feedback(&lock(&self.inner.state), session_id, request_id)
+            .approval_is_current(&lock(&self.inner.state), session_id, request_id)
     }
 
     fn respond(&self, params: RespondParams) -> BoxFuture<'static, Result<(), HarnessFailure>> {
@@ -2420,14 +2452,23 @@ impl HarnessSession for ClaudeSession {
                 if matches!(
                     &params.response,
                     HarnessResponse::DeclineWithFeedback { .. }
-                ) && !inner.can_receive_rejection_feedback(
-                    &state,
-                    &params.session_id,
-                    &params.request_id,
-                ) {
+                ) && !inner.approval_is_current(&state, &params.session_id, &params.request_id)
+                {
                     return Err(HarnessFailure::new(
                         code::PROTOCOL,
                         "This Claude approval is unavailable for feedback.",
+                    ));
+                }
+                if matches!(
+                    &params.response,
+                    HarnessResponse::Approval {
+                        decision: ApprovalDecision::AllowForSession
+                    }
+                ) && !inner.approval_is_current(&state, &params.session_id, &params.request_id)
+                {
+                    return Err(HarnessFailure::new(
+                        code::PROTOCOL,
+                        "This Claude approval is no longer current.",
                     ));
                 }
                 state.pending.remove(&params.request_id)
@@ -2444,6 +2485,7 @@ impl HarnessSession for ClaudeSession {
                 (
                     Pending::Approval {
                         input,
+                        session_updates,
                         tool_use_id,
                         native_id,
                         ..
@@ -2458,7 +2500,23 @@ impl HarnessSession for ClaudeSession {
                             "decisionClassification": "user_temporary",
                         })
                     }
-                    ApprovalDecision::Deny | ApprovalDecision::AllowForSession => {
+                    ApprovalDecision::AllowForSession => {
+                        let Some(updates) = session_updates else {
+                            lock(&inner.state).pending.insert(params.request_id, kept);
+                            return Err(HarnessFailure::new(
+                                code::PROTOCOL,
+                                "Claude forbids a standing grant for this request",
+                            ));
+                        };
+                        json!({
+                            "behavior": "allow",
+                            "updatedInput": input,
+                            "toolUseID": native_id,
+                            "decisionClassification": "user_permanent",
+                            "updatedPermissions": updates,
+                        })
+                    }
+                    ApprovalDecision::Deny => {
                         declined = tool_use_id;
                         tool_denial(&native_id, "User declined tool execution.")
                     }
@@ -3129,6 +3187,21 @@ mod round2_tests {
         session.terminate(Duration::from_millis(200)).await;
     }
 
+    #[test]
+    fn session_rules_preserve_suggested_scope_and_respect_suppression() {
+        let mut request = json!({"permission_suggestions":[
+            {"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls:*"}],"destination":"userSettings"}
+        ]});
+        let mut expected = request["permission_suggestions"][0].clone();
+        expected["destination"] = json!("session");
+        assert_eq!(
+            session_permission_updates("Bash", &request),
+            Some(vec![expected])
+        );
+        request["suppress_always_allow_rule"] = json!(true);
+        assert!(session_permission_updates("Bash", &request).is_none());
+    }
+
     #[tokio::test]
     async fn an_answer_racing_the_end_of_the_session_releases_its_request_once() {
         let (session, mut events) = dead_stdin(Duration::from_secs(60)).await;
@@ -3138,7 +3211,8 @@ mod round2_tests {
                 input: json!({}),
                 tool_use_id: None,
                 native_id: "r1".into(),
-                feedback_turn: None,
+                approval_turn: None,
+                session_updates: None,
             },
         );
         let respond = session.respond(RespondParams {

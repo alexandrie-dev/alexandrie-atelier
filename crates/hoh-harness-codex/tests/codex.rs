@@ -2186,6 +2186,58 @@ async fn supervised_single_approval_uses_writable_project_and_single_use_accept(
 }
 
 #[tokio::test]
+async fn session_permission_reply_is_bound_to_the_request_and_its_chat() {
+    let temp = TempDir::new().unwrap();
+    let permissions = json!({"fileSystem":{"read":["/work/docs"]}});
+    let (mut started, log) = start_recorded_codex_turn(
+        &temp,
+        vec![json!({
+            "method":"item/permissions/requestApproval","id":100,
+            "params":{"threadId":"thread-stub","turnId":"turn-stub","itemId":"permission-item",
+                "reason":"Read documentation", "permissions":permissions}
+        })],
+    )
+    .await;
+    let request_id = loop {
+        if let HarnessEvent::ApprovalRequested { request_id, .. } = event(&mut started.events).await
+        {
+            break request_id;
+        }
+    };
+    let grant = |chat: &str| {
+        started.session.respond(RespondParams {
+            session_id: chat.into(),
+            request_id: request_id.clone(),
+            response: HarnessResponse::Approval {
+                decision: ApprovalDecision::AllowForSession,
+            },
+        })
+    };
+    assert!(grant("another-chat").await.is_err());
+    assert!(
+        started
+            .session
+            .can_allow_for_session("hoh-session", &request_id)
+    );
+    grant("hoh-session").await.unwrap();
+    assert!(grant("hoh-session").await.is_err());
+    while !matches!(
+        event(&mut started.events).await,
+        HarnessEvent::TurnCompleted { .. }
+    ) {}
+    started.session.terminate(Duration::from_millis(100)).await;
+    let wire = lines(&log);
+    let response = wire
+        .iter()
+        .find(|line| line["id"] == 100 && line["result"]["scope"].is_string())
+        .unwrap();
+    assert_eq!(
+        response["result"],
+        json!({"permissions":permissions,"scope":"session"})
+    );
+}
+
+#[tokio::test]
 async fn approving_file_change_is_single_use_accept() {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "approvals");

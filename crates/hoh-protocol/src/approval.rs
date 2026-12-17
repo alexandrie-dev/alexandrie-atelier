@@ -303,7 +303,9 @@ impl From<&HostApprovalRequest> for ApprovalPending {
             risk: request.risk.clone(),
             human_text: request.human_text.clone(),
             expires_at: request.expires_at,
-            details: if can_allow_for_session && request.tool_name == "edit_file" {
+            details: if can_allow_for_session
+                && matches!(request.tool_name.as_str(), "edit_file" | "permission")
+            {
                 request.details.clone()
             } else {
                 None
@@ -352,7 +354,8 @@ pub fn verify_decision(
         Some(expiry)
             if waits_for_user(request)
                 && expiry > request.expires_at
-                && decision.outcome != ApprovalOutcome::Cancelled =>
+                && (decision.outcome != ApprovalOutcome::Cancelled
+                    || offers_session_approval(request)) =>
         {
             expiry
         }

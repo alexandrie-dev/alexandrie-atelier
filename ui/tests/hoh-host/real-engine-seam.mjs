@@ -66,7 +66,7 @@ class NativeEngine {
       throw error;
     }
   }
-  decideApproval(approvalId, outcome) { return this.call('decide', { approvalId, outcome }); }
+  decideApproval(approvalId, outcome, sessionId) { return this.call('decide', { approvalId, outcome, sessionId }); }
   async subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async subscribeStatus(listener) { this.statusListeners.add(listener); return () => this.statusListeners.delete(listener); }
   close() {
@@ -99,7 +99,8 @@ try {
   };
   const client = connect();
   const config = await client.stream('subscribeServerConfig', {});
-  const readyConfig = await config.until(value => value.type === 'snapshot' && value.config.providers[0].supportedRuntimeModes.length === 4, 0, 60_000);
+  const readyConfig = await config.until(value => value.type === 'snapshot' && value.config.providers[0].availability === 'available'
+    && value.config.providers[0].supportedRuntimeModes.length === 4, 0, 60_000);
   const model = readyConfig.config.providers[0].models[0]?.slug;
   assert(model, 'the real engine config must offer at least one Claude model');
 
@@ -207,12 +208,12 @@ try {
     const item = cardFor(parallel, id);
     assert(item && item.parentItemId === null);
     assert.match(item.prompt, /^Claude asks to create file /);
-    assert.deepEqual(item.options.map(option => option.label), ['Decline', 'Allow once']);
+    assert.equal(item.options, undefined, 'Claude offers the T3 session menu');
   }
   // The live regression denied after approximately three seconds. Delay longer than that.
   await pause(3_500);
   assert.deepEqual(pendingIds(reopened.values.at(-1)), ids);
-  for (const [file, decision] of [['sub-second.txt', 'accept'], ['sub-first.txt', 'decline']]) {
+  for (const [file, decision] of [['sub-second.txt', 'acceptForSession'], ['sub-first.txt', 'decline']]) {
     const id = ids.find(id => cardFor(parallel, id).prompt.includes(file));
     assert(id, file);
     await cold.call('orchestration.dispatchCommand', {

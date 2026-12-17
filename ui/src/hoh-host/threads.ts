@@ -2315,11 +2315,11 @@ export class ThreadModel {
       ...this.base('item-approval-' + params.approvalId, 'approval_request', 'waiting', at, runId),
       requestId: params.approvalId, requestKind: request.requestKind,
       ...(prompt ? { prompt } : {}),
-      options: [
-        { decision: 'decline', label: 'Decline' },
-        { decision: 'accept', label: 'Allow once' },
-        ...(canAllowForSession ? [{ decision: 'acceptForSession', label: 'Allow for this session' }] : []),
-      ],
+      // T3's localized defaults include More → Always allow this session.
+      // Only a provider that explicitly supports a standing grant gets them.
+      ...(canAllowForSession ? {} : {
+        options: [{ decision: 'decline', label: 'Decline' }, { decision: 'accept', label: 'Approve' }],
+      }),
     });
     if (run && run.status === 'running') run.status = 'waiting';
     this.touch(at);

@@ -5185,7 +5185,7 @@ test('permission request of Claude: shown in the chat as T3 shows Claude\'s (kin
   assert.deepEqual([request.id, request.kind, request.status, request.responseCapability.type], ['appr-1', 'command', 'pending', 'live']);
   const item = itemsOf(asked).find(entry => entry.type === 'approval_request');
   assert.deepEqual([item.requestId, item.requestKind, item.prompt], ['appr-1', 'command', 'Разрешить точную команду rm -rf tmp?']);
-  assert.deepEqual(item.options.map(option => option.label), ['Decline', 'Allow once']);
+  assert.deepEqual(item.options.map(option => option.label), ['Decline', 'Approve']);
   assert.doesNotMatch(item.prompt, /wrong\.txt/, 'a later running call cannot replace the signed request');
   assert.equal(asked.projection.runs[0].status, 'waiting');
   await client.call('orchestration.dispatchCommand', { type: 'runtime-request.respond', commandId: 'c1', threadId: 'chat-p', requestId: 'appr-1', decision: 'accept' });
@@ -5288,7 +5288,7 @@ test('session-scoped approval requires a provider offer on the exact pending cha
   const active = await thread.until(value => value.kind === 'snapshot'
     && value.projection.runtimeRequests.some(request => request.id === 'native-scope'));
   const card = itemsOf(active).find(item => item.requestId === 'native-scope');
-  assert.deepEqual(card.options.map(option => option.decision), ['decline', 'accept', 'acceptForSession']);
+  assert.equal(card.options, undefined, 'use the localized T3 approval menu');
   const decide = (chat, requestId, decision, commandId) => client.call('orchestration.dispatchCommand', {
     type: 'runtime-request.respond', threadId: chat, requestId, commandId, decision,
   });
@@ -5303,7 +5303,13 @@ test('session-scoped approval requires a provider offer on the exact pending cha
   engine.askApproval(threadId, 'single-approval', 'Allow once?');
   await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.some(request => request.id === 'single-approval'));
   await assert.rejects(decide(threadId, 'single-approval', 'acceptForSession', 'unsupported'), /scope is unavailable/);
+  await assert.rejects(decide(threadId, 'single-approval', 'cancel', 'unsupported-cancel'), /scope is unavailable/);
   assert.equal(sent.length, 1);
+  engine.notify('approval.pending', { sessionId: threadId, approvalId: 'native-cancel', risk: 'unassessed',
+    humanText: 'Run this command?', canAllowForSession: true });
+  await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.some(request => request.id === 'native-cancel'));
+  await decide(threadId, 'native-cancel', 'cancel', 'cancel-command');
+  assert.deepEqual(sent.at(-1), { id: 'native-cancel', outcome: 'cancelled', session: threadId });
 });
 
 test('a standing file approval shows the complete scope as soon as the engine asks', async t => {
@@ -5323,7 +5329,7 @@ test('a standing file approval shows the complete scope as soon as the engine as
     && itemsOf(value).some(item => item.requestId === approvalId));
   const initialCard = itemsOf(pending).find(item => item.requestId === approvalId);
   assert.equal(initialCard.prompt, `${humanText}\n${details}`);
-  assert.deepEqual(initialCard.options.at(-1), { decision: 'acceptForSession', label: 'Allow for this session' });
+  assert.equal(initialCard.options, undefined, 'use the localized T3 approval menu');
   engine.emitEvent(threadId, 'approval/asked', { id: approvalId, toolName: 'edit_file' });
   const attributed = await thread.until(value => value.kind === 'snapshot'
     && value.projection.runtimeRequests.some(request => request.id === approvalId && request.kind === 'file-change'));

@@ -1202,6 +1202,8 @@ async fn an_allowed_command_runs_and_a_denied_one_is_declined() {
         } else {
             ApprovalDecision::Deny
         };
+        assert!(session.can_allow_for_session("hoh-1", &request));
+        assert!(!session.can_allow_for_session("other-chat", &request));
         respond(&session, &request, HarnessResponse::Approval { decision });
         let rest = until(&mut events, turn_end).await;
         let completed = rest.iter().find_map(|e| match e {
@@ -2110,6 +2112,7 @@ async fn a_process_that_dies_releases_the_open_requests_before_the_end() {
 async fn the_answer_to_a_request_carries_an_object_and_the_tool_use_id() {
     for (decision, behavior, class) in [
         (ApprovalDecision::Allow, "allow", "user_temporary"),
+        (ApprovalDecision::AllowForSession, "allow", "user_permanent"),
         (ApprovalDecision::Deny, "deny", "user_reject"),
     ] {
         let env = Env::new();
@@ -2127,6 +2130,8 @@ async fn the_answer_to_a_request_carries_an_object_and_the_tool_use_id() {
             Some(HarnessEvent::ApprovalRequested { request_id, .. }) => request_id.clone(),
             other => panic!("{other:?}"),
         };
+        assert!(session.can_allow_for_session("hoh-1", &request));
+        assert!(!session.can_allow_for_session("other-chat", &request));
         respond(&session, &request, HarnessResponse::Approval { decision });
         let rest = until(&mut events, turn_end).await;
         let shown = rest
@@ -2140,6 +2145,16 @@ async fn the_answer_to_a_request_carries_an_object_and_the_tool_use_id() {
         assert_eq!(answer["behavior"], behavior);
         assert_eq!(answer["toolUseID"], "toolu_e");
         assert_eq!(answer["decisionClassification"], class);
+        if decision == ApprovalDecision::AllowForSession {
+            assert_eq!(
+                answer["updatedPermissions"],
+                serde_json::json!([{
+                    "type":"addRules", "rules":[{"toolName":"Bash"}], "behavior":"allow", "destination":"session"
+                }])
+            );
+        } else {
+            assert!(answer.get("updatedPermissions").is_none());
+        }
         if behavior == "allow" {
             assert_eq!(answer["updatedInput"], serde_json::json!({}));
         }

@@ -6185,15 +6185,17 @@ export class HohHost {
     if (!this.engine.decideApproval) throw dispatchError(command, 'Permission requests cannot be answered here.');
     const decision = command.decision;
     const sessionGrant = decision === 'acceptForSession';
-    if (decision === 'acceptAlways' || (sessionGrant && !request.canAllowForSession)) {
+    const needsSession = sessionGrant || decision === 'cancel';
+    if (decision === 'acceptAlways' || (needsSession && !request.canAllowForSession)) {
       throw dispatchError(command, 'This approval scope is unavailable for the request.');
     }
     const feedback = typeof command.feedback === 'string' ? command.feedback.trim() : '';
     if (feedback && (decision !== 'decline' || !request.supportsRejectionFeedback)) {
       throw dispatchError(command, 'Rejection feedback is unavailable for the request.');
     }
-    const outcome = sessionGrant ? 'allowed-for-session' : decision === 'accept' ? 'allowed-once' : 'rejected';
-    await this.engine.decideApproval(requestId, outcome, sessionGrant || feedback ? thread.id : undefined, feedback || undefined);
+    const outcome = sessionGrant ? 'allowed-for-session' : decision === 'accept' ? 'allowed-once'
+      : decision === 'cancel' ? 'cancelled' : 'rejected';
+    await this.engine.decideApproval(requestId, outcome, needsSession || feedback ? thread.id : undefined, feedback || undefined);
     thread.approvalResolved({ approvalId: requestId, outcome }, this.now());
     this.changed(thread.id);
   }
@@ -6277,7 +6279,7 @@ export class HohHost {
       await this.answerUserQuestion(threadId, requestId, command, command.answers ?? {});
       if (thread?.questionClosed(requestId, command.answers ?? {}, this.now())) this.changed(thread.id);
     } else if (this.engine.decideApproval) {
-      if (command.decision === 'acceptForSession' || command.decision === 'acceptAlways') {
+      if (command.decision === 'acceptForSession' || command.decision === 'acceptAlways' || command.decision === 'cancel') {
         throw dispatchError(command, 'This approval scope is unavailable for the request.');
       }
       if (typeof command.feedback === 'string' && command.feedback.trim()) {

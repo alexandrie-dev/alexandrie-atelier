@@ -39,7 +39,7 @@ export type EngineQuestionAnswer =
   | { readonly cancelled: true };
 
 /** What the person decided about a permission request. The engine alone sets the other outcomes. */
-export type ApprovalDecision = 'allowed-once' | 'allowed-for-session' | 'rejected';
+export type ApprovalDecision = 'allowed-once' | 'allowed-for-session' | 'rejected' | 'cancelled';
 
 export interface KeybindingsFileSnapshot {
   readonly path: string;

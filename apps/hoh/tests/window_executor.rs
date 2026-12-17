@@ -3100,11 +3100,16 @@ async fn codex_standing_command_grant_is_native_and_expires_at_restart() {
             .await
             .is_empty()
     );
-    let different = host
-        .turn(CHAT, "Ask about a different command", Some("rejected"))
-        .await;
-    assert_eq!(different.len(), 1);
-    assert!(!approval::offers_session_approval(&different[0]));
+    // The second command only offers a one-shot reply. The chat already has
+    // consent for commands, but not for file changes.
+    assert!(
+        host.turn(CHAT, "Ask about a different command", None)
+            .await
+            .is_empty()
+    );
+    let edit = host.turn(CHAT, "edit a file", Some("rejected")).await;
+    assert_eq!(edit.len(), 1);
+    assert_eq!(edit[0].tool_name, "edit_file");
 
     let other = host
         .turn(
@@ -3190,29 +3195,19 @@ async fn codex_standing_file_grant_is_native_and_expires_at_restart() {
     assert_eq!(pending["params"]["details"], "Changes:\nedit: /work/a.txt");
     assert!(host.turn(CHAT, "same", None).await.is_empty());
 
-    for (input, scope_available) in [
-        ("different", true),
-        ("mixed", true),
-        ("move", true),
-        ("retry", false),
-        ("directory", false),
-        ("unsupported", false),
-        ("long", false),
-    ] {
+    for input in ["different", "mixed", "move"] {
+        assert!(host.turn(CHAT, input, None).await.is_empty(), "{input}");
+    }
+    for input in ["retry", "directory", "unsupported", "long"] {
         let asked = host.turn(CHAT, input, Some("rejected")).await;
         assert_eq!(asked.len(), 1, "{input}");
-        assert_eq!(
-            approval::offers_session_approval(&asked[0]),
-            scope_available,
-            "{input}"
-        );
-        if input == "move" {
-            assert_eq!(
-                asked[0].details.as_deref(),
-                Some("Changes:\nmove: /work/a.txt → /work/c.txt")
-            );
-        }
+        assert!(!approval::offers_session_approval(&asked[0]), "{input}");
     }
+    let moved = host.turn(OTHER_CHAT, "move", Some("rejected")).await;
+    assert_eq!(
+        moved[0].details.as_deref(),
+        Some("Changes:\nmove: /work/a.txt → /work/c.txt")
+    );
     let sibling = host.turn(OTHER_CHAT, "sibling", Some("allowed-once")).await;
     assert_eq!(sibling.len(), 1);
     assert_eq!(sibling[0].session_id, OTHER_CHAT);
@@ -3230,17 +3225,17 @@ async fn codex_standing_file_grant_is_native_and_expires_at_restart() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    for (key, value) in [
-        ("/result/decision", "acceptForSession"),
-        ("/stubEvent", "reused-file-session-grant"),
-        ("/method", "thread/resume"),
+    for (key, value, count) in [
+        ("/result/decision", "acceptForSession", 3),
+        ("/stubEvent", "reused-file-session-grant", 2),
+        ("/method", "thread/resume", 1),
     ] {
         assert_eq!(
             calls
                 .iter()
                 .filter(|call| call.pointer(key) == Some(&json!(value)))
                 .count(),
-            1,
+            count,
             "{value}"
         );
     }

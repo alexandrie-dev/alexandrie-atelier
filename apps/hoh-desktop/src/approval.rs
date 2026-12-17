@@ -1047,6 +1047,7 @@ impl Broker {
             outcome,
             ApprovalOutcome::AllowedOnce
                 | ApprovalOutcome::AllowedForSession
+                | ApprovalOutcome::Cancelled
                 | ApprovalOutcome::Rejected
         ) {
             return Err("Invalid response from the window".into());
@@ -1066,9 +1067,11 @@ impl Broker {
             }
             let matches_chat = pending.in_chat
                 && chat.is_some_and(|chat| chat.session_id == pending.request.session_id);
-            if outcome == ApprovalOutcome::AllowedForSession
-                && (!matches_chat
-                    || !hoh_protocol::approval::offers_session_approval(&pending.request))
+            if matches!(
+                outcome,
+                ApprovalOutcome::AllowedForSession | ApprovalOutcome::Cancelled
+            ) && (!matches_chat
+                || !hoh_protocol::approval::offers_session_approval(&pending.request))
             {
                 return Err("Session-scoped permission is unavailable for this request.".into());
             }
@@ -1170,6 +1173,14 @@ impl Broker {
                     },
                 );
             }
+            (Ok(()), ApprovalOutcome::Cancelled) => self.log(
+                now,
+                "human",
+                via,
+                &pending.request,
+                "cancelled",
+                "cancelled by the person",
+            ),
             (Ok(()), _) => self.log(
                 now,
                 "human",
@@ -1782,6 +1793,42 @@ mod tests {
             mac: hoh_protocol::approval::mac(&key, &one_shot, "allowed-for-session"),
         };
         assert!(hoh_protocol::approval::verify_decision(&key, &one_shot, &forged, now).is_err());
+    }
+
+    #[test]
+    fn cancel_from_the_session_menu_is_signed_even_after_the_initial_window() {
+        let now = 10_000;
+        let key = [0x42; 32];
+        let broker = Broker::new(key).unwrap();
+        let shown = Instant::now();
+        let mut params = request("cancel-live", now);
+        params["toolName"] = json!("bash");
+        params["action"] = json!({"method":"approval/request","params":{"sessionId":"s","toolName":"bash","canAllowForSession":true,"waitForUser":true}});
+        params["actionHash"] = json!(hoh_protocol::approval::action_hash(&params["action"]));
+        let request: HostApprovalRequest = serde_json::from_value(params.clone()).unwrap();
+        broker
+            .begin_engine_in_chat(7, json!(81), "approval/request", params, now, shown)
+            .unwrap();
+        let later = request.expires_at + 1;
+        let cancel = |chat| {
+            broker.decide_in_chat_for_session(
+                "cancel-live",
+                Some(chat),
+                ApprovalOutcome::Cancelled,
+                later,
+                shown,
+            )
+        };
+        assert!(cancel("other").is_err());
+        let Resolution::Engine {
+            decision: Ok(decision),
+            ..
+        } = cancel("s").unwrap().resolution
+        else {
+            panic!("expected signed cancellation");
+        };
+        assert_eq!(decision.outcome, ApprovalOutcome::Cancelled);
+        hoh_protocol::approval::verify_decision(&key, &request, &decision, later).unwrap();
     }
 
     #[test]

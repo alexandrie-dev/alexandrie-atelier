@@ -97,6 +97,9 @@ while True:
             tool, data = pending.pop(request)
             allowed = (response.get("response") or {}).get("behavior") == "allow"
             if allowed:
+                assert response["response"]["updatedPermissions"] == [
+                    {"type": "addRules", "rules": [{"toolName": "Write"}], "behavior": "allow", "destination": "session"}
+                ]
                 with open(data["file_path"], "w") as file:
                     file.write(data["content"])
             write({"type": "user", "session_id": session, "parent_tool_use_id": parent,
@@ -346,22 +349,25 @@ fn production_host_crosses_main_window_and_chat_approval_on_the_real_engine() {
         let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match frame["type"].as_str() {
             Some("request") => {
-                let id = frame["id"].clone();
-                let answer = request_from_main(
-                    &engine,
-                    &broker,
-                    frame["method"].as_str().unwrap(),
-                    frame["params"].clone(),
-                );
-                let response = match answer {
-                    Ok(value) => json!({"type":"response","id":id,"result":value}),
-                    Err(error) => {
-                        json!({"type":"response","id":id,"error":hoh_desktop::errors::host_error(error)})
-                    }
-                };
-                if to_node.send(response).is_err() {
-                    break;
-                }
+                // As in the window, a request waiting on tool approval must not block
+                // the reader from forwarding Stop or a decision on that approval.
+                let (engine, broker, to_node) = (engine.clone(), broker.clone(), to_node.clone());
+                thread::spawn(move || {
+                    let id = frame["id"].clone();
+                    let answer = request_from_main(
+                        &engine,
+                        &broker,
+                        frame["method"].as_str().unwrap(),
+                        frame["params"].clone(),
+                    );
+                    let response = match answer {
+                        Ok(value) => json!({"type":"response","id":id,"result":value}),
+                        Err(error) => {
+                            json!({"type":"response","id":id,"error":hoh_desktop::errors::host_error(error)})
+                        }
+                    };
+                    let _ = to_node.send(response);
+                });
             }
             Some("restart") => {
                 let answer = engine.restart_in(&work);
@@ -375,11 +381,13 @@ fn production_host_crosses_main_window_and_chat_approval_on_the_real_engine() {
                 let id = frame["id"].clone();
                 let outcome = match frame["outcome"].as_str() {
                     Some("allowed-once") => ApprovalOutcome::AllowedOnce,
+                    Some("allowed-for-session") => ApprovalOutcome::AllowedForSession,
                     Some("rejected") => ApprovalOutcome::Rejected,
                     other => panic!("bad outcome: {other:?}"),
                 };
-                let answer = broker.decide_in_chat(
+                let answer = broker.decide_in_chat_for_session(
                     frame["approvalId"].as_str().unwrap(),
+                    frame["sessionId"].as_str(),
                     outcome,
                     now_ms(),
                     Instant::now(),

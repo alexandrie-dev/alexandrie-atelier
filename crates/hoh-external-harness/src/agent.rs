@@ -3835,11 +3835,25 @@ async fn answer_approval(
                         })
                         .all(|path| hoh_protocol::approval::validate_human_text(path).is_ok())
             }
+            HarnessAction::Permission { description } => {
+                question.details.contains(description.as_str())
+            }
             _ => true,
         };
+        // The never policy requires a separate allow for every guarded native item.
+        let session_id = agent.session.id();
+        let can_allow_for_session = agent.shared.config.policy.approval != ApprovalMode::Never
+            && scope_is_visible
+            && control.can_allow_for_session(session_id.as_str(), &request_id);
         match agent.as_dyn() {
             // The agent is going away: the request is withdrawn, not left unanswered.
             None => None,
+            Some(_)
+                if can_allow_for_session
+                    && control.has_session_approval(session_id.as_str(), &request_id) =>
+            {
+                Some(ApprovalDecision::AllowForSession)
+            }
             Some(subject) => {
                 let mut request = ApprovalRequest::new(subject, approval_tool(&action));
                 request.call_id = item_id.clone().map(ToolCallId::from);
@@ -3854,11 +3868,6 @@ async fn answer_approval(
                 request.display_reason = Some(headline);
                 request.signal = Some(signal.clone());
                 request.wait_for_user = true;
-                // This policy requires a separate allow for every guarded native item.
-                let can_allow_for_session = agent.shared.config.policy.approval
-                    != ApprovalMode::Never
-                    && scope_is_visible
-                    && control.can_allow_for_session(agent.session.id().as_str(), &request_id);
                 request.can_allow_for_session = can_allow_for_session;
                 let supports_rejection_feedback =
                     control.supports_rejection_feedback(agent.session.id().as_str(), &request_id);
@@ -3876,6 +3885,7 @@ async fn answer_approval(
                         ApprovalOutcome::Rejected
                         | ApprovalOutcome::Unavailable
                         | ApprovalOutcome::AllowedForSession => Some(ApprovalDecision::Deny),
+                        ApprovalOutcome::Cancelled if can_allow_for_session => None,
                         // An expired or dismissed command prompt from an older host must
                         // not interrupt the entire turn. Actual Stop and withdrawal are
                         // handled by the request signal below.

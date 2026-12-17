@@ -5,6 +5,7 @@
 //   node scripts/snapshot-t3.mjs [папка-снимков]      (по умолчанию test-results/t3-entry)
 // Экраны: первый запуск, пустой разговор, разговор с ответом и шагом, запрос разрешения, меню модели, меню режима,
 // режим в начатом разговоре, «Add project», настройки.
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -286,6 +287,28 @@ const screens = [
       engine.emit('approval.pending', { sessionId: CHAT.id, approvalId: 'approval-1', risk: 'high',
         humanText: 'Run `rm -rf ./build`?', expiresAt: Date.now() + 300_000 });
       await page.getByRole('button', { name: 'Approve' }).first().waitFor();
+    },
+  },
+  {
+    name: 'session-approval', engine: () => engineWith([CHAT]), path: '/hoh-local/chat-1',
+    run: async (page, engine) => {
+      await page.locator('[data-chat-composer-surface]').waitFor();
+      engine.emit('approval.pending', { sessionId: CHAT.id, approvalId: 'session-1', risk: 'unassessed',
+        humanText: 'ls -la ./src', canAllowForSession: true, expiresAt: Date.now() + 300_000 });
+      const more = page.getByRole('button', { name: 'More approval options' }).first();
+      await more.click();
+      const session = page.getByRole('menuitem', { name: 'Always allow this session' });
+      await session.waitFor();
+      await page.keyboard.press('Escape');
+      await session.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More approval options');
+      await page.keyboard.press('Enter');
+      await session.waitFor();
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => window.__hohT3Decisions.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.__hohT3Decisions),
+        [{ approvalId: 'session-1', decision: 'allowed-for-session' }]);
     },
   },
   {

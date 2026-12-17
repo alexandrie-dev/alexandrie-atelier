@@ -361,6 +361,10 @@ pub trait HarnessSession: Send + Sync + 'static {
     fn can_allow_for_session(&self, _session_id: &str, _request_id: &str) -> bool {
         false
     }
+    /// A standing decision already covers this pending action in this native thread.
+    fn has_session_approval(&self, _session_id: &str, _request_id: &str) -> bool {
+        false
+    }
     /// The provider accepts user feedback in the rejection of this exact pending approval.
     fn supports_rejection_feedback(&self, _session_id: &str, _request_id: &str) -> bool {
         false
