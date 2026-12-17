@@ -24,11 +24,15 @@ async function environment(t) {
 }
 
 test('loopback rejects an unauthenticated upgrade and exits on parent EOF', async t => {
-  const child = spawn(executable, [], { env: await environment(t) });
+  const env = await environment(t);
+  const child = spawn(executable, [], { env });
   const exit = once(child, 'close');
   t.after(() => { child.stdin.end(); return exit; });
   const lines = createInterface({ input: child.stdout });
   const [{ port }] = (await once(lines, 'line')).map(JSON.parse);
+  const second = startServer(executable, { disconnected: assert.fail }, env);
+  await assert.rejects(second.connected, /Close the running Atelier window/);
+  await second.stop();
   const ws = new WebSocket('ws://127.0.0.1:' + port + '/desktop', 'wrong');
   await new Promise((resolve, reject) => {
     ws.addEventListener('open', () => reject(new Error('Unauthorized connection')));

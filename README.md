@@ -1,25 +1,29 @@
 # Alexandrie Atelier
 
-Atelier состоит из движка `hoh` и окна `hoh-desktop` на Tauri. Окно работает с сессиями по одному протоколу. Исполнители подключаются как плагины. Движок и окно собираются из одного checkout, каждый со своим `Cargo.lock`.
+Atelier состоит из движка `hoh` и окна `hoh-desktop`. На Linux основное окно работает на [Electron](apps/atelier-electron/README.md), на macOS и Windows — на Tauri. Окно работает с сессиями по одному протоколу. Исполнители подключаются как плагины. Движок и окно собираются из одного checkout, каждый со своим `Cargo.lock`.
 
 ## Сборка на Linux
 
 На Ubuntu 24.04 (amd64) установите системные инструменты и библиотеки:
 
 ```bash
-sudo apt install build-essential libwebkit2gtk-4.1-dev python3-yaml libseccomp2
+sudo apt install build-essential python3-yaml libseccomp2 desktop-file-utils libgtk-3-0t64 libnss3 libasound2t64
 ```
 
 Для Rust нужен rustup с версией из [rust-toolchain.toml](rust-toolchain.toml). Для интерфейса установите Node.js 22.13 или новее и pnpm 12.21.0. pnpm должен запускаться с пустым `HOME`, поэтому для Corepack укажите путь к уже установленному бинарнику pnpm через `HOH_PNPM`.
 
 ```bash
+export ELECTRON_BIN=/absolute/path/to/electron
 scripts/build-linux.sh prepare
 scripts/build-linux.sh build
+scripts/install-electron.sh
 ```
 
 `prepare` один раз привязывает установленные `node` и `pnpm` из `PATH` и готовит оба кэша Cargo и кэш pnpm. Для явного выбора бинарников используйте `HOH_NODE` и `HOH_PNPM`. Это этап с доступом к репозиториям зависимостей. Повторите его после изменения lockfile или когда аудиту UI исполнилось 24 часа. Отчёты подготовки сохраняются в `ui/.supply-cache/`.
 
-`build` собирает интерфейс, движок и окно офлайн с зафиксированными зависимостями. Результат находится в `target/engine/release/` и `target/desktop/release/`. На машине с отдельным диском можно задать `HOH_BUILD_DIR` абсолютным путём. Для проверки типов, unit-тестов и браузерной приёмки интерфейса установите Chrome и выполните `scripts/build-linux.sh check`.
+`build` собирает интерфейс, движок и окно офлайн с зафиксированными зависимостями. Укажите исполняемый файл распакованного Electron для целевой архитектуры (проверено с 44.10.1). Для сборок нужна локальная очередь `local-build-queue`. Готовое приложение находится в `target/Atelier/`. Установка добавляет **Atelier** в меню и команды `~/.local/bin/hoh-desktop` и `~/.local/bin/hoh`. Предыдущие ярлыки сохраняются в каталоге установки. На машине с отдельным диском можно задать `HOH_BUILD_DIR` абсолютным путём. Для проверки типов, unit-тестов и браузерной приёмки интерфейса установите Chrome и выполните `scripts/build-linux.sh check`.
+
+Для отдельной сборки Tauri установите `libwebkit2gtk-4.1-dev` и выполните `scripts/build-linux.sh tauri`. Она не меняет ярлык основного приложения.
 
 ## Сборка на macOS Apple Silicon
 
@@ -111,7 +115,11 @@ HTTPS. Ключ и сертификат клиента создаются на �
 Старая сборка ищет обновления по прежнему адресу. Новая установка использует
 тот же каталог данных `local.hoh.desktop`, где хранятся чаты и настройки.
 
-На Linux и macOS Atelier проверяет обновления в GitHub Releases при запуске и
+Для обновления Electron на Linux закройте Atelier и распакуйте новый архив `Atelier-Electron-linux-<архитектура>.tar.zst` в отдельную папку либо повторите сборку и установку из исходников. При первом запуске Electron подхватит историю и плагины из прежнего профиля и перенесёт настройки интерфейса и черновики из WebKit. [Подробнее о профилях](apps/atelier-electron/README.md).
+
+### Обновления сборок Tauri
+
+На Linux и macOS Atelier на Tauri проверяет обновления в GitHub Releases при запуске и
 каждые шесть часов, пока приложение открыто. Если есть более новая версия
 для ОС и архитектуры, Atelier покажет уведомление. Кнопка **Update** рядом с
 **Settings** внизу боковой панели открывает проверку версии и ссылку на
@@ -145,6 +153,8 @@ Helper не заменяет и не удаляет файлы вручную. �
 Atelier держит одно окно на пользователя. Повторный запуск завершается, пока окно
 открыто или Atelier перезапускается после обновления.
 
+### Запуск из архива
+
 На Linux распакуйте архив релиза и запустите `hoh-desktop` из распакованной
 папки. На Mac откройте DMG или распакуйте ZIP и переместите `Atelier.app` в
 папку «Программы». Чтобы заменить раннюю сборку `HoH.app`, уберите её из
@@ -161,16 +171,22 @@ Windows Preview использует установленные внешние C
 В Windows Preview пока недоступны встроенный исполнитель, Git-панель, нативные
 предпросмотры файлов и вставка изображений из системного буфера обмена.
 
+### Подготовка выпуска
+
 Выпуск собирается локально. Обновите версию в
+[`package.json`](apps/atelier-electron/package.json),
 [`tauri.conf.json`](apps/hoh-desktop/tauri.conf.json),
 [`Cargo.toml`](apps/hoh-desktop/Cargo.toml) и
 [`Cargo.lock`](apps/hoh-desktop/Cargo.lock) окна. Соберите интерфейс, движок и
 окно из той же ревизии. На Linux после подготовки зависимостей используйте:
 
 ```bash
-bash ui/scripts/build.sh
-python3 scripts/build-desktop.py --release --build-dir target/release-linux
+export ELECTRON_BIN=/absolute/path/to/electron
+bash scripts/with-build-limits.sh bash ui/scripts/build.sh
+bash scripts/with-build-limits.sh python3 scripts/build-desktop.py --release --build-dir target/release-linux
 ```
+
+Параметр `--tauri` собирает прежний архив `HoH-linux-<архитектура>.tar.zst` для встроенного обновления Tauri. Архив Electron публикуется отдельно.
 
 На Apple Silicon с готовым `ui/dist` и кэшем Cargo из инструкции выше можно
 собрать архив с локальной подписью для проверки:
@@ -189,8 +205,8 @@ python3 scripts/build-desktop.py --release --build-dir target/release-macos
 [нотаризацию Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 Создайте GitHub Release с тегом этой версии, например `v0.1.0`. Используйте
-исходные имена архивов для вашей платформы — `HoH-linux-x86_64.tar.zst`,
-`HoH-linux-aarch64.tar.zst`, `HoH-macos-arm64.zip` или `HoH-windows-x86_64.zip`.
+исходные имена архивов для вашей платформы — `Atelier-Electron-linux-x86_64.tar.zst`,
+`Atelier-Electron-linux-aarch64.tar.zst`, `HoH-macos-arm64.zip` или `HoH-windows-x86_64.zip`.
 Опубликуйте выпуск как `Latest` после загрузки всех готовых архивов. По умолчанию сборка читает релизы
 `alexandrie-dev/alexandrie-atelier`. Для отдельного репозитория с артефактами
 задайте `HOH_RELEASE_REPOSITORY=owner/repo` при сборке окна.
@@ -200,7 +216,7 @@ python3 scripts/build-desktop.py --release --build-dir target/release-macos
 В графической сессии разработки запустите окно с собранным движком:
 
 ```bash
-"${HOH_BUILD_DIR:-target}/desktop/release/hoh-desktop"
+"${HOH_BUILD_DIR:-target}/Atelier/hoh-desktop"
 ```
 
 Окно хранит настройки, журнал и данные движка в каталогах приложения `local.hoh.desktop`. Команда использует данные текущей графической сессии. Для приёмки задайте отдельные HOME и XDG-каталоги, отдельную шину без активации пользовательских служб и отключите звук. На общем хосте проводите приёмку с одним Xvfb под общим `flock`. Для реальных Claude и Codex нужны соответствующие авторизованные CLI.

@@ -18,7 +18,8 @@ exec /usr/bin/env -i /usr/bin/python3 -I scripts/offline.py /bin/bash -peuc '
   ./node_modules/.bin/vite build
   node scripts/check-dist.mjs
   if [[ -f src/t3/base/web/bootstrap.ts ]]; then
-    ./node_modules/.bin/vite build --mode t3
+    # Split the ChatView transform from the main Vite graph under the Linux build budget.
+    MALLOC_ARENA_MAX=2 TOKIO_WORKER_THREADS=1 RAYON_NUM_THREADS=1 node scripts/build-electron.mjs
     node scripts/check-dist.mjs
   fi
   if [[ $1 == --check ]]; then

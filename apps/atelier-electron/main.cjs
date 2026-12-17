@@ -3,6 +3,8 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, session, Menu,
 const { readFile, stat, realpath, open, rename, rm } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { importWebKitStorage, readZoom } = require('./profile.cjs');
+const { writeFileSync } = require('node:fs');
 const { createLan } = require('./lan.cjs');
 const { startServer } = require('./transport.cjs');
 const { createPluginViews } = require('./plugin-views.cjs');
@@ -10,6 +12,7 @@ const { createPluginViews } = require('./plugin-views.cjs');
 const build = process.env.HOH_BUILD_DIR;
 const root = path.resolve(__dirname, '../..');
 const dist = path.join(build, 'ui/dist');
+const dataDir = path.join(process.env.XDG_DATA_HOME, 'local.hoh.desktop');
 const origin = 'atelier://localhost';
 const mainCsp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; frame-src hoh-preview:; base-uri 'none'; form-action 'none'";
 const previewCsp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -25,7 +28,7 @@ const trusted = url => url.startsWith(origin + '/');
 const send = data => { if (win && !win.isDestroyed()) win.webContents.send('atelier:event', data); };
 let win, server, views, lan, closing = false, pasteAt = -Infinity;
 if (!build || !path.isAbsolute(build)) throw new Error('Use scripts/run-electron.sh');
-app.setName('Atelier Electron');
+app.setName('Atelier');
 app.setPath('userData', path.join(process.env.XDG_CONFIG_HOME, 'atelier-electron'));
 protocol.registerSchemesAsPrivileged(['atelier', 'hoh-preview', 'atelier-plugin'].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, supportFetchAPI: scheme === 'atelier' },
@@ -151,12 +154,11 @@ async function launch() {
     isMain(contents, url) && (permission === 'clipboard-sanitized-write' ||
       (permission === 'media' && details.mediaType === 'audio'))));
   ses.on('will-download', event => event.preventDefault());
-  ses.protocol.handle('atelier', asset);
   ses.protocol.handle('hoh-preview', preview);
   win = new BrowserWindow({
-    title: 'Atelier Electron', width: 1200, height: 800, minWidth: 400, minHeight: 360,
+    title: 'Atelier', width: 1200, height: 800, minWidth: 400, minHeight: 360,
     backgroundColor: '#171719', show: false, icon: path.join(root, 'apps/hoh-desktop/icons/icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false,
+    webPreferences: { zoomFactor: readZoom(dataDir), preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -169,6 +171,8 @@ async function launch() {
     event.preventDefault();
     const level = win.webContents.getZoomLevel();
     win.webContents.setZoomLevel(input.key === '0' ? 0 : level + (input.key === '-' ? -0.5 : 0.5));
+    try { writeFileSync(path.join(dataDir, 'zoom-level'), win.webContents.getZoomLevel() + '\n'); }
+    catch { /* Keep the in-session zoom if the profile is read-only. */ }
   });
   win.once('close', () => { views?.dispose(); lan?.dispose(); });
   win.once('ready-to-show', () => win.show());
@@ -177,10 +181,12 @@ async function launch() {
       if (closing) return;
       lan?.dispose();
       send({ event: 'engine-status', payload: { state: 'unavailable', message: error.message } });
-      dialog.showErrorBox('Atelier Electron', error.message);
+      dialog.showErrorBox('Atelier', error.message);
     },
   });
   await server.connected;
+  await importWebKitStorage(ses, origin, dataDir);
+  ses.protocol.handle('atelier', asset);
   lan = createLan({ win, server, asset, origin });
   views = createPluginViews(win, (channel, payload) => send({ channel, payload }), server.invoke);
   ipcMain.handle('atelier:request', async (event, name, args) => {
@@ -206,6 +212,6 @@ app.on('before-quit', event => {
 });
 app.whenReady().then(launch).catch(error => {
   console.error(error.message);
-  if (!closing) dialog.showErrorBox('Atelier Electron', error.message);
+  if (!closing) dialog.showErrorBox('Atelier', error.message);
   app.quit();
 });

@@ -13,6 +13,19 @@ fs.mkdirSync(fixture, { recursive: true });
 for (const name of ['ui.js', 'hoh-package.json']) {
   fs.copyFileSync(join(__dirname, '../../../docs/examples/hello-workspace', name), join(fixture, name));
 }
+const data = join(home, 'data/local.hoh.desktop');
+const storage = join(data, 'localstorage');
+const sample = 'Черновик 🧵 </script> "`';
+if (process.env.TEST_RESTART === 'no') {
+  fs.mkdirSync(storage, { recursive: true });
+  const db = new (require('node:sqlite').DatabaseSync)(join(storage, 'tauri_localhost_0.localstorage'));
+  db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)');
+  const put = db.prepare('INSERT INTO ItemTable VALUES (?, ?)');
+  put.run('draft-test', Buffer.from(sample, 'utf16le'));
+  put.run('removed-test', 'initial');
+  db.close();
+  fs.writeFileSync(join(data, 'zoom-level'), '2');
+}
 async function waitFor(get) {
   for (let i = 0; i < 200; i++) {
     const value = await get();
@@ -33,6 +46,11 @@ async function verify(win) {
     await assert.rejects(invoke(name));
   }
   assert.equal(await invoke('read_pasted_image'), null);
+  const restarted = process.env.TEST_RESTART === 'yes';
+  assert.equal(await page('localStorage.getItem("draft-test")'), restarted ? 'edited' : sample);
+  assert.equal(await page('localStorage.getItem("removed-test")'), restarted ? null : 'initial');
+  await page('localStorage.setItem("draft-test", "edited");localStorage.removeItem("removed-test")');
+  assert.ok(Math.abs(win.webContents.getZoomFactor() - 1.44) < 0.001);
   const previous = await page('localStorage.getItem("test-restart")');
   assert.equal(previous, process.env.TEST_RESTART === 'yes' ? 'saved' : null);
   await page('localStorage.setItem("test-restart", "saved")');

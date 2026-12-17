@@ -17,24 +17,27 @@ function startServer(executable, { notify, dialog, disconnected }, env = process
     child.stdin.end();
     return exited;
   };
-  function fail() {
+  function fail(reason) {
     if (failure) return;
-    failure = new Error('Atelier lost its local connection. Pending operations were not repeated.');
+    failure = reason === 'desktopBusy'
+      ? new Error('Close the running Atelier window before starting Atelier on Electron.')
+      : new Error('Atelier lost its local connection. Pending operations were not repeated.');
     startupFailed(failure);
     for (const { reject } of pending.values()) reject(failure);
     pending.clear();
     if (!stopped) {
       stop();
-      disconnected(failure);
+      if (socket) disconnected(failure);
     }
   }
   child.once('error', fail);
-  child.once('exit', fail);
+  child.once('close', fail);
   child.stdin.on('error', fail);
   const lines = createInterface({ input: child.stdout });
   lines.once('line', line => {
     try {
-      const { token, port } = JSON.parse(line);
+      const { token, port, error } = JSON.parse(line);
+      if (error === 'desktopBusy') return fail(error);
       if (!Number.isInteger(port) || !/^[a-f0-9]{64}$/.test(token)) return fail();
       socket = new WebSocket('ws://127.0.0.1:' + port + '/desktop', token);
       socket.addEventListener('open', () => stopped ? socket.close() : ready());

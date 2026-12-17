@@ -5,6 +5,11 @@ pub mod auto_update;
 pub mod bridge;
 #[cfg_attr(windows, path = "chat_secrets/windows.rs")]
 pub mod chat_secrets;
+#[cfg(all(
+    any(feature = "desktop", feature = "electron"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod desktop_lock;
 pub mod engine;
 pub mod errors;
 #[cfg(any(feature = "desktop", feature = "electron"))]

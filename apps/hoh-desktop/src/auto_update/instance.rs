@@ -1,10 +1,10 @@
 use std::{
     ffi::OsStr,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::File,
     io,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::fs::{MetadataExt, OpenOptionsExt},
+        unix::fs::MetadataExt,
     },
     path::Path,
     process::Command,
@@ -14,36 +14,14 @@ use crate::github_download::{FIRST_NON_STDIO_FD, inherit_fd};
 
 pub(super) struct InstanceLock(File);
 
-fn open_lock() -> io::Result<File> {
-    let home = std::env::home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory unavailable"))?;
-    #[cfg(target_os = "linux")]
-    let directory = home.join(".local/state/local.hoh.desktop");
-    #[cfg(target_os = "macos")]
-    let directory = home.join("Library/Application Support/local.hoh.desktop");
-    fs::create_dir_all(&directory)?;
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(directory.join("desktop.lock"))
-}
-
 impl InstanceLock {
     pub(super) fn acquire() -> io::Result<Option<Self>> {
-        let file = open_lock()?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self(file))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        crate::desktop_lock::acquire().map(|lock| lock.map(Self))
     }
 
     pub(super) fn inherit(argument: Option<&OsStr>) -> io::Result<Self> {
         let file = File::from(take_fd(argument)?);
-        let expected = open_lock()?.metadata()?;
+        let expected = crate::desktop_lock::open_lock()?.metadata()?;
         let inherited = file.metadata()?;
         if (inherited.dev(), inherited.ino()) != (expected.dev(), expected.ino()) {
             return Err(io::ErrorKind::InvalidInput.into());

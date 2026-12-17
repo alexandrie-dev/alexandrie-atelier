@@ -17,8 +17,13 @@ if [[ $HOH_BUILD_DIR != /* ]]; then
     exit 2
 fi
 
-engine="$HOH_BUILD_DIR/engine/release/hoh"
-desktop="$HOH_BUILD_DIR/desktop/release/hoh-desktop"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+engine="$HOH_BUILD_DIR/Atelier/hoh"
+desktop="$HOH_BUILD_DIR/Atelier/hoh-desktop"
+if [[ ! -x $desktop ]]; then
+    engine="$HOH_BUILD_DIR/engine/debug/hoh"
+    desktop="$PWD/scripts/run-electron.sh"
+fi
 for binary in "$engine" "$desktop"; do
     if [[ ! -f $binary || ! -x $binary ]]; then
         printf 'run-dev-window: build the missing executable %s first\n' "$binary" >&2
@@ -26,7 +31,6 @@ for binary in "$engine" "$desktop"; do
     fi
 done
 
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 umask 077
 profile="$HOH_BUILD_DIR/dev"
 mkdir -p -- "$profile"/{home,config,cache,data,state}
@@ -62,7 +66,7 @@ fi
 
 env -u DBUS_SESSION_BUS_ADDRESS -u HOH_TEST_ENGINE -u DSH_AGENTS_HOME \
     -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u PI_CODING_AGENT_DIR -u KIMI_CODE_HOME -u KIMI_SHARE_DIR -u HOH_WINDOW_HOME \
-    "HOME=$profile/home" "XDG_CONFIG_HOME=$profile/config" "XDG_CACHE_HOME=$profile/cache" \
+    "ATELIER_ELECTRON_PROFILE=$profile" "HOME=$profile/home" "XDG_CONFIG_HOME=$profile/config" "XDG_CACHE_HOME=$profile/cache" \
     "XDG_DATA_HOME=$profile/data" "XDG_STATE_HOME=$profile/state" "XDG_RUNTIME_DIR=$runtime" \
     "HOH_ENGINE_PATH=$engine" PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=/nonexistent \
     ALSA_CONFIG_PATH=/dev/null GTK_USE_PORTAL=0 GIO_USE_VFS=local NO_AT_BRIDGE=1 \

@@ -14,6 +14,11 @@ use tokio_tungstenite::{
 type Error = Box<dyn std::error::Error>;
 
 pub fn run() -> Result<(), Error> {
+    let Some(_instance) = crate::desktop_lock::acquire()? else {
+        println!("{}", json!({"error":"desktopBusy"}));
+        std::io::stdout().flush()?;
+        return Ok(());
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

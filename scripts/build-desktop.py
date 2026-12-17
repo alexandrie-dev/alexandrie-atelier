@@ -61,6 +61,22 @@ def package_linux(output, bundle_name, desktop, engine):
         output.hardlink_to(archive)
 
 
+def package_electron(output, bundle_name, server, engine, runtime, release):
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        staged = Path(temporary) / bundle_name
+        subprocess.run([
+            "bash", ROOT / "scripts/stage-electron.sh", staged, engine, server, runtime, ROOT / "ui/dist",
+        ], check=True)
+        if release:
+            archive = Path(temporary) / output.name
+            subprocess.run(
+                ["tar", "--zstd", "-cf", archive, "-C", temporary, bundle_name], check=True,
+            )
+            output.hardlink_to(archive)
+        else:
+            staged.rename(output)
+
+
 def windows_webview_loader(desktop):
     # webview2-com-sys links the bundled loader dynamically on MinGW.
     loaders = sorted(desktop.parent.glob("build/webview2-com-sys-*/out/x64/WebView2Loader.dll"))
@@ -90,7 +106,9 @@ def release_version(root):
     config = json.loads((root / "apps/hoh-desktop/tauri.conf.json").read_text(encoding="utf-8"))
     manifest = tomllib.loads((root / "apps/hoh-desktop/Cargo.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((root / "apps/hoh-desktop/Cargo.lock").read_text(encoding="utf-8"))
+    electron = json.loads((root / "apps/atelier-electron/package.json").read_text(encoding="utf-8"))
     versions = {
+        "Electron package.json": electron.get("version"),
         "Tauri configuration": config.get("version"),
         "desktop Cargo.toml": manifest.get("package", {}).get("version"),
     }
@@ -99,7 +117,7 @@ def release_version(root):
         raise ValueError("Cargo.lock must contain exactly one hoh-desktop package")
     versions["desktop Cargo.lock"] = locked[0]
     if not all(isinstance(value, str) and value for value in versions.values()):
-        raise ValueError("release versions must be present in Tauri configuration and desktop Cargo metadata")
+        raise ValueError("release versions must be present in both shells and desktop Cargo metadata")
     if len(set(versions.values())) != 1:
         details = ", ".join(f"{name}={value}" for name, value in versions.items())
         raise ValueError(f"release versions disagree: {details}")
@@ -112,6 +130,7 @@ def main():
     parser.add_argument("--target", help="Rust target triple, defaulting to the host")
     parser.add_argument("--rcodesign", help="rcodesign binary for optional cross-packaging")
     parser.add_argument("--release", action="store_true", help="produce a GitHub Release archive")
+    parser.add_argument("--tauri", action="store_true", help="build the legacy Linux Tauri package")
     parser.add_argument("--preview-tag", help="GitHub release tag for a macOS Preview")
     args = parser.parse_args()
     try:
@@ -130,6 +149,9 @@ def main():
         parser.error("supported targets are Linux x64/arm64, macOS arm64 and Windows x64")
     macos = target == "aarch64-apple-darwin"
     windows = "-windows-" in target
+    if args.tauri and (macos or windows):
+        parser.error("--tauri is a Linux option")
+    electron = not (macos or windows or args.tauri)
     if args.preview_tag and not macos:
         parser.error("--preview-tag is only supported for macOS")
     root = args.build_dir.resolve()
@@ -138,6 +160,9 @@ def main():
     bundle_name = f"HoH-{'windows' if windows else 'linux'}-{arch}"
     if macos:
         artifact = root / "HoH-macos-arm64.zip"
+    elif electron:
+        bundle_name = f"Atelier-Electron-linux-{arch}"
+        artifact = root / (f"{bundle_name}.tar.zst" if args.release else "Atelier")
     elif windows:
         artifact = root / f"{bundle_name}.zip"
     else:
@@ -148,8 +173,21 @@ def main():
     env = dict(os.environ)
     env.pop("HOH_ENGINE_PATH", None)
     env.setdefault("CARGO_BUILD_JOBS", "2")
+    if electron:
+        subprocess.run(
+            ["bash", ROOT / "scripts/prepare-electron.sh"], check=True,
+            env={**env, "HOH_BUILD_DIR": str(root), "HOH_ELECTRON_ARCH": arch},
+        )
     executable_suffix = ".exe" if windows else ""
     engine = build(target, root / "engine", ["-p", "hoh"], env) / f"hoh{executable_suffix}"
+    if electron:
+        server = build(
+            target, root / "desktop", ["--manifest-path", "apps/hoh-desktop/Cargo.toml",
+            "--no-default-features", "--features", "electron", "--bin", "atelier-server"], env,
+        ) / "atelier-server"
+        package_electron(artifact, bundle_name, server, engine, root / "runtime", args.release)
+        print(artifact)
+        return
     desktop = build(
         target, root / "desktop", ["--manifest-path", "apps/hoh-desktop/Cargo.toml"], env
     ) / f"hoh-desktop{executable_suffix}"
