@@ -599,6 +599,10 @@ function chatIndexHome(code: string): string {
 }
 export function chatViewHome(code: string): string {
   return anchorPatch('ChatView.tsx', code, [
+    ['  const runtimeMode =\n    activeThread?.runtimeMode === "unknown" ? "unknown" :',
+      `  const runtimeMode = document.documentElement.dataset.atelierLan
+    ? (isServerThread ? activeThread?.runtimeMode ?? "unknown" : "approval-required")
+    : activeThread?.runtimeMode === "unknown" ? "unknown" :`],
     ['  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);', '  const canOperateEnvironment = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);'],
     ['  const serverProjection = serverThreadProjection?.projection ?? null;', '  const serverProjection = serverThreadProjection?.projection ?? null;\n  const archivedLocalThread = environmentId === HOH_ENVIRONMENT_ID && serverProjection?.thread.archivedAt != null;\n  const canOperateThread = canOperateEnvironment && !archivedLocalThread;'],
     [
@@ -1363,6 +1367,16 @@ function localSettingsRoute(code: string, panel: string, original: string, repla
 
 function fullAccessComposer(code: string): string {
   return anchorPatch('ChatComposer.tsx', code, [
+    // LAN cannot change permissions. A locally restored draft or the list of
+    // modes for new chats must not mask Full access on an existing host chat.
+    ['  const compatibleRuntimeMode = piNeedsFullAccess',
+      '  const compatibleRuntimeMode = document.documentElement.dataset.atelierLan ? runtimeMode : piNeedsFullAccess'],
+    ['compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}',
+      `compatibleRuntimeModeOptions={document.documentElement.dataset.atelierLan
+        ? resolveRuntimeModeOptions([runtimeMode], undefined, m).map(option => ({
+            ...option, disabledReason: gt("Change permissions on the host."),
+          }))
+        : compatibleRuntimeModeOptions}`],
     ['// Pi requires an explicit choice of Full access, even when it is the only supported mode.',
       '// Pi and Kimi require explicit Full access, even when it is the only supported mode.'],
     ['selectedProviderEntry?.snapshot.driver === "pi" &&',

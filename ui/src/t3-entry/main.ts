@@ -71,7 +71,10 @@ export async function installDesktopHost() {
   const address = window.__TAURI_INTERNALS__
     ? await invoke<string | null>('lan_client_address').catch(() => null)
     : null;
-  if (address) {
+  if (!window.__TAURI_INTERNALS__ && location.protocol === 'https:' && document.documentElement.hasAttribute('data-atelier-browser')) {
+    document.documentElement.dataset.atelierLan = location.hostname;
+    installLanClient(true);
+  } else if (address) {
     document.documentElement.dataset.atelierLan = address;
     installLanClient();
   } else {

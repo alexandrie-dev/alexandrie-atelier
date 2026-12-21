@@ -20,6 +20,8 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
+pub(super) mod browser;
+
 use super::{
     Result,
     network::Interface,
@@ -56,11 +58,36 @@ struct Profile {
 
 struct Registry {
     profile: Profile,
+    browsers: Option<browser::Sessions>,
     control: Option<Arc<ServerConfig>>,
+    browser_invite: Option<InvitationGate>,
+}
+
+impl Registry {
+    fn views(&self) -> impl Iterator<Item = &DeviceView> {
+        self.profile
+            .devices
+            .iter()
+            .map(|d| &d.view)
+            .chain(self.browsers.iter().flat_map(|b| &b.devices))
+    }
+
+    fn new_device(&self, id: String, name: &str) -> Option<DeviceView> {
+        if self.views().count() >= MAX_DEVICES || self.views().any(|device| device.id == id) {
+            return None;
+        }
+        let paired_at = OffsetDateTime::now_utc().unix_timestamp();
+        Some(DeviceView {
+            id,
+            name: name.into(),
+            paired_at,
+            expires_at: paired_at + tls::DEVICE_DAYS * 86400,
+        })
+    }
 }
 
 struct Runtime {
-    // Hold the profile lease until both listener tasks and their children are dropped.
+    // Hold the profile lease until all listener tasks and their children are dropped.
     _lock: File,
     store: Store,
     registry: Mutex<Registry>,
@@ -75,6 +102,8 @@ pub struct Sharing {
     runtime: Arc<Runtime>,
     control: JoinHandle<()>,
     pairing: Option<Pairing>,
+    browser: Option<browser::Server>,
+    assets: browser::Assets,
 }
 
 struct Pairing {
@@ -108,7 +137,12 @@ impl InvitationGate {
 }
 
 impl Sharing {
-    pub fn start(store: Store, link: Interface, relay: Arc<Relay>) -> Result<Self> {
+    pub fn start(
+        store: Store,
+        link: Interface,
+        relay: Arc<Relay>,
+        assets: browser::Assets,
+    ) -> Result<Self> {
         if !relay.attached() {
             return Err("The Atelier host is still starting.".into());
         }
@@ -120,11 +154,19 @@ impl Sharing {
             .map_err(|_| "Could not listen on the selected LAN interface and port.")?;
         let runtime = Runtime::load(store, link, relay)?;
         let control = tokio::spawn(control_listener(runtime.clone(), listener));
-        Ok(Self {
+        let mut sharing = Self {
             runtime,
             control,
             pairing: None,
-        })
+            browser: None,
+            assets,
+        };
+        if sharing.runtime.has_browser() {
+            // A busy browser port must not prevent native devices from connecting.
+            // The user can retry in LAN settings.
+            let _ = sharing.start_browser();
+        }
+        Ok(sharing)
     }
 
     pub fn interface(&self) -> Option<&Interface> {
@@ -133,13 +175,7 @@ impl Sharing {
     }
 
     pub fn devices(&self) -> Vec<DeviceView> {
-        self.runtime
-            .registry()
-            .profile
-            .devices
-            .iter()
-            .map(|device| device.view.clone())
-            .collect()
+        self.runtime.registry().views().cloned().collect()
     }
 
     pub fn invite(&mut self) -> Result<String> {
@@ -190,25 +226,30 @@ impl Drop for Sharing {
     fn drop(&mut self) {
         self.runtime.active.store(false, Ordering::Release);
         self.cancel_invite();
+        self.browser.take();
         self.control.abort();
     }
 }
 
 pub fn saved_devices(store: &Store) -> Result<Vec<DeviceView>> {
-    Ok(store
-        .read::<Profile>(HOST_PROFILE)?
-        .map_or_else(Vec::new, |profile| {
-            profile
-                .devices
-                .into_iter()
-                .map(|device| device.view)
-                .collect()
-        }))
+    let Some(profile) = store.read::<Profile>(HOST_PROFILE)? else {
+        return Ok(Vec::new());
+    };
+    let browsers = browser::Sessions::load(store, &profile.authority).ok();
+    Ok(profile
+        .devices
+        .into_iter()
+        .map(|device| device.view)
+        .chain(browsers.into_iter().flat_map(|b| b.devices))
+        .collect())
 }
 
 pub fn revoke_saved_device(store: &Store, id: &str) -> Result<()> {
     let _lock = store.host_lock()?;
     if let Some(mut profile) = store.read::<Profile>(HOST_PROFILE)? {
+        if id.starts_with("browser-") {
+            return browser::Sessions::load(store, &profile.authority)?.revoke(store, id);
+        }
         profile.devices.retain(|device| device.view.id != id);
         store.write(HOST_PROFILE, &profile)?;
     }
@@ -232,10 +273,18 @@ impl Runtime {
         let identity = tls::server_identity(&profile.authority, link.address)?;
         let control =
             tls::control_config(&identity, profile.devices.iter().map(|device| &device.ca))?;
+        // A broken browser store must not lock users out of their native devices.
+        // Keep it unavailable until repaired, never replace it with an empty file.
+        let browsers = browser::Sessions::load(&store, &profile.authority).ok();
         Ok(Arc::new(Self {
             _lock: lock,
             store,
-            registry: Mutex::new(Registry { profile, control }),
+            registry: Mutex::new(Registry {
+                profile,
+                browsers,
+                control,
+                browser_invite: None,
+            }),
             identity,
             relay,
             link,
@@ -246,6 +295,15 @@ impl Runtime {
 
     fn revoke(&self, id: &str) -> Result<()> {
         let mut registry = self.registry();
+        if id.starts_with("browser-") {
+            registry
+                .browsers
+                .as_mut()
+                .ok_or(browser::STORE_ERROR)?
+                .revoke(&self.store, id)?;
+            self.changed.send_replace(());
+            return Ok(());
+        }
         let Some(index) = registry
             .profile
             .devices
@@ -297,21 +355,8 @@ impl Runtime {
             return StatusCode::FORBIDDEN;
         }
         let id = tls::fingerprint(&enrollment.cert);
-        if registry.profile.devices.len() >= MAX_DEVICES
-            || registry
-                .profile
-                .devices
-                .iter()
-                .any(|device| device.view.id == id)
-        {
+        let Some(view) = registry.new_device(id, name) else {
             return StatusCode::CONFLICT;
-        }
-        let paired_at = OffsetDateTime::now_utc().unix_timestamp();
-        let view = DeviceView {
-            id,
-            name: name.into(),
-            paired_at,
-            expires_at: paired_at + tls::DEVICE_DAYS * 86400,
         };
         registry.profile.devices.push(Device {
             view,
@@ -327,9 +372,9 @@ impl Runtime {
 
     fn allows(&self, fingerprint: &str) -> bool {
         self.active.load(Ordering::Acquire)
-            && self.registry().profile.devices.iter().any(|device| {
-                device.view.id == fingerprint
-                    && device.view.expires_at > OffsetDateTime::now_utc().unix_timestamp()
+            && self.registry().views().any(|device| {
+                device.id == fingerprint
+                    && device.expires_at > OffsetDateTime::now_utc().unix_timestamp()
             })
     }
 }
@@ -412,14 +457,22 @@ async fn control_connection(host: Arc<Runtime>, stream: TcpStream) {
         return;
     };
     let id = tls::fingerprint(cert.as_ref());
-    let mut changed = host.changed.subscribe();
     if !host.allows(&id) {
         return;
     }
     let address = SocketAddrV4::new(host.link.address, CONTROL_PORT);
-    let Ok(mut socket) = transport::accept_control(stream, address).await else {
+    let Ok(socket) = transport::accept_control(stream, address).await else {
         return;
     };
+    relay_connection(host, id, socket).await;
+}
+
+async fn relay_connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    host: Arc<Runtime>,
+    id: String,
+    mut socket: tokio_tungstenite::WebSocketStream<S>,
+) {
+    let mut changed = host.changed.subscribe();
     if !host.allows(&id) {
         return;
     }
@@ -462,13 +515,13 @@ mod tests {
     use tokio_rustls::{TlsConnector, client::TlsStream};
     use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
-    const HOST_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 21);
+    pub(super) const HOST_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 21);
 
-    async fn loopback() -> TcpListener {
+    pub(super) async fn loopback() -> TcpListener {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
     }
 
-    async fn connect_tls(
+    pub(super) async fn connect_tls(
         listener: &TcpListener,
         name: Ipv4Addr,
         config: Arc<ClientConfig>,

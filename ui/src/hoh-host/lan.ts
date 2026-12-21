@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { WsRpcGroup } from '@t3tools/contracts';
 import { Schema } from 'effect';
+import { browserProof, browserSession } from './browserSession.ts';
 import { installHohFetch } from './http.ts';
 import type { HohHost } from './host.ts';
 import { installHohWebSocket, socketMatcher, type WireConnector } from './socket.ts';
@@ -101,16 +102,70 @@ export function attachLanHost(host: HohHost) {
 
 type Pending = { done: (value: unknown) => void; timer: ReturnType<typeof setTimeout> };
 
-export function installLanClient() {
+type PipeWriter = { send: (text: string) => void; close: () => void };
+type OpenPipe = (receive: (text: string) => void, disconnected: () => void) => Promise<PipeWriter>;
+
+const nativePipe: OpenPipe = async (receive, disconnected) => {
+  const events = new Channel<ClientEvent>();
+  let earlyClose = false;
+  events.onmessage = event => { if (event.type === 'close') earlyClose = true; };
+  const connection = await invoke<string>('lan_client_watch', { events });
+  const writer = frameWriter('lan_client_pipe', connection, disconnected);
+  const close = () => {
+    writer.close();
+    closePipe('lan_client_pipe', connection);
+  };
+  if (earlyClose) { close(); throw new Error('The Atelier connection closed.'); }
+  events.onmessage = event => {
+    if (event.type === 'close') { disconnected(); return; }
+    try { receive(event.text); } finally {
+      void invoke('lan_client_pipe', { connection, action: { type: 'processed', sequence: event.sequence } }).catch(disconnected);
+    }
+  };
+  return { send: writer.send, close };
+};
+
+function browserPipe(): OpenPipe {
+  // Capture before the T3 adapter replaces the global constructor.
+  const Socket = globalThis.WebSocket;
+  return (receive, disconnected) => new Promise((resolve, reject) => {
+    const socket = new Socket('wss://' + location.host + '/atelier/v1/browser/control');
+    socket.onopen = () => {
+      socket.send(browserProof());
+      resolve({
+        send: text => socket.send(text),
+        close: () => { socket.onclose = null; socket.close(); },
+      });
+    };
+    socket.onmessage = event => receive(event.data);
+    socket.onclose = () => {
+      reject(new Error('The Atelier connection closed.'));
+      disconnected();
+      // Reconnect after transient transport failures. Clear the workspace on revocation.
+      void browserSession('session').then(response => {
+        if (response.status === 401) location.replace('/');
+      }).catch(() => undefined);
+    };
+  });
+}
+
+export function installLanClient(browser = false) {
+  const open = browser ? browserPipe() : nativePipe;
   let timeline: ((input: unknown) => Promise<unknown>) | undefined;
   const connector: WireConnector = {
     async connect(receive, disconnected) {
       const pending = new Map<string, Pending>();
-      const events = new Channel<ClientEvent>();
-      let earlyClose = false;
-      events.onmessage = event => { if (event.type === 'close') earlyClose = true; };
-      const connection = await invoke<string>('lan_client_watch', { events });
-      const writer = frameWriter('lan_client_pipe', connection, disconnected);
+      const writer = await open(text => {
+        const frame = JSON.parse(text);
+        if (typeof frame.requestId === 'string' && frame.requestId.startsWith('lan-')) {
+          const request = pending.get(frame.requestId);
+          if (request) {
+            pending.delete(frame.requestId);
+            clearTimeout(request.timer);
+            request.done(frame.exit?._tag === 'Success' ? frame.exit.value ?? undefined : undefined);
+          }
+        } else receive(text);
+      }, disconnected);
       const readTimeline = (payload: unknown) => new Promise<unknown>(done => {
         const id = 'lan-' + crypto.randomUUID();
         const timer = setTimeout(() => {
@@ -127,29 +182,7 @@ export function installLanClient() {
         writer.close();
         for (const { done, timer } of pending.values()) { clearTimeout(timer); done(undefined); }
         pending.clear();
-        closePipe('lan_client_pipe', connection);
       };
-      events.onmessage = event => {
-        if (event.type === 'close') {
-          close();
-          disconnected();
-          return;
-        }
-        try {
-          const frame = JSON.parse(event.text);
-          if (typeof frame.requestId === 'string' && frame.requestId.startsWith('lan-')) {
-            const request = pending.get(frame.requestId);
-            if (request) {
-              pending.delete(frame.requestId);
-              clearTimeout(request.timer);
-              request.done(frame.exit?._tag === 'Success' ? frame.exit.value ?? undefined : undefined);
-            }
-          } else receive(event.text);
-        } finally {
-          void invoke('lan_client_pipe', { connection, action: { type: 'processed', sequence: event.sequence } }).catch(disconnected);
-        }
-      };
-      if (earlyClose) { close(); throw new Error('The Atelier connection closed.'); }
       return { receive: writer.send, close };
     },
   };

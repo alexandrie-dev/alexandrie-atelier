@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Result,
-    host::{self, DeviceView, Sharing},
+    host::{self, DeviceView, Sharing, browser},
     network::{self, Interface},
     relay::{Event, Relay},
     storage::{CLIENT_PROFILE, Store},
@@ -116,7 +116,7 @@ impl Lan {
         self.forget_window();
     }
 
-    fn status(&self, invitation: Option<String>) -> Result<Settings> {
+    fn status(&self, invitation: Option<String>, browser_link: Option<String>) -> Result<Settings> {
         let mut sharing = self.sharing();
         if sharing
             .as_ref()
@@ -134,6 +134,9 @@ impl Lan {
             sharing: sharing.as_ref().and_then(Sharing::interface).cloned(),
             invitation_open: sharing.as_ref().is_some_and(Sharing::invite_open),
             invitation,
+            browser: sharing
+                .as_ref()
+                .and_then(|host| host.browser_status(browser_link)),
             devices,
             saved_host: self
                 .store
@@ -155,6 +158,8 @@ pub enum SettingsAction {
     Stop,
     Invite,
     CancelInvite,
+    InviteBrowser,
+    CancelBrowserInvite,
     Revoke {
         id: String,
     },
@@ -174,6 +179,7 @@ pub struct Settings {
     sharing: Option<Interface>,
     invitation_open: bool,
     invitation: Option<String>,
+    browser: Option<browser::Status>,
     devices: Vec<DeviceView>,
     saved_host: Option<Ipv4Addr>,
     client_open: bool,
@@ -200,6 +206,36 @@ enum Windows {
 }
 
 impl Windows {
+    fn browser_assets(&self) -> browser::Assets {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Tauri(window) => {
+                let resolver = window.app_handle().asset_resolver();
+                Arc::new(move |name| {
+                    let asset = resolver.get(name.to_owned())?;
+                    // Tauri falls back to index.html for missing assets.
+                    if name != "index.html" && asset.mime_type().starts_with("text/html") {
+                        return None;
+                    }
+                    Some(asset.bytes().to_vec())
+                })
+            }
+            #[cfg(feature = "electron")]
+            Self::Electron => {
+                let dist = std::env::var_os("HOH_BUILD_DIR")
+                    .and_then(|root| Path::new(&root).join("ui/dist").canonicalize().ok());
+                Arc::new(move |name| {
+                    let root = dist.as_ref()?;
+                    let file = root.join(name).canonicalize().ok()?;
+                    if !file.starts_with(root) {
+                        return None;
+                    }
+                    std::fs::read(file).ok()
+                })
+            }
+        }
+    }
+
     async fn open(&self, state: &Lan, profile: ClientProfile) -> Result<()> {
         match self {
             #[cfg(feature = "desktop")]
@@ -255,6 +291,7 @@ async fn settings_action(
     action: SettingsAction,
 ) -> Result<Settings> {
     let mut invitation = None;
+    let mut browser_link = None;
     match action {
         SettingsAction::Status => (),
         SettingsAction::Start { interface, address } => {
@@ -271,6 +308,7 @@ async fn settings_action(
                     state.store.clone(),
                     link,
                     state.relay.clone(),
+                    windows.browser_assets(),
                 )?);
             }
         }
@@ -289,6 +327,20 @@ async fn settings_action(
         SettingsAction::CancelInvite => {
             if let Some(sharing) = state.sharing().as_mut() {
                 sharing.cancel_invite();
+            }
+        }
+        SettingsAction::InviteBrowser => {
+            browser_link = Some(
+                state
+                    .sharing()
+                    .as_mut()
+                    .ok_or("Enable LAN sharing first.")?
+                    .invite_browser()?,
+            );
+        }
+        SettingsAction::CancelBrowserInvite => {
+            if let Some(sharing) = state.sharing().as_ref() {
+                sharing.cancel_browser_invite();
             }
         }
         SettingsAction::Revoke { id } => {
@@ -330,7 +382,7 @@ async fn settings_action(
         SettingsAction::Connect => {
             let _transition = state.client_transition.lock().await;
             if windows.focus_existing(state)? {
-                return state.status(None);
+                return state.status(None, None);
             }
             let profile = state
                 .store
@@ -346,7 +398,7 @@ async fn settings_action(
             windows.close()?;
         }
     }
-    state.status(invitation)
+    state.status(invitation, browser_link)
 }
 
 async fn probe_host(profile: &ClientProfile) -> Result<()> {

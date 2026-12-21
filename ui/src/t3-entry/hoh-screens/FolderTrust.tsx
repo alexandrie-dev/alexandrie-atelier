@@ -116,7 +116,10 @@ export function FolderTrust({ threadId, fallbackCwd, isServerThread, onWorkingDi
       }
     }
   }, [threadId, fallbackCwd, isServerThread, onWorkingDirectory]);
+  // Remote clients have no native trust engine. Folder settings stay on the host.
+  const remote = Boolean(document.documentElement.dataset.atelierLan);
   useEffect(() => {
+    if (remote) return;
     setState(null);
     setFolderUnknown(false);
     setChangedNotice(false);
@@ -136,7 +139,8 @@ export function FolderTrust({ threadId, fallbackCwd, isServerThread, onWorkingDi
       }
     }).then(off => { if (stopped) off(); else unsubscribe = off; }).catch(() => {});
     return () => { stopped = true; unsubscribe?.(); generation.current++; refreshing.current = false; refreshQueued.current = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [refresh]);
+  }, [refresh, remote]);
+  if (remote) return null;
   if (folderChanged) return <span data-hoh-folder-trust className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
     <span className="hoh-folder-trust__text">{t('The folder for this chat has changed:', 'Папка чата изменилась:')} {folderChanged.cwd}. {t('A separate confirmation will open before rebinding.', 'Перед перепривязкой появится отдельный запрос подтверждения.')}</span>
     <details className="hoh-folder-trust__details">

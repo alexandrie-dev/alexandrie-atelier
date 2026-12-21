@@ -6787,7 +6787,13 @@ export class HohHost {
         return this.dispatch({ commandId, threadId, type, runId: command.runId, holdQueue: command.holdQueue });
       }
       if (type === 'runtime-request.respond') {
-        if (thread.pendingRequest(command.requestId)?.kind !== 'user_input' || command.attachmentsByQuestionId) {
+        const request = thread.pendingRequest(command.requestId);
+        const question = this.questions.get(command.requestId);
+        // The UI also renders approval intents as user_input. Only plain questions
+        // and asynchronous chat questions may be answered by a paired device.
+        if (request?.kind !== 'user_input' || command.attachmentsByQuestionId
+          || (!request.messageQuestions && (!question || question.sessionId !== thread.id
+            || question.questions.some(item => item.intent != null)))) {
           throw dispatchError(command, 'Answer permission or credential requests on the host.');
         }
         return this.dispatch({ commandId, threadId, type, requestId: command.requestId, answers: command.answers });

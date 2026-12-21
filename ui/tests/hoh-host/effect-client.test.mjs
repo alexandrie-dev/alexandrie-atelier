@@ -164,6 +164,19 @@ test('LAN clients share host projects and chat operations with host-controlled p
     }));
     assert.equal(engine.requests.filter(call => call.method === 'hoh/executor/access/set').length, accessRequests);
     assert.equal(engine.requests.filter(call => call.method === 'session/prompt').at(-1).params.executorModel, 'claude-sonnet');
+    engine.askQuestion({ requestId: 'host-ordinary', sessionId: threadId, questions: [
+      { id: 'name', question: 'Choose a name' },
+    ] });
+    await run(dispatch('runtime-request.respond', { requestId: 'host-ordinary', answers: { name: 'Site' } }));
+    assert.equal(engine.answers.at(-1)?.requestId, 'host-ordinary');
+    engine.askQuestion({ requestId: 'host-intent', sessionId: threadId, questions: [{
+      id: 'access', question: 'Connect?', options: [{ label: 'allow' }, { label: 'deny' }],
+      intent: { kind: 'approval', approve: 'allow', reject: 'deny', subject: { name: 'Workspace connector' } },
+    }] });
+    assert(Exit.isFailure(await runExit(dispatch('runtime-request.respond', {
+      requestId: 'host-intent', answers: { access: 'allow' },
+    }))));
+    assert(!engine.answers.some(answer => answer.requestId === 'host-intent'));
     engine.askApproval(threadId, 'host-approval', 'Allow this operation?');
     assert(Exit.isFailure(await runExit(dispatch('runtime-request.respond', { requestId: 'host-approval', decision: 'accept' }))));
     assert.equal(engine.decisions.length, 0);

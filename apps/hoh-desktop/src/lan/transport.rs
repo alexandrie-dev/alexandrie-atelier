@@ -289,7 +289,7 @@ pub async fn post_enrollment<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-fn websocket_config(incoming: usize, outgoing: usize) -> WebSocketConfig {
+pub(super) fn websocket_config(incoming: usize, outgoing: usize) -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(16 * 1024)
         .write_buffer_size(0)

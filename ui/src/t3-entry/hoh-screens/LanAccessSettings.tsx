@@ -5,20 +5,23 @@ import { Button } from '~/components/ui/button';
 import { Dialog, DialogHeader, DialogPopup, DialogTitle, DialogTrigger } from '~/components/ui/dialog';
 import { Input } from '~/components/ui/input';
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '~/components/ui/select';
+import { browserSession } from '../../hoh-host/browserSession';
 import './lan-access.css';
 
 type Adapter = { name: string; address: string; prefix: number };
 type Device = { id: string; name: string; pairedAt: number; expiresAt: number };
+type BrowserAccess = { address: string; fingerprint: string; invitationOpen: boolean; link: string | null };
 type Settings = {
   interfaces: Adapter[];
   sharing: Adapter | null;
   invitationOpen: boolean;
   invitation: string | null;
+  browser: BrowserAccess | null;
   devices: Device[];
   savedHost: string | null;
   clientOpen: boolean;
 };
-type Action = { type: 'status' | 'stop' | 'invite' | 'cancelInvite' | 'connect' | 'forget' }
+type Action = { type: 'status' | 'stop' | 'invite' | 'cancelInvite' | 'inviteBrowser' | 'cancelBrowserInvite' | 'connect' | 'forget' }
   | { type: 'start'; interface: string; address: string }
   | { type: 'pair'; address: string; token: string; name: string }
   | { type: 'revoke'; id: string };
@@ -35,12 +38,19 @@ export function LanClientConnection() {
   const [error, setError] = useState('');
   const address = lanAddress();
   if (!address) return null;
+  const browser = document.documentElement.hasAttribute('data-atelier-browser');
+  const disconnect = async () => {
+    if (!browser) return invoke('lan_client_disconnect');
+    const response = await browserSession('logout');
+    if (!response.ok) throw new Error();
+    location.replace('/');
+  };
   return (
     <div className="atelier-lan-row atelier-lan-status">
       <span className="truncate" title={'Atelier host ' + address}>{address}</span>
       <Button size="xs" variant="ghost" onClick={() => {
-        void invoke('lan_client_disconnect').catch(reason => setError(errorText(reason)));
-      }}>Disconnect</Button>
+        void disconnect().catch(reason => setError(errorText(reason)));
+      }}>{browser ? 'Sign out' : 'Disconnect'}</Button>
       {error && <span role="alert">{error}</span>}
     </div>
   );
@@ -75,6 +85,7 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
   const [settings, setSettings] = useState<Settings>();
   const [adapterKeySelected, setAdapter] = useState('');
   const [invitation, setInvitation] = useState('');
+  const [browserLink, setBrowserLink] = useState('');
   const [address, setAddress] = useState('');
   const [token, setToken] = useState('');
   const [name, setName] = useState('');
@@ -84,10 +95,12 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
   const revision = useRef(0);
   const busy = useRef(false);
   const invitationField = useRef<HTMLTextAreaElement>(null);
+  const browserField = useRef<HTMLTextAreaElement>(null);
 
   const apply = (status: Settings) => {
     setSettings(status);
     setInvitation(previous => status.invitation ?? (status.invitationOpen ? previous : ''));
+    setBrowserLink(previous => status.browser?.link ?? (status.browser?.invitationOpen ? previous : ''));
     setAdapter(previous => status.interfaces.some(adapter => adapterKey(adapter) === previous)
       ? previous : status.interfaces[0] ? adapterKey(status.interfaces[0]) : '');
   };
@@ -128,18 +141,20 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
 
   const adapter = settings?.interfaces.find(item => adapterKey(item) === adapterKeySelected);
   const sharing = settings?.sharing;
+  const pairedBrowser = settings?.devices.some(device => device.id.startsWith('browser-') && device.expiresAt * 1000 > Date.now());
   const disabled = operation !== undefined;
   const pair = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void act({ type: 'pair', address: address.trim(), token: token.trim(), name: name.trim() });
   };
-  const copy = async () => {
+  const copy = async (browser = false) => {
+    const label = browser ? 'Link' : 'Token';
     try {
-      await navigator.clipboard.writeText(invitation);
-      setFeedback('Token copied.');
+      await navigator.clipboard.writeText(browser ? browserLink : invitation);
+      setFeedback(label + ' copied.');
     } catch {
-      invitationField.current?.select();
-      setFeedback('Token selected. Use your keyboard to copy it.');
+      (browser ? browserField : invitationField).current?.select();
+      setFeedback(label + ' selected. Use your keyboard to copy it.');
     }
   };
 
@@ -155,7 +170,10 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
           {sharing ? (
             <div className="atelier-lan-row">
               <span className="font-mono">{sharing.address}</span>
-              <Button size="sm" disabled={disabled} onClick={() => void act({ type: 'invite' })}>
+              <Button size="sm" disabled={disabled} onClick={() => void act({ type: 'inviteBrowser' })}>
+                {settings?.browser?.invitationOpen ? 'Replace browser link' : 'Create browser link'}
+              </Button>
+              <Button size="sm" variant="outline" disabled={disabled} onClick={() => void act({ type: 'invite' })}>
                 {settings?.invitationOpen ? 'Replace invitation' : 'Create invitation'}
               </Button>
               <Button size="sm" variant="outline" disabled={disabled} onClick={() => void act({ type: 'stop' })}>Stop sharing</Button>
@@ -174,6 +192,34 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
               }}>Enable LAN sharing</Button>
             </div>
           ) : settings ? <p className="atelier-lan-note">Connect to a local Wi-Fi or Ethernet network with a private IPv4 address to share.</p> : null}
+          {sharing && pairedBrowser && !settings?.browser && (
+            <p role="alert" className="text-destructive">Browser access is unavailable. Try creating a new browser link.</p>
+          )}
+          {settings?.browser && (settings.browser.invitationOpen || pairedBrowser) && (
+            <div className="atelier-lan-invitation">
+              {settings.browser.invitationOpen ? (
+                <>
+                  {browserLink ? (
+                    <>
+                      <label htmlFor="atelier-lan-browser">One-time browser link</label>
+                      <p className="atelier-lan-note">Open this link on a trusted computer on the same network within five minutes.</p>
+                      <textarea id="atelier-lan-browser" ref={browserField} rows={2} readOnly spellCheck={false} value={browserLink} />
+                    </>
+                  ) : <p>A browser link is still active. Replace it to copy a new one.</p>}
+                  <div className="atelier-lan-row">
+                    {browserLink && <Button size="sm" onClick={() => void copy(true)}>Copy link</Button>}
+                    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void act({ type: 'cancelBrowserInvite' })}>Cancel link</Button>
+                  </div>
+                </>
+              ) : (
+                <p>Reopen Atelier in a paired browser at <code>{settings.browser.address}</code></p>
+              )}
+              <p className="atelier-lan-note">
+                If the browser warns about the local certificate, continue only if its SHA-256 fingerprint matches.
+                <code className="atelier-lan-fingerprint">{settings.browser.fingerprint}</code>
+              </p>
+            </div>
+          )}
           {invitation && (
             <div className="atelier-lan-invitation">
               <label htmlFor="atelier-lan-invitation">One-time pairing token</label>
@@ -185,6 +231,7 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
               </div>
             </div>
           )}
+          {feedback && (browserLink || invitation) && <p role="status" className="atelier-lan-note">{feedback}</p>}
           {Boolean(settings?.devices.length) && (
             <div>
               <h4>Paired devices</h4>
@@ -230,7 +277,6 @@ function LocalLanSettings({ connectOnly = false }: { connectOnly?: boolean }) {
             </Button>
           </form>
         </div>
-        {feedback && <p role="status" className="atelier-lan-note">{feedback}</p>}
         {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
   );

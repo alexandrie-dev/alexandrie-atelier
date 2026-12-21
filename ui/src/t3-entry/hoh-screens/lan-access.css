@@ -1,11 +1,13 @@
 .atelier-lan-settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   padding: 12px;
   font-size: var(--text-sm);
 }
 .atelier-lan-group, .atelier-lan-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .atelier-lan-group + .atelier-lan-group {
@@ -30,6 +32,8 @@
 }
 .atelier-lan-invitation {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--border);
@@ -46,6 +50,12 @@
 }
 .atelier-lan-invitation textarea:focus-visible {
   outline: 2px solid var(--ring);
+}
+.atelier-lan-fingerprint {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--text-xs);
+  user-select: all;
 }
 .atelier-lan-device {
   display: flex;
