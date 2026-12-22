@@ -58,8 +58,7 @@ html[data-atelier-wallpaper="aurora"] { --wallpaper-base: #5282fa; --wallpaper-g
 html[data-atelier-wallpaper="summit"] { --wallpaper-base: #9977e6; --wallpaper-glow: #ffad79; }
 html[data-atelier-wallpaper="ember"]  { --wallpaper-base: #ed4772; --wallpaper-glow: #ff963f; }
 
-html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
-html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card) {
   --card-base: var(--wallpaper-base, var(--liquid-tint));
   --card-glow: var(--wallpaper-glow, var(--liquid-tint));
   --card-surface: color-mix(in srgb, white 75%, var(--home-canvas));
@@ -72,8 +71,7 @@ html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-she
   /* Override the opaque fill of themes like Wool without removing their texture. */
   background-color: color-mix(in srgb, var(--card-tint) 75%, transparent) !important;
 }
-html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
-html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card) {
   --card-surface: color-mix(in srgb, #080914 70%, var(--home-canvas));
   --card-tint: color-mix(in srgb, var(--card-base) 24%, var(--card-surface));
 }
@@ -81,8 +79,7 @@ html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-ho
 /* WebKitGTK may report neither preference. Only remove the tint for
    explicit reduced transparency, when the wallpaper itself is hidden. */
 @media (prefers-reduced-transparency: reduce) {
-  html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
-  html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+  html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card) {
     --liquid-pane: var(--atelier-glass-solid);
     --lens-light: color-mix(in srgb, var(--liquid-tint) 54%, white);
     --liquid-edge: inherit;

@@ -126,6 +126,12 @@ html:root [data-hoh-shell] :is([data-slot=composer-host],[data-chat-composer-mai
   content: none;
 }
 
+/* Draft themes can cast a shadow above the composer. On populated Home
+   that space contains scrolling, interactive cards. */
+html:root [data-hoh-shell] .hoh-home[data-busy] + .chat-composer-lane [data-chat-composer-stack]::after {
+  content: none;
+}
+
 html:root [data-hoh-shell] [data-chat-composer-surface] { position: relative; }
 html:root [data-hoh-shell] [data-chat-composer-surface],
 html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) {
@@ -184,10 +190,7 @@ html[data-theme-id]:not([data-theme-id="hoh"]) body:has([data-hoh-shell]) [data-
   background: linear-gradient(137deg, var(--liquid-tint), white 27%, var(--app-theme-surface) 55%, var(--liquid-tint) 86%, white);
   opacity: .48;
 }
-/* The review carousel owns the projected outline and the side cards'
-   transforms. Paint the same glass on its existing faces. */
-html:root [data-hoh-shell] .hoh-review__card:not([data-position=active]),
-html:root [data-hoh-shell] .hoh-review__face::after,
+html:root [data-hoh-shell] .hoh-review__card,
 html:root [data-hoh-shell][data-slot] [data-hoh-home-body] .hoh-project,
 html:root [data-hoh-shell] :is(.hoh-card,.hoh-plugin-card,.hoh-usage__provider,.hoh-learning__card,.hoh-plugin-info) {
   -webkit-backdrop-filter: none;
@@ -212,9 +215,6 @@ html:root [data-hoh-shell][data-slot] [data-hoh-home-body] .hoh-project,
 html:root [data-hoh-shell] :is(.hoh-card,.hoh-plugin-card,.hoh-usage__provider,.hoh-learning__card,.hoh-plugin-info) {
   position: relative;
   isolation: isolate;
-}
-html:root [data-hoh-shell] .hoh-review__card:not(:has(:focus-visible)) .hoh-review__face::before {
-  background: linear-gradient(155deg, var(--liquid-rim), var(--liquid-edge) 34%, var(--liquid-depth) 65%, var(--liquid-rim));
 }
 html:root [data-hoh-shell][data-slot] .hoh-project__footer {
   background: transparent;

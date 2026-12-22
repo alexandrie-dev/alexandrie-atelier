@@ -68,7 +68,6 @@ export function HomeReviewCarousel<T extends HomeEntry>({ title, waiting, pinned
     const status = homeChatStatus(entry);
     return (
       <article key={entry.id} className="hoh-review__card" data-position={position} data-card-status={status}>
-        {selected ? <span className="hoh-review__face" aria-hidden /> : null}
         <button className="hoh-review__open" type="button" aria-label={`${selected ? 'Open' : 'Select'} ${entry.title}`}
           onClick={(event) => selected ? openReview(event.currentTarget, entry.id) : select(entry.id)} />
         <span className="hoh-review__mark">{mark(entry)}</span>

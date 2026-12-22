@@ -100,80 +100,32 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-review__arrow svg { inline-size: 1.2rem; block-size: 1.2rem; }
 .hoh-review__cards {
   flex: 1; min-inline-size: 0; display: grid;
-  grid-template-columns: [g1] minmax(0, .94fr) [g2] minmax(0, 2.32fr) [g3] minmax(0, 1.13fr) [g4];
+  grid-template-columns: [g1] minmax(0, 1fr) [g2] minmax(0, 2.25fr) [g3] minmax(0, 1fr) [g4];
   grid-template-rows: [g1] auto [g2];
-  align-items: center; gap: clamp(.6rem, 1vw, 1rem); position: relative; isolation: isolate;
-}
-.hoh-review__cards::before {
-  content: ''; position: absolute; pointer-events: none; inset: -25% -4% -43%; z-index: -1;
-  background: radial-gradient(ellipse 49% 47% at 49% 56%, color-mix(in srgb, var(--hoh-accent) 15%, transparent), transparent);
+  gap: clamp(.6rem, 1vw, 1rem); isolation: isolate;
 }
 .hoh-review__card {
   grid-row: g1; display: flex; flex-direction: column; justify-content: center;
   gap: .45rem; position: relative; min-inline-size: 0; min-block-size: 12.65rem;
-  padding: clamp(.8rem, 1.6vw, 1.6rem); border-radius: calc(var(--radius-xl) + clamp(.4rem, 1vw, 1.15rem));
+  padding: clamp(.8rem, 1.6vw, 1.6rem); border-radius: 28px;
   border: 1px solid var(--hoh-surface-edge);
   background: var(--home-card-surface);
   color: var(--contrast-card-foreground);
   box-shadow: var(--shadow-md);
   overflow-wrap: anywhere;
 }
-.hoh-review__card[data-position='previous'] { grid-column: g1; transform: perspective(1050px) translateY(5px) translateZ(-28px) rotateY(9deg); }
-.hoh-review__card[data-position='next'] { grid-column: g3; transform: perspective(1050px) translateY(5px) translateZ(-28px) rotateY(-9deg); }
-/* The inner edge of each side card continues behind the front card. */
-.hoh-review__card[data-position='previous']::before, .hoh-review__card[data-position='next']::before {
-  content: ''; pointer-events: none; position: absolute; z-index: -1;
-  inset-block: 6% 2%; inline-size: clamp(1.6rem, 5vw, 4.5rem);
-  background: linear-gradient(160deg, color-mix(in srgb, var(--home-card-surface) 86%, var(--hoh-accent)), var(--home-card-surface) 80%);
-}
-.hoh-review__card[data-position='previous']::before {
-  inset-inline-start: 96%; clip-path: polygon(0 0, 100% 10%, 100% 90%, 0 100%);
-}
-.hoh-review__card[data-position='next']::before {
-  inset-inline-end: 96%; clip-path: polygon(100% 0, 0 10%, 0 90%, 100% 100%);
-}
+.hoh-review__card:not([data-position='active']) { margin-block: .55rem; }
+.hoh-review__card[data-position='previous'] { grid-column: g1; }
+.hoh-review__card[data-position='next'] { grid-column: g3; }
 .hoh-review__card[data-position='active'] {
   grid-column: g2; z-index: 1; min-block-size: 13.75rem; display: grid;
   grid-template-columns: [g1] auto [g2] minmax(0, 1fr) [g3] auto [g4];
   grid-template-rows: [g1] auto [g2] auto [g3]; align-content: center;
   align-items: center; column-gap: clamp(.8rem, 1.6vw, 1.75rem); row-gap: 1.05rem;
-  border: 0; background: none; box-shadow: none;
 }
-/* Keep the projected outline even on WebKit configurations that flatten 3D transforms. */
-.hoh-review__face {
-  --review-card-shape: polygon(7% 0, 93% 0, 95.6% 1.4%, 97.3% 4.5%, 98.1% 9%, 98.4% 15%, 100% 85%,
-    99.8% 91%, 98.9% 96%, 97.2% 99%, 95% 100%, 5% 100%, 2.8% 99%, 1.1% 96%, .2% 91%,
-    0 85%, 1.6% 15%, 1.9% 9%, 2.7% 4.5%, 4.4% 1.4%);
-  position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  filter: drop-shadow(0 0 9px color-mix(in srgb, var(--hoh-accent) 22%, transparent))
-    drop-shadow(0 15px 24px color-mix(in srgb, var(--hoh-accent) 15%, transparent));
-}
-@supports (clip-path: shape(from 0 0, line to 100% 100%, close)) {
-  .hoh-review__face {
-    --review-card-shape: shape(from 7% 0, line to 93% 0,
-      curve to 98.4% 15% with 96% 0 / 98.1% 5%, line to 100% 85%,
-      curve to 95% 100% with 100.2% 94% / 98% 100%, line to 5% 100%,
-      curve to 0 85% with 2% 100% / -.2% 94%, line to 1.6% 15%,
-      curve to 7% 0 with 1.9% 5% / 4% 0, close);
-  }
-}
-.hoh-review__face::before, .hoh-review__face::after {
-  content: ''; position: absolute; inset: 0; clip-path: var(--review-card-shape);
-}
-.hoh-review__face::before {
-  background: color-mix(in srgb, var(--hoh-accent) 68%, var(--hoh-surface-edge));
-}
-.hoh-review__face::after {
-  inset: 2px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--hoh-accent) 9%, transparent), transparent 36%),
-    var(--hoh-surface-raised);
-}
-.hoh-review__card:has(.hoh-review__open:focus-visible) .hoh-review__face::before { background: var(--ring); }
 .hoh-review__cards[data-single] { grid-template-columns: [g1] minmax(0, 1fr) [g2] minmax(min(100%, 25rem), 38.5rem) [g3] minmax(0, 1fr) [g4]; }
 .hoh-review__open { position: absolute; z-index: 1; inset: 0; border-radius: inherit; cursor: pointer; }
 .hoh-review__open:focus-visible { outline: 2px solid var(--ring); outline-offset: -3px; }
-.hoh-review__card[data-position='active'] .hoh-review__open:focus-visible { outline: none; }
 .hoh-review__mark { align-self: start; display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; }
 .hoh-review__mark svg { inline-size: 1.8rem; block-size: 1.8rem; }
 .hoh-review__mark:has(.hoh-card__partnership) { inline-size: auto; block-size: auto; }
@@ -221,11 +173,6 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-review ~ .hoh-agent-clusters, .hoh-review__pinned { margin-inline: clamp(0px, 1.9vw, 2rem); }
 .hoh-review ~ .hoh-agent-clusters { margin-top: clamp(.5rem, 2vw, 1.9rem); }
 .hoh-review ~ .hoh-review__pinned + .hoh-agent-clusters { margin-top: .4rem; }
-@media (min-width: 1051px) {
-  .hoh-home[data-hoh-home-review]:has(.hoh-review__cards:not([data-single])) :is(.hoh-home__head, .hoh-review__positions) {
-    translate: clamp(-1.65rem, -1.55vw, 0px) 0;
-  }
-}
 .hoh-review__pinned { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 1rem; }
 .hoh-review__pinned h2 { padding-block-start: .55rem; font-size: 1.3rem; }
 .hoh-review__pinned-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: .5rem; }
@@ -249,7 +196,7 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 @media (prefers-reduced-motion: no-preference) {
   .hoh-review__card[data-position='active'] { animation: hoh-review-focus 280ms cubic-bezier(.2, .75, .25, 1); }
   @keyframes hoh-review-focus {
-    from { transform: perspective(1050px) translateZ(-32px) rotateX(6deg); opacity: .84; }
+    from { transform: scale(.97); opacity: .84; }
     to { transform: none; opacity: 1; }
   }
 }
