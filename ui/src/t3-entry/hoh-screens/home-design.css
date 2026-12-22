@@ -53,7 +53,6 @@ html:root [data-hoh-shell] .bg-background:has([data-hoh-home-body]){background:t
 [data-hoh-shell] [data-chat-composer-surface]{background:var(--atelier-glass-reflection),var(--atelier-glass-surface);border:1px solid var(--atelier-glass-edge);border-radius:24px;box-shadow:var(--atelier-glass-shadow);color:var(--atelier-glass-foreground);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 [data-hoh-shell] [data-slot="button"]{border-radius:999px}
 [data-hoh-shell] .hoh-home__add-project{color:#30302f;background:var(--home-control);border:1px solid #ffffffe0;box-shadow:inset 0 1px 2px #fff,inset 0 -2px 2px #7f817d3b,0 5px 14px #0003}
-/* The normal Sidebar gap reserves space for both states; there is no hover expansion. */
 html:root [data-hoh-shell] [data-app-sidebar]>[data-slot="sidebar-inner"]{background:linear-gradient(100deg,#ffffff06,transparent 55%),var(--home-rail);border:1px solid var(--home-edge);border-radius:28px;box-shadow:inset 0 1px #ffffff0b,inset 0 -1px #0003}
 [data-hoh-shell] .hoh-sidebar-header{border:0;min-height:72px}
 [data-hoh-shell] .hoh-sidebar-avatar{border:0;background:transparent}
@@ -83,8 +82,8 @@ html:root [data-hoh-shell] .hoh-side__new{background:transparent;color:var(--hom
 [data-hoh-shell]{--atelier-meter-codex:#287e78;--atelier-meter-claude:#a75931;--atelier-meter-kimi:#6067bc}
 html.dark [data-hoh-shell]{--atelier-meter-codex:#88bdb2;--atelier-meter-claude:#c7a284;--atelier-meter-kimi:#aba5ce}
 @media(min-width:768px){
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle{position:absolute;right:0;top:43px;width:24px;height:24px;opacity:0;pointer-events:none}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle:focus-visible,[data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header:hover .hoh-sidebar-toggle{opacity:1;pointer-events:auto}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:24px;height:24px;opacity:0;pointer-events:none}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle:focus-visible{opacity:1;pointer-events:auto;background:var(--sidebar)}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__action{width:38px;height:38px;padding:8px;border-radius:50%}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__tools > div:last-child{display:flex;flex-direction:column;align-items:center;gap:10px;padding:0}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__recent{padding:0}
@@ -103,11 +102,11 @@ html:root [data-hoh-shell][data-slot]>[data-hoh-steel-backdrop]{display:none}
 [data-hoh-shell] .hoh-home__cards:not(.hoh-home__cards--compact){--hoh-card-width:min(100%,calc((1000px - 32px)/3))}
 @media(min-width:768px){
   [data-hoh-shell]>[data-slot=sidebar]{--sidebar-width-icon:96px}
-  html:root [data-hoh-shell] [data-collapsible=icon] [data-app-sidebar]>[data-slot=sidebar-inner]{background:none;border:0;box-shadow:none}
-  [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-inner]::before{content:'';position:absolute;inset:76px 0 0;border-radius:36px;border:1px solid var(--home-edge);background:linear-gradient(100deg,#ffffff06,transparent 55%),var(--home-rail);box-shadow:inset 0 1px #ffffff0b;pointer-events:none;z-index:-1}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header{min-height:76px;justify-content:center;padding-block:0}
+  html:root [data-hoh-shell] [data-collapsible=icon] [data-app-sidebar]>[data-slot=sidebar-inner]{background:none;border-radius:36px;border:0;box-shadow:none}
+  [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-inner]::before{content:'';position:absolute;inset:0;border-radius:36px;border:1px solid var(--home-edge);background:linear-gradient(100deg,#ffffff06,transparent 55%),var(--home-rail);box-shadow:inset 0 1px #ffffff0b;pointer-events:none;z-index:-1}
+  html:root [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header{min-height:60px;flex-direction:row;margin-inline:14px;padding-block:0}
   [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar{width:44px;height:44px;border-radius:50%;background:#272722;border:1px solid #ffffff0d}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-side{padding-top:12px;gap:12px}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-side{gap:12px}
   html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action{width:44px;height:44px;padding:10px}
   html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action svg{width:24px;height:24px}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__glyph{width:24px;height:24px;background:none}
@@ -120,7 +119,7 @@ html:root [data-hoh-shell][data-slot]>[data-hoh-steel-backdrop]{display:none}
   [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-utilities{align-items:center}
 }
 @media(min-width:768px) and (max-height:700px){
-  [data-hoh-shell] [data-collapsible=icon] .hoh-side{gap:4px;padding-top:4px}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-side{gap:4px}
   html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action{height:34px;width:34px;padding:6px}
   [data-hoh-shell] [data-collapsible=icon] .hoh-usage-dock__meters{gap:6px}
 }
@@ -132,3 +131,96 @@ html:root [data-hoh-shell] [data-chat-column] :is([data-workspace-area=conversat
 [data-hoh-home-design] [data-chat-composer-stack]>.absolute.inset-x-0.bottom-full{display:none}
 [data-hoh-shell] [data-hoh-home-empty]>.bg-background{background:transparent}
 @media(max-height:700px){[data-hoh-shell] .hoh-home:not([data-busy]) .hoh-home__inner{padding-top:16px}}
+
+/* Preview labels over the page without toggling or persisting the chat sidebar. */
+@media (min-width: 768px) and (hover: hover) {
+  [data-hoh-shell] [data-collapsible=icon] [data-app-sidebar]:has(> [data-slot=sidebar-inner]:hover, .hoh-sidebar-toggle:focus-visible) {
+    width: var(--sidebar-width);
+    z-index: 40;
+    @media (prefers-reduced-motion: no-preference) {
+      transition: width 160ms ease-out;
+    }
+
+    & [data-slot=sidebar-inner] { --liquid-rail: var(--sidebar); }
+    & .hoh-sidebar-toggle { background: transparent; opacity: 1; pointer-events: auto; }
+    & .hoh-sidebar-brand__name,
+    & .hoh-side__action span[data-hoh-rail-label],
+    & .hoh-usage-dock__label { display: block; }
+    & .hoh-side,
+    & .hoh-side__tools > div:last-child,
+    & .hoh-sidebar-utilities,
+    & .hoh-sidebar-settings-row { align-items: stretch; }
+
+    /* Keep icons under the pointer as their labels slide out. */
+    & .hoh-side { padding-inline: 14px; }
+    & .hoh-side__action {
+      min-width: 100%;
+      justify-content: flex-start;
+      border-radius: 12px;
+    }
+    & .hoh-side__action [data-hoh-rail-label] {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    & .hoh-usage-dock__meters { margin-inline: -3px; }
+    & .hoh-usage-dock__meter { flex-direction: row; gap: 12px; }
+    & .hoh-sidebar-utilities { padding-inline: 14px; }
+  }
+
+  /* The native workspace sits above web content. Reserve room while it is visible. */
+  [data-hoh-shell]:has(.hoh-workspace-page) [data-collapsible=icon]:has([data-slot=sidebar-inner]:hover, .hoh-sidebar-toggle:focus-visible) [data-slot=sidebar-gap] {
+    width: var(--sidebar-width);
+  }
+
+  /* The visible row label replaces its portaled hover tooltip. */
+  body:has([data-collapsible=icon] .hoh-side__action:hover) [data-slot=tooltip-positioner] {
+    display: none;
+  }
+}
+
+/* The same open curve clips the glass and draws its white rim. Its straight
+   sections extend with the rail, keeping the arc centered on the icon. */
+@supports (clip-path: shape(from 0 0, arc by 0 46px of 23px ccw, close)) {
+  html:root [data-hoh-shell] [data-collapsible=icon] [data-hoh-rail-selection] {
+    --rail-turn: vline to calc(var(--hoh-rail-y) - 33px),
+      curve by -10px 10px with 0 10px, hline to 36px,
+      arc by 0 46px of 23px ccw, hline to calc(100% - 10px),
+      curve by 10px 10px with 10px 0;
+    isolation: isolate;
+    &::before {
+      --rail-glass: shape(from 0 0, hline to 100%, var(--rail-turn), vline to 100%, hline to 0, close);
+      clip-path: var(--rail-glass);
+    }
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: white;
+      --rail-rim: shape(from 100% 0, var(--rail-turn),
+        hline by -1.6px, curve by -8.4px -8.4px with 0 -8.4px, hline to 36px,
+        arc by 0 -49.2px of 24.6px cw, hline to calc(100% - 10px),
+        curve by 8.4px -8.4px with 8.4px 0, hline to 100%, close);
+      clip-path: var(--rail-rim);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      &:not([data-hoh-rail-selection=scroll]) {
+        &::before, &::after { transition: clip-path 240ms cubic-bezier(.22,.8,.24,1); }
+      }
+    }
+    & .hoh-side__nav .hoh-side__action[aria-current=page] {
+      background: none;
+      box-shadow: none;
+      color: light-dark(#29213b, white);
+      &:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+      & svg { stroke: currentColor; filter: drop-shadow(0 1px 2px #241c4040); }
+      & .hoh-side__glyph { color: inherit; background: none; box-shadow: none; }
+    }
+  }
+  @media (hover: hover) {
+    html:root [data-hoh-shell] [data-collapsible=icon] [data-app-sidebar] > [data-hoh-rail-selection]:is(:hover, :has(.hoh-sidebar-toggle:focus-visible)) {
+      background: var(--sidebar);
+    }
+  }
+}

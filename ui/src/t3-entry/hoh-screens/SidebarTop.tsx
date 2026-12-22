@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { HomeIcon, ChartNoAxesColumnIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 
@@ -28,6 +29,51 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
   const onUsage = useLocation({ select: (location) => location.pathname === '/usage' });
   const { isMobile, open, setOpen, setOpenMobile } = useSidebar();
   const homeDesign = useHomeDesign();
+  const nav = useRef<HTMLDivElement>(null);
+
+  // The glass belongs to the rail, outside the scrolling list of destinations.
+  useLayoutEffect(() => {
+    const list = nav.current;
+    const rail = list?.closest<HTMLElement>('[data-slot="sidebar-inner"]');
+    if (!list || !rail || isMobile || open) return;
+    const position = () => {
+      const row = list.querySelector('.hoh-side__action[aria-current="page"]')?.getBoundingClientRect();
+      const viewport = list.getBoundingClientRect();
+      if (!row?.height || row.top < viewport.top || row.bottom > viewport.bottom) {
+        rail.removeAttribute('data-hoh-rail-selection');
+        return;
+      }
+      const center = row.top + row.height / 2 - rail.getBoundingClientRect().top;
+      rail.style.setProperty('--hoh-rail-y', `${center}px`);
+      rail.toggleAttribute('data-hoh-rail-selection', true);
+    };
+    // Keep the same outline mounted across route changes so the two curves
+    // interpolate together. Scroll offsets, unlike route changes, are immediate.
+    const onScroll = () => {
+      rail.setAttribute('data-hoh-rail-selection', 'scroll');
+      position();
+    };
+    const resize = new ResizeObserver(position);
+    const refresh = () => {
+      resize.disconnect();
+      resize.observe(list);
+      for (const child of list.children) resize.observe(child);
+      rail.setAttribute('data-hoh-rail-selection', '');
+      position();
+    };
+    const selection = new MutationObserver(refresh);
+    selection.observe(list, { subtree: true, childList: true, attributeFilter: ['aria-current'] });
+    list.addEventListener('scroll', onScroll);
+    refresh();
+    return () => {
+      selection.disconnect();
+      resize.disconnect();
+      list.removeEventListener('scroll', onScroll);
+      rail.removeAttribute('data-hoh-rail-selection');
+      rail.style.removeProperty('--hoh-rail-y');
+    };
+  }, [isMobile, open]);
+
   const showMeters = homeDesign && !isMobile && !open;
   const lan = lanAddress();
   const workspaces = catalog?.packages.filter(item => item.workspaceLabel || item.chatPanel) ?? [];
@@ -38,7 +84,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
     : label;
   return (
     <div className="hoh-side" data-hoh-sidebar-top="">
-      <div className="hoh-side__nav">
+      <div ref={nav} className="hoh-side__nav">
         {lan ? <LanClientConnection /> : <DesktopUpdateNotice />}
         {!lan && <PageLayer workspace={workspace} />}
         <SidebarMenuButton type="button" className="hoh-side__action hoh-side__home"
@@ -163,7 +209,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
             sidebar?.querySelector<HTMLButtonElement>('[data-hoh-sidebar-toggle]')?.focus();
           }}
         >
-          <MessagesSquareIcon aria-hidden />
+          <MessagesSquareIcon aria-hidden /><span data-hoh-rail-label="">Recent chats</span>
         </SidebarMenuButton>
       </div>
     </div>

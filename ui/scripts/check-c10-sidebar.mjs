@@ -15,6 +15,7 @@ function storage(grouped) {
   const at = Date.now() - 60_000;
   return {
     't3code:theme': 'hoh', 't3code:theme-appearance-mode': 'dark', chat_thread_sidebar_open: 'true',
+    't3code:client-settings:v1': JSON.stringify({ boringSidebarEnabled: true }),
     'hoh-home.group-agents-by-project.v1': String(grouped),
     'hoh-host.projects.v1': JSON.stringify({
       version: 1, defaultFolder: '/work/no-project',
@@ -95,5 +96,54 @@ try {
   await page.mouse.move(0, 0); await page.waitForTimeout(500);
   await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=sidebar-project-folder]')].some(el => el.textContent.includes('Alexandrie') && el.textContent.includes('4')), null, { timeout: 10000 });
   assert.match(await folder.innerText(), /\b4\b/, 'collapsed folder must count all four conversations including the open one');
+
+  const rail = page.locator('[data-slot="sidebar-inner"]');
+  const label = rail.locator('.hoh-side__home [data-hoh-rail-label]');
+  const recent = rail.locator('.hoh-side__recent-trigger');
+  await rail.locator('[data-hoh-sidebar-toggle]').click();
+  await page.mouse.move(600, 450);
+  await recent.waitFor();
+  await label.waitFor({ state: 'hidden' });
+  const compact = await rail.boundingBox();
+  const content = page.locator('[data-slot="sidebar-inset"]');
+  const before = await content.boundingBox();
+
+  // Enter through the empty part of the rail, then cross onto a revealed label.
+  await rail.hover({ position: { x: 8, y: compact.height * 0.65 } });
+  await label.waitFor();
+  assert.ok((await rail.boundingBox()).width > compact.width);
+  assert.deepEqual(await content.boundingBox(), before);
+  await recent.locator('[data-hoh-rail-label]').hover();
+  await page.mouse.move(600, 450);
+  await label.waitFor({ state: 'hidden' });
+  assert.equal((await rail.boundingBox()).width, compact.width);
+
+  await recent.click();
+  await page.mouse.move(600, 450);
+  await folder.waitFor();
+  assert.ok((await content.boundingBox()).x > before.x);
+
+  // The cutout follows the active destination, independent of the hovered row.
+  await rail.locator('.hoh-side__home').click();
+  await recent.waitFor();
+  const outline = () => rail.evaluate(element => {
+    const glass = getComputedStyle(element, '::before');
+    const rim = getComputedStyle(element, '::after');
+    return { glass: glass.clipPath, rim: rim.clipPath, width: parseFloat(rim.width) };
+  });
+  await rail.locator('.hoh-side__home[aria-current="page"]').waitFor();
+  const plugins = rail.locator('[data-hoh-page-item="plugins"]');
+  await plugins.hover();
+  const home = await outline();
+  assert.notEqual(home.glass, 'none');
+  assert.notEqual(home.rim, 'none');
+  assert.equal(home.width, (await rail.boundingBox()).width);
+  await plugins.click();
+  await rail.locator('[data-hoh-page-item="plugins"][aria-current="page"]').waitFor();
+  const selected = await outline();
+  assert.notEqual(selected.glass, home.glass);
+  assert.notEqual(selected.rim, home.rim);
+  await page.mouse.move(600, 450);
+  assert.equal((await outline()).rim, selected.rim);
   assert.deepEqual(problems, []); console.log('Collapsed project: 4 chats including open chat');
 } finally { off(); await context.close(); await browser.close(); }
