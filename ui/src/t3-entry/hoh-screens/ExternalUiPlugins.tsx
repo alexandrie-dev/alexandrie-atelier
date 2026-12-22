@@ -204,7 +204,7 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [folderPreview, setFolderPreview] = useState<ReplacementPreview | null>(null);
   if (!desktop) return null;
-  const prepared = catalog?.prepared;
+  const prepared = catalog?.prepared ?? undefined;
   const preparedConflict = prepared && catalog?.rejected.find(item => item.id === prepared.id);
   const preparedInstalled = prepared && catalog?.packages.find(item => item.id === prepared.id);
   const changedPermissions = preparedInstalled && prepared
@@ -383,7 +383,7 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
                   </details>
                 </div>
                 <div className="hoh-external-ui__plugin-actions">
-                  {item.homeReviewCarousel ? <span>Shown on Home</span> : item.chatPanel ? <span>Open from Workspace</span> : <button type="button" aria-label={`Open ${item.name}`}
+                  {item.homeReviewCarousel ? <span>Shown on Home</span> : item.chatPanel ? <span>Open from Workspaces</span> : <button type="button" aria-label={`Open ${item.name}`}
                     disabled={opening !== null} onClick={() => void open(item)}>
                     <ArrowUpRight aria-hidden="true" /> {opening === item.id ? 'Opening…' : 'Open'}
                   </button>}

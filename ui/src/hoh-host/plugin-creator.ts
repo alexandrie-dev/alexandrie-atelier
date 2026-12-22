@@ -61,14 +61,14 @@ ${SKILL_DRAFT}
 
 const PANEL_AUTHORING = `- For a sidebar entry and a live adjacent chat panel, use external UI protocol version 2 on Linux desktop. Keep formatVersion, id, version, digest and ui.entry as in the page package. Set requestedPermissions to { "ui": ["sidebar", "chatPanel", "reviewQueue", "openChat"] }, contributes to { "ui": { "chatPanel": { "title": "Panel title", "sidebarLabel": "Workspace label" } } }, and requires to { "services": { "ui": { "protocolVersions": [2] } } }. Supply the chatPanel contribution instead of pages.
 - Export mount(root, sdk). The plugin owns its interface inside root. sdk.reviewQueue.get() returns the latest immutable array. sdk.reviewQueue.subscribe(listener) calls listener immediately and on updates and returns an unsubscribe function. Each queue entry contains threadId, title, project, state ("question", "approval", or "review"), and startedAt (Unix milliseconds). Call sdk.openChat(threadId) synchronously from a user click or keyboard activation on an entry still in the queue. Tell the user what chat metadata the plugin reads.
-- Panel scripts can use inline styles. They have no general HoH API, message body, question text, project paths, direct network or persistent storage. Open the installed panel from Workspace in the sidebar after refreshing Plugins.`;
+- Panel scripts can use inline styles. They have no general HoH API, message body, question text, project paths, direct network or persistent storage. Open the installed panel from Workspaces in the sidebar after refreshing Plugins.`;
 
 const PANEL_STANDALONE_PLUGIN_AUTHORING = STANDALONE_PLUGIN_AUTHORING.replace(
   '## Author inside the selected folder\n\n',
   '## Author inside the selected folder\n\n' + PANEL_AUTHORING + '\n\n',
 );
 
-const WORKSPACE_AUTHORING = `- For a full-size plugin page in HoH's central area, use the page package with UI protocol version 1. Add "sidebarLabel": "Your Workspace label" to its entry in contributes.ui.pages. Use mount(root) and the page permission. HoH places the page in Workspace and the plugin owns the interface and navigation inside its isolated view. Refresh Plugins after installation and open the new sidebar entry. Keep the standalone page format when the user requests a separate window.`;
+const WORKSPACE_AUTHORING = `- For a full-size plugin page in HoH's central area, use the page package with UI protocol version 1. Add "sidebarLabel": "Your Workspace label" to its entry in contributes.ui.pages. Use mount(root) and the page permission. HoH places the page in Workspaces and the plugin owns the interface and navigation inside its isolated view. Refresh Plugins after installation and open the new sidebar entry. Keep the standalone page format when the user requests a separate window.`;
 const CURRENT_STANDALONE_PLUGIN_AUTHORING = PANEL_STANDALONE_PLUGIN_AUTHORING.replace(
   '## Author inside the selected folder\n\n',
   '## Author inside the selected folder\n\n' + WORKSPACE_AUTHORING + '\n\n',

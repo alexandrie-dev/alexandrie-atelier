@@ -224,7 +224,7 @@ function InstalledPluginDetail({ plugin, title, description, artwork, backRef, o
               <span className="hoh-plugin-version">v{plugin.version}</span>
               {memoryProvider ? pluginStatus(memoryProvider.status) : null}
               {plugin.homeReviewCarousel ? <span className="hoh-plugin-detail__kind">Shown on Home</span>
-                : plugin.chatPanel ? <span className="hoh-plugin-detail__kind">Open from Workspace</span>
+                : plugin.chatPanel ? <span className="hoh-plugin-detail__kind">Open from Workspaces</span>
                 : <button className="hoh-plugin-source" type="button" disabled={opening || restoring} onClick={() => void open()}>
                   {opening ? 'Opening…' : 'Open'} <ArrowUpRight aria-hidden="true" />
                 </button>}

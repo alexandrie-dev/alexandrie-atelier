@@ -33,6 +33,43 @@ test('Plugin Creator has a themed keyboard focus ring and wraps submission contr
   assert.match(css, /\.hoh-plugin-creator__options\s*\{[^}]*flex: 1 1 100%/);
 });
 
+test('sidebar follows page and panel contributions as plugins are installed and removed', () => {
+  const sidebar = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/SidebarTop.tsx');
+  const catalog = { packages: [{ id: 'standalone' }] };
+  const h = componentHarness(sidebar, 'SidebarTop', {
+    '@tanstack/react-router': { useLocation: () => false, useNavigate: () => () => {} },
+    '~/components/sidebar/SidebarThreadHeader': { SidebarThreadHeader: 'thread-header' },
+    '~/components/ui/sidebar': { SidebarMenuButton: 'button', useSidebar: () => ({}) },
+    '~/components/ui/toast': {},
+    '../../hoh-host/config': {},
+    './SidebarPages': { PageLayer: 'page-layer', usePage: () => 'workspace:board' },
+    './external-ui-sdk': { useExternalUiCatalog: () => ({ catalog }) },
+    './SessionImport': { SessionImport: 'session-import' },
+    '../DesktopUpdateNotice': { DesktopUpdateNotice: 'update' },
+    './LanAccessSettings': { lanAddress: () => null },
+  });
+  const group = name => h.nodes().find(node => node.props.role === 'group' && node.props['aria-label'] === name);
+  assert.equal(group('Workspaces'), undefined);
+  const tools = textOf(group('Tools'));
+  assert.ok(tools.includes('Plugins'));
+
+  catalog.packages.push({ id: 'board', workspaceLabel: 'Board' }, { id: 'queue', chatPanel: { sidebarLabel: 'Queue' } });
+  h.forceRender();
+  assert.equal(textOf(group('Tools')), tools);
+  assert.match(textOf(group('Workspaces')), /Board.*Queue/);
+  assert.equal(h.button('Board').props['aria-current'], 'page');
+
+  catalog.packages.splice(1, 1);
+  h.forceRender();
+  assert.ok(h.button('Queue'));
+  assert.ok(group('Workspaces'));
+  catalog.packages.pop();
+  h.forceRender();
+  assert.equal(group('Workspaces'), undefined);
+  assert.equal(textOf(group('Tools')), tools);
+  h.unmount();
+});
+
 test('adds recognized Marketplace releases to the installed puzzle grid as the catalog changes', async () => {
   const [cabinet] = listings;
   const carousel = { ...listings[1], id: 'new-carousel', name: 'New Carousel' };

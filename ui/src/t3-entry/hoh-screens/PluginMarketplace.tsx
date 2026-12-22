@@ -105,7 +105,7 @@ export function PluginMarketplace() {
   };
 
   const permissionNames: Record<string, string> = {
-    page: 'Page — adds a page to Workspace.',
+    page: 'Page — adds a page to Workspaces.',
     secretaryChat: 'Secretary chat — uses Atelier’s native chat.',
     storage: 'Storage — saves data in the current Atelier profile.',
     reportPreview: 'Report preview — opens reports inside Atelier.',
