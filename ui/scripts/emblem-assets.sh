@@ -1,12 +1,21 @@
 #!/bin/sh
-# Растры эмблемы HoH из apps/hoh-desktop/icons/icon.svg, ImageMagick (`convert`).
+# Растры эмблемы Atelier из apps/hoh-desktop/icons/icon.svg. Нужны librsvg
+# (rsvg-convert или gdk-pixbuf-thumbnailer), ImageMagick (convert) и icotool.
 # Фильтр Lanczos, альфа сохраняется; на каждый размер показа — файлы 1×/1.5×/2×/3× (image-set / srcset).
 # Запуск из корня дерева: sh ui/scripts/emblem-assets.sh
 set -eu
 SRC=ui/src/assets/emblem-a.webp
 OUT=ui/src/assets
 ICONS=apps/hoh-desktop/icons
-convert -background none "$ICONS/icon.svg" -define webp:lossless=true "$SRC"
+# Встроенный в ImageMagick MSVG теряет градиенты эмблемы.
+raster=$(mktemp)
+trap 'rm -f "$raster"' EXIT
+if command -v rsvg-convert >/dev/null 2>&1; then
+  rsvg-convert -o "$raster" "$ICONS/icon.svg"
+else
+  gdk-pixbuf-thumbnailer -s 1024 "$ICONS/icon.svg" "$raster"
+fi
+convert "$raster" -define webp:lossless=true "$SRC"
 # имя ширина высота (размер показа в CSS px) резкость
 sets() { cat <<'LIST'
 splash 200 216 0
@@ -40,3 +49,6 @@ for n in 32 48 64 128 256 512; do
     -define png:exclude-chunk=all "PNG32:$ICONS/${n}x${n}.png"
 done
 cp "$ICONS/256x256.png" "$ICONS/icon.png"
+icotool -c -o "$ICONS/icon.ico" \
+  -r "$ICONS/32x32.png" -r "$ICONS/48x48.png" -r "$ICONS/64x64.png" \
+  -r "$ICONS/128x128.png" -r "$ICONS/256x256.png"

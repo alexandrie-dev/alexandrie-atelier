@@ -350,10 +350,6 @@ html.dark[data-theme-id="hoh"] [data-sidebar-row][aria-current="page"]:not(:focu
   box-shadow: inset 2px 0 var(--app-theme-accent);
 }
 
-html.dark[data-theme-id="hoh"] .hoh-sidebar-avatar img {
-  filter: grayscale(1);
-}
-
 html.dark[data-theme-id="hoh"] .hoh-side__new {
   background: var(--sidebar-row-selected);
 }

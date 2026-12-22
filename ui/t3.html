@@ -20,13 +20,20 @@
     <div id="root">
       <div id="boot-shell">
         <div id="boot-shell-card" aria-label="Atelier splash screen">
-          <img id="boot-shell-logo" src="/src/assets/emblem-splash-1x.png"
+          <img id="boot-shell-logo" data-atelier-emblem src="/src/assets/emblem-splash-1x.png"
             srcset="/src/assets/emblem-splash-1x.png 1x, /src/assets/emblem-splash-15x.png 1.5x, /src/assets/emblem-splash-2x.png 2x, /src/assets/emblem-splash-3x.png 3x"
             width="200" height="216" alt="Atelier" />
         </div>
       </div>
     </div>
     <svg class="atelier-optics" aria-hidden="true" focusable="false" width="0" height="0">
+      <!-- Tint the shared artwork without flattening the highlights or its translucent edge. -->
+      <filter id="atelier-emblem-tint" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+        <feColorMatrix type="saturate" values="0" result="relief"/>
+        <feFlood result="tint"/>
+        <feBlend in="tint" in2="relief" mode="overlay"/>
+        <feComposite in2="SourceAlpha" operator="in"/>
+      </filter>
       <!-- The outline of the actual rounded surface is the height field. Samples on
            either side of each axis give the normal, encoded as red and green. -->
       <filter id="atelier-glass-lens" color-interpolation-filters="sRGB">

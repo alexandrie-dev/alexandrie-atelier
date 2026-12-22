@@ -3,5 +3,5 @@
 import appIconUrl from "../../../../assets/emblem-48.png";
 
 export function T3AppIcon(props: { readonly className?: string }) {
-  return <img src={appIconUrl} alt="" className={props.className} />;
+  return <img data-atelier-emblem="" src={appIconUrl} alt="" className={props.className} />;
 }

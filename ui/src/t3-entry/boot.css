@@ -45,6 +45,27 @@ html[data-theme-selected="true"] #boot-shell {
   flex: none;
 }
 
+/* The splash resolves its palette before the live theme is mounted. Normalize
+   lightness only for the emblem, whose disc stays dark in both appearances. */
+:root {
+  --emblem-accent: var(--atelier-accent, #b9a6e5);
+  --emblem-tint: oklch(from var(--emblem-accent) clamp(.59, l, .76) min(c, .19) h / 1);
+}
+
+/* The built-in hoh shell uses lavender instead of the legacy orange accent. */
+html[data-theme-id]:not([data-theme-id="hoh"]) {
+  --emblem-accent: var(--app-theme-accent, var(--boot-accent));
+}
+
+#atelier-emblem-tint feFlood {
+  flood-color: var(--emblem-accent);
+  flood-color: var(--emblem-tint);
+}
+
+[data-atelier-emblem] {
+  filter: url(#atelier-emblem-tint);
+}
+
 /* HOH-41 А: на заставке — утверждённая эмблема HoH крупно (у T3 тут знак 64 px), прозрачный растр 200×216 px;
    растры 1×/1.5×/2×/3× (srcset в t3.html) не масштабируются браузером. */
 #boot-shell-logo {

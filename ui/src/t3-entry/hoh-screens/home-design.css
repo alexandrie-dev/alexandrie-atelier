@@ -56,7 +56,6 @@ html:root [data-hoh-shell] .bg-background:has([data-hoh-home-body]){background:t
 html:root [data-hoh-shell] [data-app-sidebar]>[data-slot="sidebar-inner"]{background:linear-gradient(100deg,#ffffff06,transparent 55%),var(--home-rail);border:1px solid var(--home-edge);border-radius:28px;box-shadow:inset 0 1px #ffffff0b,inset 0 -1px #0003}
 [data-hoh-shell] .hoh-sidebar-header{border:0;min-height:72px}
 [data-hoh-shell] .hoh-sidebar-avatar{border:0;background:transparent}
-html:root [data-hoh-shell] .hoh-sidebar-avatar img{filter:none}
 [data-hoh-shell] .hoh-side{--side-accent:var(--atelier-accent)}
 [data-hoh-shell] .hoh-side__home{order:0}
 [data-hoh-shell] .hoh-side__recent{order:1}
@@ -82,8 +81,6 @@ html:root [data-hoh-shell] .hoh-side__new{background:transparent;color:var(--hom
 [data-hoh-shell]{--atelier-meter-codex:#287e78;--atelier-meter-claude:#a75931;--atelier-meter-kimi:#6067bc}
 html.dark [data-hoh-shell]{--atelier-meter-codex:#88bdb2;--atelier-meter-claude:#c7a284;--atelier-meter-kimi:#aba5ce}
 @media(min-width:768px){
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:24px;height:24px;opacity:0;pointer-events:none}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle:focus-visible{opacity:1;pointer-events:auto;background:var(--sidebar)}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__action{width:38px;height:38px;padding:8px;border-radius:50%}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__tools > div:last-child{display:flex;flex-direction:column;align-items:center;gap:10px;padding:0}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__recent{padding:0}
@@ -104,19 +101,96 @@ html:root [data-hoh-shell][data-slot]>[data-hoh-steel-backdrop]{display:none}
   [data-hoh-shell]>[data-slot=sidebar]{--sidebar-width-icon:96px}
   html:root [data-hoh-shell] [data-collapsible=icon] [data-app-sidebar]>[data-slot=sidebar-inner]{background:none;border-radius:36px;border:0;box-shadow:none}
   [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-inner]::before{content:'';position:absolute;inset:0;border-radius:36px;border:1px solid var(--home-edge);background:linear-gradient(100deg,#ffffff06,transparent 55%),var(--home-rail);box-shadow:inset 0 1px #ffffff0b;pointer-events:none;z-index:-1}
-  html:root [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header{min-height:60px;flex-direction:row;margin-inline:14px;padding-block:0}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar{width:44px;height:44px;border-radius:50%;background:#272722;border:1px solid #ffffff0d}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-side{gap:12px}
+  html:root [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header{min-height:0;flex-direction:row;margin-inline:12px;padding-block:12px 0}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand {
+    padding-bottom: 9px;
+    border-radius: 24px;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    border: 1px solid transparent;
+    --rim-light: color-mix(in srgb, var(--emblem-tint) 40%, white);
+    --rim-dark: color-mix(in srgb, var(--emblem-tint) 40%, black);
+    background: linear-gradient(#17171f, #17171f) padding-box,
+      linear-gradient(140deg, var(--rim-light) 10%, var(--emblem-tint) 36%, var(--rim-dark) 53%,
+        var(--rim-light) 84%, var(--emblem-tint)) border-box;
+    box-shadow: 0 2px 6px #0005, 0 0 14px color-mix(in srgb, var(--emblem-tint) 26%, transparent);
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar img {
+    content: url('../../assets/emblem-brand-3x.png');
+    min-width: 100%;
+    min-height: 100%;
+    object-fit: cover;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(155deg, color-mix(in srgb, var(--rim-light) 23%, transparent), transparent 45%);
+    box-shadow: inset 0 1px 3px color-mix(in srgb, var(--rim-light) 34%, transparent), inset 0 -2px 3px #0005;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand:focus-visible { box-shadow: none; }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand:focus-visible .hoh-sidebar-avatar {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--atelier-glass-solid);
+    color: var(--atelier-glass-foreground);
+    box-shadow: inset 0 0 0 1px var(--liquid-rim), 0 2px 4px var(--liquid-shadow);
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle svg { width: 14px; height: 14px; }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-side{flex:1;min-height:0;gap:12px}
   html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action{width:44px;height:44px;padding:10px}
+  [data-hoh-shell] [data-collapsible=icon] .hoh-side__home { min-width: 36px; }
   html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action svg{width:24px;height:24px}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__glyph{width:24px;height:24px;background:none}
   [data-hoh-shell] [data-collapsible=icon] .hoh-side__recent{border:0;padding:0}
   [data-hoh-shell] [data-collapsible=icon] .hoh-usage-dock{position:static;transform:none;margin-top:auto;padding-bottom:12px}
   [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-header+div:has([data-hoh-sidebar-top]){display:flex;flex-direction:column;flex:1;min-height:0}
-  [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-group]:has(>[data-hoh-sidebar-top]){flex:1;min-height:0}
-  [data-hoh-shell] [data-collapsible=icon] .hoh-side{flex:1;min-height:0}
+  [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-group]:has(>[data-hoh-sidebar-top]){flex:1;min-height:0;padding-top:0}
   html.dark:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__new:not(:focus-visible){box-shadow:none;background:none}
   [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-utilities{align-items:center}
+}
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-avatar {
+    transition: transform 250ms cubic-bezier(.2, .8, .2, 1);
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand:is(:hover, :focus-visible) .hoh-sidebar-avatar {
+    transform: translateY(-1px) scale(1.05);
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand:active .hoh-sidebar-avatar {
+    transform: scale(.94);
+    transition-duration: 85ms;
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-brand:is(:hover, :focus-visible) .hoh-sidebar-avatar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(115deg, transparent 26%, #fff1 40%, color-mix(in srgb, var(--rim-light) 48%, transparent) 50%, transparent 68%);
+    animation: hoh-emblem-glint 520ms ease-out both;
+  }
+  @keyframes hoh-emblem-glint {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+  }
+  [data-hoh-shell] [data-collapsible=icon] .hoh-sidebar-toggle { transition: opacity 165ms ease-out; }
 }
 @media(min-width:768px) and (max-height:700px){
   [data-hoh-shell] [data-collapsible=icon] .hoh-side{gap:4px}

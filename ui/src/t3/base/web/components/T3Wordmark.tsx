@@ -12,6 +12,7 @@ import brand3 from "../../../../assets/emblem-brand-3x.png";
 export function T3Wordmark({ "aria-label": label, className }: SVGProps<SVGSVGElement>) {
   return (
     <img
+      data-atelier-emblem=""
       className={className}
       src={brand1}
       srcSet={`${brand1} 1x, ${brand15} 1.5x, ${brand2} 2x, ${brand3} 3x`}
