@@ -68,6 +68,8 @@ export interface HohEngine {
   projectWorktree?(input: { cwd: string; request: WorktreeRequest }): Promise<WorktreeCheckout>;
   request(method: string, params: unknown): Promise<any>;
   environmentPlatform?(): Promise<EnvironmentPlatform>;
+  /** A conversation-owned visual opens only on the sandboxed preview origin. */
+  previewVisual?(input: { readonly sessionId: string; readonly attachmentId: string }): Promise<string>;
   /** Native-only bounded read of a raster, rooted by the native host in this conversation's cwd. */
   readImageAsset?(input: { readonly sessionId: string; readonly path: string }): Promise<LocalImageAsset>;
   readProjectIcon?(input: { readonly cwd: string; readonly path: string | null }): Promise<LocalImageAsset | null>;

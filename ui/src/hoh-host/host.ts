@@ -7086,6 +7086,16 @@ export class HohHost {
           if (resource?._tag === 'attachment') {
             const id = String(resource.attachmentId ?? '');
             if (!attachmentIdPattern.test(id)) throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
+            if (/^html-[a-f0-9]{32}$/.test(id)) {
+              const thread = Array.from(this.threads.values()).find(candidate => candidate.hasVisual(id));
+              const relativeUrl = thread && resource.mimeType === 'text/html' && resource.disposition === 'inline'
+                ? await this.engine.previewVisual?.({ sessionId: thread.id, attachmentId: id }).catch(() => undefined)
+                : undefined;
+              if (!relativeUrl || !/^hoh-preview:\/\/localhost\/[a-f0-9]{48}$/.test(relativeUrl)) {
+                throw new RpcFailure({ _tag: 'AssetAttachmentNotFoundError', resource });
+              }
+              return { relativeUrl, expiresAt: this.now() + 15 * 60_000 };
+            }
             const upload = this.uploads.get(id);
             const relativeUrl = this.previewUrls.get(id)
               ?? (upload?.type === 'image' ? this.previewUrl(upload) : await this.filePreview(id, upload).catch(() => undefined));

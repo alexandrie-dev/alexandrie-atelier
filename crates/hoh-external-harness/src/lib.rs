@@ -25,6 +25,7 @@ mod skills;
 mod stdio;
 pub mod supervisor;
 mod trust;
+pub mod visuals;
 mod window;
 
 use std::collections::{HashMap, VecDeque};

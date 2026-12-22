@@ -88,6 +88,15 @@ pub(super) fn call(host: &Host, cmd: &str, a: &Value) -> Result<Value, Value> {
 
     let session = string("sessionId")?;
     let path = string("path")?;
+    if cmd == "preview_html"
+        && let Some(id) = a.get("attachmentId")
+    {
+        return Ok(Value::String(host.previews.visual(
+            &host.data_dir.join("engine"),
+            session,
+            id.as_str().ok_or("Invalid visual.")?,
+        )?));
+    }
     let (root, identity) = preview_root(working_directory(host, session)?)?;
     let private = PrivateDirectory::new(host.chat_secrets.directory());
     let home = &host.home;

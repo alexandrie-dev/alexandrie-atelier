@@ -1429,6 +1429,16 @@ impl ExternalHarness for ClaudeHarness {
             } else if config.setting_sources == SettingSources::Personal {
                 channel_plugins::append_disabled_user_channels(&mut args, &config.extra_env, &cwd);
             }
+            if let Some(server) =
+                hoh_external_harness::visuals::server(&params.session_id, launch.bypass)
+            {
+                args.extend([
+                    "--mcp-config".into(),
+                    serde_json::json!({"mcpServers": {"atelier_visuals": server}}).to_string(),
+                    "--append-system-prompt".into(),
+                    hoh_external_harness::visuals::INSTRUCTIONS.into(),
+                ]);
+            }
             let mut process = spec(&config, args, cwd.clone(), false);
             process.cwd_identity = params.cwd_identity;
             let sup = spawn(&process).await?;

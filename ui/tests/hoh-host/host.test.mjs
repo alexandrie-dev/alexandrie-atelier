@@ -11,6 +11,7 @@ import { WireClient, tick } from './wire-client.mjs';
 let built; let mod;
 before(async () => {
   built = await buildHost({
+    'visual-output': 'src/t3/base/shared/toolOutput.ts',
     'thread-errors': 'src/t3/base/shared/orchestrationV2ThreadError.ts',
     'timeline-position': 'src/t3/base/web/components/chat/timelineScrollAnchoring.ts',
   });
@@ -2984,6 +2985,48 @@ test('new chat with a first message, streamed answer, tool step, end of turn', a
   const row = await shell.until(value => value.kind === 'thread.updated' && value.thread.id === 'thread-1' && value.thread.status === 'completed');
   assert.equal(row.thread.latestVisibleMessage.text, 'Файлов: 7.');
   assert.equal(row.thread.title, 'Hello');
+});
+
+test('only a published visual from this conversation mints a sandbox URL for the T3 timeline', async () => {
+  const { htmlRenderFromToolItem } = await built.load('visual-output');
+  const engine = new FakeEngine();
+  const threadId = 'visual-chat';
+  const attachmentId = 'html-' + '1'.repeat(32);
+  const htmlRender = { attachmentId, title: 'Посещения сайта', height: 360 };
+  const resource = { _tag: 'attachment', attachmentId, fileName: 'visits.html', mimeType: 'text/html', disposition: 'inline' };
+  const url = 'hoh-preview://localhost/' + 'a'.repeat(48);
+  const opened = [];
+  engine.previewVisual = async input => { opened.push(input); return url; };
+  const { client } = connect(engine);
+  await client.call('orchestration.dispatchCommand', {
+    type: 'thread.create', commandId: 'v0', threadId, projectId: 'hoh-project', title: 'Chart',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required', interactionMode: 'default',
+  });
+  const thread = await client.stream('orchestration.subscribeThread', { threadId });
+  await thread.until(value => value.kind === 'snapshot');
+  await client.call('orchestration.dispatchCommand', {
+    type: 'message.dispatch', commandId: 'v1', threadId, messageId: 'chart', text: 'Нарисуй график прямо в чате', attachments: [],
+    createdBy: 'user', creationSource: 'web', dispatchMode: { type: 'start_immediately' },
+  });
+  const open = () => client.call('assets.createUrl', { resource });
+  for (const [callId, failed] of [['first', true], ['second', false]]) {
+    engine.emitEvent(threadId, 'tool/call', { turn: 1, callId, name: 'mcp__atelier_visuals__html_render',
+      arguments: { html: '<canvas></canvas>', title: htmlRender.title, height: 360 } });
+    engine.emitEvent(threadId, 'tool/result', { turn: 1, message: { toolCallId: callId, isError: failed,
+      content: [{ type: 'text', text: JSON.stringify({ htmlRender }) }] } });
+    const status = failed ? 'failed' : 'completed';
+    const snap = await thread.until(v => v.kind === 'snapshot' && itemsOf(v).some(i => i.type === 'dynamic_tool' && i.status === status));
+    const item = itemsOf(snap).find(i => i.type === 'dynamic_tool' && i.status === status);
+    if (failed) {
+      await assert.rejects(open());
+      assert.equal(opened.length, 0);
+    } else {
+      assert.deepEqual(htmlRenderFromToolItem(item), htmlRender);
+      assert.equal(item.input.html, undefined);
+      assert.equal((await open()).relativeUrl, url);
+      assert.deepEqual(opened, [{ sessionId: threadId, attachmentId }]);
+    }
+  }
 });
 
 test('Plan mode follows the T3 composer command and ExitPlanMode becomes its proposed-plan artifact', async () => {

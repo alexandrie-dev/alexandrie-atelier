@@ -1510,6 +1510,11 @@ pub(crate) fn command_cwd(command: &str, session: &std::path::Path) -> String {
 
 /// What a Claude tool call is, in the contract's words.
 pub(crate) async fn action_for(name: &str, input: &Value, cwd: &std::path::Path) -> HarnessAction {
+    if let Some(tool) = name.strip_prefix("mcp__atelier_visuals__")
+        && let Some(action) = hoh_external_harness::visuals::action(tool, input)
+    {
+        return action;
+    }
     let field = |keys: &[&str]| {
         keys.iter()
             .find_map(|key| input.get(*key).and_then(Value::as_str))
@@ -2662,6 +2667,26 @@ fn answers_by_question(questions: &[String], answers: &[QuestionAnswer]) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn visual_tools_publish_only_the_display_arguments_and_text_result() {
+        let name = "mcp__atelier_visuals__html_render";
+        let action = action_for(
+            name,
+            &json!({"html":"<script>...</script>","title":"Chart","height":350}),
+            std::path::Path::new("/"),
+        )
+        .await;
+        assert_eq!(
+            action,
+            HarnessAction::Tool {
+                name: name.into(),
+                input: json!({"title":"Chart","height":350}),
+            }
+        );
+        let blocks = json!([{"type":"text","text":"measured"},{"type":"image","data":"png"}]);
+        assert_eq!(tool_result_text(Some(&blocks)), "measured");
+    }
 
     #[test]
     fn native_task_stop_registry_is_agent_only_and_run_scoped() {

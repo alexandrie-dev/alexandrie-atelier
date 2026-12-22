@@ -1227,7 +1227,13 @@ export class ThreadModel {
     const rawId = text(data.callId); if (!rawId) return;
     const callId = String(data.turn ?? '') + ':' + rawId;
     if (this.calls.has(callId)) return;
-    const name = text(data.name); const args = argumentsOf(data.arguments);
+    const original = text(data.name);
+    const visual = /^mcp__atelier_visuals__(html_preview|html_render)$/.exec(original);
+    const name = visual?.[1] ?? original;
+    const input = argumentsOf(data.arguments);
+    // Keep the published reference in the normal T3 tool result. Neither the work log nor
+    // projections need a second copy of the page's markup or a path to the agent's source.
+    const args = visual ? { title: input.title, height: input.height, width: input.width } : input;
     const id = 'item-tool-' + callId.replace(/[^A-Za-z0-9_.:-]/g, char => '%' + char.charCodeAt(0).toString(16).padStart(4, '0'));
     const parentItemId = this.parentItem(data);
     if (name === 'ExitPlanMode' && text(args.plan).trim()) {
@@ -1262,6 +1268,15 @@ export class ThreadModel {
     }
     this.addItem(item);
     if (parentItemId) this.markSubagentChanged(parentItemId);
+  }
+
+  hasVisual(attachmentId: string): boolean {
+    return this.items.some(item => {
+      if (item.type !== 'dynamic_tool' || item.toolName !== 'html_render' || item.status !== 'completed'
+        || typeof item.output !== 'string') return false;
+      try { return JSON.parse(item.output)?.htmlRender?.attachmentId === attachmentId; }
+      catch { return false; }
+    });
   }
 
   private toolResult(message: Record<string, any>, turn: unknown, at: number) {

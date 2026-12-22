@@ -2196,17 +2196,31 @@ pub async fn preview_html(
     previews: tauri::State<'_, crate::html_preview::HtmlPreviews>,
     session_id: String,
     path: String,
+    attachment_id: Option<String>,
 ) -> Result<String, String> {
     if window.label() != "main" {
         return Err("HTML preview is available to the main window only.".into());
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (state, previews, session_id, path);
+        let _ = (state, previews, session_id, path, attachment_id);
         Err("HTML preview is unavailable on this platform.".into())
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        if let Some(id) = attachment_id {
+            let engine_home = state
+                .session_storage
+                .parent()
+                .ok_or("Missing engine home.")?
+                .to_owned();
+            let previews = previews.inner().clone();
+            return tauri::async_runtime::spawn_blocking(move || {
+                previews.visual(&engine_home, &session_id, &id)
+            })
+            .await
+            .map_err(|_| "The visual read was interrupted.".to_owned())?;
+        }
         let engine = state.engine.clone();
         let private = state.chat_secret_directory().to_owned();
         let document = tauri::async_runtime::spawn_blocking(move || {

@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build, loadConfigFromFile } from 'vite';
+import { buildVisualTools } from './visuals/build.mjs';
 
 const mode = 't3';
 const chat = resolve('src/t3/base/web/components/ChatView.tsx');
@@ -38,4 +39,5 @@ if (process.send) {
     return compiled.result;
   };
   await build({ ...config, mode, configFile: false, build: { ...config.build, outDir: process.argv[2] || config.build.outDir } });
+  await buildVisualTools(process.argv[2] || config.build.outDir);
 }

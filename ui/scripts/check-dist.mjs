@@ -47,7 +47,7 @@ let total = 0;
 let compressed = 0;
 for (const path of await files('dist')) {
   const bytes = await readFile(path);
-  if (!/\.(?:html|css|js)$/.test(path)) continue;
+  if (!/\.(?:html|css|js|cjs)$/.test(path)) continue;
   const t3 = isT3(path);
   if (!t3) total += bytes.length;
   const source = bytes.toString();

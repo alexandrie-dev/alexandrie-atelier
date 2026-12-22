@@ -3,6 +3,11 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, session, Menu,
 const { readFile, stat, realpath, open, rename, rm } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const previewCsp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+if (process.argv[1] === '--atelier-visual-probe') {
+  require('./visual-capture.cjs')(previewCsp);
+  return;
+}
 const { importWebKitStorage, readZoom } = require('./profile.cjs');
 const { writeFileSync } = require('node:fs');
 const { createLan } = require('./lan.cjs');
@@ -15,7 +20,6 @@ const dist = path.join(build, 'ui/dist');
 const dataDir = path.join(process.env.XDG_DATA_HOME, 'local.hoh.desktop');
 const origin = 'atelier://localhost';
 const mainCsp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; frame-src hoh-preview:; base-uri 'none'; form-action 'none'";
-const previewCsp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 const permissions = require('../hoh-desktop/capabilities/main.json').permissions;
 const commands = new Set(permissions.filter(x => x.startsWith('allow-')).map(x => x.slice(6).replaceAll('-', '_')));
 commands.add('pending_engine_questions');
@@ -63,8 +67,11 @@ async function preview(request) {
   const headers = { 'Content-Security-Policy': previewCsp, 'Content-Type': 'text/html; charset=utf-8',
     'Permissions-Policy': 'clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()', 'Cache-Control': 'no-store' };
   try {
-    if (!/^hoh-preview:\/\/localhost\/[a-f0-9]{48}$/.test(request.url)) throw new Error();
-    return new Response(await server.invoke('preview_document', { url: request.url }), { headers });
+    // T3 puts the current theme and shortcuts in the frame fragment. Electron
+    // includes it in Request.url, but the document key is always the bare URL.
+    const url = request.url.split('#', 1)[0];
+    if (!/^hoh-preview:\/\/localhost\/[a-f0-9]{48}$/.test(url)) throw new Error();
+    return new Response(await server.invoke('preview_document', { url }), { headers });
   } catch {
     return new Response('<!doctype html><meta charset="utf-8"><p>Preview unavailable. Reload the preview.</p><script>window.parent.postMessage("hoh-preview-unavailable","*")</script>', { status: 404, headers });
   }
@@ -183,7 +190,8 @@ async function launch() {
       send({ event: 'engine-status', payload: { state: 'unavailable', message: error.message } });
       dialog.showErrorBox('Atelier', error.message);
     },
-  });
+  }, { ...process.env, HOH_VISUAL_NODE: process.execPath,
+    HOH_VISUAL_WORKER: path.join(dist, 't3-assets/atelier-visuals.cjs') });
   await server.connected;
   await importWebKitStorage(ses, origin, dataDir);
   ses.protocol.handle('atelier', asset);

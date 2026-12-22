@@ -33,12 +33,65 @@ pub struct HtmlPreviews(Arc<Mutex<VecDeque<Document>>>);
 
 impl HtmlPreviews {
     pub fn store(&self, mut body: String) -> Result<String, String> {
-        let mut bytes = [0; 24];
-        getrandom::fill(&mut bytes).map_err(|_| "The preview could not be created.")?;
-        let token = hoh_protocol::approval::hex(&bytes);
         // Keep the original doctype and document markup intact. The browser
         // runs the layout bridge at the end of the sandboxed document.
         body.push_str(LAYOUT);
+        self.issue(body)
+    }
+
+    /// The agent publishes a snapshot, never a path for the WebView to read.
+    /// Its digest covers both the conversation and the exact bootstrapped bytes.
+    #[cfg(unix)]
+    pub(crate) fn visual(
+        &self,
+        engine_home: &std::path::Path,
+        session: &str,
+        attachment_id: &str,
+    ) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        use std::{fs, io::Read, os::unix::fs::OpenOptionsExt};
+
+        const UNAVAILABLE: &str = "This visual is unavailable.";
+        const LIMIT: u64 = 25 * 1024 * 1024;
+        let digest = attachment_id
+            .strip_prefix("html-")
+            .filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or(UNAVAILABLE)?;
+        let dir = engine_home.join("visuals");
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(UNAVAILABLE.into());
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dir.join(format!("{attachment_id}.html")))
+            .map_err(|_| UNAVAILABLE)?;
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        let mut body = String::new();
+        file.take(LIMIT + 1)
+            .read_to_string(&mut body)
+            .map_err(|_| UNAVAILABLE)?;
+        let hash = Sha256::new()
+            .chain_update(session.as_bytes())
+            .chain_update([0])
+            .chain_update(body.as_bytes())
+            .finalize();
+        if body.len() as u64 > LIMIT || hoh_protocol::approval::hex(&hash[..16]) != digest {
+            return Err(UNAVAILABLE.into());
+        }
+        // The T3 visual bootstrap already manages sizing, themes and shortcuts.
+        self.issue(body)
+    }
+
+    fn issue(&self, body: String) -> Result<String, String> {
+        let mut bytes = [0; 24];
+        getrandom::fill(&mut bytes).map_err(|_| "The preview could not be created.")?;
+        let token = hoh_protocol::approval::hex(&bytes);
         let mut cache = self.0.lock().map_err(|_| "The preview is unavailable.")?;
         cache.retain(|doc| doc.inserted.elapsed() < TTL);
         while cache.len() >= LIMIT {
@@ -175,6 +228,32 @@ pub fn install(view: &webkit2gtk::WebView, previews: HtmlPreviews) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn published_visual_is_immutable_and_scoped_to_its_conversation() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("visuals");
+        std::fs::create_dir(&dir).unwrap();
+        let html = "<!doctype html><canvas></canvas>";
+        let digest = Sha256::digest(format!("chat-1\0{html}"));
+        let id = format!("html-{}", hoh_protocol::approval::hex(&digest[..16]));
+        let path = dir.join(format!("{id}.html"));
+        std::fs::write(&path, html).unwrap();
+        let previews = HtmlPreviews::default();
+        let issued = previews.visual(root.path(), "chat-1", &id).unwrap();
+        let url = Url::parse(&issued).unwrap();
+        assert_eq!(previews.get(token(&url).unwrap()).unwrap(), html.as_bytes());
+        assert!(previews.visual(root.path(), "chat-2", &id).is_err());
+        assert!(previews.visual(root.path(), "chat-1", "../report").is_err());
+        std::fs::write(&path, "changed").unwrap();
+        assert!(previews.visual(root.path(), "chat-1", &id).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(dir.join("other"), html).unwrap();
+        std::os::unix::fs::symlink(dir.join("other"), path).unwrap();
+        assert!(previews.visual(root.path(), "chat-1", &id).is_err());
+    }
 
     #[test]
     fn preview_tokens_only_resolve_to_bounded_cache_entries() {

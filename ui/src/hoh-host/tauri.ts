@@ -40,6 +40,7 @@ export function tauriEngine(): HohEngine {
       open: editor => invoke('keybindings_open', { editor }),
     },
     confirmExternalImage: input => invoke('confirm_external_image', input),
+    previewVisual: input => invoke('preview_html', { ...input, path: '' }),
     readImageAsset: input => invoke('read_image_asset', { sessionId: input.sessionId, path: input.path }),
     subscribe: listener => subscribeEngineNotifications<EngineNotification>(notification => {
       listener(notification);

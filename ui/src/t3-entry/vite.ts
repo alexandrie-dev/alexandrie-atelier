@@ -784,6 +784,7 @@ function atelierQuestionAttachmentUploads(code: string) {
 
 function atelierQuestionAttachmentContract(code: string) {
   return anchorPatch('contracts/assets.ts', code, [
+    [String.raw`|blob:[^\s]+)$/u`, String.raw`|blob:[^\s]+|hoh-preview:\/\/localhost\/[a-f0-9]{48})$/u`],
     ['  type: Schema.optionalKey(Schema.Literal("image")),\n  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),',
       '  type: Schema.optionalKey(Schema.Literal("image")),\n  questionDraftKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),\n  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),'],
     ['const FileAttachmentCreateUploadUrlInput = Schema.Struct({',

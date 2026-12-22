@@ -12,6 +12,7 @@ use hoh_external_harness::{
     AccessMode, ApprovalDecision, EndReason, FileChange, FileChangeKind, Frame, HarnessAction,
     HarnessEvent, HarnessFailure, HarnessGoal, HarnessQuestion, HarnessResponse, HarnessSession,
     InteractionMode, ItemOutcome, PromptParams, QuestionOption, RespondParams, Supervisor, code,
+    visuals,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot};
@@ -300,6 +301,7 @@ struct State {
     hoh_session_id: String,
     thread_id: String,
     managed_delegation: bool,
+    visual_tools: bool,
     hoh_turn: Option<String>,
     native_turn: Option<String>,
     turn_opened: bool,
@@ -536,6 +538,13 @@ impl CodexSession {
         }
         session.inner.mode.set(mode).expect("new Codex session");
         let mut params = session.thread_policy();
+        let visual_server =
+            visuals::server(&hoh_session_id, session.mode().access == AccessMode::Full);
+        let visual_tools = visual_server.is_some();
+        if let Some(server) = visual_server {
+            // Thread-scoped MCP configuration also works on thread/resume, unlike dynamicTools.
+            params["config"]["mcp_servers"][visuals::SERVER] = server;
+        }
         #[cfg(unix)]
         let title_route = if let (Some(launcher), Some(title_config), Some(requirements)) =
             (title_launcher, title_config, &requirements)
@@ -636,6 +645,7 @@ impl CodexSession {
         {
             let mut state = lock(&session.inner.state);
             state.hoh_session_id = hoh_session_id;
+            state.visual_tools = visual_tools;
             state.thread_id.clone_from(&thread_id);
             state.managed_delegation = managed_delegation;
             state.goal.read_on_first_prompt = resumed;
@@ -960,21 +970,30 @@ impl CodexSession {
         if let Some(collaboration) = self.inner.collaboration.get() {
             params["collaborationMode"] = collaboration.clone();
         }
+        let visual_tools = lock(&self.inner.state).visual_tools;
+        if visual_tools {
+            params["additionalContext"]["atelier-visuals"] = json!({
+                "kind": "application",
+                "value": format!("{} In code mode, inspect the PNG via image(result.content.find(part => part.type === 'image')).", visuals::INSTRUCTIONS)
+            });
+        }
         if std::env::var("HOH_CHAT_HTML_PREVIEW").as_deref() == Ok("1") {
-            params["additionalContext"] = json!({
-                "hoh-html-preview": {
-                    "kind": "application",
-                    "value": concat!(
-                        "HoH can show interactive HTML in the conversation. When the user asks you ",
-                        "to show an HTML page or report, save a self-contained UTF-8 .html file in the ",
-                        "conversation's working directory, with any CSS and JavaScript inline. Then ",
-                        "put a Markdown link on its own line in your answer, using the absolute file ",
-                        "path and this exact title: [report.html](/path/to/report.html \"hoh-preview\"). ",
-                        "HoH will render the file in that ",
-                        "message. Only launch an external browser to present the result if the user ",
-                        "explicitly asks for that."
-                    )
-                }
+            let when = if visual_tools {
+                "for a standalone HTML file or downloadable report"
+            } else {
+                "to show an HTML page or report"
+            };
+            params["additionalContext"]["hoh-html-preview"] = json!({
+                "kind": "application",
+                "value": format!(concat!(
+                    "HoH can show interactive HTML in the conversation. When the user asks you ",
+                    "{}, save a self-contained UTF-8 .html file in the conversation's working ",
+                    "directory, with any CSS and JavaScript inline. Then put a Markdown link on ",
+                    "its own line in your answer, using the absolute file path and this exact ",
+                    "title: [report.html](/path/to/report.html \"hoh-preview\"). HoH will render ",
+                    "the file in that message. Only launch an external browser to present the ",
+                    "result if the user explicitly asks for that."
+                ), when)
             });
         }
         params
@@ -2951,7 +2970,11 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
                 HarnessEvent::ItemCompleted {
                     item_id: item_id.clone(),
                     outcome,
-                    output: string(item, "aggregatedOutput").or_else(|| string(item, "output")),
+                    output: if is_visual(item) {
+                        visual_output(item)
+                    } else {
+                        string(item, "aggregatedOutput").or_else(|| string(item, "output"))
+                    },
                     exit_code: item.get("exitCode").and_then(Value::as_i64),
                     parent_item_id,
                 },
@@ -2978,6 +3001,29 @@ fn is_step(kind: &str) -> bool {
     )
 }
 
+fn is_visual(item: &Value) -> bool {
+    item["type"] == "mcpToolCall"
+        && item["server"] == visuals::SERVER
+        && matches!(item["tool"].as_str(), Some("html_preview" | "html_render"))
+}
+
+fn visual_output(item: &Value) -> Option<String> {
+    let result = &item["result"];
+    if let Some(data) = result
+        .get("structuredContent")
+        .filter(|data| data.is_object())
+    {
+        return Some(data.to_string());
+    }
+    string(&item["error"], "message").or_else(|| {
+        result["content"]
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")
+            .and_then(|part| string(part, "text"))
+    })
+}
+
 fn action_of(item: &Value) -> Result<Option<(String, HarnessAction)>, String> {
     let Some(id) = string(item, "id") else {
         return Ok(None);
@@ -2985,6 +3031,13 @@ fn action_of(item: &Value) -> Result<Option<(String, HarnessAction)>, String> {
     let Some(kind) = item.get("type").and_then(Value::as_str) else {
         return Ok(None);
     };
+    if is_visual(item) {
+        return Ok(visuals::action(
+            item["tool"].as_str().unwrap_or_default(),
+            &item["arguments"],
+        )
+        .map(|action| (id, action)));
+    }
     let action = match kind {
         "commandExecution" => HarnessAction::Command {
             command: string(item, "command").unwrap_or_else(|| "command".to_owned()),
@@ -3145,4 +3198,43 @@ fn text_parts(value: Option<&Value>) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+
+    #[test]
+    fn native_chart_keeps_its_reference_through_redaction_and_omits_page_bytes() {
+        let data = json!({"htmlRender": {
+            "attachmentId": "html-5cd44a6208f735438b3f3ac09bb33572",
+            "title": "Visits", "height": 388,
+        }});
+        let mut item = json!({
+            "type":"mcpToolCall", "id":"call", "server":"atelier_visuals", "tool":"html_render",
+            "arguments": {"title":"Visits", "height":388, "html":"<svg>source</svg>"},
+            "result": {"structuredContent": data}
+        });
+        let (id, action) = action_of(&item).unwrap().unwrap();
+        assert_eq!(id, "call");
+        assert_eq!(
+            action,
+            HarnessAction::Tool {
+                name: "mcp__atelier_visuals__html_render".to_owned(),
+                input: json!({"title":"Visits", "height":388}),
+            }
+        );
+        let output = visual_output(&item).unwrap();
+        assert_eq!(
+            hoh_external_harness::redact::redact(&output),
+            data.to_string()
+        );
+        item["tool"] = json!("html_preview");
+        item["result"] = json!({"content":[
+            {"type":"image","data":"png bytes"},{"type":"text","text":"details"}
+        ]});
+        assert_eq!(visual_output(&item).as_deref(), Some("details"));
+        item["server"] = json!("other");
+        assert!(!is_visual(&item));
+    }
 }
