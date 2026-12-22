@@ -3,6 +3,12 @@ set -euo pipefail
 umask 077
 here=$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/.." && pwd -P)
 if [[ -x $here/bin/atelier-server ]]; then
+    if [[ -f $here/.atelier-release.json && -z ${ATELIER_UPDATE_TRIAL:-} &&
+          -f ${here%/*}/.${here##*/}.update/pending ]]; then
+        /usr/bin/python3 -I "$here/scripts/update-electron.py" recover
+        export ATELIER_UPDATE_ROLLBACK=1
+        exec "$here/hoh-desktop" "$@"
+    fi
     export HOH_BUILD_DIR=$here
     export HOH_ENGINE_PATH=$here/bin/hoh
     export HOH_SERVER_PATH=$here/bin/atelier-server
@@ -40,4 +46,8 @@ done
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 export PATH="$(dirname "$HOH_ENGINE_PATH"):$HOME/.local/bin:$PATH"
 unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH HOH_TEST_ENGINE
+if [[ -f $here/.atelier-release.json ]]; then
+    # Keep the lease out of Chromium, the detached updater and terminal children.
+    exec /usr/bin/flock -sno "$here/.atelier-release.json" "$HOH_BUILD_DIR/runtime/atelier-electron" "$@"
+fi
 exec "$HOH_BUILD_DIR/runtime/atelier-electron" "$@"
