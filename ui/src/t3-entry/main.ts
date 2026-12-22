@@ -14,6 +14,12 @@ import './appearance.css';
 import './hoh-screens/sidebar.css';
 import './grid/tokens.css';
 import './grid/frame.css';
+import './hoh-screens/atelier-design.css';
+import './hoh-screens/studio-design.css';
+import './hoh-screens/liquid-glass.css';
+import './hoh-screens/studio-themes.css';
+import './hoh-screens/wallpaper.css';
+import { restoreWallpaper } from './hoh-screens/wallpaper';
 import { installGridCheck } from './grid/check';
 import { configureNativeProjectPicker } from './native-project-picker';
 import { installMacExternalLinks } from './external-links';
@@ -68,6 +74,7 @@ async function installLocalHost() {
 }
 
 export async function installDesktopHost() {
+  void restoreWallpaper();
   const address = window.__TAURI_INTERNALS__
     ? await invoke<string | null>('lan_client_address').catch(() => null)
     : null;

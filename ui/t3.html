@@ -26,6 +26,29 @@
         </div>
       </div>
     </div>
+    <svg class="atelier-optics" aria-hidden="true" focusable="false" width="0" height="0">
+      <!-- The outline of the actual rounded surface is the height field. Samples on
+           either side of each axis give the normal, encoded as red and green. -->
+      <filter id="atelier-glass-lens" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="height"/>
+        <feColorMatrix in="height" values="0 0 0 1 0  0 0 0 1 0  0 0 0 0 0  0 0 0 0 1" result="field"/>
+        <feOffset in="field" dx="-3" result="right"/>
+        <feOffset in="field" dx="3" result="left"/>
+        <feComposite in="right" in2="left" operator="arithmetic" k2="1" k3="-1" k4=".5" result="x"/>
+        <feColorMatrix in="x" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1" result="r"/>
+        <feOffset in="field" dy="-3" result="bottom"/>
+        <feOffset in="field" dy="3" result="top"/>
+        <feComposite in="bottom" in2="top" operator="arithmetic" k2="1" k3="-1" k4=".5" result="y"/>
+        <feColorMatrix in="y" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 0 1" result="g"/>
+        <feBlend in="r" in2="g" mode="screen" result="normal"/>
+        <feDisplacementMap in="SourceGraphic" in2="normal" scale="66" xChannelSelector="R" yChannelSelector="G" result="bent"/>
+        <feComponentTransfer in="height" result="rim">
+          <feFuncA type="table" tableValues="1 1 1 1 1 1 1 .82 .45 .15 0"/>
+        </feComponentTransfer>
+        <feComposite in="bent" in2="rim" operator="in" result="edge"/>
+        <feComposite in="edge" in2="SourceAlpha" operator="in"/>
+      </filter>
+    </svg>
     <script type="module" src="/src/t3-entry/bootstrap.ts"></script>
   </body>
 </html>

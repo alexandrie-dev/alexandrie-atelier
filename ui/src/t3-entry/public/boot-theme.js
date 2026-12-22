@@ -1,5 +1,5 @@
 // Сценарий темы до запуска из apps/web/index.html T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc., коммит 803f21f6),
-// без изменений; вынесен из встроенного <script> в файл: CSP окна HoH — script-src 'self'. Вход — ui/t3.html.
+// адаптирован для встроенных тем Atelier и вынесен из встроенного <script> в файл: CSP окна HoH — script-src 'self'. Вход — ui/t3.html.
 (() => {
   const LIGHT_BACKGROUND = "#ffffff";
   const DARK_BACKGROUND = "#000000";
@@ -48,6 +48,22 @@
         foreground: "#f2f1ee",
         accent: "#f25623",
         chrome: "#141414",
+      },
+    },
+    "hoh.glass-cobalt": {
+      dark: {
+        background: "#060e25",
+        foreground: "#f2f7ff",
+        accent: "#699fff",
+        chrome: "#08112b",
+      },
+    },
+    "hoh.mint-glass": {
+      dark: {
+        background: "#071b1c",
+        foreground: "#f0faf8",
+        accent: "#55e9c2",
+        chrome: "#081c1b",
       },
     },
     "hoh.midnight-prism": {
@@ -140,6 +156,8 @@
     "light",
     "dark",
     "hoh",
+    "hoh.glass-cobalt",
+    "hoh.mint-glass",
     "hoh.midnight-prism",
     "t3-chat",
     "grove",

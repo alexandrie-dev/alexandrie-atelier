@@ -286,15 +286,15 @@ test('agent cards open the shared quick-view host while Mark done keeps its dire
   assert.match(homeSource, /view\.host\.complete\(entry\.id, entry\.turnOrdinal\)/);
 });
 
-test('empty Home joins the greeting and native T3 draft composer into one centred hero group', async () => {
+test('empty Home keeps the greeting below the header and the native composer docked', async () => {
   const [css, vite] = await Promise.all([
     readFile(new URL('../src/t3-entry/hoh-screens/home.css', import.meta.url), 'utf8'),
     readFile(new URL('../src/t3-entry/vite.ts', import.meta.url), 'utf8'),
   ]);
   assert.match(vite, /hoh-draft-hero pointer-events-none absolute inset-0 z-20 flex flex-col justify-end/);
-  assert.match(css, /\.hoh-draft-hero:has\(> \.hoh-home:not\(\[data-busy\]\)\)\s*\{\s*justify-content:\s*center/);
-  assert.match(css, /\.hoh-home:not\(\[data-busy\]\)\s*\{[^}]*flex:\s*0 0 auto[^}]*margin-bottom:\s*28px/);
-  assert.match(css, /@media \(max-height: 34rem\)[\s\S]*justify-content:\s*flex-end/);
+  assert.match(css, /\.hoh-home\s*\{[^}]*flex:\s*1 1 0[^}]*overflow-y:\s*auto/);
+  assert.doesNotMatch(css, /\.hoh-draft-hero[^{}]*\{[^}]*block-size:\s*100dvh/);
+  assert.match(homeSource, /className="hoh-home__date"[\s\S]*?<h1>[\s\S]*?className="hoh-home__intro"/);
 });
 
 test('visible T3 draft and palette copy is patched to New chat and documented', async () => {
@@ -433,4 +433,22 @@ test('cold composer uses the saved provider model until discovery and never borr
   assert.equal(coldComposerModel(storage,'codex','default'), 'gpt-6.2-sol');
   assert.equal(coldComposerModel(storage,'other','default'), null);
   assert.equal(coldComposerModel({getItem(){throw new Error('unavailable')}},'claudeAgent','default'), null);
+});
+
+test('photo glass separates the dominant hue from its reflection and ignores transparent pixels', async () => {
+  const source = await readFile(new URL('../src/t3-entry/hoh-screens/wallpaper.ts', import.meta.url), 'utf8');
+  const { glassPalette } = loadModule(source, 'wallpaper.ts');
+  const red = [255, 0, 0, 255];
+  const blue = [0, 0, 255, 255];
+  const clear = [0, 255, 0, 0];
+  const sample = (...pixels) => glassPalette(Uint8ClampedArray.from(pixels.flat()));
+  const twoTone = sample(red, blue, red);
+  assert.equal(twoTone.base, sample(red).base);
+  assert.equal(twoTone.glow, sample(blue).glow);
+  assert.notEqual(twoTone.base, sample(blue, red, blue).base);
+  assert.deepEqual(twoTone, sample(clear, red, red, clear, blue, clear));
+  assert.equal(sample(clear), undefined);
+  const grey = sample([120, 120, 120, 255]);
+  assert.match(grey.base, / 0% /);
+  assert.match(grey.glow, / 0% /);
 });

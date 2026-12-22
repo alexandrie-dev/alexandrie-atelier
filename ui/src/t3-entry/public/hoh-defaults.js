@@ -1,4 +1,4 @@
-// Выбирает тему HoH при первом запуске до отрисовки заставки в boot-theme.js.
+// Выбирает тему «Кобальт» при первом запуске до отрисовки заставки в boot-theme.js.
 (() => {
   try {
     const storage = window.localStorage;
@@ -10,7 +10,7 @@
     ];
     if (preferenceKeys.some((key) => storage.getItem(key) !== null)) return;
 
-    storage.setItem('t3code:theme', 'hoh');
+    storage.setItem('t3code:theme', 'hoh.glass-cobalt');
     storage.setItem('t3code:theme-appearance-mode', 'dark');
   } catch {}
 })();

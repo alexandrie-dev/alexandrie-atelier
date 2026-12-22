@@ -44,6 +44,8 @@ test('sidebar follows page and panel contributions as plugins are installed and 
     '../../hoh-host/config': {},
     './SidebarPages': { PageLayer: 'page-layer', usePage: () => 'workspace:board' },
     './external-ui-sdk': { useExternalUiCatalog: () => ({ catalog }) },
+    './HomeDesign': { useHomeDesign: () => false },
+    './UsageDock': { UsageDock: 'usage-dock' },
     './SessionImport': { SessionImport: 'session-import' },
     '../DesktopUpdateNotice': { DesktopUpdateNotice: 'update' },
     './LanAccessSettings': { lanAddress: () => null },

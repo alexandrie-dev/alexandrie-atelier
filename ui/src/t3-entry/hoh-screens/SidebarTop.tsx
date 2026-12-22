@@ -1,4 +1,4 @@
-import { ChartNoAxesColumnIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
+import { HomeIcon, ChartNoAxesColumnIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 
 import { SidebarThreadHeader, type SidebarThreadHeaderProps } from '~/components/sidebar/SidebarThreadHeader';
@@ -8,6 +8,8 @@ import { PageLayer, usePage } from './SidebarPages';
 import { externalUiError, openExternalUiPanel, useExternalUiCatalog } from './external-ui-sdk';
 import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { toastManager } from '~/components/ui/toast';
+import { UsageDock } from './UsageDock';
+import { useHomeDesign } from './HomeDesign';
 import { SessionImport } from './SessionImport';
 import { DesktopUpdateNotice } from '../DesktopUpdateNotice';
 import { LanClientConnection, lanAddress } from './LanAccessSettings';
@@ -24,7 +26,9 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
   const { catalog } = useExternalUiCatalog();
   const navigate = useNavigate();
   const onUsage = useLocation({ select: (location) => location.pathname === '/usage' });
-  const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const { isMobile, open, setOpen, setOpenMobile } = useSidebar();
+  const homeDesign = useHomeDesign();
+  const showMeters = homeDesign && !isMobile && !open;
   const lan = lanAddress();
   const workspaces = catalog?.packages.filter(item => item.workspaceLabel || item.chatPanel) ?? [];
   const workspace = workspaces.find(item => item.workspaceLabel && page === workspacePage(item.id));
@@ -37,6 +41,11 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
       <div className="hoh-side__nav">
         {lan ? <LanClientConnection /> : <DesktopUpdateNotice />}
         {!lan && <PageLayer workspace={workspace} />}
+        <SidebarMenuButton type="button" className="hoh-side__action hoh-side__home"
+          aria-label="Home" tooltip={menuTooltip('Home')} isActive={homeDesign} aria-current={homeDesign ? 'page' : undefined}
+          onClick={() => { pages.close(); if (isMobile) setOpenMobile(false); else setOpen(false); void navigate({ to: '/' }); }}>
+          <HomeIcon aria-hidden /><span data-hoh-rail-label="">Home</span>
+        </SidebarMenuButton>
         <SidebarMenuButton
           type="button"
           className="hoh-side__action hoh-side__new"
@@ -58,6 +67,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
           <div className="hoh-side__group" data-hoh-hide-in-rail="">Tools</div>
           <div>
             {TOOL_PAGES.map(([key, Icon]) => {
+              if (showMeters && key === 'usage') return null;
               const label = PAGE_TITLES[key];
               const active = key === 'usage' ? !page && onUsage
                 : page === key || (key === 'plugins' && page === 'plugin-marketplace');
@@ -129,6 +139,10 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
           </div>
         )}
       </div>
+      {showMeters && !lan && <UsageDock onOpen={() => {
+        pages.close();
+        void navigate({ to: '/usage' });
+      }} />}
       <div className="hoh-side__section hoh-side__recent">
         <div className="hoh-side__group" data-hoh-hide-in-rail="">Recent chats</div>
         <div data-hoh-hide-in-rail="">

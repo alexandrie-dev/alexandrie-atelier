@@ -1,3 +1,4 @@
+import { pendingLimitRead, readLimits } from './limits-client';
 import { invoke } from '@tauri-apps/api/core';
 import { Link } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
@@ -56,8 +57,6 @@ function windowLabel(window: LimitWindow, gt: Translate, locale: string) {
   return window.name ? `${duration} · ${window.name}` : duration;
 }
 
-const inFlight = new Map<Provider['executor'], Promise<ExecutorLimitsResult>>();
-
 type ResetResult = { message: string; limits: ExecutorLimitsResult };
 let resetInFlight: Promise<ResetResult> | undefined;
 let retryReset: ExecutorLimitsResetParams | undefined;
@@ -68,18 +67,6 @@ const resetMessages: Record<ExecutorLimitsResetResult['outcome'], string> = {
   nothingToReset: 'Codex has no eligible quota window to reset.',
   noCredit: 'No Codex reset credits are available.',
 };
-
-function readLimits(executor: Provider['executor']) {
-  const pending = inFlight.get(executor);
-  if (pending) return pending;
-  const request = invoke<ExecutorLimitsResult>('engine_request', {
-    method: 'hoh/executor/limits',
-    params: { executor },
-  }).catch((): ExecutorLimitsResult => ({ state: 'failed', windows: [] }))
-    .finally(() => { inFlight.delete(executor); });
-  inFlight.set(executor, request);
-  return request;
-}
 
 async function resetCodexLimits(creditId: string | undefined): Promise<ResetResult> {
   const params = retryReset && retryReset.creditId === creditId
@@ -99,7 +86,7 @@ async function resetCodexLimits(creditId: string | undefined): Promise<ResetResu
     message = 'Could not confirm the Codex reset.';
   }
   // An earlier read can still contain the quota and credit balance from before the reset.
-  await inFlight.get('codex');
+  await pendingLimitRead('codex');
   return { message, limits: await readLimits('codex') };
 }
 

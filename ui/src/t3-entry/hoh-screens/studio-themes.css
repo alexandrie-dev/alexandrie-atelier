@@ -1,0 +1,113 @@
+/* The native Atelier palette has an approved lavender material. All other
+   T3 palettes (including JSON imports and editor previews) are already
+   resolved for the current appearance on html. Keep the mapping live, so
+   a variant switch or a draft edit also updates portals outside the shell. */
+html[data-theme-id]:not([data-theme-id="hoh"]) {
+  --atelier-accent: var(--app-theme-accent);
+  --atelier-ink: var(--app-theme-accent-foreground);
+  --atelier-light-ink: var(--app-theme-accent);
+  --atelier-page: var(--app-theme-canvas);
+  --atelier-page-text: var(--app-theme-text);
+  --atelier-panel: var(--app-theme-surface);
+  --atelier-dot: color-mix(in srgb, var(--app-theme-text) 3%, transparent);
+  --studio-line: var(--app-theme-border);
+  --home-canvas: var(--app-theme-canvas);
+  --home-text: var(--app-theme-sidebar-foreground);
+  --home-edge: var(--app-theme-sidebar-border);
+
+  --atelier-glass-solid: var(--app-theme-surface);
+  --atelier-glass-foreground: var(--app-theme-text);
+  --atelier-glass-muted: var(--app-theme-text-muted);
+  --atelier-glass-line: var(--app-theme-border);
+  --atelier-glass-input: var(--app-theme-input);
+  --atelier-glass-inset: color-mix(in srgb, var(--app-theme-surface-raised) 72%, transparent);
+  --atelier-glass-focus: var(--app-theme-focus);
+  --atelier-glass-primary-ink: var(--app-theme-message-action-foreground);
+  --atelier-glass-warning: var(--app-theme-warning-foreground);
+  --atelier-glass-error: var(--app-theme-error-foreground);
+  --atelier-glass-inner-edge: color-mix(in srgb, var(--app-theme-text) 9%, transparent);
+  --atelier-glass-hover-edge: color-mix(in srgb, var(--atelier-accent) 55%, var(--atelier-glass-line));
+  --atelier-glass-edge: var(--atelier-glass-line);
+  --atelier-glass-surface: color-mix(in srgb, var(--atelier-glass-solid) 94%, transparent);
+  --atelier-glass-reflection:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--atelier-accent) 9%, transparent), transparent 58%),
+    linear-gradient(156deg, #ffffff12, transparent 32% 70%, var(--atelier-glass-inner-edge));
+
+  /* T3 separates the solid action pair from decorative accents and focus. */
+  --primary: var(--app-theme-message-action);
+  --primary-foreground: var(--app-theme-message-action-foreground);
+  --ring: var(--app-theme-focus);
+  --accent: var(--app-theme-accent-surface);
+  --accent-foreground: var(--app-theme-accent-surface-foreground);
+}
+
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell][data-slot] {
+  --home-canvas: var(--app-theme-canvas);
+  --home-mesh-dark: var(--atelier-dot);
+  --home-mesh-light: transparent;
+  --home-rail: var(--app-theme-sidebar);
+  --home-text: var(--app-theme-sidebar-foreground);
+  --home-edge: var(--app-theme-sidebar-border);
+  --home-icon-low: var(--app-theme-sidebar-muted-foreground);
+  --home-icon-mid: var(--app-theme-sidebar-foreground);
+  --home-icon-high: color-mix(in srgb, var(--home-icon-mid) 74%, var(--atelier-accent));
+  --home-icon-end: var(--home-icon-low);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-welcome] {
+  --welcome-canvas: var(--app-theme-canvas);
+  --welcome-mesh-dark: var(--atelier-dot);
+  --welcome-mesh-light: transparent;
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell] .hoh-page,
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-app-modal] {
+  --atelier-page: var(--app-theme-canvas);
+  --atelier-dot: inherit;
+  --atelier-panel: var(--app-theme-surface);
+}
+/* Let the same light follow a non-lavender palette on secondary screens.
+   These elements are already hidden by their reduced-transparency rules. */
+html[data-theme-id]:not([data-theme-id="hoh"]) :is([data-hoh-welcome], [data-app-modal], .hoh-page)::before {
+  background: radial-gradient(ellipse at 68% 28%, var(--atelier-accent), transparent 78%);
+  mask: var(--liquid-art) center / cover no-repeat luminance;
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell] [data-chat-header] {
+  background-color: color-mix(in srgb, var(--app-theme-toolbar) 86%, transparent);
+  border-color: var(--app-theme-toolbar-border);
+  color: var(--contrast-toolbar-foreground);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell] [data-user-message-bubble] {
+  background-color: var(--app-theme-message-surface);
+  color: var(--app-theme-message-foreground);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-mobile=true][data-sidebar=sidebar] {
+  background-color: var(--app-theme-sidebar);
+  color: var(--app-theme-sidebar-foreground);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell] [data-slot="sidebar-inner"] {
+  --sidebar-row-selected: var(--app-theme-sidebar-row-selected);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell][data-sidebar-state="expanded"] .hoh-side__new svg {
+  stroke: currentColor;
+}
+
+html[data-theme-id]:not([data-theme-id="hoh"]) :is(
+  .hoh-card, .hoh-project, [data-chat-composer-surface], .hoh-welcome__panel,
+  .hoh-plugin-card, .hoh-plugin-info, .hoh-usage__provider,
+  .hoh-plugin-creator__composer, .hoh-learning__card
+),
+html[data-theme-id]:not([data-theme-id="hoh"]) body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]) {
+  --primary: var(--app-theme-message-action);
+  --accent: var(--app-theme-accent-surface);
+  --accent-foreground: var(--app-theme-accent-surface-foreground);
+  --contrast-accent-foreground: var(--accent-foreground);
+  --contrast-placeholder: var(--app-theme-placeholder);
+  --contrast-icon-muted: var(--app-theme-icon-muted);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-slot="popover-popup"]:has([data-model-picker-content]) {
+  --atelier-glass-solid: var(--app-theme-surface-overlay);
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-welcome] .hoh-welcome__actions > div > [data-slot="button"]:not(:disabled) {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: var(--atelier-glass-edge);
+}

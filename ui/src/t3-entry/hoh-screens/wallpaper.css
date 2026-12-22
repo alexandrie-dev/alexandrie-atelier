@@ -1,0 +1,157 @@
+/* One source for the real canvas and its preview tile. Only the explicit
+   wallpaper overrides the theme's own artwork. */
+html {
+  --wallpaper-aurora:
+    radial-gradient(ellipse 66% 94% at 87% -12%, transparent 44%, #66ffc53b 50%, #66ffbe96 54%, #31c9b57d 57%, transparent 70%),
+    radial-gradient(ellipse 71% 76% at 35% 110%, transparent 52%, #8e90ff8c 63%, #584dde5e 68%, transparent 89%),
+    radial-gradient(ellipse at 86% 38%, #087979, transparent 56%),
+    linear-gradient(120deg, #091531, #14295e 56%, #021b2c);
+  --wallpaper-summit: url('./alpine.svg');
+  --wallpaper-ember:
+    radial-gradient(ellipse 88% 110% at 102% 120%, #160e2a 41%, #a72958 54%, #ff8e52 59%, #ffb561 60%, #ed485f 62%, #821745 69%, transparent 76%),
+    radial-gradient(ellipse 88% 135% at 109% 109%, transparent 68%, #ffbf78 69%, #ea574c 71%, transparent 80%),
+    radial-gradient(ellipse at 15% 120%, #b84569, transparent 66%), linear-gradient(#260f2c, #260f2c);
+}
+:is(html[data-atelier-wallpaper="aurora"], [data-wallpaper="aurora"]) { --wallpaper-image: var(--wallpaper-aurora); }
+:is(html[data-atelier-wallpaper="summit"], [data-wallpaper="summit"]) { --wallpaper-image: var(--wallpaper-summit); }
+:is(html[data-atelier-wallpaper="ember"], [data-wallpaper="ember"]) { --wallpaper-image: var(--wallpaper-ember); }
+:is(html[data-atelier-wallpaper="plain"], [data-wallpaper="plain"]) { --wallpaper-image: none; }
+:is(html[data-atelier-wallpaper="photo"], [data-wallpaper="photo"]) { --wallpaper-image: var(--atelier-photo, none); }
+
+html:root[data-atelier-wallpaper] [data-hoh-shell][data-slot] {
+  --wallpaper-opacity: .49;
+  --wallpaper-shade: color-mix(in srgb, var(--home-canvas) 62%, transparent);
+  background-image: none;
+}
+html:root[data-atelier-wallpaper] [data-hoh-shell][data-slot]::before {
+  background-image: var(--wallpaper-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-color: transparent;
+  mask: none;
+  opacity: var(--wallpaper-opacity);
+}
+html:root[data-atelier-wallpaper] [data-hoh-shell][data-slot]:not([data-hoh-home-design])::before {
+  opacity: .31;
+}
+html:root[data-atelier-wallpaper] [data-hoh-shell][data-slot]::after {
+  display: none;
+}
+html:root[data-atelier-wallpaper] [data-hoh-shell][data-slot] [data-hoh-home-body] {
+  background: linear-gradient(90deg, transparent, var(--wallpaper-shade) 22%, transparent 90%);
+}
+html:root[data-atelier-wallpaper] [data-hoh-shell] [data-chat-composer-surface]::before,
+html:root[data-atelier-wallpaper] body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::before {
+  background: var(--wallpaper-image) center / cover no-repeat fixed;
+  opacity: .36;
+}
+/* The opaque inset in some JSON themes otherwise obscures a chosen photo. */
+html:root[data-atelier-wallpaper] [data-hoh-shell] > [data-slot=sidebar-inset],
+html:root[data-atelier-wallpaper] [data-hoh-shell] [data-workspace-area=conversation] {
+  background: transparent !important;
+}
+
+/* Tint only task and project glass. Theme controls, text and status colors
+   stay independent. The photo sampler supplies the same pair on the root. */
+html[data-atelier-wallpaper="aurora"] { --wallpaper-base: #5282fa; --wallpaper-glow: #5bffcd; }
+html[data-atelier-wallpaper="summit"] { --wallpaper-base: #9977e6; --wallpaper-glow: #ffad79; }
+html[data-atelier-wallpaper="ember"]  { --wallpaper-base: #ed4772; --wallpaper-glow: #ff963f; }
+
+html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
+html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+  --card-base: var(--wallpaper-base, var(--liquid-tint));
+  --card-glow: var(--wallpaper-glow, var(--liquid-tint));
+  --card-surface: color-mix(in srgb, white 75%, var(--home-canvas));
+  --card-tint: color-mix(in srgb, var(--card-base) 20%, var(--card-surface));
+  --lens-light: color-mix(in srgb, var(--card-glow) 76%, white);
+  --liquid-edge: color-mix(in srgb, var(--card-base) 42%, #ffffff59);
+  --liquid-pane:
+    radial-gradient(ellipse at 100% 110%, color-mix(in srgb, var(--card-glow) 28%, transparent), transparent 66%),
+    linear-gradient(130deg, color-mix(in srgb, var(--card-base) 14%, transparent), transparent 46%, color-mix(in srgb, var(--card-surface) 33%, transparent));
+  /* Override the opaque fill of themes like Wool without removing their texture. */
+  background-color: color-mix(in srgb, var(--card-tint) 75%, transparent) !important;
+}
+html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
+html.dark[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+  --card-surface: color-mix(in srgb, #080914 70%, var(--home-canvas));
+  --card-tint: color-mix(in srgb, var(--card-base) 24%, var(--card-surface));
+}
+
+/* WebKitGTK may report neither preference. Only remove the tint for
+   explicit reduced transparency, when the wallpaper itself is hidden. */
+@media (prefers-reduced-transparency: reduce) {
+  html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] :is(.hoh-card,.hoh-project,.hoh-review__card:not([data-position=active])),
+  html[data-atelier-wallpaper]:not([data-atelier-wallpaper="plain"]) [data-hoh-shell] [data-hoh-home-body] .hoh-review__face::after {
+    --liquid-pane: var(--atelier-glass-solid);
+    --lens-light: color-mix(in srgb, var(--liquid-tint) 54%, white);
+    --liquid-edge: inherit;
+    background-color: var(--atelier-glass-solid) !important;
+  }
+}
+
+.atelier-wallpapers { padding: 14px 12px 4px; }
+.atelier-wallpapers__head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.atelier-wallpapers__head h3 { margin-inline-end: auto; }
+.atelier-wallpapers__choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 88px), 1fr));
+  gap: 10px;
+}
+.atelier-wallpapers__choices button {
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: 12px;
+}
+.atelier-wallpapers__choices button:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
+.atelier-wallpapers__choices button:is(:hover,[aria-pressed=true]) { color: var(--foreground); }
+.atelier-wallpapers__swatch {
+  display: grid;
+  position: relative;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 12px;
+  min-height: 56px;
+  height: clamp(56px, 7vw, 88px);
+  background-color: var(--home-canvas, #17171e);
+  background-image: var(--wallpaper-image);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+[data-wallpaper=theme] .atelier-wallpapers__swatch { background-image: var(--liquid-art); }
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-wallpaper=theme] .atelier-wallpapers__swatch { background-image: none; }
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-wallpaper=theme] .atelier-wallpapers__swatch::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: var(--liquid-art) center / cover luminance;
+  background: var(--atelier-accent);
+}
+[data-wallpaper=photo]:not([aria-pressed]) .atelier-wallpapers__swatch {
+  background: var(--muted);
+  border: 1px dashed var(--input);
+  box-shadow: none;
+}
+.atelier-wallpapers__choices button:hover .atelier-wallpapers__swatch { outline: 1px solid var(--ring); }
+.atelier-wallpapers__choices button[aria-pressed=true] .atelier-wallpapers__swatch { outline: 2px solid var(--ring); outline-offset: 2px; }
+.atelier-wallpapers__check {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  right: 6px;
+  bottom: 6px;
+  width: 21px;
+  height: 21px;
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-radius: 50%;
+  box-shadow: 0 2px 6px #0003;
+}

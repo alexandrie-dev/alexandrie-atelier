@@ -8,6 +8,8 @@ import { basename, resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import cobaltFile from '../../../themes/glass-cobalt.json';
+import mintGlassFile from '../../../themes/mint-glass.json';
 import { HOH_THEME_COLORS, MIDNIGHT_PRISM_COLORS } from './hoh-theme';
 import { HIDDEN_COMPONENTS, HIDDEN_PALETTE_ITEMS, HIDDEN_ROUTES, VISIBLE_PROVIDER_DRIVERS, VISIBLE_SETTINGS, VISIBLE_SETTINGS_ITEMS } from './features';
 import { deferRouterScrollStorage } from './router-scroll';
@@ -22,6 +24,7 @@ const HOST = resolve(UI, 'src/hoh-host');
 const COMPOSER_STOP_IMPORT = `import { composerSendGeneration } from ${JSON.stringify(resolve(import.meta.dirname, 'composer-stop.ts'))};\n`
   + `import { HOH_ENVIRONMENT_ID, KIMI_INSTANCE_ID } from ${JSON.stringify(resolve(HOST, 'config.ts'))};\n`;
 const HOST_STUB = resolve(import.meta.dirname, 'host-stub.ts');
+const WALLPAPER_SETTING = resolve(UI, 'src/t3-entry/hoh-screens/WallpaperSetting.tsx');
 const PROJECT_GROUPING_SETTING = resolve(UI, 'src/t3-entry/hoh-screens/ProjectGroupingSetting.tsx');
 const WHISPER_SPEECH_HOOK = resolve(import.meta.dirname, 'hoh-screens/whisper/useComposerSpeechInput.ts');
 const HOST_MODULE = '\0hoh-host';
@@ -528,13 +531,13 @@ export function themeCards(code: string): string {
 /** Добавляет темы HoH в Appearance → Themes. */
 export function themeSettings(code: string): string {
   return anchorPatch('ThemeSettings.tsx', code, [
-    ['const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [\n', 'const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [\n  HOH_THEME,\n  MIDNIGHT_PRISM_THEME,\n'],
-    ['    <div className="space-y-3">\n', '    <div className="space-y-3">\n      <HohProjectGroupingSetting />\n'],
+    ['const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [\n', 'const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [\n  COBALT_THEME,\n  HOH_THEME,\n  MINT_GLASS_THEME,\n  MIDNIGHT_PRISM_THEME,\n'],
+    ['    <div className="space-y-3">\n', '    <div className="space-y-3">\n      <HohProjectGroupingSetting />\n      <HohWallpaperSetting />\n'],
     ['          {/* HoH (ui/T3-MAP.md): импорт тем VS Code / Open VSX выключен — кнопки «Add theme» нет. */}', `          <Button size="xs" variant="outline" onClick={() => onImportOpenChange(true)}>
             <PlusIcon />
             <T>Import theme</T>
           </Button>`],
-  ], 'import { HOH_THEME, MIDNIGHT_PRISM_THEME } from "@t3tools/shared/themePalettes";\nimport { ProjectGroupingSetting as HohProjectGroupingSetting } from ' + JSON.stringify(PROJECT_GROUPING_SETTING) + ';\n');
+  ], 'import { COBALT_THEME, HOH_THEME, MINT_GLASS_THEME, MIDNIGHT_PRISM_THEME } from "@t3tools/shared/themePalettes";\nimport { ProjectGroupingSetting as HohProjectGroupingSetting } from ' + JSON.stringify(PROJECT_GROUPING_SETTING) + ';\nimport { WallpaperSetting as HohWallpaperSetting } from ' + JSON.stringify(WALLPAPER_SETTING) + ';\n');
 }
 function themeImportDialog(code: string): string {
   const searchAnchor = '      <ThemeSearchSection\n';
@@ -552,11 +555,13 @@ function themeImportDialog(code: string): string {
 export function themePalettes(code: string): string {
   const midnightPrismId = JSON.stringify('hoh.midnight-prism');
   const themes = `export const HOH_THEME: ThemeDefinition = { id: "hoh", label: "HoH", appearance: "dark", colors: ${JSON.stringify(HOH_THEME_COLORS)} };\n`
+    + `export const COBALT_THEME: ThemeDefinition = ${JSON.stringify({ id: 'hoh.glass-cobalt', label: cobaltFile.name, appearance: cobaltFile.appearance, colors: cobaltFile.colors, css: cobaltFile.css })};\n`
+    + `export const MINT_GLASS_THEME: ThemeDefinition = ${JSON.stringify({ id: 'hoh.mint-glass', label: mintGlassFile.name, appearance: mintGlassFile.appearance, colors: mintGlassFile.colors })};\n`
     + `export const MIDNIGHT_PRISM_THEME: ThemeDefinition = { id: ${midnightPrismId}, label: "Midnight Prism", appearance: "dark", colors: ${JSON.stringify(MIDNIGHT_PRISM_COLORS)} };\n`;
   return anchorPatch('themePalettes.ts', code, [
     ['label: "T3 Chat",', 'label: "Chat",'],
-    ['export const BUILT_IN_THEME_IDS = ["t3-chat",', `export const BUILT_IN_THEME_IDS = ["hoh", ${midnightPrismId}, "t3-chat",`],
-    ['export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [\n', themes + 'export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [\n  HOH_THEME,\n  MIDNIGHT_PRISM_THEME,\n'],
+    ['export const BUILT_IN_THEME_IDS = ["t3-chat",', `export const BUILT_IN_THEME_IDS = ["hoh.glass-cobalt", "hoh", "hoh.mint-glass", ${midnightPrismId}, "t3-chat",`],
+    ['export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [\n', themes + 'export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [\n  COBALT_THEME,\n  HOH_THEME,\n  MINT_GLASS_THEME,\n  MIDNIGHT_PRISM_THEME,\n'],
   ]);
 }
 

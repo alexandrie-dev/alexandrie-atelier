@@ -1,0 +1,146 @@
+/* One silver/lavender material palette for cards, forms and portaled menus. */
+/* Keep the palette at the root. Portal and shell scopes below consume
+   the same variables, including when a T3 theme changes while a menu is open. */
+html {
+  --atelier-glass-solid: #24242b;
+  --atelier-glass-foreground: #f0edf5;
+  --atelier-glass-muted: #b7afc3;
+  --atelier-glass-line: #d5c7ee36;
+  --atelier-glass-input: #d5c7ee50;
+  --atelier-glass-inset: #b9a6e512;
+  --atelier-glass-focus: #b9a6e5;
+  --atelier-glass-primary-ink: #211b2c;
+  --atelier-glass-warning: #e3ba82;
+  --atelier-glass-success: #a0d2bd;
+  --atelier-glass-error: #f7b19c;
+  --atelier-glass-rust: #ffb987;
+  --atelier-glass-inner-edge: #e5dcf312;
+  --atelier-glass-hover-edge: #d9cef188;
+  --atelier-glass-surface: radial-gradient(ellipse at 100% 0%, #b9a6e51f, transparent 56%), linear-gradient(165deg, #e1e3ed20, transparent 58%), #202127f5;
+  --atelier-glass-edge: #d5c7ee45;
+  --atelier-glass-shadow: inset 0 1px #f4efff66, inset 1px 0 1px #d4c7e42e, inset 0 -2px 3px #090b0d99, 0 12px 28px #0005;
+  --atelier-glass-reflection: radial-gradient(ellipse at 100% 0%, #b9a6e518, transparent 58%), linear-gradient(156deg, #f8f6ff12, transparent 32% 70%, #c9b8ee10);
+}
+html:not(.dark) {
+  --atelier-glass-solid: #f1edf6;
+  --atelier-glass-foreground: #2b2535;
+  --atelier-glass-muted: #62596f;
+  --atelier-glass-line: #897a9f38;
+  --atelier-glass-input: #897a9f55;
+  --atelier-glass-inset: #b9a6e51c;
+  --atelier-glass-focus: #6d4d98;
+  --atelier-glass-primary-ink: #fff;
+  --atelier-glass-warning: #80501f;
+  --atelier-glass-success: #276650;
+  --atelier-glass-error: #a33536;
+  --atelier-glass-rust: #914721;
+  --atelier-glass-inner-edge: #ffffffa6;
+  --atelier-glass-hover-edge: #927ca6a6;
+  --atelier-glass-surface: radial-gradient(ellipse at 100% 0%, #c9b8ee38, transparent 56%), linear-gradient(165deg, #ffffffad, transparent 58%), #efebf5f5;
+  --atelier-glass-edge: #ffffffd9;
+  --atelier-glass-shadow: inset 0 2px 3px #fff, inset 1px 0 1px #fff9, inset 0 -2px 4px #9f8bb62b, 0 12px 28px #4436531c;
+  --atelier-glass-reflection: radial-gradient(ellipse at 100% 0%, #b9a6e514, transparent 58%), linear-gradient(156deg, #ffffff50, transparent 32% 70%, #c9b8ee18);
+}
+
+/* Local semantic aliases for the glass popup and first-run form. */
+body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]),
+[data-hoh-welcome] .hoh-welcome__panel {
+  --foreground: var(--atelier-glass-foreground);
+  --muted-foreground: var(--atelier-glass-muted);
+  --popover-foreground: var(--atelier-glass-foreground);
+  --background: var(--atelier-glass-solid);
+  --popover: var(--atelier-glass-solid);
+  --card: var(--atelier-glass-solid);
+  --muted: var(--atelier-glass-inset);
+  --border: var(--atelier-glass-line);
+  --input: var(--atelier-glass-input);
+  --primary: var(--atelier-glass-focus);
+  --primary-foreground: var(--atelier-glass-primary-ink);
+  --accent: var(--atelier-glass-inset);
+  --accent-foreground: var(--atelier-glass-foreground);
+  --ring: var(--atelier-glass-focus);
+  --success-foreground: var(--atelier-glass-success);
+  --warning-foreground: var(--atelier-glass-warning);
+  --destructive: var(--atelier-glass-error);
+  /* Contrast aliases are normally resolved at the theme root, outside this glass. */
+  --contrast-foreground: var(--foreground);
+  --contrast-muted-foreground: var(--muted-foreground);
+  --contrast-popover-foreground: var(--popover-foreground);
+  --contrast-card-foreground: var(--foreground);
+  --contrast-accent-foreground: var(--accent-foreground);
+  --contrast-secondary-foreground: var(--foreground);
+  --contrast-secondary-label: var(--muted-foreground);
+  --contrast-icon-muted: var(--muted-foreground);
+  --contrast-placeholder: var(--muted-foreground);
+  --contrast-border: var(--border);
+  --contrast-input: var(--input);
+  color: var(--foreground);
+  background: var(--atelier-glass-reflection), var(--atelier-glass-surface);
+  border: 1px solid var(--atelier-glass-edge);
+  border-radius: 21px;
+  box-shadow: var(--atelier-glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(.85);
+  backdrop-filter: blur(18px) saturate(.85);
+}
+body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]) > div {
+  border-radius: 20px;
+}
+body:has([data-hoh-shell]) [data-model-picker-content] {
+  padding-block: 6px;
+}
+body:has([data-hoh-shell]) [data-model-picker-sidebar] {
+  background: var(--atelier-glass-inset);
+  border-right: 1px solid var(--border);
+}
+body:has([data-hoh-shell]) [data-model-picker-sidebar] button[aria-pressed="true"] {
+  background: linear-gradient(145deg, #cfe6f529, #7196b411);
+  box-shadow: inset 0 1px #eff9ff26;
+}
+body:has([data-hoh-shell]) [data-model-picker-effort] {
+  background: var(--atelier-glass-inset);
+  padding-block: 6px;
+}
+body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]) button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* ProviderPackageIcon chooses its original light/dark artwork with the theme. */
+@media (prefers-reduced-transparency: reduce) {
+  body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]),
+  [data-hoh-welcome] .hoh-welcome__panel {
+    background: var(--atelier-glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Approved lavender accent: shared actions, selection and reflected light. */
+
+ html {
+  --atelier-accent:#B9A6E5;--atelier-ink:#211B2C;--atelier-light-ink:#6D4D98;
+ }
+ html:root [data-hoh-shell] .hoh-card::after { background:var(--atelier-glass-reflection); }
+ [data-hoh-shell] .hoh-side__home[data-active=true] {
+  background:linear-gradient(145deg,#B9A6E530,#B9A6E510);
+  box-shadow:inset 0 0 0 1px #B9A6E580,inset 0 1px #ffffff18;
+ }
+ [data-hoh-shell] .hoh-side__home svg {stroke:var(--atelier-accent);filter:drop-shadow(0 0 3px #B9A6E535)}
+ html:not(.dark) [data-hoh-shell] .hoh-side__home svg {stroke:var(--atelier-light-ink)}
+ html:root [data-hoh-shell] .hoh-home__add-project {
+  color:var(--atelier-ink);background:linear-gradient(170deg,#cabbeb,#B9A6E5);
+  border-color:#d9cef1;box-shadow:inset 0 1px #ffffff80,inset 0 -2px 2px #0002,0 5px 14px #0003;
+ }
+ [data-hoh-shell] [data-chat-composer-surface] button[type=submit]:not(:disabled) {
+  color:var(--atelier-ink);background:var(--atelier-accent);border:1px solid #cec1ed;
+ }
+ [data-hoh-shell] .hoh-card:focus-visible,[data-hoh-shell] .hoh-card:has(:focus-visible) {outline-color:var(--atelier-glass-focus)}
+ body:has([data-hoh-shell]) [data-slot="popover-popup"]:has([data-model-picker-content]) {
+  --ring:var(--atelier-glass-focus);--primary:var(--atelier-glass-focus);
+ }
+ body:has([data-hoh-shell]) [data-model-picker-sidebar] button[aria-pressed=true] {background:#B9A6E525;box-shadow:inset 0 1px #B9A6E555}
+ body:has([data-hoh-shell]) [data-model-picker-content] [data-slot=combobox-item][data-selected] {background:#B9A6E520;box-shadow:inset 2px 0 #B9A6E5}
+ body:has([data-hoh-shell]) [data-model-picker-content] [data-slot=combobox-item][data-highlighted] {background:#B9A6E52a}
+ body:has([data-hoh-shell]) [data-model-picker-effort] [aria-checked=true] {color:var(--atelier-glass-focus)}
+ [data-hoh-welcome] .hoh-welcome__actions > div > [data-slot=button]:not(:disabled) {
+  color:var(--atelier-ink);background:linear-gradient(165deg,#cabbeb,#B9A6E5);border-color:#d9cef1;
+ }

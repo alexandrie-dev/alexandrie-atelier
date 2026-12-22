@@ -27,6 +27,7 @@ import { HOH_ENVIRONMENT_ID } from '../../hoh-host/config';
 import { supportsHarnessTitle } from '../../hoh-host/chat-title';
 import type { HomeAgent as Agent, HomeEntry } from '../../hoh-host/threads';
 import { RenameChatTitleButton } from './ChatTitles';
+import { HomeDesign } from './HomeDesign';
 import { HomeReviewCarousel } from './HomeReviewCarousel';
 import { openQuickView, QuickViewDialog } from './QuickViewDialog';
 import { actionErrorMessage, createActionFlight } from './home-action-flight';
@@ -522,7 +523,7 @@ function Cards({ entries, asking, creators, featured, view }: Lists) {
   return (
     <div className="hoh-home__inner">
       <div className="hoh-home__main">
-        <Head now={view.now} hasFeaturedReview={Boolean(featured)} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
+        <Head now={view.now} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
         {featured}
         {creators.length > 0 ? <AgentClusters entries={creators} view={view} pluginCreator /> : null}
         {entries.length > 0 ? <AgentClusters entries={entries} view={view} /> : null}
@@ -661,11 +662,11 @@ function FolderCard({ group, expanded, setButton, onEnter, onLeave, onToggle }: 
     >
       <span className="hoh-project__top">
         <span className="hoh-project__icon" aria-hidden><i /><b /><em /></span>
-        <span aria-hidden="true"><FolderStats entries={group.entries} /></span>
-      </span>
-      <span className="hoh-project__heading">
-        <span className="hoh-project__counts"><span>{agentLabel}</span><i /><span>{waiting}</span></span>
-        <span className="hoh-project__title">{group.title}</span>
+        <span className="hoh-project__heading">
+          <span className="hoh-project__title">{group.title}</span>
+          <span className="hoh-project__counts"><span>{agentLabel}</span><i /><span>{waiting}</span></span>
+        </span>
+        <span className="hoh-project__metrics" aria-hidden="true"><FolderStats entries={group.entries} /></span>
       </span>
       <span className="hoh-project__actions">
         <span className="hoh-project__chip" data-card-status={status}><i />{summary}</span>
@@ -809,7 +810,7 @@ function GroupedCards({ entries, asking, creators, featured, view, projectEntrie
   return (
     <div className="hoh-home__inner">
       <div className="hoh-home__main">
-        <Head now={view.now} hasFeaturedReview={Boolean(featured)} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
+        <Head now={view.now} busy={Boolean(featured) || entries.length + asking.length + creators.length > 0} />
         {featured}
         {creators.length > 0 ? <AgentClusters entries={creators} view={view} pluginCreator /> : null}
         {groups.length > 0 ? (
@@ -837,16 +838,19 @@ function GroupedCards({ entries, asking, creators, featured, view, projectEntrie
 }
 
 interface Lists { entries: Entry[]; asking: Entry[]; creators: Entry[]; projectEntries: Entry[]; view: View; featured?: ReactNode }
-function Head({ now, busy, hasFeaturedReview }: { now: number; busy: boolean; hasFeaturedReview: boolean }) {
+function Head({ now, busy }: { now: number; busy: boolean }) {
   const locale = useLocale();
   const date = new Date(now);
   const hour = date.getHours();
   return (
     <div className="hoh-home__head">
-      <h1>{localized(locale, greeting(hour), hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер')}</h1>
       <div className="hoh-home__date">{date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+      <h1>{localized(locale, greeting(hour), hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер')}</h1>
+      <p className="hoh-home__intro">{busy
+        ? localized(locale, 'Your work, ready for its next chapter.', 'Продолжайте с того места, где остановились.')
+        : localized(locale, 'A little space for your next big idea.', 'Здесь начнётся ваш следующий проект.')}</p>
       {busy ? <Button size="sm" variant="outline" className="hoh-home__add-project" onClick={() => openCommandPalette({ open: 'add-project' })}>
-        {hasFeaturedReview ? <PlusIcon aria-hidden /> : null}{localized(locale, 'Add project', 'Добавить проект')}
+        <PlusIcon aria-hidden />{localized(locale, 'Add project', 'Добавить проект')}
       </Button> : null}
     </div>
   );
@@ -965,6 +969,7 @@ export function HomeBody() {
   const busy = Boolean(lists.featured) || lists.entries.length + asking.length + creators.length + lists.projectEntries.length > 0;
   return (
     <div className="hoh-home" data-hoh-home-body="" data-hoh-home-review={carousel ? '' : undefined} data-busy={busy || undefined} tabIndex={-1}>
+      <HomeDesign />
       {grouped ? <GroupedCards {...lists} /> : <Cards {...lists} />}
       <QuickViewDialog reviewActions={Boolean(carousel)} />
     </div>

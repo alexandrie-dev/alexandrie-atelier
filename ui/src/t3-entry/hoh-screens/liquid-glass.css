@@ -1,0 +1,308 @@
+/* Studio glass. The thin edge catches the light, the center stays quiet. */
+.atelier-optics { position: absolute; pointer-events: none; }
+html:root {
+  --liquid-tint: var(--atelier-accent);
+  --liquid-art: url('./liquid-light.svg');
+  --liquid-pane: #fffcff70;
+  --liquid-frost: #fbfaffbd;
+  --liquid-rim: #fff;
+  --liquid-edge: #fff9;
+  --liquid-depth: #79649f30;
+  --liquid-glint: #fff9;
+  --liquid-highlight: #fff;
+  --liquid-reflex: #c3a6ff61;
+  --liquid-shadow: #47336b1c;
+  --liquid-wall-strength: .67;
+  --liquid-rail: #faf8ff87;
+  --liquid-action: linear-gradient(162deg,#9c78cb,#704e9f 55%,#623d8a 85%,#8057ac);
+  --liquid-ink: #fff;
+  --liquid-bevel:
+    inset 0 1px 1px var(--liquid-rim),inset 1px 0 2px var(--liquid-edge),
+    inset 0 -2px 3px var(--liquid-depth),inset 0 0 9px var(--liquid-glint),
+    inset 0 0 0 1px var(--liquid-edge),0 2px 5px var(--liquid-depth),
+    0 15px 32px -9px var(--liquid-shadow);
+  --liquid-sheen:
+    radial-gradient(ellipse at 2% 0%,var(--liquid-glint),transparent 40%),
+    radial-gradient(ellipse at 99% 105%,var(--liquid-reflex),transparent 43%),
+    linear-gradient(162deg, #fff2,transparent 46%,#fff0 72%,#ffffff0d);
+}
+html.dark:root {
+  --liquid-pane: #17172191;
+  --liquid-rail: #22212dba;
+  --liquid-frost: #20202cba;
+  --liquid-rim: #fff7;
+  --liquid-edge: #e6deff26;
+  --liquid-depth: #07040f48;
+  --liquid-glint: #f3edff1c;
+  --liquid-highlight: #fffffff0;
+  --liquid-reflex: #b69af52e;
+  --liquid-shadow: #07041080;
+  --liquid-wall-strength: .76;
+  --liquid-action: linear-gradient(167deg,#ece5ff,#c8aff6 43%,#aa90e1 80%,#c9b9ff);
+  --liquid-ink: #221732;
+}
+/* T3 palettes supply the material, including live editor previews.
+   The action/ink pair is distinct from the decorative accent. */
+html[data-theme-id]:not([data-theme-id="hoh"]) {
+  --liquid-tint: var(--app-theme-accent);
+  --liquid-rim: #ffffffab;
+  --liquid-pane: color-mix(in srgb, var(--app-theme-surface) 60%, transparent);
+  --liquid-rail: color-mix(in srgb, var(--app-theme-sidebar) 81%, transparent);
+  --liquid-frost: color-mix(in srgb, var(--app-theme-surface-overlay) 89%, transparent);
+  --liquid-reflex: color-mix(in srgb, var(--liquid-tint) 19%, transparent);
+  --liquid-edge: color-mix(in srgb, var(--app-theme-border) 52%, #fff3);
+  --liquid-depth: color-mix(in srgb, var(--app-theme-text) 10%, #0001);
+  --liquid-shadow: #0002;
+  --liquid-glint: #ffffff29;
+  --liquid-action: var(--app-theme-message-action);
+  --liquid-ink: var(--app-theme-message-action-foreground);
+}
+html:root [data-hoh-shell][data-slot] {
+  --home-canvas: #efedf4;
+  --home-mesh-dark: #695b7d0d;
+  background-color: var(--home-canvas);
+}
+html.dark:root [data-hoh-shell][data-slot] {
+  --home-canvas: #17171e;
+  --home-mesh-dark: #0002;
+}
+html:root [data-hoh-shell]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--liquid-art) center / 100% 100% no-repeat;
+  opacity: var(--liquid-wall-strength);
+}
+/* Use the luminance of the artwork as a mask. No violet pixels bleed
+   into a custom theme. Preserve the quieter centre of the conversation. */
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell]::before {
+  background: linear-gradient(133deg, var(--liquid-tint), color-mix(in srgb, var(--liquid-tint) 58%, white) 60%, var(--liquid-tint));
+  mask: var(--liquid-art) center / 100% 100% no-repeat luminance;
+  opacity: .48;
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell]:not([data-hoh-home-design])::before {
+  opacity: .16;
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell]::after { display: none; }
+html:root [data-hoh-shell]::after {
+  opacity: .19;
+  mask-image: radial-gradient(ellipse at 96% 5%,black,transparent 61%);
+}
+html[data-theme-id="hoh"] [data-hoh-shell]:not([data-hoh-home-design])::before {
+  mask-image: radial-gradient(ellipse 52% 80% at 57% 19%, transparent 16%, #0002 50%, #000b 90%, black 105%);
+}
+/* The first-run greeting sits directly over the crossing of the ribbons. */
+html:root [data-hoh-shell] [data-hoh-home-empty] > .bg-background {
+  background: radial-gradient(ellipse at center, var(--home-canvas) 9%, transparent 58%);
+}
+html:root [data-hoh-shell][data-slot]:not([data-hoh-home-design]) {
+  background-image: none;
+}
+html:root [data-hoh-shell] [data-chat-column]:not(:has([data-hoh-home-body])) {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb,var(--home-canvas) 52%, transparent) 22% 78%,transparent);
+}
+html:root [data-hoh-shell][data-slot]>[data-slot=sidebar-inset]:has([data-chat-column]),
+html:root [data-hoh-shell][data-slot] .bg-background:has(>[data-chat-column]),
+html:root [data-hoh-shell][data-slot] [data-chat-header] { background-color: transparent; }
+
+/* Studio owns the single rounded surface. The upstream shell also draws a
+   square frost behind it, visible at the corners and below the footer. */
+html:root [data-hoh-home-design] [data-slot=composer-context-strip] {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html:root [data-hoh-shell] :is([data-slot=composer-shell],[data-slot=composer-host],[data-chat-composer-main-surface]):has([data-chat-composer-surface]) {
+  border-radius: 28px;
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+html:root [data-hoh-shell] :is([data-slot=composer-shell],[data-slot=composer-host]):has([data-chat-composer-surface])::before,
+html:root [data-hoh-shell] :is([data-slot=composer-host],[data-chat-composer-main-surface]):has([data-chat-composer-surface])::after {
+  content: none;
+}
+
+html:root [data-hoh-shell] [data-chat-composer-surface] { position: relative; }
+html:root [data-hoh-shell] [data-chat-composer-surface],
+html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) {
+  isolation: isolate;
+  border-color: var(--liquid-edge);
+  box-shadow: var(--liquid-bevel);
+  background: var(--liquid-sheen),var(--liquid-frost);
+  -webkit-backdrop-filter: blur(15px) saturate(135%);
+  backdrop-filter: blur(15px) saturate(135%);
+}
+html.dark[data-theme-id="hoh"] body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) {
+  --liquid-frost: #21212bd9;
+  --muted-foreground: #d7d1e6;
+}
+/* Refract only painted light. Never apply the displacement map to
+   the foreground, the hit targets or a live backdrop behind the list. */
+html:root [data-hoh-shell] :is(.hoh-card,.hoh-project,[data-chat-composer-surface])::before,
+html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: inherit;
+
+  /* Keep the middle clear even when the webview skips SVG filters. */
+  padding: var(--lens-width, 8px);
+  -webkit-mask: linear-gradient(white 0 0) content-box,linear-gradient(white 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  filter: url(#atelier-glass-lens);
+  opacity: .76;
+}
+html:root [data-hoh-shell][data-slot] :is(.hoh-card,.hoh-project,.hoh-plugin-card,.hoh-usage__provider,.hoh-learning__card,.hoh-plugin-info,[data-chat-composer-surface])::after,
+html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(132deg, var(--liquid-highlight),transparent 24%,var(--liquid-rim) 42%,transparent 60% 75%,var(--liquid-highlight) 95%,var(--liquid-edge));
+  -webkit-mask: linear-gradient(white 0 0) content-box,linear-gradient(white 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+/* Only stationary panels sample the full wallpaper. A fixed background
+   on each scrolling card forces a repaint on every scroll frame. */
+html[data-theme-id="hoh"] [data-hoh-shell] [data-chat-composer-surface]::before,
+html[data-theme-id="hoh"] body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::before {
+  background: var(--liquid-art) center / 100vw 100vh no-repeat fixed, var(--home-canvas,var(--atelier-glass-solid));
+}
+html[data-theme-id]:not([data-theme-id="hoh"]) [data-hoh-shell] [data-chat-composer-surface]::before,
+html[data-theme-id]:not([data-theme-id="hoh"]) body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::before {
+  background: linear-gradient(137deg, var(--liquid-tint), white 27%, var(--app-theme-surface) 55%, var(--liquid-tint) 86%, white);
+  opacity: .48;
+}
+/* The review carousel owns the projected outline and the side cards'
+   transforms. Paint the same glass on its existing faces. */
+html:root [data-hoh-shell] .hoh-review__card:not([data-position=active]),
+html:root [data-hoh-shell] .hoh-review__face::after,
+html:root [data-hoh-shell][data-slot] [data-hoh-home-body] .hoh-project,
+html:root [data-hoh-shell] :is(.hoh-card,.hoh-plugin-card,.hoh-usage__provider,.hoh-learning__card,.hoh-plugin-info) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  --lens-width: 14px;
+  --lens-light: color-mix(in srgb, var(--liquid-tint) 54%, white);
+  --lens-shine: color-mix(in srgb, var(--lens-light) 38%, transparent);
+  --lens-caustics:
+    radial-gradient(ellipse 66% 82% at 15% -22%, #fffd, transparent 40%),
+    radial-gradient(ellipse 38% 86% at 106% 100%, var(--lens-shine), transparent 78%),
+    radial-gradient(ellipse 56% 30% at 75% 108%, var(--lens-shine), transparent 79%),
+    radial-gradient(ellipse 95% 125% at 75% -65%, #ffffff17 66%, transparent 69%),
+    linear-gradient(126deg, #fff1, transparent 38% 76%, #fff1);
+  background: var(--lens-caustics),var(--liquid-pane);
+  border-color: var(--liquid-edge);
+  box-shadow: inset 0 2px 2px #fffa, inset 0 -2px 3px var(--lens-shine),
+    inset 2px 0 5px #fff3, inset -2px 0 4px #fff2,
+    inset 0 0 0 5px #ffffff08, inset 0 0 16px var(--liquid-glint),
+    0 3px 6px var(--liquid-depth), 0 17px 32px -12px var(--liquid-shadow);
+}
+html:root [data-hoh-shell][data-slot] [data-hoh-home-body] .hoh-project,
+html:root [data-hoh-shell] :is(.hoh-card,.hoh-plugin-card,.hoh-usage__provider,.hoh-learning__card,.hoh-plugin-info) {
+  position: relative;
+  isolation: isolate;
+}
+html:root [data-hoh-shell] .hoh-review__card:not(:has(:focus-visible)) .hoh-review__face::before {
+  background: linear-gradient(155deg, var(--liquid-rim), var(--liquid-edge) 34%, var(--liquid-depth) 65%, var(--liquid-rim));
+}
+html:root [data-hoh-shell][data-slot] .hoh-project__footer {
+  background: transparent;
+}
+html:root [data-hoh-shell] :is(.hoh-card,.hoh-project)::before {
+  border: none;
+  box-shadow: none;
+  background:
+    radial-gradient(ellipse 32% 67% at -6% 3%, #fff8, transparent 56%),
+    radial-gradient(ellipse 28% 87% at 102% 85%, var(--lens-shine), transparent 58%),
+    radial-gradient(ellipse 45% 88% at 35% -54%, #fff0 61%, var(--lens-shine) 64%, #fff0 70%),
+    conic-gradient(from 25deg, transparent, var(--lens-shine) 10%, transparent 16% 29%, #fff9 31%, transparent 42% 60%,var(--lens-shine) 71%, transparent 77% 95%, transparent);
+}
+html:root [data-hoh-shell] .hoh-home__cards--compact .hoh-card {
+  --lens-width: 4px;
+}
+html:root [data-hoh-shell] .hoh-home__cards--compact .hoh-card::before {
+  filter: none;
+  opacity: .46;
+}
+html:root [data-hoh-shell] :is(.hoh-card,.hoh-project,.hoh-plugin-card):is(:hover,:focus-within) {
+  --lens-shine: color-mix(in srgb, var(--lens-light) 65%, transparent);
+  border-color: var(--liquid-highlight);
+}
+html.dark[data-theme-id="hoh"] [data-hoh-shell] :is(.hoh-card,.hoh-project) {
+  --muted-foreground: #d7d1e6;
+  --warning-foreground: #ffd490;
+}
+html:root [data-hoh-shell][data-sidebar-state=expanded] [data-app-sidebar]>[data-slot=sidebar-inner],
+html:root [data-hoh-shell] [data-collapsible=icon] [data-slot=sidebar-inner]::before {
+  background: var(--liquid-sheen), var(--liquid-rail);
+  border-color: var(--liquid-edge);
+  box-shadow: var(--liquid-bevel);
+}
+html:root [data-hoh-shell] :is(.hoh-home__add-project,[data-chat-composer-surface] button[type=submit]:not(:disabled)),
+html:root [data-hoh-shell][data-sidebar-state=expanded] .hoh-side__new {
+  background: var(--liquid-action);
+  color: var(--liquid-ink);
+  border-color: var(--liquid-edge);
+  box-shadow: inset 0 1px 1px #fff9,inset 0 0 4px #fff7,inset 0 -2px 2px var(--liquid-depth),0 3px 9px var(--liquid-shadow);
+}
+html:root [data-hoh-shell] :is([data-chat-provider-model-picker], .hoh-side__action[data-active=true]),
+html:root body:has([data-hoh-shell]) [data-model-picker-content] [data-slot=combobox-item]:is([data-selected],[data-highlighted]),
+html:root body:has([data-hoh-shell]) [data-model-picker-sidebar] button[aria-pressed=true] {
+  background: linear-gradient(163deg, #fffbff26, var(--liquid-reflex)),var(--atelier-glass-inset);
+  border-radius: 13px;
+  box-shadow: inset 0 1px var(--liquid-rim), inset 0 -1px var(--liquid-edge), inset 0 0 0 1px var(--liquid-edge),0 2px 4px #110b231a;
+}
+html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) > div {border-radius:27px}
+html:root [data-hoh-shell] [data-user-message-bubble] {
+  background: linear-gradient(140deg, var(--liquid-reflex),transparent),var(--liquid-pane);
+  border-color:var(--liquid-edge);
+  box-shadow:inset 0 1px 1px var(--liquid-edge), 0 6px 12px -6px var(--liquid-shadow);
+}
+
+html:root [data-hoh-shell] [data-slot=sidebar-inner] {
+  --sidebar-row-selected: color-mix(in srgb, var(--atelier-accent) 24%, transparent);
+}
+html:root [data-hoh-shell] [data-collapsible=icon] .hoh-side__action[data-active=true] {
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:root [data-hoh-shell] :is(.hoh-home__add-project,[data-chat-provider-model-picker],.hoh-side__new) {
+    transition: scale 200ms cubic-bezier(.2,1.4,.4,1),box-shadow 180ms ease;
+  }
+  html:root [data-hoh-shell] :is(.hoh-home__add-project,[data-chat-provider-model-picker],.hoh-side__new):active {
+    scale: .97;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html:root, html.dark:root, html[data-theme-id]:not([data-theme-id="hoh"]),
+  html.dark[data-theme-id="hoh"] body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) {
+    --liquid-pane: var(--atelier-glass-solid);
+    --liquid-rail: var(--atelier-glass-solid);
+    --liquid-frost: var(--atelier-glass-solid);
+    --liquid-sheen: linear-gradient(transparent, transparent);
+  }
+  html:root [data-hoh-shell]::before,
+  html:root [data-hoh-shell]::after,
+  html:root [data-hoh-shell] :is(.hoh-card,.hoh-project,[data-chat-composer-surface])::before,
+  html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content])::before {
+    display: none;
+  }
+  html:root [data-hoh-shell] [data-chat-composer-surface],
+  html:root body:has([data-hoh-shell]) [data-slot=popover-popup]:has([data-model-picker-content]) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

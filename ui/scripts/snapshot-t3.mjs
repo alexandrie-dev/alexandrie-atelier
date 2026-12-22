@@ -350,6 +350,36 @@ const screens = [
     },
   },
   {
+    name: 'wallpaper', engine: () => engineWith([CHAT]), path: '/settings/appearance',
+    run: async page => {
+      const selected = id => page.locator(`[data-wallpaper="${id}"][aria-pressed=true]:enabled`).waitFor();
+      const upload = page.locator('input[aria-label="Choose a photo"]');
+      await selected('theme');
+      await upload.setInputFiles(join(UI, 'src/assets/sidebar-wallpaper.webp'));
+      await selected('photo');
+      await page.reload();
+      await selected('photo');
+      const photo = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--atelier-photo'));
+      const saved = await photo();
+      assert.match(saved, /blob:/);
+      await upload.setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('broken') });
+      await page.getByText('Could not open this image.', { exact: false }).waitFor();
+      assert.equal(await photo(), saved);
+      await page.locator('[data-wallpaper="summit"]').press('Enter');
+      await selected('summit');
+      await page.reload();
+      await selected('summit');
+      await page.getByRole('button', { name: 'My photo' }).click();
+      await selected('photo');
+      await page.getByRole('button', { name: 'Remove photo' }).click();
+      await selected('theme');
+      await page.reload();
+      await selected('theme');
+      await page.getByRole('button', { name: 'Add photo' }).waitFor();
+      assert.equal(await photo(), '');
+    },
+  },
+  {
     name: 'settings', engine: () => engineWith([CHAT]), path: '/settings/general',
     run: async page => { await page.getByRole('navigation').first().waitFor(); },
   },

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 940" preserveAspectRatio="none" fill="none">
+  <defs>
+    <!-- Light crossing the fold is narrow on the left and opens up at the turn. -->
+    <linearGradient id="film" x1="0" y1="0" x2="1" y2=".18">
+      <stop stop-color="#f2edff" stop-opacity=".85"/>
+      <stop offset=".08" stop-color="#baa5ef" stop-opacity=".64"/>
+      <stop offset=".22" stop-color="#6650ae" stop-opacity=".42"/>
+      <stop offset=".36" stop-color="#4f4264" stop-opacity=".25"/>
+      <stop offset=".57" stop-color="#907bc8" stop-opacity=".39"/>
+      <stop offset=".73" stop-color="#e0d4ff" stop-opacity=".87"/>
+      <stop offset=".81" stop-color="#9082c4" stop-opacity=".62"/>
+      <stop offset=".95" stop-color="#a9b5ed" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#6f6b9b" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#b8ccff"/>
+      <stop offset=".13" stop-color="#f6edff"/>
+      <stop offset=".27" stop-color="#d5b9ff" stop-opacity=".23"/>
+      <stop offset=".48" stop-color="#af9bfe" stop-opacity=".12"/>
+      <stop offset=".63" stop-color="#af8cff"/>
+      <stop offset=".7" stop-color="#fff5ff"/>
+      <stop offset=".85" stop-color="#a5bbff" stop-opacity=".47"/>
+      <stop offset="1" stop-color="#dedcff"/>
+    </linearGradient>
+    <linearGradient id="prism" x1=".2" y1=".1" x2=".8" y2="1">
+      <stop stop-color="#c1ccff" stop-opacity=".2"/>
+      <stop offset=".19" stop-color="#d8dbff" stop-opacity=".03"/>
+      <stop offset=".32" stop-color="#8782d3" stop-opacity=".58"/>
+      <stop offset=".39" stop-color="#cbb4ff" stop-opacity=".93"/>
+      <stop offset=".49" stop-color="#f4ecff" stop-opacity=".74"/>
+      <stop offset=".6" stop-color="#b5acfc" stop-opacity=".31"/>
+      <stop offset=".84" stop-color="#4a3d8d" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#c7a6fd" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="shade" x2="0" y2="1">
+      <stop stop-color="#594b80" stop-opacity=".15"/>
+      <stop offset=".45" stop-color="#221936" stop-opacity=".64"/>
+      <stop offset="1" stop-color="#58439c" stop-opacity=".1"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#f4eaff" stop-opacity=".95"/>
+      <stop offset=".23" stop-color="#ccbbfc" stop-opacity=".63"/>
+      <stop offset=".6" stop-color="#9581ec" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#7853cd" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="silk" x="-35%" y="-35%" width="170%" height="170%"><feGaussianBlur stdDeviation="30"/></filter>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="5"/></filter>
+    <path id="crest" d="M -90 500 C 140 492 244 825 599 764 S 964 551 1041 372 S 1264 111 1540 146"/>
+    <path id="ridge" d="M -90 632 C 186 561 322 849 637 767 C 924 692 1001 559 1089 396 S 1332 247 1550 253"/>
+    <path id="lip" d="M 560 1010 C 958 941 1033 811 1129 523 S 1450 380 1550 298"/>
+  </defs>
+  <ellipse cx="1137" cy="279" rx="588" ry="232" transform="rotate(-43 1137 279)" fill="url(#halo)" opacity=".55"/>
+  <ellipse cx="328" cy="774" rx="575" ry="185" transform="rotate(18 328 774)" fill="url(#halo)" opacity=".49"/>
+  <ellipse cx="1176" cy="782" rx="535" ry="220" transform="rotate(-47 1176 782)" fill="url(#halo)" opacity=".47"/>
+  <!-- A second, finer fold crosses the card grid, so the lens has a
+       continuous line to bend even over the quieter half of the canvas. -->
+  <g transform="translate(-60 -50)">
+    <path d="M-50 610 C245 642 376 341 609 401 S875 661 1072 557" stroke="url(#film)" stroke-width="92" filter="url(#silk)" opacity=".72"/>
+    <path d="M-50 610 C245 642 376 341 609 401 S875 661 1072 557 C855 715 746 437 578 427 S311 745 -50 672Z" fill="url(#film)" opacity=".58"/>
+    <path d="M-50 610 C245 642 376 341 609 401 S875 661 1072 557 C855 663 723 430 591 402 S246 669 -50 610Z" fill="url(#edge)" opacity=".7"/>
+    <path d="M-50 610 C245 642 376 341 609 401 S875 661 1072 557" stroke="url(#edge)" stroke-width="2" opacity=".8"/>
+    <path d="M-50 630 C245 642 390 362 609 409 S875 671 1072 557" stroke="url(#edge)" opacity=".55"/>
+  </g>
+  <g filter="url(#silk)">
+    <use href="#crest" stroke="url(#film)" stroke-width="132"/>
+    <use href="#lip" stroke="url(#prism)" stroke-width="150"/>
+    <use href="#ridge" stroke="url(#film)" stroke-width="40"/>
+  </g>
+  <path d="M -90 500 C 140 492 244 825 599 764 S 964 551 1041 372 S 1264 111 1540 146
+           L 1550 253 C 1332 247 1177 233 1089 396 S 924 692 637 767 C 322 849 186 561 -90 632 Z" fill="url(#film)" opacity=".6"/>
+  <path d="M -90 500 C 140 492 244 825 599 764 S 964 551 1041 372 S 1264 111 1540 146
+           C 1272 145 1165 218 1063 385 S 962 693 604 774 S 147 522 -90 500Z" fill="url(#edge)" opacity=".49"/>
+  <path d="M -90 619 C 266 553 319 889 622 788 S 976 596 1067 402 S 1259 211 1550 251
+           C 1290 246 1232 308 1109 458 S 919 737 626 809 S 138 595 -90 758Z" fill="url(#shade)"/>
+  <path d="M 410 1030 C 733 944 960 858 1085 497 S 1378 225 1540 209
+           C 1443 387 1225 235 1129 523 S 958 941 560 1010Z" fill="url(#prism)" opacity=".67"/>
+  <path d="M 763 997 C 1245 897 974 381 1540 341 C 980 470 1386 807 903 1018Z" fill="url(#film)" opacity=".29"/>
+  <g filter="url(#glow)" stroke="url(#edge)">
+    <use href="#crest" stroke-width="7" opacity=".8"/>
+    <use href="#ridge" stroke-width="13" opacity=".6"/>
+    <use href="#lip" stroke-width="8" opacity=".75"/>
+  </g>
+  <g stroke="url(#edge)">
+    <use href="#crest" stroke-width="1.6"/>
+    <use href="#ridge" stroke-width="1.2" opacity=".55"/>
+    <use href="#lip" stroke-width="2"/>
+    <path d="M -40 540 C 142 530 281 855 619 765 S 958 605 1054 385 S 1323 143 1540 167" opacity=".54"/>
+    <path d="M -20 600 C 276 577 313 862 621 781 C 962 691 1000 536 1087 365 S 1387 229 1490 203" opacity=".4"/>
+    <path d="M 483 988 C 939 867 973 768 1095 484 S 1375 254 1490 206" opacity=".54"/>
+    <path d="M 725 996 C 1236 894 970 360 1540 340" opacity=".32"/>
+  </g>
+</svg>
