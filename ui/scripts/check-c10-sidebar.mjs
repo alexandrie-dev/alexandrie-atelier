@@ -138,12 +138,18 @@ try {
   assert.notEqual(home.glass, 'none');
   assert.notEqual(home.rim, 'none');
   assert.equal(home.width, (await rail.boundingBox()).width);
+  const homeBody = content.locator('[data-hoh-home-body]');
+  await homeBody.waitFor();
   await plugins.click();
+  await content.locator('[data-hoh-page="plugins"]').waitFor();
+  assert.equal(await homeBody.isVisible(), false, 'Plugins must hide Home');
   await rail.locator('[data-hoh-page-item="plugins"][aria-current="page"]').waitFor();
   const selected = await outline();
   assert.notEqual(selected.glass, home.glass);
   assert.notEqual(selected.rim, home.rim);
   await page.mouse.move(600, 450);
   assert.equal((await outline()).rim, selected.rim);
+  await rail.locator('.hoh-side__home').click();
+  await homeBody.waitFor();
   assert.deepEqual(problems, []); console.log('Collapsed project: 4 chats including open chat');
 } finally { off(); await context.close(); await browser.close(); }

@@ -451,7 +451,7 @@ html.dark[data-theme-id="hoh"] .hoh-side__new:hover {
 .hoh-page h1 { font-size: 1.75rem; line-height: 2.25rem; font-weight: 600; margin: 0; }
 .hoh-page p { margin: 8px 0 0; color: var(--muted-foreground); font-size: 0.875rem; }
 
-[data-slot="sidebar-inset"]:has(> .hoh-workspace-page) > :not(.hoh-workspace-page) {
+[data-slot="sidebar-inset"]:has(> .hoh-page) > :not(.hoh-page) {
   visibility: hidden;
   opacity: 0;
 }
