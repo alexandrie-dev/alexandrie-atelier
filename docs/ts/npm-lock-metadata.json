@@ -1,7 +1,7 @@
 {
-  "lockSha256": "dec695e15853e94dad87537dd6f8723d4d6b5288187e7fd3217b50d967c8fe4c",
+  "lockSha256": "68ca97dcfbd38663be3a9cd3ea0b79a8d1b01de0eab2d0def6d6adbc875e1e8f",
   "registry": "https://registry.npmjs.org/",
-  "checkedAt": "2026-12-05T12:24:47.095889+00:00",
+  "checkedAt": "2026-12-22T15:53:59.456189+00:00",
   "packages": {
     "@babel/runtime": {
       "versions": {
@@ -4314,42 +4314,55 @@
             "npm-signature": "-----BEGIN PGP SIGNATURE-----\r\nVersion: OpenPGP.js v4.10.10\r\nComment: https://openpgpjs.org\r\n\r\nwsFzBAEBCAAGBQJkOEKkACEJED1NWxICdlZqFiEECWMYAoorWMhJKdjhPU1b\r\nEgJ2VmoFVA/+NeBYybvDjHNs6XnWGm1rPER3YLHIGzNCBw9iC8Ts7hC7wM43\r\nKRo7fqLeNqHQ17l1NvGoY/Nad0P+dMMjnI86JteeWj5XaO4U5ZVQa89HxWT4\r\nf41ozfQmbguBcwHrIrXuXw0UpvIhwe5E1QHPXMTuGhkqSklwCAX8NAW0Rxpq\r\n2tSPKR+PR7TB8U+/QG6gw6MkCelLeAGbXI9c6PYgrdR4WEZJdvBohtQl+xpx\r\n/tUzQ4Nv0VQxMfOzjsC/z4rRK3pR72s+GBT5e8zqVqXSqFha44pWGpSpdOiI\r\nkqKKCwFTLND8u3v6gwwS3mEChh9i70m4aI36jARIFidTTEaBgKk/lVlsMeua\r\nJG5WDxFfcmv3DeezxkIYJ1RgPq5ZWqylzxOay7zjq/DEFeTn0WUbJCciPELp\r\nSc/6XExhcpcdJ6dHkLdUWnvid6yqmc1fPcUy2TbIVXmmeTkmEULek+UJy/Sh\r\n1gJi/HOlk61F8WyvHGDNns0DqZmgMb7sbmXgRHMsgkBq0g+u0O2Jy1ElVapC\r\nMQN3IgeBUFrxL8Fjm4ym3ETJamE7FIqwVZxxAABMsuApJNb82LiRiDEqtYDA\r\ntBGcOd8OR7YK4O6Fa2UnEmx8xKXaipl17ADinGuBJ+vI3Krv9N+BHlbUZf8R\r\nkZvsiilF0BXTeD4IYczbO9NOQMKhufQSlM8=\r\n=NiHs\r\n-----END PGP SIGNATURE-----\r\n"
           }
         },
-        "6.0.1": {
+        "9.0.0": {
           "license": "BSD-2-Clause",
           "scripts": {
-            "lint": "npm run lint:es && npm run lint:ts && npm run lint:prettier",
+            "lint": "npm run lint:es && npm run lint:ts && npm run lint:biome",
             "test": "npm run test:vi && npm run lint",
-            "format": "npm run format:es && npm run format:prettier",
-            "lint:es": "eslint . --ignore-path .gitignore",
-            "lint:ts": "tsc --noEmit",
+            "build": "npm run clean && tsc",
+            "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+            "format": "npm run format:es && npm run format:biome",
+            "lint:es": "eslint .",
+            "lint:ts": "tsc --noEmit -p tsconfig.eslint.json",
             "test:vi": "vitest run",
-            "prettier": "prettier '**/*.{ts,md,json,yml}'",
+            "benchmark": "npm --prefix scripts/benchmark run benchmark --",
             "format:es": "npm run lint:es -- --fix",
             "build:docs": "typedoc --hideGenerator src/index.ts",
-            "build:trie": "node --import=tsx scripts/write-decode-map.ts",
-            "lint:prettier": "npm run prettier -- --check",
-            "prepublishOnly": "tshy",
-            "format:prettier": "npm run prettier -- --write",
+            "lint:biome": "biome check .",
+            "format:biome": "biome check --fix .",
+            "prebenchmark": "npm ci --prefix scripts/benchmark",
+            "prepublishOnly": "npm run build",
+            "build:decode-map": "node --import=tsx scripts/write-decode-map.ts",
             "build:encode-trie": "node --import=tsx scripts/write-encode-map.ts"
           },
           "dist": {
-            "shasum": "c28c34a43379ca7f61d074130b2f5f7020a30694",
-            "tarball": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
-            "fileCount": 86,
-            "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
+            "shasum": "c45df3cdbc5ce805474759f4ec4ea7907d9d5477",
+            "tarball": "https://registry.npmjs.org/entities/-/entities-9.0.0.tgz",
+            "fileCount": 43,
+            "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==",
             "signatures": [
               {
-                "sig": "MEUCIQC3VvSO19lPnaq+4Txc7DJo5/IKsbFMacfN/ZIevM14ewIgONXumuj31t3ttXPY9aEy1yrsivfof3R8xPA84sfXIMI=",
+                "sig": "MEYCIQCIWlIrVK04slqCUKBEEohOVVs44N4wQrAcKklqOxBjlAIhAPN0DLNGBmNj4k8KvhvoHuyCw/DSNzwYSQSqcvvOxPLI",
                 "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+              },
+              {
+                "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+                "sig": "MEUCID8Mleba+PwiVcpkLel+q+QyCqOoxgiLf3vMIIDhg+CfAiEAuCgvg/1s+dzW1vc6sPYoBpmdC3Pk9J/nuAb6gHrsumI="
               }
             ],
-            "unpackedSize": 540551
+            "attestations": {
+              "url": "https://registry.npmjs.org/-/npm/v1/attestations/entities@9.0.0",
+              "provenance": {
+                "predicateType": "https://slsa.dev/provenance/v1"
+              }
+            },
+            "unpackedSize": 327668
           }
         }
       },
       "time": {
         "4.5.0": "2023-04-13T17:57:56.308Z",
-        "6.0.1": "2025-06-08T19:31:24.093Z"
+        "9.0.0": "2026-10-29T00:08:15.446Z"
       }
     },
     "escape-string-regexp": {
@@ -4652,32 +4665,36 @@
     },
     "hast-util-raw": {
       "versions": {
-        "9.1.0": {
+        "9.2.2": {
           "license": "MIT",
           "scripts": {
             "test": "npm run build && npm run format && npm run test-coverage",
             "build": "tsc --build --clean && tsc --build && type-coverage",
-            "format": "remark . -qfo && prettier . -w --log-level warn && xo --fix",
+            "format": "remark --frail --output --quiet -- . && prettier --log-level warn --write -- . && xo --fix",
             "test-api": "node --conditions development test.js",
-            "test-coverage": "c8 --100 --reporter lcov npm run test-api"
+            "test-coverage": "c8 --100 --reporter lcov -- npm run test-api"
           },
           "dist": {
-            "shasum": "79b66b26f6f68fb50dfb4716b2cdca90d92adf2e",
-            "tarball": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.1.0.tgz",
+            "shasum": "890c6efd191f5e1441887c4ca2fee98fd8b7718c",
+            "tarball": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.2.2.tgz",
             "fileCount": 8,
-            "integrity": "sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==",
+            "integrity": "sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==",
             "signatures": [
               {
-                "sig": "MEUCIQDw35Gd5bMPyC/qxm8jgINtTnpPa2AynT/Fk3ejjyq+IQIgfUwOhNZD+4j5FROg7j2zyKQtOwh7Mo8FU3TpNGCesVU=",
-                "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA"
+                "sig": "MEUCIDuEWH2udyiOuq8ZfjbiVGJpHcT/gxs4SN2Jxcb9KpaGAiEA01pL1FTM+5E784g2SvSVJFREAo//3rHx2LMym9BfO+s=",
+                "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+              },
+              {
+                "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+                "sig": "MEUCIQC6PtNwtw8PtUXMhMlqFEct7oW+4WxIVlhJ2NI+zDJ+JAIgcoKyeLERS8fFeHxjn7rLjjnd7czLNHTE6U5Tz4EY1qA="
               }
             ],
-            "unpackedSize": 34875
+            "unpackedSize": 33160
           }
         }
       },
       "time": {
-        "9.1.0": "2024-11-14T16:02:23.969Z"
+        "9.2.2": "2026-12-05T13:19:05.490Z"
       }
     },
     "hast-util-sanitize": {
@@ -7198,28 +7215,30 @@
     },
     "parse5": {
       "versions": {
-        "7.3.0": {
+        "8.1.1": {
           "license": "MIT",
-          "scripts": {
-            "build:cjs": "tsc --noCheck --moduleResolution node10 --module CommonJS --target ES6 --outDir dist/cjs && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json"
-          },
+          "scripts": {},
           "dist": {
-            "shasum": "d7e224fa72399c7a175099f45fc2ad024b05ec05",
-            "tarball": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
-            "fileCount": 64,
-            "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
+            "shasum": "d73eb52282024c921e9c5a19b870f53492e631b2",
+            "tarball": "https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz",
+            "fileCount": 33,
+            "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
             "signatures": [
               {
-                "sig": "MEUCIQDRY8XjVSuEbsWQGNFp6XX94SGLYiswz0ZysTJJ0+IaHAIgXa3mPnb63A7KGC1mW7E5pBxlGHRPysneJl38Zz/HRnc=",
+                "sig": "MEUCIQDunplUt+cZV98FkeafAzc52Yi73uwmnIdMaZeh1qmodAIgL5ZCNvMR52J/hjqdhHeZPUS+OneZUENWlyZEZoGX7m4=",
                 "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+              },
+              {
+                "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+                "sig": "MEYCIQDOaR3ymO+YccugBjpuyBLd1Ux+27l+j7Y5+HzGET1V5gIhAMQRfJGQrubBV/I7qXptoMH9Ep/f+2qxJ5g40c48WkcJ"
               }
             ],
-            "unpackedSize": 695873
+            "unpackedSize": 387231
           }
         }
       },
       "time": {
-        "7.3.0": "2025-04-22T17:04:33.658Z"
+        "8.1.1": "2026-11-07T21:41:41.804Z"
       }
     },
     "pdfjs-dist": {

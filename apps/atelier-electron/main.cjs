@@ -30,6 +30,7 @@ const types = { '.js': 'text/javascript', '.css': 'text/css', '.woff': 'font/wof
   '.json': 'application/json', '.wasm': 'application/wasm', '.html': 'text/html; charset=utf-8' };
 const trusted = url => url.startsWith(origin + '/');
 const send = data => { if (win && !win.isDestroyed()) win.webContents.send('atelier:event', data); };
+const updater = require('./update.cjs').createUpdater(root, send, () => app.quit());
 let win, server, views, lan, closing = false, pasteAt = -Infinity;
 if (!build || !path.isAbsolute(build)) throw new Error('Use scripts/run-electron.sh');
 app.setName('Atelier');
@@ -123,10 +124,11 @@ async function command(event, name, args) {
   if (name.startsWith('lan_')) return lan.mainCommand(name, args);
   switch (name) {
     case 'environment_platform': return { os: process.platform, arch: process.arch };
-    case 'check_for_update': case 'auto_update': return { kind: 'unsupportedInstall' };
+    case 'check_for_update': return updater.run(false);
+    case 'auto_update': return updater.run(true, args);
     case 'open_update_releases':
-      return shell.openExternal('https://github.com/alexandrie-dev/alexandrie-atelier/releases');
-    case 'desktop_ui_ready': return;
+      return shell.openExternal(updater.releases());
+    case 'desktop_ui_ready': return updater.uiReady(args, server);
     case 'pick_folder': return folder(args.initialPath);
     case 'save_chat_export': return saveExport(args);
     case 'copy_file_path':
@@ -184,7 +186,12 @@ async function launch() {
   win.once('close', () => { views?.dispose(); lan?.dispose(); });
   win.once('ready-to-show', () => win.show());
   server = startServer(process.env.HOH_SERVER_PATH || path.join(build, 'desktop/debug/atelier-server'), {
-    notify: data => { if (data.lanClient) lan?.notify(data); else send(data); }, dialog: nativeDialog, disconnected: error => {
+    notify: data => {
+      if (data.lanClient) return lan?.notify(data);
+      if (data.event === 'engine-status') updater.engineStatus(data.payload);
+      send(data);
+    }, dialog: nativeDialog, disconnected: error => {
+      updater.engineStatus({ state: 'unavailable' });
       if (closing) return;
       lan?.dispose();
       send({ event: 'engine-status', payload: { state: 'unavailable', message: error.message } });
@@ -216,7 +223,7 @@ app.on('before-quit', event => {
   closing = true;
   lan?.dispose();
   views?.dispose();
-  server.stop().finally(() => app.exit(0));
+  server.stop().finally(() => updater.shutdown()).finally(() => app.exit(0));
 });
 app.whenReady().then(launch).catch(error => {
   console.error(error.message);
