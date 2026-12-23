@@ -95,6 +95,7 @@ export function componentHarness(file, name, mocks = {}, props = {}, initialWind
     if (typeof node.type === 'string') {
       node.disabled = disabled || !!node.props.disabled;
       node.focus = () => {};
+      node.closest = () => null;
       nodes.push(node);
       if (node.type === 'input') {
         const input = inputs.get(node.props.id) ?? { value: '' };

@@ -9,6 +9,7 @@ export interface PagePlugin {
   name: string;
   version: string;
   digest: string;
+  logo?: string;
   manifestDigest?: string;
   permissions?: string[];
   chatPanel?: { title: string; sidebarLabel: string };

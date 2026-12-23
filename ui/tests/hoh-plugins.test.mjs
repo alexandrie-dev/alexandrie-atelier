@@ -196,7 +196,7 @@ test('recognizes service names and filters the catalog by description', async ()
   await h.settle();
   assert.match(h.text(), /Write to Notion/);
   assert.doesNotMatch(h.text(), /Last turn/);
-  assert.equal(h.nodes().find(node => node.props.className === 'hoh-plugin-artwork').props.children.props.entity, 'notion');
+  assert.equal(h.nodes().find(node => node.props.className === 'hoh-plugin-artwork').props.children.props.children.props.entity, 'notion');
   const mentions = h.nodes().filter(node => node.props.className === 'hoh-plugin-entity');
   assert.deepEqual(mentions.map(node => node.props.children[0].props.entity), ['youtube', 'rust']);
   h.unmount();
@@ -527,5 +527,44 @@ test('keeps the active managed Mem0 service visible beside an older setup page',
   await h.settle();
   const detail = h.tree().props.children.find(node => node?.props.plugin === runtime);
   assert.equal(detail?.props.session, 'chat-1');
+  h.unmount();
+});
+
+test('plugin artwork ignores remote and non-image sources and recovers after a broken logo is replaced', () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginLogo.tsx');
+  const props = { logoKey: 'package:board', logo: 'https://example.org/logo.png', children: 'default icon' };
+  const h = componentHarness(file, 'PluginLogo', {}, props);
+  assert.equal(h.text(), 'default icon');
+  props.logo = 'data:text/html;base64,AAAA';
+  h.forceRender();
+  assert.equal(h.text(), 'default icon');
+  props.logo = 'data:image/png;base64,AAAA';
+  h.forceRender();
+  h.tree().props.onError();
+  h.render();
+  assert.equal(h.text(), 'default icon');
+  props.logo = 'data:image/webp;base64,BBBB';
+  h.forceRender();
+  assert.equal(h.tree().props.src, props.logo);
+  h.unmount();
+});
+
+test('a personal logo takes precedence until reset, then follows the current release', () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/PluginLogo.tsx');
+  const props = { logoKey: 'package:board', logo: 'data:image/png;base64,AAAA', children: 'default icon' };
+  const custom = 'data:image/png;base64,BBBB';
+  const module = { useLogoOverride: key => key === 'package:board' ? custom : null, isLogo: value => !!value };
+  const h = componentHarness(file, 'PluginLogo', { './plugin-logo-store': module }, props);
+  assert.equal(h.tree().props.src, custom);
+  props.logo = 'data:image/webp;base64,CCCC';
+  h.forceRender();
+  assert.equal(h.tree().props.src, custom);
+  props.logoKey = 'builtin:board';
+  h.forceRender();
+  assert.equal(h.tree().props.src, props.logo);
+  props.logoKey = 'package:board';
+  module.useLogoOverride = () => null;
+  h.forceRender();
+  assert.equal(h.tree().props.src, props.logo);
   h.unmount();
 });

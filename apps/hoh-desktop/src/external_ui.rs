@@ -32,6 +32,8 @@ pub struct PagePlugin {
     name: String,
     version: String,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logo: Option<String>,
     // Plain UI pages use the entry digest as their local identity. Marketplace pins the manifest.
     #[serde(
         default,
@@ -840,6 +842,7 @@ mod linux {
         id: String,
         version: String,
         digest: Option<String>,
+        logo: Option<String>,
         ui: Option<Ui>,
         requested_permissions: Permissions,
         contributes: Contributions,
@@ -1053,6 +1056,7 @@ mod linux {
                         id: id.to_owned(),
                         name: carousel.title.clone(),
                         version: manifest.version,
+                        logo: manifest.logo,
                         digest: format!(
                             "sha256:{}",
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
@@ -1091,6 +1095,7 @@ mod linux {
                         id: id.to_owned(),
                         name: panel.title.clone(),
                         version: manifest.version,
+                        logo: manifest.logo,
                         digest: format!(
                             "sha256:{}",
                             hoh_protocol::approval::hex(&Sha256::digest(&manifest_bytes))
@@ -1135,6 +1140,7 @@ mod linux {
                     digest,
                     bridge,
                 )?;
+                snapshot.package.logo = manifest.logo;
                 if bridge.is_none() {
                     snapshot.package.manifest_digest = Some(format!(
                         "sha256:{}",
@@ -1230,6 +1236,7 @@ mod linux {
             package: PagePlugin {
                 id: id.to_owned(),
                 name: page.name,
+                logo: None,
                 version,
                 digest,
                 manifest_digest: None,
@@ -3288,12 +3295,23 @@ mod linux {
             assert!(open(&profile.0, &workspace).unwrap().is_workspace_page());
 
             let mut manifest: serde_json::Value = serde_json::from_str(example).unwrap();
+            assert!(workspace.logo.is_none());
+            let logo = "data:image/svg+xml;base64,PHN2Zy8+";
+            manifest["logo"] = logo.into();
+            fs::write(&path, manifest.to_string()).unwrap();
+            let branded = catalog(&profile.0).unwrap().packages.pop().unwrap();
+            assert_eq!(branded.logo.as_deref(), Some(logo));
+            assert_eq!(branded.digest, workspace.digest);
+            assert_ne!(branded.manifest_digest, workspace.manifest_digest);
+            assert!(open(&profile.0, &branded).unwrap().is_workspace_page());
+            assert!(open(&profile.0, &workspace).is_err());
+
             manifest["contributes"]["ui"]["pages"][0]
                 .as_object_mut()
                 .unwrap()
                 .remove("sidebarLabel");
             fs::write(&path, manifest.to_string()).unwrap();
-            assert!(open(&profile.0, &workspace).is_err());
+            assert!(open(&profile.0, &branded).is_err());
             let standalone = catalog(&profile.0).unwrap().packages.pop().unwrap();
             assert!(!open(&profile.0, &standalone).unwrap().is_workspace_page());
 

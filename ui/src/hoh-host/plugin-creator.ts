@@ -88,6 +88,7 @@ export function pluginAuthoringPrefixes(skill: string, guide?: string): [string,
     ? [guide.trim() + '\n\n' + previous, previous]
     : [previous];
   prefix.unshift(
+    HOME_REVIEW_AUTHORING + '\n- For a custom plugin logo, set the top-level logo field in hoh-package.json to a base64 data URL (PNG, JPEG, WebP, GIF, AVIF or SVG). Keep the entire manifest within 32 KiB. Atelier shows the logo in Plugins and Workspaces unless the user overrides it.' + separator,
     HOME_REVIEW_AUTHORING + separator,
     CURRENT_STANDALONE_PLUGIN_AUTHORING + separator,
     PANEL_STANDALONE_PLUGIN_AUTHORING + separator,

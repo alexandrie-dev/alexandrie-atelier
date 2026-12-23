@@ -5,6 +5,7 @@ import type { PluginInventoryItem } from '../../hoh-host/plugin-inventory';
 import { EntityLogo, entityText, pluginEntity } from './plugin-entities';
 import { ExternalUiPluginRemove, ExternalUiPlugins, openInstalledUiPlugin } from './ExternalUiPlugins';
 import { externalUiError, rollbackExternalUiPlugin, useExternalUiCatalog, useMarketplaceListings, type PagePlugin } from './external-ui-sdk';
+import { PluginLogo, PluginLogoSettings } from './PluginLogo';
 import { pages } from './pages';
 import './plugins.css';
 
@@ -40,11 +41,14 @@ function pluginIdentity(plugin: PluginInventoryItem) {
   const entity = pluginEntity(displayName, plugin.id);
   return {
     kind,
+    displayName,
     title: entityText(displayName, entity),
     description: typeof description === 'string' ? description : undefined,
     artwork: (
       <span className="hoh-plugin-artwork" aria-hidden="true">
-        {entity ? <EntityLogo entity={entity} /> : <Icon />}
+        <PluginLogo logoKey={`builtin:${plugin.id}`} logo={plugin.manifest.logo}>
+          {entity ? <EntityLogo entity={entity} /> : <Icon />}
+        </PluginLogo>
       </span>
     ),
   };
@@ -124,7 +128,7 @@ function repositoryUrl(value: unknown): URL | null {
 }
 
 function PluginDetail({ plugin, session, backRef, onBack }: PluginDetailProps) {
-  const { kind, title, description, artwork } = pluginIdentity(plugin);
+  const { kind, displayName, title, description, artwork } = pluginIdentity(plugin);
   const repository = repositoryUrl(plugin.manifest.repository);
   const github = repository?.hostname === 'github.com';
   return (
@@ -142,6 +146,7 @@ function PluginDetail({ plugin, session, backRef, onBack }: PluginDetailProps) {
             <div className="hoh-plugin-detail__meta">
               {pluginStatus(plugin.status)}
               <span className="hoh-plugin-detail__kind">{kinds[kind].label}</span>
+              <PluginLogoSettings logoKey={`builtin:${plugin.id}`} name={displayName} />
               {repository ? (
                 <a className="hoh-plugin-source" href={repository.href} target="_blank" rel="noopener noreferrer">
                   {github ? <EntityLogo entity="github" /> : <GitBranch aria-hidden="true" />}
@@ -228,6 +233,7 @@ function InstalledPluginDetail({ plugin, title, description, artwork, backRef, o
                 : <button className="hoh-plugin-source" type="button" disabled={opening || restoring} onClick={() => void open()}>
                   {opening ? 'Opening…' : 'Open'} <ArrowUpRight aria-hidden="true" />
                 </button>}
+              <PluginLogoSettings logoKey={`package:${plugin.id}`} name={title} />
               {canRollback ? <button className="hoh-plugin-source" type="button" disabled={opening || restoring}
                 onClick={() => {
                   setRestoring(true);
@@ -320,7 +326,11 @@ export function PluginsPage({ inventory, session }: { inventory?: Inventory; ses
       title,
       description: listing?.description ?? activeProvider?.manifest.description,
       memoryProvider,
-      artwork: <span className="hoh-plugin-artwork" aria-hidden="true"><Puzzle /></span>,
+      artwork: (
+        <span className="hoh-plugin-artwork" aria-hidden="true">
+          <PluginLogo logoKey={`package:${plugin.id}`} logo={plugin.logo}><Puzzle /></PluginLogo>
+        </span>
+      ),
       name,
       version: plugin.version,
       status: 'installed',

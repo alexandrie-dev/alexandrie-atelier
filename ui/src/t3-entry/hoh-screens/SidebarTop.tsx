@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from '@tanstack/react-router';
 
 import { SidebarThreadHeader, type SidebarThreadHeaderProps } from '~/components/sidebar/SidebarThreadHeader';
 import { SidebarMenuButton, useSidebar } from '~/components/ui/sidebar';
+import { PluginLogo } from './PluginLogo';
 import { PAGE_TITLES, pages, workspacePage } from './pages';
 import { PageLayer, usePage } from './SidebarPages';
 import { externalUiError, openExternalUiPanel, useExternalUiCatalog } from './external-ui-sdk';
@@ -177,7 +178,9 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
                     }));
                   }}
                 >
-                  <span className="hoh-side__glyph" aria-hidden><Icon size={16} /></span>
+                  <span className="hoh-side__glyph" aria-hidden>
+                    <PluginLogo logoKey={`package:${item.id}`} logo={item.logo}><Icon size={16} /></PluginLogo>
+                  </span>
                   <span data-hoh-rail-label="">{label}</span>
                 </SidebarMenuButton>
               );

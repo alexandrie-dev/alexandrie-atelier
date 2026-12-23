@@ -272,6 +272,29 @@ try {
           assert.equal(await overview.getAttribute('aria-selected'), 'true');
           assert(await back.evaluate(node => node === document.activeElement));
           await snapshot(page, `plugins-detail-${label}`);
+          if (!preview && size.width === 1440) {
+            const logo = detail.locator('.hoh-plugin-image');
+            const change = detail.getByRole('button', { name: /^Change logo for / });
+            const reset = detail.getByRole('button', { name: /^Reset logo for / });
+            const picker = page.waitForEvent('filechooser');
+            await change.press('Enter');
+            await (await picker).setFiles(join(UI, '..', 'apps/hoh-desktop/icons/128x128.png'));
+            await logo.waitFor();
+            await logo.evaluate(image => image.decode());
+            const chosen = await logo.getAttribute('src');
+            await detail.locator('input[type=file]').setInputFiles({
+              name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('broken image'),
+            });
+            await detail.getByRole('alert').waitFor();
+            assert.equal(await logo.getAttribute('src'), chosen);
+            await back.click();
+            assert.equal(await turn.locator('.hoh-plugin-image').getAttribute('src'), chosen);
+            assert.equal(await whisper.locator('.hoh-plugin-image').count(), 0);
+            await turn.click();
+            await reset.click();
+            await logo.waitFor({ state: 'detached' });
+            await reset.waitFor({ state: 'detached' });
+          }
           const source = await checkSourceLink(detail, 'turn-note');
           const sourceUrl = await source.getAttribute('href');
           const originalUrl = page.url();
@@ -303,7 +326,7 @@ try {
               await catalog.locator(`[data-plugin-id="${id}"]`).click();
               const example = page.locator(`[data-plugin-detail="${id}"]`);
               await example.waitFor();
-              assert.equal(await example.locator('.hoh-plugin-source').count(), 0);
+              assert.equal(await example.locator('a.hoh-plugin-source').count(), 0);
               if (id === 'notion-notes') {
                 await example.getByRole('tab', { name: 'Session data' }).click();
                 const panel = example.getByRole('tabpanel');

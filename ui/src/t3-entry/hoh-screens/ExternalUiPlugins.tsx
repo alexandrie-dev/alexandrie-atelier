@@ -4,13 +4,14 @@ import {
   AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
 } from '~/components/ui/alert-dialog';
 import { Button } from '~/components/ui/button';
-import { ArrowUpRight, Download, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Download, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
   confirmExternalUiReplacement, externalUiError, installExternalUiPlugin, PLUGIN_CHANGED_SINCE_CATALOG,
   installMarketplacePlugin, previewExternalUiPlugin, refreshExternalUiCatalog, removeExternalUiPlugin, removeRejectedExternalUiPlugin,
   rollbackExternalUiPlugin, useExternalUiCatalog, type MarketplaceRelease, type PagePlugin, type ReplacementPreview,
 } from './external-ui-sdk';
+import { PluginLogo, PluginLogoSettings } from './PluginLogo';
 import { pages, workspacePage } from './pages';
 import './external-ui-plugins.css';
 
@@ -207,6 +208,9 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
   const prepared = catalog?.prepared ?? undefined;
   const preparedConflict = prepared && catalog?.rejected.find(item => item.id === prepared.id);
   const preparedInstalled = prepared && catalog?.packages.find(item => item.id === prepared.id);
+  // For a plain page the script digest stays the same when only the logo changes.
+  const alreadyInstalled = preparedInstalled && prepared &&
+    (preparedInstalled.manifestDigest ?? preparedInstalled.digest) === (prepared.manifestDigest ?? prepared.digest);
   const changedPermissions = preparedInstalled && prepared
     ? {
       added: (prepared.permissions ?? []).filter(permission => !(preparedInstalled.permissions ?? []).includes(permission)),
@@ -330,7 +334,7 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
                 </p> : null}
               </div>
               <button type="button" aria-label={preparedConflict ? `Cannot install ${prepared.name}` : preparedInstalled ? `Review replacement for ${prepared.name}` : `Install ${prepared.name}`}
-                disabled={installing !== null || !!preparedConflict || (!!preparedInstalled && preparedInstalled.digest === prepared.digest)}
+                disabled={installing !== null || !!preparedConflict || alreadyInstalled}
                 onClick={() => {
                   if (preparedInstalled) {
                     setReplaceTarget(preparedInstalled);
@@ -374,7 +378,10 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
           {packages && packages.length > 0 && <ul>
             {packages.map(item => (
               <li key={item.id}>
-                <div>
+                <span className="hoh-plugin-artwork" aria-hidden="true">
+                  <PluginLogo logoKey={`package:${item.id}`} logo={item.logo}><Puzzle /></PluginLogo>
+                </span>
+                <div className="hoh-external-ui__identity">
                   <strong>{item.name}</strong>
                   <p>{item.id} · {item.version}</p>
                   <details>
@@ -387,6 +394,7 @@ export function ExternalUiPlugins({ excludedPackages, query = '', releases }: {
                     disabled={opening !== null} onClick={() => void open(item)}>
                     <ArrowUpRight aria-hidden="true" /> {opening === item.id ? 'Opening…' : 'Open'}
                   </button>}
+                  <PluginLogoSettings logoKey={`package:${item.id}`} name={item.name} />
                   <ExternalUiPluginRemove plugin={item} disabled={opening !== null} />
                   {catalog.rollbackAvailable?.includes(item.id) ? <button type="button" aria-label={`Restore previous version of ${item.name}`}
                     disabled={installing !== null} onClick={() => {

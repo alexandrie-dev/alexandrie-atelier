@@ -4,6 +4,7 @@ export interface PluginInventoryItem {
   id: string;
   manifest: {
     name?: string;
+    logo?: string;
     version?: string;
     description?: string;
     repository?: string;

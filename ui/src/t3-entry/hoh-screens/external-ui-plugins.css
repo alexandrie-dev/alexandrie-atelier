@@ -67,3 +67,14 @@
 .hoh-external-ui button:focus-visible { outline: 2px solid var(--ring); }
 .hoh-external-ui button:disabled { opacity: 0.5; }
 .hoh-external-ui button svg { width: 1em; height: 1em; }
+
+.hoh-external-ui__identity {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hoh-external-ui li:has(.hoh-external-ui__identity) {
+  --plugin-kind: var(--muted-foreground);
+  flex-wrap: wrap;
+}

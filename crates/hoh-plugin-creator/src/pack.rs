@@ -56,6 +56,7 @@ pub fn pack_package(path: &Path) -> Result<PackageReport, Issue> {
             "id",
             "version",
             "digest",
+            "logo",
             "ui",
             "requestedPermissions",
             "contributes",
@@ -64,6 +65,7 @@ pub fn pack_package(path: &Path) -> Result<PackageReport, Issue> {
     ) || object
         .get("digest")
         .is_some_and(|digest| !digest.is_string())
+        || object.get("logo").is_some_and(|logo| !logo.is_string())
         || !object
             .get("ui")
             .and_then(Value::as_object)
@@ -571,6 +573,7 @@ mod tests {
             r#"{
   "formatVersion": 2,
   "id": "synthetic-page",
+  "logo": "data:image/svg+xml;base64,PHN2Zy8+",
   "version": "1.0.0",
   "ui": { "entry": "dist/ui.js" },
   "requestedPermissions": { "ui": ["page"] },
@@ -593,6 +596,7 @@ mod tests {
         let bytes = fs::read(package.join("dist/ui.js")).unwrap();
         assert!(report.ok);
         assert_eq!(report.id, "synthetic-page");
+        assert_eq!(manifest["logo"], "data:image/svg+xml;base64,PHN2Zy8+");
         assert_eq!(
             manifest["digest"],
             format!("sha256:{}", hex(&Sha256::digest(bytes)))

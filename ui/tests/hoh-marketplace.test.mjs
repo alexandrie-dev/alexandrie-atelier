@@ -273,6 +273,21 @@ test('moving a release to another repository invalidates an open repair confirma
   h.unmount();
 });
 
+test('a prepared page with only a new logo can replace the installed page without changing its script', () => {
+  const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
+  const current = { id: 'cabinet', name: 'Cabinet', digest: 'sha256:script', manifestDigest: 'sha256:before' };
+  const catalog = { packages: [current], prepared: { ...current }, rejected: [] };
+  const h = componentHarness(file, 'ExternalUiPlugins', {
+    ...mocks({ catalog }), '@tauri-apps/api/core': {},
+  }, { excludedPackages: new Set(), releases: [] });
+  const button = () => h.nodes().find(node => node.props['aria-label'] === 'Review replacement for Cabinet');
+  assert.equal(button().disabled, true);
+  catalog.prepared = { ...current, manifestDigest: 'sha256:after', logo: 'data:image/png;base64,AAAA' };
+  h.forceRender();
+  assert.equal(button().disabled, false);
+  h.unmount();
+});
+
 test('blocks a prepared package when a rejected installed folder owns its ID', async () => {
   const file = resolve(import.meta.dirname, '../src/t3-entry/hoh-screens/ExternalUiPlugins.tsx');
   const liveRelease = { ...listings[0], version: '1.2.0', digest: 'sha256:updated' };
