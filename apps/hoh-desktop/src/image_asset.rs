@@ -756,7 +756,25 @@ fn inspect_image(kind: ImageKind, bytes: &[u8]) -> Result<ImageDecodeProfile, St
     }
 }
 
+// Codex writes chat output under its otherwise private settings directory.
+// Only visible raster paths in this user's output tree qualify. The ordinary
+// descriptor, private-directory, type and content checks still apply.
+fn codex_generated_image(path: &Path, home: &Path) -> bool {
+    let Ok(output) = path
+        .strip_prefix(home)
+        .and_then(|p| p.strip_prefix(".codex/generated_images"))
+    else {
+        return false;
+    };
+    output.components().all(|part| {
+        matches!(part, Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))
+    }) && expected_kind(output).is_ok()
+}
+
 fn protected_home_path(path: &Path, home: &Path) -> bool {
+    if codex_generated_image(path, home) {
+        return false;
+    }
     if path.components().any(|component| {
         matches!(component, Component::Normal(name) if
         [".claude", ".codex", IMAGE_SNAPSHOT_DIRECTORY].iter().any(|protected| {
@@ -1076,7 +1094,13 @@ fn read_project_file<T>(
             "the file is outside this conversation's project",
         ));
     }
-    if protected_home_path(&canonical, home) || private.contains(&canonical) {
+    // A broad project root can allow intermediate symlinks. Never extend the
+    // generated-image exception to an alias in either direction.
+    if protected_home_path(&canonical, home)
+        || private.contains(&canonical)
+        || (canonical != candidate
+            && (codex_generated_image(&candidate, home) || codex_generated_image(&canonical, home)))
+    {
         return Err(unavailable("protected assistant settings cannot be shown"));
     }
     if system_pseudo_path(&canonical) {
@@ -2147,6 +2171,18 @@ mod tests {
         assert_eq!(image.mime_type, "image/png");
         assert_eq!(Path::new(&image.source_path), raster);
         assert_refused(preview(&private), "protected");
+        for relative in [
+            "other/.codex/generated_images/thread/shot.png",
+            ".codex/generated_images_backup/thread/shot.png",
+            ".codex/generated_images/.claude/shot.png",
+            ".codex/generated_images/thread/.hoh-chat-image-snapshots/shot.png",
+            ".claude/generated_images/thread/shot.png",
+        ] {
+            let path = scratch.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, png(2, 2)).unwrap();
+            assert_refused(preview(&path), "protected");
+        }
         assert_refused(
             read_chat_raster(
                 &project,
@@ -2170,11 +2206,11 @@ mod tests {
         let scratch = Scratch::new("archive-artifact");
         let project = scratch.0.join("project");
         let other = scratch.0.join("other");
-        let artifacts = scratch.0.join("artifacts");
+        let artifacts = scratch.0.join(".codex/generated_images/thread");
         for folder in [&project, &other, &artifacts] {
-            std::fs::create_dir(folder).unwrap();
+            std::fs::create_dir_all(folder).unwrap();
         }
-        let image = artifacts.join("shot.png");
+        let image = artifacts.join("exec-output.png");
         let requested = image.to_str().unwrap();
         let original = png(2, 2);
         std::fs::write(&image, &original).unwrap();
@@ -2427,6 +2463,26 @@ mod tests {
         assert_refused(
             read_project_image(&home, ".codex/screenshot.png", &home),
             "protected assistant settings",
+        );
+        let generated = home.join(".codex/generated_images/thread");
+        std::fs::create_dir_all(&generated).unwrap();
+        std::fs::write(generated.join("shot.png"), png(2, 2)).unwrap();
+        read_project_image(&home, ".codex/generated_images/thread/shot.png", &home).unwrap();
+        std::fs::write(generated.join("page.html"), "<p>private</p>").unwrap();
+        assert_refused(
+            read_project_html(
+                &home,
+                project_identity(&home),
+                ".codex/generated_images/thread/page.html",
+                &home,
+                &crate::project_files::PrivateDirectory::default(),
+            ),
+            "protected",
+        );
+        std::os::unix::fs::symlink(".codex/generated_images/thread", home.join("alias")).unwrap();
+        assert_refused(
+            read_project_image(&home, "alias/shot.png", &home),
+            "protected",
         );
         let linked_home = scratch.0.join("linked-home");
         let vault = scratch.0.join("vault");
