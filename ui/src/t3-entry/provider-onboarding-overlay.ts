@@ -6,21 +6,25 @@ function replaceOnce(code: string, before: string, after: string, anchor: string
   return code.slice(0, first) + after + code.slice(first + before.length);
 }
 
-/** Route the first-run install action through HoH's manual setup UI. */
+/** Route the first-run install action through Atelier's provider setup UI. */
 export function welcomeProviderActions(code: string, setupComponentPath: string): string {
   const from = code.indexOf('    // Settings updates a broken CLI');
   const to = code.indexOf('\n  };', from);
   if (from < 0 || to < 0) throw new Error('WelcomePage.tsx: missing provider setup actions');
   let next = code.slice(0, from) + `    if (provider.driver === "pi" && provider.installed) return settingsAction(gt("Configure Pi"));
-    const manualSetup = !provider.installed && (state === "install" || state === "attention")
-      && (isInstallableDriver(provider.driver) || provider.driver === "pi");
+    const installSetup = !provider.installed && (state === "install" || state === "attention")
+      && (isInstallableDriver(provider.driver) || provider.driver === "pi" || provider.driver === "kimi");
     const retryClaude = state === "attention" && provider.installed
       && provider.driver === "claudeAgent" && provider.auth.status === "unknown";
     const retryKimi = state === "signIn" && provider.installed && provider.driver === "kimi";
-    if (manualSetup || retryClaude || retryKimi) {
+    if (installSetup || retryClaude || retryKimi) {
       return <HohProviderWelcomeSetup provider={provider} environmentId={environmentId} />;
     }
-    return settingsAction(state === "signIn" ? gt("Sign in") : gt("Details"));` + code.slice(to);
+    return settingsAction(state === "signIn" || provider.auth.status === "unauthenticated" ? gt("Sign in") : gt("Details"));` + code.slice(to);
+  next = replaceOnce(next,
+    '  const detail =\n    state === "install"',
+    '  const detail = !provider.installed && state === "attention" && !provider.unavailableReason ? gt("Not installed") :\n    state === "install"',
+    'missing agent detail');
   // Atelier launches terminals in saved chats; the provider wizard has its own setup flow.
   const setupTerminalScope = 'useEnvironmentScope(environmentId, AuthTerminalOperateScope)';
   if (next.split(setupTerminalScope).length !== 4) {

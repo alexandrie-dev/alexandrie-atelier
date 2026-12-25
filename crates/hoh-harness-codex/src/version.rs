@@ -25,7 +25,7 @@ pub(crate) fn from_initialize(response: &Value) -> Option<String> {
 }
 
 pub fn not_installed_message() -> String {
-    "Codex CLI was not found. Install Codex and restart Atelier.".to_owned()
+    "Codex CLI was not found. Install Codex in Settings → Providers.".to_owned()
 }
 
 pub(crate) fn missing_code_mode_host_message() -> String {

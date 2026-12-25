@@ -13,6 +13,7 @@
     "src/t3-entry/hoh-screens/ModelConnectionSettings.tsx",
     "src/t3-entry/hoh-screens/LanAccessSettings.tsx",
     "src/t3-entry/hoh-screens/PiSetup.tsx",
+    "src/t3-entry/hoh-screens/ProviderSetup.tsx",
     "src/t3-entry/main.ts",
     "src/t3-entry/virtual.d.ts",
     "src/t3/base/web/vite-env.d.ts"

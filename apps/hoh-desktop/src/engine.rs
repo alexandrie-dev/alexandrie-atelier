@@ -181,6 +181,10 @@ impl ProcessConfig {
                     .map_err(|_| "Не удалось открыть журнал ошибок Помощника".to_owned())?,
                 None => Stdio::null(),
             });
+        #[cfg(any(feature = "desktop", feature = "electron"))]
+        if let Some((_, home)) = self.env.iter().find(|(key, _)| key == "DSH_HOME") {
+            crate::harness_setup::add_to_path(&mut command, std::path::Path::new(home));
+        }
         let mut child = command
             .spawn()
             .map_err(|error| spawn_problem(error.kind()))?;

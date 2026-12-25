@@ -29,6 +29,8 @@ pub mod memory_setup;
 pub mod native;
 pub mod opener;
 #[cfg(any(feature = "desktop", feature = "electron"))]
+mod harness_setup;
+#[cfg(any(feature = "desktop", feature = "electron"))]
 mod pi_setup;
 #[cfg(feature = "desktop")]
 mod platform;

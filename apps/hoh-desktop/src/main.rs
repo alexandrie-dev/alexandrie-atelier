@@ -264,6 +264,7 @@ fn main() {
             hoh_desktop::native::environment_platform,
             hoh_desktop::native::subscribe_engine_notifications,
             hoh_desktop::native::pick_folder,
+            hoh_desktop::native::harness_setup,
             hoh_desktop::native::pi_setup_read,
             hoh_desktop::native::pi_setup_save,
             hoh_desktop::native::select_cli_profile,

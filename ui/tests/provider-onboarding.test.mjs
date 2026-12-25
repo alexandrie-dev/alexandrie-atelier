@@ -5,6 +5,8 @@ import test from 'node:test';
 import { buildHost } from './hoh-host/build.mjs';
 import {
   copySetupInstruction,
+  installAndCheck,
+  loginInstruction,
   retryProviderSetupCheck,
   setupActionLabel,
 } from '../src/t3-entry/hoh-screens/provider-setup.logic.ts';
@@ -12,8 +14,34 @@ import { PI_MAX_IMAGE_BYTES, providerAttachmentPreflightError } from '../src/t3-
 import { fullAccessProvider } from '../src/hoh-host/config.ts';
 import { workspaceSnapshot } from '../src/hoh-host/composer.ts';
 
-test('setup is an explicit manual action; it does not invoke an installer', async () => {
-  let installRequests = 0;
+test('a missing CLI is downloaded through the desktop installer before discovery', async () => {
+  const events = [];
+  const installed = await installAndCheck(async (command, args) => {
+    events.push({ command, args });
+    return '/profile/harnesses/pi/bin/pi';
+  }, 'pi', async request => {
+    events.push(request);
+    return { _tag: 'Success', value: { providers: [{ instanceId: 'pi', installed: true, status: 'error' }] } };
+  }, 'hoh-local', 'pi');
+  assert.equal(installed, true);
+  assert.deepEqual(events, [
+    { command: 'harness_setup', args: { request: { driver: 'pi', action: 'install' } } },
+    { environmentId: 'hoh-local', input: { instanceId: 'pi' } },
+  ]);
+  assert.equal(await installAndCheck(async () => {}, 'pi', async () => ({
+    _tag: 'Success', value: { providers: [{ instanceId: 'codex', installed: true }] },
+  }), 'hoh-local', 'pi'), false);
+  await assert.rejects(installAndCheck(async () => { throw Error('download failed'); }, 'pi',
+    () => assert.fail('refresh before successful install'), 'hoh-local', 'pi'), /download failed/);
+  assert.equal(await installAndCheck(async () => {}, 'pi', async () => { throw Error('lost engine'); }, 'hoh-local', 'pi'), false);
+});
+
+test('sign-in instructions quote private CLI locations', () => {
+  assert.equal(loginInstruction('claudeAgent', "/Tom's Folder/claude", false), "'/Tom'\\''s Folder/claude' auth login");
+  assert.equal(loginInstruction('kimi', "D:/Tom's Folder/kimi.exe", true), "& 'D:/Tom''s Folder/kimi.exe' login");
+});
+
+test('manual installation instructions can still be copied', async () => {
   assert.equal(setupActionLabel(false), 'Set up');
   assert.equal(setupActionLabel(true), 'Hide setup');
 
@@ -21,7 +49,6 @@ test('setup is an explicit manual action; it does not invoke an installer', asyn
   const command = 'curl -fsSL https://claude.ai/install.sh | bash';
   assert.equal(await copySetupInstruction({ writeText: async (value) => copied.push(value) }, command), true);
   assert.deepEqual(copied, [command]);
-  assert.equal(installRequests, 0);
 });
 
 test('copy failure is reported without running the displayed command', async () => {
@@ -111,7 +138,7 @@ test('HoH wire rejects provider.install.start because no installer handler is re
   connection.close();
 });
 
-test('the real Vite overlay routes first-run install actions to the manual setup surface', async () => {
+test('the real Vite overlay routes first-run install actions to the Atelier setup surface', async () => {
   const welcome = await readFile(new URL('../src/t3/base/web/components/onboarding/WelcomePage.tsx', import.meta.url), 'utf8');
   const overlaid = welcomeProviderActions(welcome, '/hoh/ProviderSetup.tsx');
   assert.match(overlaid, /!provider\.installed && \(state === "install" \|\| state === "attention"\)/);

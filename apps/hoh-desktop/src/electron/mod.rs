@@ -493,6 +493,14 @@ impl Host {
                 }
                 Ok(Value::Null)
             }
+            "harness_setup" => {
+                let request = serde_json::from_value(a["request"].clone())
+                    .map_err(|_| json!("Invalid harness request."))?;
+                Ok(json!(crate::harness_setup::setup(
+                    &self.data_dir.join("engine"),
+                    request,
+                )?))
+            }
             "pi_setup_read" => Ok(json!(
                 crate::pi_setup::read(&crate::pi_setup::agent_dir()?)?
             )),

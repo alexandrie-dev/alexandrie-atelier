@@ -21,6 +21,7 @@ fn main() {
             "subscribe_engine_notifications",
             "pick_folder",
             "save_chat_export",
+            "harness_setup",
             "pi_setup_read",
             "pi_setup_save",
             "select_cli_profile",

@@ -2268,6 +2268,22 @@ fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn harness_setup(
+    window: tauri::WebviewWindow,
+    request: crate::harness_setup::Request,
+) -> Result<Option<PathBuf>, String> {
+    require_main_window(&window)?;
+    #[cfg(windows)]
+    let dir = window.path().app_local_data_dir();
+    #[cfg(not(windows))]
+    let dir = window.path().app_data_dir();
+    let home = dir.map_err(|e| e.to_string())?.join("engine");
+    tauri::async_runtime::spawn_blocking(move || crate::harness_setup::setup(&home, request))
+        .await
+        .map_err(|_| "CLI installation interrupted.".to_owned())?
+}
+
+#[tauri::command]
 pub async fn pi_setup_read(
     window: tauri::WebviewWindow,
 ) -> Result<crate::pi_setup::Profile, String> {

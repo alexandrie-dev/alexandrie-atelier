@@ -1,0 +1,130 @@
+{
+  "piPackage": {
+    "url": "https://pi.dev/api/installer/releases/1.11.0/package.json",
+    "sha256": "d01c18968f46e9b5e7aefe3fa63cbe28f567b85c98dec9412950c67809a4783c"
+  },
+  "piLock": {
+    "url": "https://pi.dev/api/installer/releases/1.11.0/package-lock.json",
+    "sha256": "d78e1cc04f5551567ce4b3fb635d0cb4dfdebb7d2be030e6dbeb9c36ad2b2def"
+  },
+  "piIntegrity": {
+    "node_modules/@earendil-works/pi-agent-core": "sha512-boAyTmukKuMKiLKhwI23OOiJhADYvlEW7S+hgvZwuSUTwjeBQnuYvfGS6thK02ea5aT9jG3/qX2VEZWhfGKa0A==",
+    "node_modules/@earendil-works/pi-ai": "sha512-6quCF6jSNXafeD/zgE7rZR8dahTE31w+UQ4WRCzCxqi3Yuzv3dZrtDbmuwV/QfgCWxUJktvwAGWCRYfvbClyjQ==",
+    "node_modules/@earendil-works/pi-codemode": "sha512-Kt34Hc8aobrXYfbzjKFXrZB4BznAsubtfE3/aSFb0jkhALpQ40cNqWtEIpYRhDf4x7ImmRYiyJNpevbmMBglCA==",
+    "node_modules/@earendil-works/pi-coding-agent": "sha512-fbrXgetaUwe5gn6rU4KUe5kzqZOzuupjmerbTNCa+0KPtkdJpVUkQEMC1WF93T1zT6qC+oOk961uUFKv24WbPA==",
+    "node_modules/@earendil-works/pi-mcp": "sha512-MgvbfURIOT/ZfwrlivD7a4MtB6St85vhKOkb3FsMVmmJnr7bQP0UfaLkSyzBqjHP7QUjsJxGh89Jw8K5mb0YYQ==",
+    "node_modules/@earendil-works/pi-schema": "sha512-x2wQrUxVFrieosCDYMOIgZ7OABBbVVTjnpA4nl68yqAiiYE8vY6MwHEzP4kDwBBirbui1EijceexZCqbrit6XA==",
+    "node_modules/@earendil-works/pi-telemetry": "sha512-vMX/Y+T+M55ei6l8P5VSteFDLsUHCiAV9CuBob3+H9vTXfDNbABao8qZxTtc+hPMqT+i90A/BuwH5B/DEfqDfg==",
+    "node_modules/@earendil-works/pi-tui": "sha512-9o02tJbfWlCpbwZUo/6F/r51kTbqIeM5VirJo2qA7mwbJiM1E6rwsBh465t81JD8vCPdRMSQo98Y3N3Wj/rAfg=="
+  },
+  "platforms": {
+    "linux-x86_64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz",
+        "sha256": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude",
+        "sha256": "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-linux-x64",
+        "sha256": "6c2beb8e2c9aa8f5e98e5d0aca1be6e760a489943ad859946ae5bb61939210f6"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2"
+      }
+    },
+    "linux-aarch64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz",
+        "sha256": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64/claude",
+        "sha256": "8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-linux-arm64",
+        "sha256": "1a404e7b5918590c03454d99b323cdffb8334752fef20bee955000f7dbf557e3"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8"
+      }
+    },
+    "macos-x86_64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz",
+        "sha256": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/darwin-x64/claude",
+        "sha256": "eecc86ad5372e942031159798bd6a37d2652a57fc750fabde95469ee72310870"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-darwin-x64",
+        "sha256": "770b499ae85c395eb0d34551f11da247b4a1a87f74a5f21581d6abfd46624971"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-x86_64-apple-darwin.tar.gz",
+        "sha256": "e3f772f590c2faf3bfee44c96b3c24f6491cc5b142356a32a567110afede27de"
+      }
+    },
+    "macos-aarch64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+        "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/darwin-arm64/claude",
+        "sha256": "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-darwin-arm64",
+        "sha256": "fece4e3622a0cd430a1b6745be428b2b7391d12b3b7d8c98edfcd7723f988d11"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-aarch64-apple-darwin.tar.gz",
+        "sha256": "5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1"
+      }
+    },
+    "windows-x86_64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+        "sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/win32-x64/claude.exe",
+        "sha256": "3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-win32-x64.exe",
+        "sha256": "d5b0dc1a4a83796f17c4d8e05e960734178964acdc0037b87c173171566b2db8"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "d2a45511115ca306fe7827d55e202af3ac25a200962a6ac4cdbb35a621dcfa8b"
+      }
+    },
+    "windows-aarch64": {
+      "node": {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-arm64.zip",
+        "sha256": "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f"
+      },
+      "claude": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/win32-arm64/claude.exe",
+        "sha256": "bc9602da2682680a21fdd6452c4abf99551d1cb2b119401a739c87b6fb370c1e"
+      },
+      "kimi": {
+        "url": "https://code.kimi.com/kimi-code/binaries/2.11.0/kimi-code-win32-arm64.exe",
+        "sha256": "60306586c7252a99fac41a4b6d94161c5f8b88df96eb66bceb1d112b18bdb575"
+      },
+      "codex": {
+        "url": "https://releases.openai.com/codex/releases/0.180.0/codex-package-aarch64-pc-windows-msvc.tar.gz",
+        "sha256": "9cffd269f31e71f7910ce3f1517a272a931cd9a57fedc087a6e31dbae67130bd"
+      }
+    }
+  }
+}
