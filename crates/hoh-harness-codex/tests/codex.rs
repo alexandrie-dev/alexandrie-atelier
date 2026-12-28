@@ -3335,6 +3335,83 @@ async fn standalone_mcp_elicitation_rejects_foreign_thread_and_stale_supplied_tu
 }
 
 #[tokio::test]
+async fn a_command_outliving_its_turn_cannot_interrupt_or_write_to_a_reused_item() {
+    let temp = TempDir::new().unwrap();
+    let (harness, _) = harness(&temp, "late-command");
+    let mut started = harness
+        .start_with_access(start_params(&temp, None), AccessMode::Confirm)
+        .await
+        .unwrap();
+    for turn in ["first", "second"] {
+        started
+            .session
+            .prompt(PromptParams {
+                turn_id: turn.into(),
+                text: turn.into(),
+                ..PromptParams::default()
+            })
+            .await
+            .unwrap();
+        let mut steps = Vec::new();
+        loop {
+            match event(&mut started.events).await {
+                HarnessEvent::GoalChanged { .. } => continue,
+                HarnessEvent::TurnStarted { turn_id } if turn_id == turn => steps.push("turn"),
+                HarnessEvent::ItemStarted { item_id, .. } if item_id == "cmd-reused" => {
+                    steps.push("start");
+                }
+                HarnessEvent::ItemOutput { text, .. } if text == "current" => steps.push("output"),
+                HarnessEvent::ItemCompleted {
+                    output: Some(text), ..
+                } if text == "current" => {
+                    steps.push("end");
+                }
+                HarnessEvent::TurnCompleted { turn_id } if turn_id == turn => break,
+                other => panic!("unexpected event on {turn}: {other:?}"),
+            }
+        }
+        if turn == "first" {
+            assert_eq!(steps, ["turn", "start"]);
+        } else {
+            assert_eq!(steps, ["turn", "start", "output", "end"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_turn_cannot_complete_a_command_with_the_current_item_id() {
+    let seen = replay_codex_turn(vec![
+        replay_notification(
+            "item/started",
+            json!({"item":{"type":"commandExecution","id":"cmd","command":"printf current"}}),
+        ),
+        json!({"method":"item/completed","params":{
+            "threadId":"thread-stub","turnId":"unknown-turn",
+            "item":{"type":"commandExecution","id":"cmd","status":"completed","exitCode":0}
+        }}),
+        replay_notification(
+            "turn/completed",
+            json!({"turn":{"id":"turn-stub","status":"completed"}}),
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                HarnessEvent::TurnStarted { .. },
+                HarnessEvent::ItemStarted { .. },
+                HarnessEvent::SessionEnded {
+                    reason: hoh_external_harness::EndReason::ProtocolError,
+                    ..
+                }
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_request_from_the_prior_turn_cannot_rebind_a_reused_item_id() {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "stale-prior-turn");
@@ -3845,6 +3922,7 @@ async fn goal_uses_native_continuation_and_preserves_a_newer_update_than_the_act
 
     let mut starts = 0;
     let mut states = Vec::new();
+    let mut command_events = Vec::new();
     let mut answer = String::new();
     loop {
         match event(&mut started.events).await {
@@ -3859,6 +3937,32 @@ async fn goal_uses_native_continuation_and_preserves_a_newer_update_than_the_act
                 }
                 states.push(goal.status);
             }
+            HarnessEvent::ItemStarted { item_id, .. } if item_id == "goal-cmd" => {
+                command_events.push("start");
+            }
+            HarnessEvent::ItemOutput {
+                item_id,
+                text,
+                parent_item_id,
+            } => {
+                assert_eq!(item_id, "goal-cmd");
+                assert_eq!(parent_item_id.as_deref(), Some("parent"));
+                assert_eq!(text, "done");
+                command_events.push("output");
+            }
+            HarnessEvent::ItemCompleted {
+                item_id,
+                output,
+                exit_code,
+                parent_item_id,
+                ..
+            } => {
+                assert_eq!(item_id, "goal-cmd");
+                assert_eq!(parent_item_id.as_deref(), Some("parent"));
+                assert_eq!(output.as_deref(), Some("done"));
+                assert_eq!(exit_code, Some(0));
+                command_events.push("end");
+            }
             HarnessEvent::TextFinal { text, .. } => answer = text,
             HarnessEvent::TurnCompleted { turn_id } => {
                 assert_eq!(turn_id, run);
@@ -3871,7 +3975,8 @@ async fn goal_uses_native_continuation_and_preserves_a_newer_update_than_the_act
             ),
         }
     }
-    assert_eq!(starts, 1);
+    assert_eq!(command_events, ["start", "output", "end"]);
+    assert_eq!(starts, 2);
     assert_eq!(answer, "goal verified");
     assert_eq!(
         states,

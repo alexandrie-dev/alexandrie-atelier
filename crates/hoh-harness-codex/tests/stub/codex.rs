@@ -766,8 +766,30 @@ fn main() {
                         continue;
                     }
                     send(
+                        json!({"method":"item/started","params":{"threadId":"thread-stub",
+                        "turnId":"goal-continuation","item":{"type":"commandExecution","id":"goal-cmd",
+                        "command":"printf done","parentItemId":"parent","status":"inProgress"}}}),
+                    );
+                    send(
+                        json!({"method":"turn/completed","params":{"threadId":"thread-stub",
+                        "turn":{"id":"goal-continuation","status":"completed"}}}),
+                    );
+                    send(
+                        json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-stub",
+                        "turnId":"goal-continuation","itemId":"goal-cmd","delta":"done"}}),
+                    );
+                    send(
+                        json!({"method":"turn/started","params":{"threadId":"thread-stub",
+                        "turn":{"id":"goal-next","status":"inProgress"}}}),
+                    );
+                    send(
                         json!({"method":"item/completed","params":{"threadId":"thread-stub",
-                        "turnId":"goal-continuation","item":{"id":"goal-answer","type":"agentMessage","text":"goal verified"}}}),
+                        "turnId":"goal-continuation","item":{"id":"goal-cmd","type":"commandExecution",
+                        "status":"completed","aggregatedOutput":"done","exitCode":0}}}),
+                    );
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":"thread-stub",
+                        "turnId":"goal-next","item":{"id":"goal-answer","type":"agentMessage","text":"goal verified"}}}),
                     );
                     goal["status"] = json!("complete");
                     goal["tokensUsed"] = json!(1800);
@@ -777,7 +799,7 @@ fn main() {
                     );
                     send(
                         json!({"method":"turn/completed","params":{"threadId":"thread-stub",
-                        "turn":{"id":"goal-continuation","status":"completed"}}}),
+                        "turn":{"id":"goal-next","status":"completed"}}}),
                     );
                     // An activation reply may describe an older state than the latest notification.
                     let mut stale = goal.clone();
@@ -1141,7 +1163,7 @@ fn main() {
                     }
                     continue;
                 }
-                if scenario == "stale-prior-turn" {
+                if matches!(scenario.as_str(), "stale-prior-turn" | "late-command") {
                     let turn = if turn_count == 1 {
                         "turn-first"
                     } else {
@@ -1157,9 +1179,11 @@ fn main() {
                         send(
                             json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-first","item":{"type":"commandExecution","id":"cmd-reused","command":"printf old","cwd":"/old","status":"inProgress","aggregatedOutput":""}}}),
                         );
-                        send(
-                            json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-first","item":{"type":"commandExecution","id":"cmd-reused","command":"printf old","cwd":"/old","status":"completed","aggregatedOutput":"old","exitCode":0}}}),
-                        );
+                        if scenario == "stale-prior-turn" {
+                            send(
+                                json!({"method":"item/completed","params":{"threadId":"thread-stub","turnId":"turn-first","item":{"type":"commandExecution","id":"cmd-reused","command":"printf old","cwd":"/old","status":"completed","aggregatedOutput":"old","exitCode":0}}}),
+                            );
+                        }
                         send(
                             json!({"method":"turn/completed","params":{"threadId":"thread-stub","turn":{"id":"turn-first","status":"completed"}}}),
                         );
@@ -1167,9 +1191,29 @@ fn main() {
                         send(
                             json!({"method":"item/started","params":{"threadId":"thread-stub","turnId":"turn-second","item":{"type":"commandExecution","id":"cmd-reused","command":"printf current","cwd":"/current","status":"inProgress","aggregatedOutput":""}}}),
                         );
-                        send(
-                            json!({"id":"stale-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-first","itemId":"cmd-reused","command":"printf old","cwd":"/old","reason":"old turn action"}}),
-                        );
+                        if scenario == "late-command" {
+                            for (turn_id, output) in
+                                [("turn-first", "old"), ("turn-second", "current")]
+                            {
+                                send(
+                                    json!({"method":"item/commandExecution/outputDelta","params":{
+                                        "threadId":"thread-stub","turnId":turn_id,"itemId":"cmd-reused","delta":output
+                                    }}),
+                                );
+                                send(json!({"method":"item/completed","params":{
+                                    "threadId":"thread-stub","turnId":turn_id,
+                                    "item":{"type":"commandExecution","id":"cmd-reused","command":format!("printf {output}"),
+                                        "status":"completed","aggregatedOutput":output,"exitCode":0}
+                                }}));
+                            }
+                            send(json!({"method":"turn/completed","params":{
+                                "threadId":"thread-stub","turn":{"id":turn,"status":"completed"}
+                            }}));
+                        } else {
+                            send(
+                                json!({"id":"stale-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-stub","turnId":"turn-first","itemId":"cmd-reused","command":"printf old","cwd":"/old","reason":"old turn action"}}),
+                            );
+                        }
                     }
                     continue;
                 }

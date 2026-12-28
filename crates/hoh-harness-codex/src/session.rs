@@ -277,6 +277,12 @@ impl PromptSample {
     }
 }
 
+#[derive(Clone)]
+struct BackgroundCommand {
+    hoh_turn: String,
+    parent_item_id: Option<String>,
+}
+
 #[derive(Default)]
 struct State {
     host: HashMap<u64, HostReply>,
@@ -293,6 +299,8 @@ struct State {
     server_standalone_seen: HashMap<String, String>,
     goal_interrupted_turns: HashSet<RequestContext>,
     items: HashMap<String, HarnessAction>,
+    /// Only commands still running at turn end, keyed by (native turn, item).
+    background_commands: HashMap<(String, String), BackgroundCommand>,
     /// Parent tool call carried by a nested item. Later output, approvals and completion often
     /// name only the item id, so retain the relationship for the whole item lifecycle.
     item_parents: HashMap<String, String>,
@@ -314,6 +322,25 @@ struct State {
     interrupt_sent: bool,
     goal: GoalState,
     closed: bool,
+}
+
+impl State {
+    fn finish_turn_items(&mut self) {
+        let turn = self.native_turn.take();
+        for (id, action) in self.items.drain() {
+            if let (Some(native), Some(hoh), HarnessAction::Command { .. }) =
+                (&turn, &self.hoh_turn, action)
+            {
+                let owner = BackgroundCommand {
+                    hoh_turn: hoh.clone(),
+                    parent_item_id: self.item_parents.remove(&id),
+                };
+                self.background_commands.insert((native.clone(), id), owner);
+            }
+        }
+        self.item_parents.clear();
+        self.items_seen.clear();
+    }
 }
 
 fn own_turn(state: &mut State, turn_id: &str) -> Result<(), HarnessFailure> {
@@ -2312,6 +2339,52 @@ async fn handle_server_request(inner: &Arc<Inner>, method: &str, id: Value, para
     }
 }
 
+// A process can outlive its Codex turn. Forward its result only while the same
+// Atelier turn is open (e.g. a goal continuation). Never reopen a closed item
+// or look up approvals through this path.
+async fn handle_background_command(inner: &Arc<Inner>, method: &str, params: &Value) -> bool {
+    let item_id = match method {
+        "item/commandExecution/outputDelta" => string(params, "itemId"),
+        "item/completed" if params["item"]["type"] == "commandExecution" => {
+            string(&params["item"], "id")
+        }
+        _ => return false,
+    };
+    let (Some(turn), Some(item_id)) = (string(params, "turnId"), item_id) else {
+        return false;
+    };
+    let parent_item_id = {
+        let mut state = lock(&inner.state);
+        if state.closed || params["threadId"] != state.thread_id {
+            return false;
+        }
+        let key = (turn, item_id.clone());
+        let owner = if method == "item/completed" {
+            state.background_commands.remove(&key)
+        } else {
+            state.background_commands.get(&key).cloned()
+        };
+        let Some(owner) = owner else { return false };
+        if state.hoh_turn.as_ref() != Some(&owner.hoh_turn) || state.items_seen.contains(&item_id) {
+            return true;
+        }
+        owner.parent_item_id
+    };
+    let event = if method == "item/completed" {
+        step_completed(&params["item"], item_id, parent_item_id)
+    } else if let Some(text) = string(params, "delta") {
+        HarnessEvent::ItemOutput {
+            item_id,
+            text,
+            parent_item_id,
+        }
+    } else {
+        return true;
+    };
+    emit_event(inner, event).await;
+    true
+}
+
 async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
     if matches!(method, "item/started" | "item/completed")
         && subagents::item_notification(inner, &params, method == "item/completed").await
@@ -2362,6 +2435,9 @@ async fn handle_notification(inner: &Arc<Inner>, method: &str, params: Value) {
     if turn_scoped {
         let checked = active_context(&lock(&inner.state), &params);
         if let Err(message) = checked {
+            if handle_background_command(inner, method, &params).await {
+                return;
+            }
             protocol_violation(inner, message).await;
             return;
         }
@@ -2754,12 +2830,9 @@ async fn complete_turn(inner: &Arc<Inner>, params: &Value) {
                 && !state.interrupt_requested
                 && message.is_some();
             let interrupted = stopped && !state.goal.suspending && !reported_failure;
-            state.native_turn = None;
+            state.finish_turn_items();
             state.turn_opened = false;
             state.interrupt_sent = false;
-            state.items.clear();
-            state.item_parents.clear();
-            state.items_seen.clear();
             if unsupported {
                 if let Some(follow_up) = state.goal.follow_up.take() {
                     let _ = follow_up.send(false);
@@ -2955,36 +3028,36 @@ async fn complete_item(inner: &Arc<Inner>, item: &Value, carried_parent: Option<
                 )
                 .await;
             }
-            let status = item
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("completed");
-            let outcome = match status {
-                "failed" => ItemOutcome::Failed,
-                "declined" => ItemOutcome::Declined,
-                "interrupted" | "cancelled" => ItemOutcome::Interrupted,
-                _ => ItemOutcome::Completed,
-            };
-            emit_event(
-                inner,
-                HarnessEvent::ItemCompleted {
-                    item_id: item_id.clone(),
-                    outcome,
-                    output: if is_visual(item) {
-                        visual_output(item)
-                    } else {
-                        string(item, "aggregatedOutput").or_else(|| string(item, "output"))
-                    },
-                    exit_code: item.get("exitCode").and_then(Value::as_i64),
-                    parent_item_id,
-                },
-            )
-            .await;
+            emit_event(inner, step_completed(item, item_id.clone(), parent_item_id)).await;
             let mut state = lock(&inner.state);
             state.items.remove(&item_id);
             state.item_parents.remove(&item_id);
         }
         _ => {}
+    }
+}
+
+fn step_completed(item: &Value, item_id: String, parent_item_id: Option<String>) -> HarnessEvent {
+    let status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("completed");
+    let outcome = match status {
+        "failed" => ItemOutcome::Failed,
+        "declined" => ItemOutcome::Declined,
+        "interrupted" | "cancelled" => ItemOutcome::Interrupted,
+        _ => ItemOutcome::Completed,
+    };
+    HarnessEvent::ItemCompleted {
+        item_id,
+        outcome,
+        output: if is_visual(item) {
+            visual_output(item)
+        } else {
+            string(item, "aggregatedOutput").or_else(|| string(item, "output"))
+        },
+        exit_code: item.get("exitCode").and_then(Value::as_i64),
+        parent_item_id,
     }
 }
 
