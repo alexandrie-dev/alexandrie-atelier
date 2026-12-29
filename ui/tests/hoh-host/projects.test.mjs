@@ -120,7 +120,7 @@ test('a project terminal restores its view without opening a shell, and reuses a
   assert.equal(operations.filter(operation => operation.operation === 'close').length, 1);
 });
 
-test('absolute previews follow the file’s registered project after the chat changes folders', async () => {
+test('absolute previews work before registration and prefer the file’s registered project afterwards', async () => {
   const first = '/work/first';
   const second = '/work/second';
   const worktree = '/work/first-feature';
@@ -132,7 +132,8 @@ test('absolute previews follow the file’s registered project after the chat ch
   const reads = [];
   engine.readProjectFile = async input => {
     reads.push(input);
-    const relativePath = input.path.startsWith('/') ? input.path.slice(input.cwd.length + 1) : input.path;
+    const relativePath = input.externalPreview ? input.path.split('/').at(-1)
+      : input.path.startsWith('/') ? input.path.slice(input.cwd.length + 1) : input.path;
     return { relativePath, contents: 'code', byteLength: 4, truncated: false };
   };
   const { client } = connect(engine, storage);
@@ -141,10 +142,15 @@ test('absolute previews follow the file’s registered project after the chat ch
   await client.call('projects.mutate', create('nested', nested));
 
   const external = { cwd: second, relativePath: path };
-  const refused = failureOf(await client.request('projects.readFile', external));
-  assert.equal(refused.failure, 'workspace_path_outside_root');
-  assert.equal(refused.operationPath, path);
-  assert.deepEqual(reads, []);
+  assert.equal((await client.call('projects.readFile', external)).contents, 'code');
+  const optional = failureOf(await client.request('projects.readFile', { ...external, allowMissing: true }));
+  assert.equal(optional.failure, 'workspace_path_outside_root');
+  const relative = await client.request('projects.readFile', { cwd: worktree, relativePath: 'src/example.py' });
+  assert.equal(failureOf(relative)._tag, 'ProjectReadFileError');
+  const listing = await client.request('projects.listEntries', { cwd: worktree });
+  assert.equal(failureOf(listing)._tag, 'ProjectListEntriesError');
+  assert.deepEqual(reads, [{ cwd: second, path, allowMissing: false, externalPreview: true }]);
+  reads.length = 0;
 
   await client.call('projects.mutate', create('feature', worktree));
   assert.equal((await client.call('projects.readFile', external)).contents, 'code');

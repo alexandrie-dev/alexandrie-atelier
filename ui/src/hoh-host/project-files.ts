@@ -63,31 +63,39 @@ export function projectFileHandlers(
     'projects.readFile': async ({ cwd, relativePath, allowMissing = false }: ProjectReadFileInput) => {
       try {
         await start();
-        let projectRoot = cwd;
+        let projectRoot: string | undefined = cwd;
         if (relativePath.startsWith('/')) {
           // Match the native path components, then pass the original spelling for native validation.
           const lookupPath = '/' + relativePath.split('/').filter(part => part && part !== '.').join('/');
-          const targetRoot = projectRootForPath(roots(), lookupPath, cwd);
-          if (targetRoot === undefined) {
-            throw new RpcFailure({
+          projectRoot = projectRootForPath(roots(), lookupPath, cwd);
+          if (projectRoot === undefined) {
+            // Only a preview may read a single external file. Keep the chat's cwd
+            // as the authorized context and never register the target's parent.
+            checkRoot(cwd);
+            if (allowMissing) throw new RpcFailure({
               _tag: 'ProjectReadFileError', cwd, relativePath,
               failure: 'workspace_path_outside_root', operationPath: relativePath,
-              message: 'Add the folder containing this file as a project in Atelier.',
+              message: 'Optional file reads must stay inside a project.',
             });
           }
-          projectRoot = targetRoot;
         } else {
           checkRoot(cwd);
         }
         if (!engine.readProjectFile) throw new Error('Project files are unavailable in this window.');
-        return await engine.readProjectFile({ cwd: projectRoot, path: relativePath, allowMissing });
+        return await engine.readProjectFile({
+          cwd: projectRoot ?? cwd, path: relativePath, allowMissing,
+          ...(projectRoot === undefined ? { externalPreview: true } : {}),
+        });
       } catch (error) {
         if (error instanceof RpcFailure) throw error;
         // Directory and binary replies select the corresponding T3 preview surface.
         const native = error as { failure?: unknown } | null;
         const failure = ['workspace_path_outside_root', 'resolved_path_outside_root', 'path_not_file', 'binary_file']
           .find(value => value === native?.failure) ?? 'operation_failed';
-        throw new RpcFailure({ _tag: 'ProjectReadFileError', cwd, relativePath, failure, message: englishError(error) });
+        throw new RpcFailure({
+          _tag: 'ProjectReadFileError', cwd, relativePath, failure, message: englishError(error),
+          ...(relativePath.startsWith('/') ? { operationPath: relativePath } : {}),
+        });
       }
     },
     ...(savePlan || writeText ? {

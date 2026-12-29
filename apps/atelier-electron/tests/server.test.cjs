@@ -73,6 +73,16 @@ test('native approval broker, file scope, engine recovery and shutdown with real
   assert.match(JSON.stringify(file), /hello/);
   assert.ok(settings && listing);
   await assert.rejects(server.invoke('project_read_file', {cwd:folder, path:'../other', allowMissing:false}));
+  const outside = path.join(env.HOME, 'sample-feature', 'example.py');
+  await fs.mkdir(path.dirname(outside));
+  await fs.writeFile(outside, 'print(42)');
+  const preview = { cwd: folder, path: outside, allowMissing: false, externalPreview: true };
+  const source = await server.invoke('project_read_file', preview);
+  assert.equal(source.contents, 'print(42)');
+  assert.equal(source.fileRevision, undefined);
+  await assert.rejects(server.invoke('project_read_file', { ...preview, externalPreview: false }));
+  await assert.rejects(server.invoke('project_read_file', { ...preview, allowMissing: true }));
+  await assert.rejects(server.invoke('project_list_entries', { cwd: path.dirname(outside), directoryPath: '' }));
   await assert.rejects(server.invoke('approval_decide', {approvalId:'missing', outcome:'allowed-once'}));
   const again = once(events, 'ready');
   await rpc('app/restart-engine');

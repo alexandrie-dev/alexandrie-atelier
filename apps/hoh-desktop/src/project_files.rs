@@ -126,7 +126,7 @@ pub(crate) use unix::open_project_file;
 ))]
 pub(crate) use unix::{
     available_editors, list, open_editor, open_project_directory, project_root, read_icon,
-    read_text, save_plan, search_contents, write_text,
+    read_preview, save_plan, search_contents, write_text,
 };
 
 #[cfg(target_os = "macos")]
@@ -1097,6 +1097,40 @@ mod unix {
         open_regular(&entry, &entry.metadata()?)
     }
 
+    /// External previews borrow the authorized chat context, never a project
+    /// grant for the target directory. Project queries still use read_text.
+    pub(crate) fn read_preview(
+        root: &Path,
+        identity: ProjectRootIdentity,
+        path: &str,
+        allow_missing: bool,
+        external_preview: bool,
+        private: &PrivateDirectory,
+    ) -> Result<ProjectText, FileError> {
+        if !external_preview {
+            return read_text(root, identity, path, allow_missing, private);
+        }
+
+        let candidate = crate::image_asset::external_file_path(path)
+            .filter(|file| {
+                !allow_missing
+                    && !file.starts_with(root)
+                    && !crate::image_asset::system_pseudo_path(file)
+            })
+            .ok_or_else(|| FileError::operation("Invalid external file preview."))?;
+        // Check protected components in the entire path, including the parent.
+        relative_path(Path::new("/"), path, private)?;
+        open_project_directory(root, identity).map_err(FileError::operation)?;
+        let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+            return Err(FileError::operation("Missing file name."));
+        };
+        let directory =
+            crate::image_asset::open_preview_directory(parent).map_err(FileError::operation)?;
+        let mut preview = read_text_at(parent, directory, name.into(), false)?;
+        preview.file_revision = None;
+        Ok(preview)
+    }
+
     pub(crate) fn read_text(
         root: &Path,
         identity: ProjectRootIdentity,
@@ -1105,12 +1139,21 @@ mod unix {
         private: &PrivateDirectory,
     ) -> Result<ProjectText, FileError> {
         let relative = relative_path(root, path, private)?;
+        let directory = open_project_directory(root, identity).map_err(FileError::operation)?;
+        read_text_at(root, directory, relative, allow_missing)
+    }
+
+    fn read_text_at(
+        root: &Path,
+        directory: File,
+        relative: PathBuf,
+        allow_missing: bool,
+    ) -> Result<ProjectText, FileError> {
         let relative_path = if relative.as_os_str().is_empty() {
             ".".into()
         } else {
             relative.to_string_lossy().into_owned()
         };
-        let directory = open_project_directory(root, identity).map_err(FileError::operation)?;
         let handle = match open_entry(&directory, &relative, root) {
             Ok(handle) => handle,
             Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => {
@@ -2555,6 +2598,53 @@ mod unix {
                 .contents,
                 "sibling"
             );
+        }
+
+        #[test]
+        fn external_preview_checks_the_full_path_and_the_chat_root() {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("chat");
+            let sibling = fixture.0.join("chat-feature");
+            let secrets = sibling.join("private");
+            let protected = sibling.join(".ssh");
+            for dir in [&root, &secrets, &protected] {
+                fs::create_dir_all(dir).unwrap();
+                fs::write(dir.join("notes"), "protected").unwrap();
+            }
+            let private = PrivateDirectory::new(&secrets);
+            let identity = Fixture::identity(&root);
+            let path = sibling.join("example.py");
+            fs::write(&path, "print(42)").unwrap();
+            symlink(&sibling, fixture.0.join("alias")).unwrap();
+            symlink(&path, sibling.join("link")).unwrap();
+            let preview = |file: &Path| {
+                read_preview(
+                    &root,
+                    identity,
+                    file.to_str().unwrap(),
+                    false,
+                    true,
+                    &private,
+                )
+            };
+            let source = preview(&path).unwrap();
+            assert_eq!(source.contents, "print(42)");
+            assert!(source.file_revision.is_none());
+            for refused in [
+                root.join("notes"),
+                secrets.join("notes"),
+                protected.join("notes"),
+                fixture.0.join("alias/example.py"),
+                sibling.join("link"),
+                root.join("../chat-feature/example.py"),
+                PathBuf::from("example.py"),
+                PathBuf::from("/proc/version"),
+            ] {
+                assert!(preview(&refused).is_err(), "{refused:?}");
+            }
+            fs::rename(&root, fixture.0.join("old-chat")).unwrap();
+            fs::create_dir(&root).unwrap();
+            assert!(preview(&path).is_err());
         }
 
         #[test]

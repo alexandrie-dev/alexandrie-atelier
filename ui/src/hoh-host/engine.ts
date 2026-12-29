@@ -101,7 +101,7 @@ export interface HohEngine {
     readonly expectedFileRevision: string;
     readonly identity?: Pick<WorktreeCheckout, 'repositoryId' | 'checkoutId'>;
   }): Promise<ProjectWriteFileResult>;
-  readProjectFile?(input: { readonly cwd: string; readonly path: string; readonly allowMissing: boolean }): Promise<ProjectReadFileResult>;
+  readProjectFile?(input: { readonly cwd: string; readonly path: string; readonly allowMissing: boolean; readonly externalPreview?: true }): Promise<ProjectReadFileResult>;
   saveProjectPlan?(input: { readonly cwd: string; readonly path: string; readonly contents: string }): Promise<{ readonly relativePath: string }>;
   availableProjectEditors?(): Promise<readonly EditorId[]>;
   openProjectEditor?(input: {

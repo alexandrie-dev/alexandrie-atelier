@@ -114,11 +114,12 @@ pub(super) fn call(host: &super::Host, cmd: &str, a: &Value) -> Result<Value, Va
         "project_read_file" => {
             let (root, identity) = resolve(arg(a, "cwd")?)?;
             response(
-                files::read_text(
+                files::read_preview(
                     &root,
                     identity,
                     arg(a, "path")?,
                     arg(a, "allowMissing")?,
+                    arg::<Option<bool>>(a, "externalPreview")?.unwrap_or(false),
                     &private(),
                 )
                 .map_err(|error| json!(error))?,

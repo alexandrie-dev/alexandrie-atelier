@@ -1,14 +1,13 @@
 --- a/web/components/files/FilePreviewPanel.tsx
 +++ b/web/components/files/FilePreviewPanel.tsx
-@@ -5,0 +6,2 @@
+@@ -5,0 +6 @@
 +import { Button } from "~/components/ui/button";
-+import { openCommandPalette } from "~/commandPaletteBus";
-@@ -17 +19,3 @@
+@@ -17 +18,3 @@
 -import { AuthFilesystemWriteScope } from "@t3tools/contracts";
 +import { AuthFilesystemWriteScope, ProjectWriteFileError } from "@t3tools/contracts";
 +import * as Cause from "effect/Cause";
 +import { readLocalApi } from "~/localApi";
-@@ -135 +139,7 @@
+@@ -135 +138,7 @@
 -import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
 +import { dispatchPreviewAction } from "../preview/previewActionBus";
 +import {
@@ -17,10 +16,10 @@
 +  retryFileSaveSession,
 +  useFileSaveSession,
 +} from "./fileSaveSessions";
-@@ -191,0 +202,2 @@
+@@ -191,0 +201,2 @@
 +  readonly refreshRevision: number;
 +  readonly manualRefreshToken: string | null;
-@@ -193,11 +205,22 @@
+@@ -193,11 +204,22 @@
 -  const resource = workspaceAssetResource({
 -    kind:
 -      mediaFileReference(props.absolutePath, props.workspaceRoot).relativePath !== undefined
@@ -54,50 +53,50 @@
 +        });
 +  const revision = `${props.workspaceMutationId ?? "initial"}:${props.refreshRevision}`;
 +  const assetUrl = useAssetUrlState(props.environmentId, resource, revision);
-@@ -205 +228,2 @@
+@@ -205 +227,2 @@
 -    props.workspaceMutationId === null
 +    props.environmentId === "hoh-local" ||
 +    (props.workspaceMutationId === null && props.refreshRevision === 0)
-@@ -207,2 +231,3 @@
+@@ -207,2 +230,3 @@
 -      : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}workspace-revision=${encodeURIComponent(props.workspaceMutationId)}`;
 -  const imageUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
 +      : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}workspace-revision=${encodeURIComponent(revision)}`;
 +  const imageUrl =
 +    assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
-@@ -247,0 +273 @@
+@@ -247,0 +272 @@
 +  readonly refreshRevision: number;
-@@ -259 +285,2 @@
+@@ -259 +284,2 @@
 -  const assetUrl = useAssetUrlState(props.environmentId, resource, props.workspaceMutationId);
 +  const refreshKey = `${props.workspaceMutationId ?? "initial"}:${props.refreshRevision}`;
 +  const assetUrl = useAssetUrlState(props.environmentId, resource, refreshKey);
-@@ -261 +288 @@
+@@ -261 +287 @@
 -  const [settledMutationId, setSettledMutationId] = useState(props.workspaceMutationId);
 +  const [settledMutationId, setSettledMutationId] = useState(refreshKey);
-@@ -265 +292 @@
+@@ -265 +291 @@
 -    settledMutationId !== props.workspaceMutationId
 +    settledMutationId !== refreshKey
-@@ -267 +294 @@
+@@ -267 +293 @@
 -    setSettledMutationId(props.workspaceMutationId);
 +    setSettledMutationId(refreshKey);
-@@ -270 +297 @@
+@@ -270 +296 @@
 -  const revision = fileRevision ?? (pdf ? props.workspaceMutationId : settledMutationId);
 +  const revision = fileRevision ?? (pdf ? refreshKey : settledMutationId);
-@@ -833,0 +861 @@
+@@ -833,0 +860 @@
 +  fileRevision?: string | undefined;
-@@ -841,0 +870,2 @@
+@@ -841,0 +869,2 @@
 +const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
 +
-@@ -853,0 +884 @@
+@@ -853,0 +883 @@
 +  fileRevision,
-@@ -910 +941 @@
+@@ -910 +940 @@
 -    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
 +    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, fileRevision);
-@@ -1146,0 +1178 @@
+@@ -1146,0 +1177 @@
 +  fileRevision,
-@@ -1185 +1217 @@
+@@ -1185 +1216 @@
 -                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
 +                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, fileRevision);
-@@ -1245,0 +1278,36 @@
+@@ -1245,0 +1277,36 @@
 +  const [saveFailures, setSaveFailures] = useState<
 +    Record<string, { conflict: boolean; message?: string; recoveryPath?: string }>
 +  >({});
@@ -134,40 +133,34 @@
 +      if (!pending || saveError !== undefined) setRetryingSave(false);
 +    },
 +  );
-@@ -1260,2 +1328,4 @@
+@@ -1260,2 +1327,4 @@
 -  const isVideo = relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
 -  const isAudio = relativePath !== null && !isVideo && isWorkspaceAudioPreviewPath(relativePath);
 +  // The HoH host serves workspace text and raster assets without T3's range-download service.
 +  const workspaceAssetStreams = environmentId !== "hoh-local";
 +  const isVideo = workspaceAssetStreams && relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
 +  const isAudio = workspaceAssetStreams && relativePath !== null && !isVideo && isWorkspaceAudioPreviewPath(relativePath);
-@@ -1264 +1334 @@
+@@ -1264 +1333 @@
 -  const isPdf = relativePath !== null && isPdfPreviewFile(relativePath);
 +  const isPdf = workspaceAssetStreams && relativePath !== null && isPdfPreviewFile(relativePath);
-@@ -1266 +1336 @@
+@@ -1266 +1335 @@
 -    relativePath !== null &&
 +    workspaceAssetStreams && relativePath !== null &&
-@@ -1270 +1340 @@
+@@ -1270 +1339 @@
 -  const isHtml = relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
 +  const isHtml = workspaceAssetStreams && relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
-@@ -1275 +1345 @@
+@@ -1275 +1344 @@
 -  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
 +  const hasFileWriteScope = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-@@ -1282,0 +1353,2 @@
+@@ -1282,0 +1352,2 @@
 +  const canWriteFiles = hasFileWriteScope && (environmentId !== "hoh-local" || file.data?.fileRevision !== undefined);
 +  const saveFailure = relativePath && Object.hasOwn(saveFailures, relativePath) ? saveFailures[relativePath] : undefined;
-@@ -1283,0 +1356,4 @@
+@@ -1283,0 +1355,4 @@
 +  const [manualImageRefresh, setManualImageRefresh] = useState<{
 +    path: string;
 +    token: string;
 +  } | null>(null);
-@@ -1284,0 +1361,5 @@
-+  const canAddPreviewProject =
-+    environmentId === "hoh-local" &&
-+    isHostFile &&
-+    file.readError?.failure === "workspace_path_outside_root" &&
-+    file.readError.operationPath === relativePath;
-@@ -1377,0 +1459,18 @@
+@@ -1377,0 +1453,18 @@
 +  const canEditMarkdownSource =
 +    isMarkdown &&
 +    previewPath !== null &&
@@ -186,10 +179,9 @@
 +    !file.data.truncated &&
 +    remoteOpenState.mode === "local-exec" &&
 +    availableEditors.some((editor) => editor !== "file-manager");
-@@ -1567,0 +1667 @@
+@@ -1567,0 +1661 @@
 +              {...(isMarkdown && file.data?.truncated ? { primaryText: gt("Open full text") } : {})}
-@@ -1591,0 +1692,13 @@
-+          ) : null}
+@@ -1592,0 +1687,13 @@
 +          {rendered && canEditMarkdownSource ? (
 +            <Button
 +              type="button"
@@ -202,7 +194,8 @@
 +            >
 +              <T>Edit source</T>
 +            </Button>
-@@ -1623 +1736,42 @@
++          ) : null}
+@@ -1623 +1730,42 @@
 -          <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
 +          <T>Read-only file preview.</T>
 +        </div>
@@ -246,41 +239,25 @@
 +              <T>Retry save</T>
 +            </Button>
 +          )}
-@@ -1631 +1785 @@
+@@ -1631 +1779 @@
 -      (draft || isMarkdown || isMermaid || isHtml) ? (
 +      (!workspaceAssetStreams || draft || isMarkdown || isMermaid || isHtml) ? (
-@@ -1636,0 +1791,3 @@
+@@ -1636,0 +1785,3 @@
 +          {isMarkdown && availableEditors.length === 0 ? (
 +            <span className="ms-1"><T>Open the file from its project folder to read the rest.</T></span>
 +          ) : null}
-@@ -1698,0 +1856,4 @@
+@@ -1698,0 +1850,4 @@
 +              refreshRevision={fileRefreshRevision}
 +              manualRefreshToken={
 +                manualImageRefresh?.path === absolutePath ? manualImageRefresh.token : null
 +              }
-@@ -1709,0 +1871 @@
+@@ -1709,0 +1865 @@
 +              refreshRevision={fileRefreshRevision}
-@@ -1712,0 +1875 @@
+@@ -1712,0 +1869 @@
 +            workspaceAssetStreams &&
-@@ -1732,0 +1896 @@
+@@ -1732,0 +1890 @@
 +            workspaceAssetStreams &&
-@@ -1753 +1917,3 @@
--                  {file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
-+                  {canAddPreviewProject
-+                    ? <T>Add the folder containing this file as a project, then retry.</T>
-+                    : file.readError ? filePreviewReadErrorMessage(file.readError, m) : file.error}
-@@ -1754,0 +1921,20 @@
-+                {canAddPreviewProject ? (
-+                  <Button
-+                    type="button"
-+                    size="sm"
-+                    variant="outline"
-+                    className="mx-auto"
-+                    onClick={() => openCommandPalette({ open: "add-project" })}
-+                  >
-+                    <T>Add project</T>
-+                  </Button>
-+                ) : null}
+@@ -1754,0 +1913,9 @@
 +                <Button
 +                  type="button"
 +                  size="sm"
@@ -290,7 +267,7 @@
 +                >
 +                  <T>Retry reading file</T>
 +                </Button>
-@@ -1766,9 +1952,23 @@
+@@ -1766,9 +1933,23 @@
 -                  <p className="text-muted-foreground">
 -                    <T>
 -                      Workspace folder:{" "}
@@ -323,23 +300,23 @@
 +                      <T>Find file in Files</T>
 +                    </Button>
 +                  </>
-@@ -1794,0 +1995 @@
+@@ -1794,0 +1976 @@
 +                fileRevision={file.data.fileRevision}
-@@ -1797 +1998 @@
+@@ -1797 +1979 @@
 -                onPendingChange={onPendingChange}
 +                onPendingChange={handleFileSavePendingChange}
-@@ -1823,0 +2025 @@
+@@ -1823,0 +2006 @@
 +                  fileRevision={file.data.fileRevision}
-@@ -1828 +2030 @@
+@@ -1828 +2011 @@
 -                  onPendingChange={onPendingChange}
 +                  onPendingChange={handleFileSavePendingChange}
-@@ -1857 +2059 @@
+@@ -1857 +2040 @@
 -                answersPanelFind={!previewPath}
 +                answersPanelFind={!previewPath || (file.error !== null && file.data === null)}
-@@ -1859 +2061 @@
+@@ -1859 +2042 @@
 -                {...(previewPath && !isMedia && !isPdf
 +                {...(previewPath
-@@ -1862 +2064,4 @@
+@@ -1862 +2045,4 @@
 -                        if (!isDocument) file.refresh();
 +                        if (!isMedia && !isPdf && !isDocument) file.refresh();
 +                        if (isImage && environmentId === "hoh-local" && absolutePath) {

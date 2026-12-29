@@ -449,17 +449,12 @@ const scenarios = [
         type: 'text',
         text: 'See [README.md](/work/alexandrie/README.md), [example.py](/work/hoh/example.py) and [external.py](/work/hoh-feature/external.py).',
       }];
-      const request = engine.request.bind(engine);
-      engine.request = async (method, params) => {
-        if (method !== 'hoh/workspace/add') return request(method, params);
-        assert.equal(params.cwd, '/work/hoh-feature');
-        return { cwd: params.cwd };
-      };
-      engine.readProjectFile = async ({ cwd, path }) => {
+      engine.readProjectFile = async ({ cwd, path, externalPreview }) => {
+        assert.equal(externalPreview === true, path === '/work/hoh-feature/external.py');
         const files = {
           'README.md': ['/work/alexandrie', 'Fixture README content'],
           '/work/hoh/example.py': ['/work/hoh', 'print("Cross-project preview")'],
-          '/work/hoh-feature/external.py': ['/work/hoh-feature', 'print("Preview after adding project")'],
+          '/work/hoh-feature/external.py': ['/work/alexandrie', 'print("External file preview")'],
         };
         const [root, contents] = files[path];
         assert.equal(cwd, root);
@@ -491,23 +486,8 @@ const scenarios = [
       await page.getByText('Cross-project preview', { exact: false }).first().waitFor();
       await dismissFileSheet();
       await page.getByText('external.py', { exact: true }).first().click();
-      const refused = page.getByRole('alert').filter({ hasText: 'Add the folder containing this file' });
-      await refused.getByText('/work/hoh-feature/external.py', { exact: true }).waitFor();
-      await refused.getByRole('button', { name: 'Add project', exact: true }).click();
-      const folderInput = page.locator('[data-command-palette]').getByRole('combobox');
-      await folderInput.fill('/work/hoh-feature');
-      await folderInput.press('Enter');
-      await page.waitForURL(url => !url.pathname.endsWith(`/${CHAT.id}`));
-      await page.goBack();
-      const restored = page.getByText('Preview after adding project', { exact: false }).first();
-      const retry = page.getByRole('button', { name: 'Retry reading file', exact: true });
-      await restored.or(retry).first().waitFor();
-      if (!await restored.isVisible()) {
-        await retry.click({ timeout: 3000 }).catch(async error => {
-          if (!await restored.isVisible()) throw error;
-        });
-      }
-      await restored.waitFor();
+      await page.getByText('External file preview', { exact: false }).first().waitFor();
+      assert.ok(new URL(page.url()).pathname.endsWith(`/${CHAT.id}`));
     }, blocks: ['conversation'],
   },
   {

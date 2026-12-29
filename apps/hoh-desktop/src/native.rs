@@ -1726,6 +1726,7 @@ pub async fn project_read_file(
     cwd: String,
     path: String,
     allow_missing: bool,
+    external_preview: Option<bool>,
 ) -> Result<crate::project_files::ProjectText, crate::project_files::FileError> {
     use crate::project_files::FileError;
 
@@ -1742,14 +1743,21 @@ pub async fn project_read_file(
             let private = crate::project_files::PrivateDirectory::new(&private);
             let (root, identity) =
                 crate::project_files::project_root(&engine, &cwd).map_err(FileError::operation)?;
-            crate::project_files::read_text(&root, identity, &path, allow_missing, &private)
+            crate::project_files::read_preview(
+                &root,
+                identity,
+                &path,
+                allow_missing,
+                external_preview.unwrap_or(false),
+                &private,
+            )
         })
         .await
         .map_err(|_| FileError::operation("Project file preview was interrupted."))?
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (state, cwd, path, allow_missing);
+        let _ = (state, cwd, path, allow_missing, external_preview);
         Err(FileError::operation(
             "Project files are unavailable on this platform.",
         ))

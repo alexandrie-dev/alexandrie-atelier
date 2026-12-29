@@ -923,6 +923,11 @@ fn verify_root(file: File, expected: Option<ProjectRootIdentity>) -> Result<Root
     Ok(RootDirectory { file, metadata })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn open_preview_directory(path: &Path) -> Result<File, String> {
+    Ok(open_directory(path, None)?.file)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn open_project_directory(
     root: &Path,
@@ -1258,14 +1263,14 @@ fn read_raster(
 /// Validate an absolute raster outside the project before using its parent as the read root.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn external_image_path(path: &str) -> Result<&Path, String> {
-    let candidate = external_media_path(path)
+    let candidate = external_file_path(path)
         .ok_or_else(|| unavailable("the external image path is invalid"))?;
     expected_kind(candidate)?;
     Ok(candidate)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn external_media_path(path: &str) -> Option<&Path> {
+pub(crate) fn external_file_path(path: &str) -> Option<&Path> {
     let candidate = Path::new(path);
     if path.len() > 4096
         || !candidate.is_absolute()
@@ -1462,7 +1467,7 @@ pub(crate) fn read_chat_video(
         && !path.starts_with(project_root)
         && !path.starts_with(descriptor_path(&root.file, "conversation project folder")?)
     {
-        let candidate = external_media_path(requested)
+        let candidate = external_file_path(requested)
             .ok_or_else(|| unavailable("the external video path is invalid"))?;
         open_external_media_parent(candidate, home, private)?
     } else {
