@@ -1085,6 +1085,30 @@ try {
           await page.screenshot({ path: join(QA, `${scenario.name}-${size}-${sidebar}-scrolled.png`), animations: 'disabled' });
         }
       }
+      if (scenario.name === 'home-project-expanded') {
+        const card = page.locator('.hoh-card[data-thread-id="alpha-1"]');
+        const initialSize = await card.evaluate(node => [node.offsetWidth, node.offsetHeight]);
+        for (let i = 1; i <= 24; i++) {
+          const update = { id: `agent-${i}`, title: `Review ${i}`, status: 'running' };
+          if (i === 24) Object.assign(update, { status: 'completed', result: 'Final review report' });
+          const event = engine.append(engine.sessions.get('alpha-1'), 'plugin:hoh-external-harness/subagent', { harness: 'codex', update });
+          engine.emit('session.event', { sessionId: 'alpha-1', event });
+        }
+        const trigger = card.getByRole('button', { name: /Subagents \(24\)/ });
+        await trigger.waitFor();
+        assert.deepEqual(await card.evaluate(node => [node.offsetWidth, node.offsetHeight]), initialSize);
+        await trigger.press('Enter');
+        const list = page.getByRole('region', { name: 'Subagents' });
+        await list.waitFor();
+        assert.equal(await list.locator('.hoh-sub').count(), 24);
+        assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight));
+        await list.locator('summary').click();
+        await list.locator('pre').waitFor();
+        assert.deepEqual(await card.evaluate(node => [node.offsetWidth, node.offsetHeight]), initialSize);
+        await page.keyboard.press('Escape');
+        await list.waitFor({ state: 'hidden' });
+        assert.ok(await trigger.evaluate(node => node === document.activeElement));
+      }
       if (scenario.name === 'quick-view') {
         await page.getByRole('button', { name: `Open ${CHAT.title} in full conversation` }).click();
         await page.waitForURL(`**/hoh-local/${CHAT.id}`);

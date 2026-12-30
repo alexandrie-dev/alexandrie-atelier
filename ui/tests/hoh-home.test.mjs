@@ -96,8 +96,8 @@ test('agent cards hide only the scratch project label', () => {
   assert.match(homeSource, /project \? <span className="hoh-card__where">\{project\}<\/span> : null/);
 });
 
-test('Home keeps all native agent states visible and offers a keyboard-readable full report', () => {
-  assert.match(homeSource, /entry\.agents\.length > 0 \? \(\s*<div className="hoh-subs">/);
+test('Home keeps all native agent states accessible and offers a keyboard-readable full report', () => {
+  assert.match(homeSource, /entry\.agents\.length > 0 \? <CardSubagents /);
   assert.match(homeSource, /state === 'waiting' \|\| state === 'interrupted'/);
   assert.match(homeSource, /<details className="hoh-sub__report">[\s\S]*?<pre tabIndex=\{0\} aria-label=\{`Full report from/);
   assert.match(homeSource, /report\.length > 180 \? '…' : ''/);

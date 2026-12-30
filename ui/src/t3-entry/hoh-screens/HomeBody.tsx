@@ -1,11 +1,11 @@
 // Главная окна HoH (HOH-41 В2б, раунд дизайна): приветствие с датой, запущенные агенты и их субагенты, «Done», «Needs your answer» над полем ввода T3.
-// Подача — карточки (вариант A, выбор основателя): агент — карточка, субагенты — строки внутри неё, запросы ждут справа.
+// Подача — карточки (вариант A, выбор основателя): агент — карточка, субагенты — список по кнопке со счётчиком, запросы ждут справа.
 // Это не отдельный экран: vite.ts подставляет <HomeBody/> в пустой разговор T3 (ChatView, DraftHeroHeadline), так что поле ввода,
 // чип модели с уровнями, Permissions, выбор проекта и отправка — настоящие, их. Здесь только содержимое над ними.
 // Данные — то, что хост знает о разговорах (window.__HOH_HOME__, ui/src/hoh-host: host.home); блоков без данных нет.
 import { scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from '@t3tools/client-runtime/state/runtime';
-import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, LoaderCircleIcon, PlayIcon, PlusIcon, XIcon } from 'lucide-react';
+import { ArchiveIcon, CheckIcon, ChevronDownIcon, CoinsIcon, LayersIcon, ListTodoIcon, LoaderCircleIcon, PlayIcon, PlusIcon, UsersRoundIcon, XIcon } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { formatCount, formatTokens, formatUsd } from '@t3tools/shared/usageFormat';
 
@@ -14,6 +14,7 @@ import { ClaudeAI, OpenAI } from '~/components/Icons';
 import { ProviderInstanceIcon } from '~/components/chat/ProviderInstanceIcon';
 import { FULL_ACCESS_LABELS, isFullAccessExecutor, type FullAccessExecutor, type HohExecutor } from '../../hoh-host/config';
 import { T3AppIcon } from '~/components/T3AppIcon';
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from '~/components/ui/popover';
 import { Button } from '~/components/ui/button';
 import { stackedThreadToast, toastManager } from '~/components/ui/toast';
 import { openCommandPalette } from '~/commandPaletteBus';
@@ -160,7 +161,6 @@ function Sub({ agent, now }: { agent: Agent; now: number }) {
           <pre tabIndex={0} aria-label={`Full report from ${agent.name}`}>{report}</pre>
         </details> : null}
       </span>
-      <small>{agent.kind}</small>
       <small className="hoh-sub__status" role="status">{status}</small>
       <time>{elapsed(agent.startedAt, agent.doneAt ?? now)}</time>
     </div>
@@ -277,6 +277,29 @@ function ContinueChatButton({ entry, host }: { entry: Entry; host: Home }) {
   );
 }
 
+function CardSubagents({ entry, now }: { entry: Entry; now: number }) {
+  const locale = useLocale();
+  const label = localized(locale, 'Subagents', 'Субагенты');
+  const count = entry.agents.length;
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button variant="ghost-muted" size="xs" className="hoh-subs-trigger" />}
+        aria-label={`${label} (${count}) · ${entry.title}`}
+        title={label}
+      >
+        <UsersRoundIcon aria-hidden />{count}
+      </PopoverTrigger>
+      <PopoverPopup width="lg" align="end" padding="compact" touchBackdrop className="hoh-subs-popup">
+        <PopoverTitle className="py-2">{label} ({count})</PopoverTitle>
+        <div className="hoh-subs" tabIndex={0} role="region" aria-label={label}>
+          {entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={now} />)}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 function EntryCard({ entry, view, complete, grouped, archive, archiving, completionError, doneClock }: {
   entry: Entry; view: View; complete: Complete; grouped: boolean;
   archive?(entries: Entry[], event: MouseEvent<HTMLButtonElement>): void; archiving?: boolean;
@@ -285,13 +308,6 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
   const locale = useLocale();
   const status = homeChatStatus(entry);
   const waiting = entry.state === 'waiting';
-  const compact = !waiting && !entry.pluginCreator;
-  const subagents = entry.agents.length > 0 ? (
-    <div className="hoh-subs">
-      <span className="hoh-subs__label">{localized(locale, 'Subagents', 'Субагенты')}</span>
-      {entry.agents.map((agent) => <Sub key={agent.id} agent={agent} now={view.now} />)}
-    </div>
-  ) : null;
   const project = waiting && !grouped && !entry.pluginCreator ? projectLabel(entry.projectId, view.where(entry)) : null;
   const showStatus = waiting || status === 'failed' || status === 'stopped' || status === 'interrupted'
     || (entry.pluginCreator && status !== 'done');
@@ -302,7 +318,6 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
       {entry.pluginCreator ? <PartnershipMark entry={entry} /> : <Mark entry={entry} />}
       <span className="hoh-card__title">{entry.title}</span>
       {project ? <span className="hoh-card__where">{project}</span> : null}
-      {compact ? null : subagents}
       {showStatus ? (
         <span className="hoh-card__state">
           <b>{chatStatusLabel(status, locale, entry)}</b>
@@ -319,6 +334,7 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
       {waiting || (entry.pluginCreator && entry.state === 'working') ? <Steps entry={entry} /> : null}
       {doneClock && entry.doneAt !== null ? <span className="hoh-card__time">{formatDoneTime(doneClock, entry.doneAt)}</span> : null}
       <div className="hoh-card__actions">
+        {entry.agents.length > 0 ? <CardSubagents entry={entry} now={view.now} /> : null}
         {waiting && entry.canComplete && !entry.request && view.host ? <ContinueChatButton entry={entry} host={view.host} /> : null}
         {supportsHarnessTitle(entry.providerInstanceId) ? <RenameChatTitleButton className="hoh-card__rename" threadId={entry.id} title={entry.title} /> : null}
       </div>
@@ -329,7 +345,6 @@ function EntryCard({ entry, view, complete, grouped, archive, archiving, complet
           <ArchiveIcon aria-hidden />
         </Button>
       ) : null}
-      {compact ? subagents : null}
     </article>
   );
 }
@@ -517,7 +532,7 @@ function AgentClusters({ entries, view, projectId = null, pluginCreator = false 
   );
 }
 
-/** Cards: an agent is a card, its subagents are lines inside it; the request that waits for the person stands above them. */
+/** Cards: an agent is a card, its subagents open in a popover; the request that waits for the person stands above them. */
 function Cards({ entries, asking, creators, featured, view }: Lists) {
   const locale = useLocale();
   return (
@@ -705,9 +720,11 @@ function ProjectFolders({ groups, view }: { groups: ProjectGroup<Entry>[]; view:
 
   const cancelClose = () => { if (closeTimer.current) clearTimeout(closeTimer.current); closeTimer.current = null; };
   const enter = (id: string) => { cancelClose(); setDisclosure((state) => updateProjectDisclosure(state, { type: 'hover', id })); };
+  // The subagent list is portaled outside the project panel.
+  const subagentsOpen = () => panel.current?.querySelector('.hoh-subs-trigger[aria-expanded="true"]');
   const leave = () => {
     cancelClose();
-    if (isConfirmDialogActive()) return;
+    if (isConfirmDialogActive() || subagentsOpen()) return;
     if (disclosure.pinned === null) closeTimer.current = setTimeout(() => setDisclosure((state) => updateProjectDisclosure(state, { type: 'leave' })), 180);
   };
 
@@ -747,12 +764,13 @@ function ProjectFolders({ groups, view }: { groups: ProjectGroup<Entry>[]; view:
     const close = (event: PointerEvent) => {
       if (isConfirmDialogActive()) return;
       const target = event.target;
+      if (target instanceof Element && target.closest('.hoh-subs-popup')) return;
       if (!(target instanceof Node) || panel.current?.contains(target) || [...buttons.current.values()].some((button) => button.contains(target))) return;
       setDisclosure((state) => updateProjectDisclosure(state, { type: 'close' }));
     };
     const escape = (event: KeyboardEvent) => {
       if (isConfirmDialogActive()) return;
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || subagentsOpen()) return;
       const trigger = buttons.current.get(openId);
       setDisclosure((state) => updateProjectDisclosure(state, { type: 'close' })); trigger?.focus();
     };

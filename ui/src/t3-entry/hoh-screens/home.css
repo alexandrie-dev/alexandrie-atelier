@@ -284,9 +284,6 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
   flex-direction: row; align-items: center; min-height: 42px; padding: 8px 12px; border-radius: var(--radius-lg);
   border-color: var(--hoh-surface-edge); background: var(--home-card-surface); box-shadow: none;
 }
-.hoh-home__cards--compact .hoh-card:has(> .hoh-subs) { flex-wrap: wrap; }
-.hoh-home__cards--compact .hoh-card:has(> .hoh-subs) > .hoh-card__title { flex: 1 1 4rem; }
-.hoh-home__cards--compact .hoh-card > .hoh-subs { flex-basis: 100%; min-width: 0; }
 .hoh-home__cards--compact .hoh-card:hover {
   border-color: color-mix(in srgb, var(--glow) 55%, var(--hoh-surface-edge));
   background: color-mix(in srgb, var(--home-card-surface) 92%, var(--glow));
@@ -349,7 +346,7 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-card--plugin-creator .hoh-card__open:focus-visible { outline: none; }
 .hoh-card--plugin-creator .hoh-card__title { grid-area: g1 / g2 / g2 / g3; align-self: end; }
 .hoh-card--plugin-creator .hoh-card__state { grid-area: g2 / g2 / g3 / g3; margin-top: 0; align-self: start; column-gap: 4px; }
-.hoh-card--plugin-creator .hoh-steps, .hoh-card--plugin-creator .hoh-subs { grid-column: g1 / g3; margin-top: 4px; }
+.hoh-card--plugin-creator .hoh-steps { grid-column: g1 / g3; margin-top: 4px; }
 .hoh-card__partnership {
   display: flex;
   align-items: center;
@@ -383,7 +380,7 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-card__union svg { width: 12px; height: 12px; }
 .hoh-orbit { width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--primary) 30%, transparent); border-top-color: var(--primary); animation: hoh-spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .hoh-orbit { animation: none; } }
-.hoh-card .hoh-orbit { animation: none; } /* в карточке состояние — цвет свечения и точка, ничто не крутится */
+.hoh-subs .hoh-orbit { animation: none; } /* в карточке состояние — цвет свечения и точка, ничто не крутится */
 @keyframes hoh-spin { to { transform: rotate(360deg); } }
 .hoh-steps { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 5px 8px; color: var(--muted-foreground); font-size: 0.6875rem; line-height: 1rem; }
 .hoh-steps__bars { display: flex; flex: 1 1 5rem; min-width: 3rem; gap: 3px; }
@@ -417,8 +414,16 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-ask__where > span:first-child { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .hoh-tick { width: 12px; height: 12px; flex-shrink: 0; color: var(--success-foreground, var(--primary)); }
 .hoh-tick[data-failed] { color: var(--destructive-foreground, var(--warning)); }
-.hoh-subs { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--border); padding-top: 8px; }
-.hoh-subs__label { color: var(--muted-foreground); font-size: 0.6875rem; font-weight: 600; }
+.hoh-subs-trigger { font-variant-numeric: tabular-nums; }
+.hoh-card--plugin-creator:has(.hoh-subs-trigger) .hoh-card__title { padding-inline-end: 0; }
+html:root [data-hoh-shell] .hoh-card--plugin-creator > .hoh-card__actions:has(.hoh-subs-trigger) {
+  position: relative; inset: auto; grid-column: g3; grid-row: 1; align-self: center;
+}
+.hoh-subs {
+  display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-block: 8px 4px;
+  max-height: min(24rem, 55dvh, calc(var(--available-height) - 4rem)); overflow-y: auto; overscroll-behavior: contain;
+}
+.hoh-subs:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-sm); }
 .hoh-sub { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; min-width: 0; }
 .hoh-sub__copy { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .hoh-sub__name, .hoh-sub__step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -427,13 +432,11 @@ html.dark[data-theme-id='hoh'] [data-hoh-shell]:has([data-hoh-home-review]) [dat
 .hoh-sub__status { flex: 0 0 auto; }
 .hoh-sub__state { width: 12px; flex: 0 0 12px; text-align: center; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 700; }
 .hoh-sub__report { color: var(--muted-foreground); font-size: 0.6875rem; }
-.hoh-card .hoh-sub__report, .hoh-card .hoh-sub__report * { pointer-events: auto; }
 .hoh-sub__report summary { cursor: pointer; overflow-wrap: anywhere; }
 .hoh-sub__report summary span { color: var(--primary); font-weight: 600; }
 .hoh-sub__report pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 6px; padding: 8px; color: var(--foreground); font: inherit; }
 .hoh-sub[data-state="done"] .hoh-sub__name { color: var(--muted-foreground); }
 .hoh-orbit { flex-shrink: 0; }
-.hoh-card .hoh-sub small:not(.hoh-sub__status) { display: none; }
 /* Низкое окно: у поля ввода T3 остаётся мало места над заголовком черновика — приветствие уступает его содержимому. */
 @media (max-height: 640px) {
   body:has([data-hoh-home-body][data-busy]) [data-chat-composer-stack] > .absolute.inset-x-0.bottom-full { display: none; } /* у занятой главной места нет */
