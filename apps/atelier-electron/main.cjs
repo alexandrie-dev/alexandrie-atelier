@@ -31,6 +31,14 @@ const types = { '.js': 'text/javascript', '.css': 'text/css', '.woff': 'font/wof
 const trusted = url => url.startsWith(origin + '/');
 const send = data => { if (win && !win.isDestroyed()) win.webContents.send('atelier:event', data); };
 let win, server, views, lan, closing = false, pasteAt = -Infinity;
+let panelOnly = process.argv.includes('--atelier-skydive');
+function showAtelier() {
+  panelOnly = false;
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
 if (!build || !path.isAbsolute(build)) throw new Error('Use scripts/run-electron.sh');
 app.setName('Atelier');
 app.setPath('userData', path.join(process.env.XDG_CONFIG_HOME, 'atelier-electron'));
@@ -39,7 +47,10 @@ protocol.registerSchemesAsPrivileged(['atelier', 'hoh-preview', 'atelier-plugin'
 })));
 app.enableSandbox();
 if (!app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => { win?.restore(); win?.focus(); });
+app.on('second-instance', (_event, argv) => {
+  if (argv.includes('--atelier-skydive')) panel.toggle();
+  else showAtelier();
+});
 
 async function asset(request) {
   if (!trusted(request.url) || request.method !== 'GET') return new Response(null, { status: 403 });
@@ -112,12 +123,23 @@ async function saveExport({ filename, contents, purpose }) {
   return true;
 }
 
+const hands = require('./hands.cjs')(process.env.XDG_RUNTIME_DIR);
+
+const panel = require('./voice-panel.cjs')({ send, hands, win: () => win, root });
+if (panelOnly) panel.toggle();
+
 function fromMain(event) {
   return !closing && win && !win.isDestroyed() && event.sender === win.webContents &&
     event.senderFrame === win.webContents.mainFrame && trusted(event.senderFrame.url);
 }
 
 async function command(event, name, args) {
+  if (name === 'voice_panel' && fromMain(event)) return panel.request(args);
+  if (name === 'voice_show' && fromMain(event)) {
+    showAtelier();
+    return true;
+  }
+  if (name === 'voice_hands' && fromMain(event)) return hands.request(args);
   if (!closing && lan?.isClient(event)) return lan.clientCommand(event, name, args);
   if (!fromMain(event) || !commands.has(name) || (focused.has(name) && !win.isFocused())) throw new Error('Unavailable to this window');
   if (name.startsWith('lan_')) return lan.mainCommand(name, args);
@@ -168,6 +190,10 @@ async function launch() {
     webPreferences: { zoomFactor: readZoom(dataDir), preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false },
   });
+  win.webContents.on('render-process-gone', () => { panel.reset(); hands.clear(); });
+  win.webContents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+    if (mainFrame && !sameDocument) { panel.reset(); hands.clear(); }
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => { if (!trusted(e.url)) e.preventDefault(); });
   win.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -182,7 +208,8 @@ async function launch() {
     catch { /* Keep the in-session zoom if the profile is read-only. */ }
   });
   win.once('close', () => { views?.dispose(); lan?.dispose(); });
-  win.once('ready-to-show', () => win.show());
+  // A cold shortcut launch must keep the user's task window in front.
+  win.once('ready-to-show', () => { if (!panelOnly) win.show(); });
   server = startServer(process.env.HOH_SERVER_PATH || path.join(build, 'desktop/debug/atelier-server'), {
     notify: data => { if (data.lanClient) lan?.notify(data); else send(data); }, dialog: nativeDialog, disconnected: error => {
       if (closing) return;
@@ -213,6 +240,8 @@ app.on('window-all-closed', () => app.quit());
 app.on('before-quit', event => {
   if (closing || !server) return;
   event.preventDefault();
+  panel.reset();
+  hands.clear();
   closing = true;
   lan?.dispose();
   views?.dispose();

@@ -23,6 +23,8 @@ import { restoreWallpaper } from './hoh-screens/wallpaper';
 import { installGridCheck } from './grid/check';
 import { configureNativeProjectPicker } from './native-project-picker';
 import { installMacExternalLinks } from './external-links';
+import voiceSkill from '../../../plugins/voice-control/skills/atelier-voice-brief/SKILL.md?raw';
+import { installVoiceControl } from './voice-control/runtime';
 import { installWhisperClient } from './whisper/client';
 import { publishApprovalTheme } from '../styles/approval-theme';
 import './overlay-theme.css';
@@ -64,11 +66,13 @@ async function installLocalHost() {
     engine,
     platform,
     createLocalSettings: createHohLocalSettings,
+    voiceBrief: voiceSkill.trim() + '\n\n',
     pluginAuthoringSkill,
     pluginAuthoringGuide,
     lanSharing: Boolean(window.__TAURI_INTERNALS__),
     ...(testEngine ? { onRequest: (method: string, payload: unknown) => window.__HOH_T3_TEST_REQUESTS__?.push({ method, payload }) } : {}),
   });
+  installVoiceControl(engine);
   startUpdateChecks();
   installMacExternalLinks();
 }

@@ -985,8 +985,8 @@ impl CodexSession {
         if let Some(effort) = &self.inner.effort {
             params["effort"] = json!(effort);
         }
-        if self.inner.service_tier.as_deref() == Some("fast") {
-            params["serviceTier"] = json!("fast");
+        if let Some(tier @ ("fast" | "ultrafast")) = self.inner.service_tier.as_deref() {
+            params["serviceTier"] = json!(tier);
         }
         params
     }

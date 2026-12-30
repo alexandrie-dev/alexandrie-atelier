@@ -634,7 +634,9 @@ impl ExternalHarness for CodexHarness {
                     model: params.model,
                     effort: params.effort,
                     interaction_mode: params.interaction_mode,
-                    service_tier: params.service_tier.filter(|tier| tier == "fast"),
+                    service_tier: params
+                        .service_tier
+                        .filter(|tier| matches!(tier.as_str(), "fast" | "ultrafast")),
                     managed_delegation: params.managed_delegation,
                     resume,
                 },

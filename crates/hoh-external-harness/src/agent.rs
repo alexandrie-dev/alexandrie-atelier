@@ -471,6 +471,26 @@ fn fresh_context_message_id(event: &SessionEvent) -> Option<&str> {
         .flatten()
 }
 
+// The voice assistant owns an engine thread. Do not select by title, working
+// directory or the globally selected executor. No inference or grant on warmup.
+fn voice_codex(executor: &str, id: &str) -> bool {
+    executor == "codex"
+        && id.strip_prefix("voice-assistant-").is_some_and(|suffix| {
+            suffix.len() == 36
+                && suffix.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                })
+        })
+}
+
+const VOICE_MODEL: &str = "gpt-6.2-sol";
+const VOICE_EFFORT: &str = "low";
+const VOICE_TIER: &str = "ultrafast";
+
 impl ExternalAgent {
     pub(crate) fn new(init: NewAgent) -> Arc<ExternalAgent> {
         init.shared
@@ -895,6 +915,39 @@ impl ExternalAgent {
         // process, so settle any active subagents left in the journal by a crash.
         self.interrupt_subagents();
         let mut live: Option<LiveSession> = None;
+        if voice_codex(&self.shared.name, self.id.as_ref()) {
+            let (access, resume, ready) = {
+                let mut state = lock(&self.state);
+                state.effort = Some(VOICE_EFFORT.into());
+                state.service_tier = Some(VOICE_TIER.into());
+                (
+                    state.access,
+                    state.native.clone(),
+                    !state.closed && !state.queue_hold.held,
+                )
+            };
+            // Use the ordinary supervised launch and the existing per-agent live
+            // slot. Do not escalate, send a dummy prompt or replace a missing
+            // conversation while preparing a session in the background.
+            if ready
+                && self
+                    .policy_for(access)
+                    .is_ok_and(|policy| !access.asks() || policy.approval != ApprovalMode::Never)
+            {
+                self.model.choose(VOICE_MODEL.into());
+                let controller = AbortController::new();
+                let signal = controller.signal();
+                let id = resume.as_ref().map(|id| String::from(id.clone()));
+                tokio::select! {
+                    () = token.cancelled() => return,
+                    result = self.ensure_live(&mut live, &signal, id.as_deref()) => {
+                        if result.is_err() {
+                            self.ctx.logger().debug(format_args!("Voice preparation deferred to first request"));
+                        }
+                    }
+                }
+            }
+        }
         loop {
             let notified = self.wake.notified();
             tokio::pin!(notified);
@@ -1980,7 +2033,12 @@ impl ExternalAgent {
         };
         let selected = crate::queued_prompts::read_choice(prompt, &self.shared.name)
             .unwrap_or_else(|| self.capture_prompt_choice(prompt));
-        let choice = selected.prompt;
+        let mut choice = selected.prompt;
+        if voice_codex(&self.shared.name, self.id.as_ref()) {
+            self.model.choose(VOICE_MODEL.into());
+            choice.effort = Some(VOICE_EFFORT.into());
+            choice.service_tier = Some(VOICE_TIER.into());
+        }
         if self.shared.name == "kimi"
             && let Some(model) = choice.model
         {
@@ -1998,7 +2056,9 @@ impl ExternalAgent {
             known
         });
         let service_tier = if self.shared.name == "codex" {
-            choice.service_tier.filter(|tier| tier == "fast")
+            choice
+                .service_tier
+                .filter(|tier| matches!(tier.as_str(), "fast" | "ultrafast"))
         } else {
             None
         };
@@ -4841,6 +4901,16 @@ mod tests {
     use super::*;
     use crate::contract::DEFAULT_ACCESS;
     use hoh_llm::{MessageSource, NewUserMessage, create_user_message};
+
+    #[test]
+    fn only_dedicated_codex_voice_sessions_use_the_voice_profile() {
+        let id = "voice-assistant-8c96b68a-0803-4114-b151-0b398810b10a";
+        assert!(voice_codex("codex", id));
+        assert!(!voice_codex("claude", id));
+        assert!(!voice_codex("codex", "Джарвис"));
+        assert!(!voice_codex("codex", "voice-assistant-chat"));
+        assert!(!voice_codex("codex", &format!("{id}-other")));
+    }
 
     #[test]
     fn importing_retries_until_the_native_conversation_accepts_context() {

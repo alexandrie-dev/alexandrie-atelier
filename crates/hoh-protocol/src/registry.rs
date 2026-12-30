@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum VoiceControlParams {
+    Start {},
+    Detect { pcm: String },
+    Speak { text: String },
+    Stop {},
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum VoiceControlResult {
+    Ready {},
+    Detection { scores: Vec<f32> },
+    Audio { wav: String },
+    Stopped {},
+    Unavailable {},
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -226,6 +245,8 @@ pub enum Request {
     PluginsList(PluginListParams),
     #[serde(rename = "hoh/voice/whisper")]
     WhisperDictation(WhisperDictationParams),
+    #[serde(rename = "hoh/voice/control")]
+    VoiceControl(VoiceControlParams),
     #[serde(rename = "hoh/settings/get")]
     SettingsGet(Empty),
     #[serde(rename = "hoh/settings/set")]
@@ -356,6 +377,7 @@ impl Request {
             Self::SecretaryPropose(_) => SECRETARY_PROPOSE_METHOD,
             Self::PluginsList(_) => "hoh/plugins/list",
             Self::WhisperDictation(_) => "hoh/voice/whisper",
+            Self::VoiceControl(_) => "hoh/voice/control",
             Self::SettingsGet(_) => "hoh/settings/get",
             Self::SettingsSet(_) => "hoh/settings/set",
             Self::SecuritySummary(_) => "hoh/security/summary",
@@ -499,6 +521,7 @@ pub const REQUEST_METHODS: &[&str] = &[
     SECRETARY_PROPOSE_METHOD,
     "hoh/plugins/list",
     "hoh/voice/whisper",
+    "hoh/voice/control",
     "hoh/settings/get",
     "hoh/settings/set",
     "hoh/security/summary",
@@ -630,6 +653,7 @@ pub fn validate_params(method: &str, value: &Value) -> Result<(), String> {
         SECRETARY_PROPOSE_METHOD => admit::<SecretaryProposeParams>(value),
         "hoh/plugins/list" => admit::<PluginListParams>(value),
         "hoh/voice/whisper" => admit::<WhisperDictationParams>(value),
+        "hoh/voice/control" => admit::<VoiceControlParams>(value),
         "hoh/settings/get" => admit::<Empty>(value),
         "hoh/settings/set" => admit::<SettingsSetParams>(value),
         "hoh/security/summary" => admit::<Empty>(value),
@@ -770,6 +794,7 @@ pub fn validate_result(method: &str, value: &Value) -> Result<(), String> {
         SECRETARY_PROPOSE_METHOD => admit::<SecretaryProposeResult>(value),
         "hoh/plugins/list" => admit::<Vec<PluginInventoryItem>>(value),
         "hoh/voice/whisper" => admit::<WhisperDictationResult>(value),
+        "hoh/voice/control" => admit::<VoiceControlResult>(value),
         "hoh/settings/get" => admit::<Settings>(value),
         "hoh/settings/set" => admit::<Settings>(value),
         "hoh/security/summary" => admit::<SecuritySummary>(value),
@@ -1778,6 +1803,12 @@ pub fn schemas() -> Vec<(String, Value)> {
             schema_for!(WhisperDictationResult),
         ),
         (
+            "VoiceControl",
+            "hoh/voice/control",
+            schema_for!(VoiceControlParams),
+            schema_for!(VoiceControlResult),
+        ),
+        (
             "PluginsList",
             "hoh/plugins/list",
             schema_for!(PluginListParams),
@@ -2074,6 +2105,8 @@ enum RequestDecode {
     PluginsList(PluginListParams),
     #[serde(rename = "hoh/voice/whisper")]
     WhisperDictation(WhisperDictationParams),
+    #[serde(rename = "hoh/voice/control")]
+    VoiceControl(VoiceControlParams),
     #[serde(rename = "hoh/settings/get")]
     SettingsGet(Empty),
     #[serde(rename = "hoh/settings/set")]

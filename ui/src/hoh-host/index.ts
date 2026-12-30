@@ -30,6 +30,7 @@ export interface InstallOptions extends WireServerOptions {
   readonly platform?: EnvironmentPlatform;
   readonly createLocalSettings?: CreateHohLocalSettings;
   readonly hostname?: string;
+  readonly voiceBrief?: string;
   readonly pluginAuthoringSkill?: string;
   readonly pluginAuthoringGuide?: string;
   readonly target?: any;
@@ -39,6 +40,7 @@ export interface InstallOptions extends WireServerOptions {
 /** Start the host and put its socket and fetch in place. Returns the host and a function that undoes it. */
 export function installHohHost(options: InstallOptions) {
   const host = new HohHost({ engine: options.engine, platform: options.platform, createLocalSettings: options.createLocalSettings });
+  host.voiceBrief = options.voiceBrief ?? '';
   const server = new WireServer(host.handlers(), options);
   const matches = socketMatcher(options.hostname ?? HOH_HOSTNAME);
   const restoreSocket = installHohWebSocket(server, matches, options.target);

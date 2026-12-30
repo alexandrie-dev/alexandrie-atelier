@@ -60,6 +60,23 @@ export function retryWhisperSettings() {
   return refresh?.() ?? Promise.resolve();
 }
 
+// A shortcut can open the desktop panel before the initial engine handshake.
+// Join the in-flight refresh, including any superseding ready event.
+export function waitForWhisperSettings(signal: AbortSignal): Promise<void> {
+  const ready = () => state.status === 'ready' && !!state.serverUrl;
+  if (ready() || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      if (!signal.aborted && !ready()) return;
+      signal.removeEventListener('abort', finish);
+      listeners.delete(finish);
+      resolve();
+    };
+    signal.addEventListener('abort', finish, { once: true });
+    listeners.add(finish);
+  });
+}
+
 export function useWhisperSettings() {
   return useSyncExternalStore(
     listener => {

@@ -10,7 +10,7 @@ the installed `codex` child inherits and owns its normal authentication environm
 ## Turn settings and lifecycle
 
 The host captures Codex's `reasoningEffort` and `serviceTier` with the accepted prompt. The adapter
-forwards the effort unchanged and forwards `serviceTier` only when it is `fast`; `default` and
+forwards the effort unchanged and forwards `serviceTier` only for `fast` or `ultrafast`. `default` and
 unrecognized tiers are omitted. These are camel-case `turn/start` fields, matching this app-server
 adapter's request contract.
 

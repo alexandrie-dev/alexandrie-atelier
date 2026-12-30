@@ -1033,6 +1033,15 @@ fn plugin_inventory_is_a_typed_read_for_the_main_window() {
 }
 
 #[test]
+fn voice_control_requires_local_main_window_and_typed_payloads() {
+    let method = "hoh/voice/control";
+    let params = json!({"action":"speak", "text":"Готово"});
+    assert!(bridge::check_main("main", method, &params).is_ok());
+    assert!(bridge::check_main("other", method, &params).is_err());
+    assert!(bridge::check_main("main", method, &json!({"action":"start","command":"sh"})).is_err());
+}
+
+#[test]
 fn whisper_dictation_is_typed_and_main_window_only() {
     let method = "hoh/voice/whisper";
     let settings = json!({"action": "getSettings"});

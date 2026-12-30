@@ -1,3 +1,5 @@
+import { VoiceControls } from '../voice-control/Controls';
+import { lanAddress } from './LanAccessSettings';
 import type { VoiceShortcutMode } from '@t3tools/contracts';
 import { useGT } from 'gt-react';
 import { RefreshCwIcon } from 'lucide-react';
@@ -107,6 +109,7 @@ export function VoiceSettingsPanel() {
           }
         />
       </SettingsSection>
+      {!lanAddress() && <VoiceControls microphoneId={microphoneId} />}
       <WhisperSetting />
     </SettingsPageContainer>
   );

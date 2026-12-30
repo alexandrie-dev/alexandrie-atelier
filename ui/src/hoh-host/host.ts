@@ -1,3 +1,5 @@
+import { assistantDraft, assistantId, assistantModel } from './voice-assistant.ts';
+import { computerBrief } from './hands.ts';
 // The HoH host: T3's server methods (WsRpcGroup) answered by the HoH engine.
 // Handshake: server.getConfig / subscribeServerConfig / probe / getSettings / updateSettings.
 // Chats: orchestration.subscribeShell (the list), subscribeThread / getThreadProjection (one chat),
@@ -1108,7 +1110,104 @@ export class HohHost {
     return false;
   }
 
+  private openingAssistant?: Promise<ThreadModel>;
+
+  private async assistantThread(signal: AbortSignal): Promise<ThreadModel> {
+    await this.start();
+    if (!this.sessionsKnown) await this.loadSessions();
+    signal.throwIfAborted();
+    if (!this.sessionsKnown || !this.voiceListener || this.engineReconnecting || this.stopped)
+      throw new Error('Voice assistant unavailable');
+    const saved = [...this.threads.values()].filter(thread => assistantId(thread.id) &&
+      thread.archivedAt === null && !this.deletedThreads.has(thread.id) && !this.deletingThreads.has(thread.id))
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (saved) {
+      const loaded = await this.loaded(saved.id);
+      if (!loaded || loaded !== saved || loaded.executor !== 'codex' || loaded.sideChat || loaded.pluginCreator)
+        throw new Error('Cannot resume assistant');
+      return loaded;
+    }
+    // Never use a matching user-chosen title as a routing key.
+    const id = 'voice-assistant-' + crypto.randomUUID();
+    return this.createThread(id, 'Джарвис', assistantModel, undefined, HOH_PROJECT_ID, CODEX_INSTANCE_ID, 'default', false);
+  }
+
+  private voiceListener?: (entry: HomeEntry, reply: string | null) => void;
+  voiceBrief = '';
+
+  private announceVoice(thread: ThreadModel) {
+    if (!this.voiceListener) return;
+    const entry = this.home.entry(thread.id);
+    if (entry && !entry.pluginCreator && !isSecretaryThreadId(entry.id)) {
+      this.voiceListener(entry, thread.lastCompletedAssistantReply());
+    }
+  }
+
   readonly home = {
+    listenVoice: (listener: (entry: HomeEntry, reply: string | null) => void) => {
+      this.voiceListener = listener;
+      return () => { if (this.voiceListener === listener) this.voiceListener = undefined; };
+    },
+    voiceAssistant: async (signal: AbortSignal): Promise<HomeEntry> => {
+      const pending = this.openingAssistant ??= this.assistantThread(signal);
+      try {
+        const thread = await pending;
+        signal.throwIfAborted();
+        if (!this.voiceListener || !this.sessionVisible(thread.id) || thread.archivedAt !== null)
+          throw new Error('Assistant no longer available');
+        return this.homeEntry(thread) ?? assistantDraft(thread.id, thread.titleText(), thread.projectId);
+      } finally {
+        if (this.openingAssistant === pending) this.openingAssistant = undefined;
+      }
+    },
+    voiceHistory: async (id: string, signal: AbortSignal) => {
+      const thread = await this.loaded(id);
+      signal.throwIfAborted();
+      if (!this.voiceListener || !thread || !this.home.entry(id) || thread.pluginCreator ||
+          isSecretaryThreadId(id) || assistantId(id) || thread.sideChat) return null;
+      return thread.voiceHistory();
+    },
+    voiceStop: async (id: string) => {
+      const thread = this.threads.get(id);
+      if (thread && assistantId(id) && thread.executor === 'codex') await this.cancel(thread, undefined, true);
+    },
+    voiceSteer: async (target: HomeEntry, text: string, signal: AbortSignal, grant: string) => {
+      const thread = this.threads.get(target.id);
+      if (!this.voiceListener || !assistantId(target.id) || !thread || thread.executor !== 'codex' ||
+          this.home.entry(target.id)?.turnOrdinal !== target.turnOrdinal || target.request) return false;
+      const targetMessageId = thread.activeNativeSteeringTarget();
+      if (!targetMessageId) return false;
+      const messageId = crypto.randomUUID();
+      signal.throwIfAborted();
+      await this.send(thread, this.stopGeneration, messageId, text, [], undefined, undefined, undefined, undefined, false, signal, grant);
+      signal.throwIfAborted();
+      if (thread.activeNativeSteeringTarget() !== targetMessageId) return false;
+      const result = await this.engine.request('session/queue/steer', {
+        commandId: crypto.randomUUID(), sessionId: target.id, messageId, targetMessageId,
+      });
+      return result?.steered === true;
+    },
+    voiceMessage: async (target: HomeEntry, text: string, signal: AbortSignal, grant?: string) => {
+      const generation = this.stopGeneration;
+      const thread = await this.loaded(target.id);
+      signal.throwIfAborted();
+      const entry = this.home.entry(target.id) ?? (thread && assistantId(thread.id) && thread.executor === 'codex' &&
+        thread.archivedAt === null && !thread.hasAcceptedPrompt() && !thread.sideChat && !thread.pluginCreator
+        ? assistantDraft(thread.id, thread.titleText(), thread.projectId) : null);
+      if (!this.voiceListener || !thread || !entry || entry.turnOrdinal !== target.turnOrdinal ||
+          entry.request?.id !== target.request?.id || entry.pluginCreator || isSecretaryThreadId(entry.id)) return false;
+      if (grant && (thread.executor !== 'codex' || entry.request || entry.state === 'working')) return false;
+      if (entry.request) {
+        const question = this.questions.get(entry.request.id);
+        if (entry.request.kind !== 'question' || question?.sessionId !== target.id ||
+            question.questions.length !== 1 || question.questions[0].intent) return false;
+        await this.respondImmediately(target.id, { requestId: entry.request.id, answers: { [question.questions[0].id]: text } });
+        this.flush();
+      } else {
+        await this.send(thread, generation, crypto.randomUUID(), text, [], undefined, undefined, undefined, undefined, false, signal, grant);
+      }
+      return true;
+    },
     version: () => this.homeVersion,
     canAttachToQuestion: (threadId: string, requestId: string) => {
       const question = this.questions.get(requestId);
@@ -1314,10 +1413,11 @@ export class HohHost {
       return true;
     },
     /** A new chat with this first message, in the project (or "No project"); returns its id. */
-    start: async (message: string, projectId?: string) => {
+    start: async (message: string, projectId?: string, signal?: AbortSignal) => {
       await this.start();
+      signal?.throwIfAborted();
       const threadId = 'thread-' + (globalThis.crypto?.randomUUID?.() ?? this.now().toString(36));
-      await this.launch({ threadId, commandId: 'home-' + threadId, projectId: projectId ?? HOH_PROJECT_ID, initialMessage: { messageId: 'msg-' + threadId, text: message, attachments: [] } });
+      await this.launch({ threadId, commandId: 'home-' + threadId, projectId: projectId ?? HOH_PROJECT_ID, initialMessage: { messageId: 'msg-' + threadId, text: message, attachments: [] } }, signal);
       return threadId;
     },
   };
@@ -1631,6 +1731,7 @@ export class HohHost {
         for (const entry of journalFiles(message.content)) this.fileReferences.set(entry.file.id, entry);
       }
     }
+    thread.voiceBrief = this.voiceBrief;
     return thread.applyEvent(event, acceptTitle, live);
   }
 
@@ -3209,6 +3310,16 @@ export class HohHost {
             journal.watermarks.push({ index: journal.notifications.length, seq: params.event.seq });
           }
           journal.notifications.push({ notification, at });
+          // A live completion can arrive before an unopened chat has loaded.
+          // Its journal replay normally suppresses all speech, including live
+          // notifications merged into the replay. Only surface this new end.
+          const listener = this.voiceListener;
+          if (listener && notification.method === 'session.event' && params.event?.type === 'turn/end'
+              && this.sessionVisible(thread.id) && thread.archivedAt === null) {
+            void this.replayJournal(thread, journal).then(() => {
+              if (this.voiceListener === listener && this.currentJournal(thread, journal)) this.announceVoice(thread);
+            }).catch(() => { /* Never announce a reply from an incomplete history. */ });
+          }
           if (!journal.pending && !thread.loaded) {
             this.peeked.delete(thread.id);
             this.schedulePeekToday();
@@ -3263,7 +3374,10 @@ export class HohHost {
         if (thread && params.event?.type === 'turn/start') void this.refreshThreadMode(thread);
         // The end of a turn reaches the thread list at once: the sidebar's "Working" must not wait for the next change.
         if (!replaying && thread && (eventType === 'turn/end' || eventType === 'plugin:external-harness/kimi-inbox-cancelled')) this.flush();
-        if (!replaying && thread && eventType === 'turn/end') this.checkSessionDurability(thread);
+        if (!replaying && thread && eventType === 'turn/end') {
+          this.checkSessionDurability(thread);
+          this.announceVoice(thread);
+        }
         if (thread && params.event?.type === 'working-directory/change') {
           this.placeByFolder(thread);
           if (thread.cwd) this.settleLocalImageContext(thread.id, thread);
@@ -3307,6 +3421,7 @@ export class HohHost {
         if (thread.approvalPending(params, at, journal !== undefined)) {
           journal?.notifications.push({ requestId: params.approvalId });
           this.changed(thread.id);
+          if (!replaying) this.announceVoice(thread);
         }
         return;
       }
@@ -3386,6 +3501,7 @@ export class HohHost {
     if (thread.questionAsked(question, this.now(), journal !== undefined)) {
       journal?.notifications.push({ requestId: question.requestId });
       this.changed(thread.id);
+      this.announceVoice(thread);
     }
     if (question.generation === undefined || question.questions.some(item => item.intent)) return;
     // Older engines still serve text questions and simply lack this request.
@@ -4347,24 +4463,31 @@ export class HohHost {
           throw new Error('This draft already has a worktree. Select it before resuming the draft.');
         }
         const worktree = workspaceStrategy ? await this.prepareThreadWorktree(threadId, folder, workspaceStrategy) : null;
-        if (lan) {
-          const access: ExecutorAccessGetResult = await this.engine.request('hoh/executor/access/get', { executor });
-          const persisted = await this.readSessionSummary(threadId);
-          lan.throwIfAborted();
-          if (persisted || this.threads.has(threadId)) throw new Error('This chat already exists. Open it to continue.');
-          if (access.selected.executor !== executor || access.selected.model !== chosenModel) {
-            throw new Error('Choose a different agent or model on the host before starting this chat.');
+        const previous = assistantId(threadId) ? { executor: this.selectedExecutor, model: this.selectedModel } : null;
+        const directory = await (async () => {
+          try {
+            if (lan) {
+              const access: ExecutorAccessGetResult = await this.engine.request('hoh/executor/access/get', { executor });
+              const persisted = await this.readSessionSummary(threadId);
+              lan.throwIfAborted();
+              if (persisted || this.threads.has(threadId)) throw new Error('This chat already exists. Open it to continue.');
+              if (access.selected.executor !== executor || access.selected.model !== chosenModel) {
+                throw new Error('Choose a different agent or model on the host before starting this chat.');
+              }
+              if (folder && (this.folders.get(folder.id) !== folder || folder.archivedAt !== null)) {
+                throw new Error('This project is unavailable.');
+              }
+            } else {
+              await this.applyModelLocked(executor, chosenModel);
+            }
+            // working-directory/get creates the SDK session. Keep select → create → binding check →
+            // per-session access under this lock: the engine's global selection must not be changed by
+            // another Claude/Codex launch in between.
+            return await this.engine.request('session/working-directory/get', { sessionId: threadId });
+          } finally {
+            if (previous) await this.applyModelLocked(previous.executor, previous.model ?? undefined);
           }
-          if (folder && (this.folders.get(folder.id) !== folder || folder.archivedAt !== null)) {
-            throw new Error('This project is unavailable.');
-          }
-        } else {
-          await this.applyModelLocked(executor, chosenModel);
-        }
-        // working-directory/get creates the SDK session. Keep select → create → binding check →
-        // per-session access under this lock: the engine's global selection must not be changed by
-        // another Claude/Codex launch in between.
-        const directory = await this.engine.request('session/working-directory/get', { sessionId: threadId });
+        })();
         lan?.throwIfAborted();
         this.resumedSessions.add(threadId);
         this.setWorkspaceRoot(directory?.cwd);
@@ -4967,13 +5090,13 @@ export class HohHost {
    * Send the staged attachments and prompt. The engine admits the bytes to its attachment store
    * before giving the prompt to the selected harness.
    */
-  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal) {
+  private async send(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown = [], interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal, grant?: string) {
     if (!thread.builtin) await this.requireAccess();
     if (!this.sessionAccessKnown.has(thread.id)) await this.notificationAccess.get(thread.id);
     if ((this.threadStopGenerations.get(thread) ?? 0) > stopGeneration) {
       throw new Error('The prompt was cancelled before sending.');
     }
-    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext, lan);
+    return this.submitPrompt(thread, stopGeneration, messageId, text, attachments, interactionMode, context, edit, selection, freshContext, lan, grant);
   }
 
   private async promptContext(reference: ChatContextReference, limit: number) {
@@ -5102,7 +5225,7 @@ export class HohHost {
     this.changed(thread.id);
   }
 
-  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal) {
+  private async submitPrompt(thread: ThreadModel, stopGeneration: number, messageId: string, text: string, attachments: unknown, interactionMode?: T3InteractionMode, context?: { records?: unknown }, edit?: PreparedMessageEdit, selection: { model: string; options?: ThreadModel['options'] } = { model: thread.model, options: thread.options }, freshContext = false, lan?: AbortSignal, grant?: string) {
     if (this.deletingThreads.has(thread.id) || this.deletedThreads.has(thread.id) || this.threads.get(thread.id) !== thread)
       throw new Error('This chat is being deleted or was deleted.');
     this.requireWorktreeAvailable(thread.worktree);
@@ -5130,7 +5253,10 @@ export class HohHost {
     }
     const openingTitle = edit ? undefined : this.persistOpeningChatTitle(thread);
     const commandFolder = folderPath(thread.cwd) || (thread.projectId === HOH_PROJECT_ID ? this.workspaceRoot : '');
-    const prompt = (edit?.authoringPrefix ?? this.secretaryContexts.get(thread.id)?.prefix ?? '') + skillsAsCommands(
+    const brief = this.voiceListener && !thread.pluginCreator && !isSecretaryThreadId(thread.id) &&
+      !edit && !/^\s*[/\$]/.test(expanded.text) && !this.pluginAuthoringPrefixes.some(prefix => expanded.text.startsWith(prefix))
+      ? this.voiceBrief : '';
+    const prompt = brief + (grant ? computerBrief(grant) : '') + (edit?.authoringPrefix ?? this.secretaryContexts.get(thread.id)?.prefix ?? '') + skillsAsCommands(
       expanded.text,
       this.skillsByFolder.get(`${thread.executor}\0${commandFolder}`) ?? new Set(),
       thread.executor,
@@ -5174,8 +5300,9 @@ export class HohHost {
     // changed content. That makes explicit retry safe for Kimi too, without an automatic resend.
     const retryable = edit === undefined;
     try {
-      const effort = thread.executor === 'claude' ? effortOf(selection.model, selection.options) : codexEffortOf(selection.options);
-      const serviceTier = thread.executor === 'codex' ? codexServiceTierOf(selection.options) : null;
+      const assistant = thread.executor === 'codex' && assistantId(thread.id);
+      const effort = assistant ? 'low' : thread.executor === 'claude' ? effortOf(selection.model, selection.options) : codexEffortOf(selection.options);
+      const serviceTier = assistant ? 'ultrafast' : thread.executor === 'codex' ? codexServiceTierOf(selection.options) : null;
       const request = {
         sessionId: thread.id,
         ...(retryable ? { messageId } : {}),
@@ -5183,7 +5310,7 @@ export class HohHost {
         ...(expanded.presentation ? { promptPresentation: expanded.presentation } : {}),
         ...(freshContext ? { freshContext: true } : {}),
         ...(memoryScope === undefined ? {} : { memoryScope }),
-        ...(!thread.builtin ? { executorModel: selection.model } : {}),
+        ...(!thread.builtin ? { executorModel: assistant ? assistantModel : selection.model } : {}),
         hohStopGeneration: { source: this.kimiPromptSource, generation: stopGeneration, runId: `run-${messageId}` },
         interactionMode: requestedInteraction,
         ...(kimi ? {

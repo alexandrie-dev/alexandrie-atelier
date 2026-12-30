@@ -40,6 +40,8 @@ test('microphone list ignores older device replies and asks for no access on mou
       preferredMicrophoneId: () => '',
       rememberMicrophones: (order, devices) => [...order, ...devices.map(device => ({ kind: 'device', ...device }))],
     },
+    '../voice-control/Controls': { VoiceControls: 'voice-controls' },
+    './LanAccessSettings': { lanAddress: () => undefined },
     './whisper/WhisperSetting': { WhisperSetting: 'whisper-setting' },
   }, { __globals: { navigator: { mediaDevices: {
       enumerateDevices: async () => { accessRequests++; return []; },
@@ -87,6 +89,8 @@ test('microphone list distinguishes a confirmed empty result from an enumeration
       preferredMicrophoneId: () => '',
       rememberMicrophones: order => order,
     },
+    '../voice-control/Controls': { VoiceControls: 'voice-controls' },
+    './LanAccessSettings': { lanAddress: () => undefined },
     './whisper/WhisperSetting': { WhisperSetting: 'whisper-setting' },
     }, { __globals: { navigator: { mediaDevices: { addEventListener() {}, removeEventListener() {} } } } });
   };

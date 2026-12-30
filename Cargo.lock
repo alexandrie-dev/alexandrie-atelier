@@ -1122,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "hoh-loader",
  "hoh-plugin-turn-note",
+ "hoh-plugin-voice-control",
  "hoh-plugin-whisper-dictation",
 ]
 
@@ -2511,6 +2512,17 @@ dependencies = [
  "hoh-session",
  "hoh-system-prompt",
  "hoh-tools",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "hoh-plugin-voice-control"
+version = "0.1.0"
+dependencies = [
+ "hoh-kernel",
+ "hoh-protocol",
+ "hoh-sdk-jsonrpc-server",
  "serde_json",
  "tokio",
 ]

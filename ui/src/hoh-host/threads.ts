@@ -1,3 +1,4 @@
+import { computerAction, withoutComputerBrief } from './hands.ts';
 // One HoH chat as a T3 thread. The engine's session events (the same ones the current window reads:
 // ui/src/screens/chat/projection.mjs) are folded into T3's `OrchestrationV2ThreadProjection` and
 // `OrchestrationV2ThreadShell` (packages/contracts/src/orchestrationV2.ts), in their encoded JSON form.
@@ -303,6 +304,7 @@ export interface HomeEntry {
   /** Stable across replay: runs are rebuilt in the same order even when their message ids change after a restart. */
   turnOrdinal: number;
   startedAt: number; doneAt: number | null;
+  computerAction?: string;
   steps: { done: number; total: number };
   /** Home-only action: a completed executor turn still needs the person's sign-off. */
   canComplete?: boolean;
@@ -403,6 +405,7 @@ export class ThreadModel {
   /** Last complete journal projection, kept for Home while a cold chat is being read. */
   homeProjectStats?: HomeProjectStats;
   pluginAuthoringPrefixes: readonly string[] = [];
+  voiceBrief = '';
   pluginCreator?: boolean;
   /** The folder the chat works in, as its history records it (`working-directory/change`); null until known. */
   cwd: string | null = null;
@@ -937,6 +940,7 @@ export class ThreadModel {
   }
 
   private addUserMessage(messageId: string, value: string, at: number, attachments: ShownAttachment[] = [], queued = false, context?: readonly LocalContextRecord[], freshContext = false, internal = false) {
+    if (!internal && this.voiceBrief && value.startsWith(this.voiceBrief)) value = withoutComputerBrief(value.slice(this.voiceBrief.length));
     if (!internal && isSecretaryThreadId(this.id)) {
       const prefix = readSecretaryPromptPrefix(value);
       if (prefix) value = value.slice(prefix.length);
@@ -2539,6 +2543,11 @@ export class ThreadModel {
   private modelSelection() { return { instanceId: this.instanceId(), model: this.bindingKnown ? this.model : 'unknown', ...(this.options?.length ? { options: this.options } : {}) }; }
   titleText() { return nonBlank(this.title, 'New chat'); }
 
+  voiceHistory() {
+    return this.messages.filter(m => !m.streaming && (m.role === 'user' || m.role === 'assistant'))
+      .map(({ role, text }) => ({ role, text }));
+  }
+
   lastCompletedAssistantReply(): string | null {
     const run = this.runs.at(-1);
     if (run?.status !== 'completed') return null;
@@ -2940,6 +2949,9 @@ export class ThreadModel {
     const calls = [...(this.itemsByRun.get(run.id) ?? [])].filter(item => STEP_TYPES.has(item.type));
     const roots = calls.filter(item => item.parentItemId === null);
     const steps = roots.filter(item => !isSubagentCall(item));
+    const activeStep = this.id.startsWith('voice-assistant-') && steps.findLast(
+      item => item.status === 'running' || item.status === 'waiting');
+    const action = activeStep && computerAction({ toolName: text(activeStep.toolName), input: activeStep.input });
     const agents: HomeAgent[] = roots.filter(isSubagentCall).map(item => {
       const input = record(item.input);
       const kind = text(input.subagent_type) || 'general-purpose';
@@ -2996,6 +3008,7 @@ export class ThreadModel {
       state: pending && waitingItem ? 'waiting' : open ? (pending ? 'waiting' : 'working') : run.status === 'completed' ? 'done' : 'ended',
       turnOrdinal: run.ordinal,
       startedAt: run.startedAt ?? run.requestedAt, doneAt: run.completedAt,
+      ...(action ? { computerAction: action } : {}),
       steps: { done: steps.filter(item => item.status !== 'running' && item.status !== 'waiting').length, total: steps.length }, agents,
       ...(interrupted ? { interrupted: true } : {}),
       ...(stopped ? { stopped: true } : {}),

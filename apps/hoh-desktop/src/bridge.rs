@@ -77,6 +77,7 @@ pub const WINDOW_METHODS: &[&str] = &[
     "hoh/model/key/set",
     "hoh/plugins/list",
     "hoh/voice/whisper",
+    "hoh/voice/control",
     "hoh/settings/get",
     "hoh/settings/set",
     "hoh/settings/rules/set",

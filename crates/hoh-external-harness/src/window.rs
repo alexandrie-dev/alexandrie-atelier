@@ -310,7 +310,7 @@ impl Plugin for ExternalHarnessWindowPlugin {
                 let service_tier = params
                     .get("serviceTier")
                     .and_then(Value::as_str)
-                    .filter(|tier| *tier == "fast")
+                    .filter(|tier| matches!(*tier, "fast" | "ultrafast"))
                     .map(str::to_owned);
                 choices.note_prompt(session, message, effort, model, service_tier);
                 let interaction = match params.get("interactionMode") {

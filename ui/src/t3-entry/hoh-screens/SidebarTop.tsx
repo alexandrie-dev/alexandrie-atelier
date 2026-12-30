@@ -1,3 +1,4 @@
+import { VoiceButton } from '../voice-control/Controls';
 import { useLayoutEffect, useRef } from 'react';
 import { HomeIcon, ChartNoAxesColumnIcon, LayoutDashboardIcon, MessagesSquareIcon, PanelRightIcon, PuzzleIcon, SquarePenIcon, WrenchIcon } from 'lucide-react';
 import { useLocation, useNavigate } from '@tanstack/react-router';
@@ -105,6 +106,7 @@ export function SidebarTop(props: SidebarThreadHeaderProps) {
           <span data-hoh-rail-label="">New chat</span>
           {newThreadShortcutLabel ? <kbd className="hoh-side__kbd" data-hoh-rail-label="">{newThreadShortcutLabel}</kbd> : null}
         </SidebarMenuButton>
+        {!lan && <VoiceButton />}
         {!lan && <SessionImport onOpen={(threadId) => {
           pages.close();
           if (isMobile) setOpenMobile(false);

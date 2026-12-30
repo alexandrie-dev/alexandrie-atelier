@@ -4743,6 +4743,63 @@ async fn a_retry_after_failed_turn_open_keeps_the_accepted_messages_access() {
 }
 
 #[tokio::test]
+async fn voice_codex_prepares_one_process_without_a_turn_and_reuses_it() {
+    struct VoiceHarness(StdioHarness);
+
+    impl ExternalHarness for VoiceHarness {
+        fn discover(&self) -> BoxFuture<'static, HarnessResult<Discovery>> {
+            self.0.discover()
+        }
+
+        fn effort_levels(&self) -> &'static [&'static str] {
+            &["low"]
+        }
+
+        fn start_or_resume(&self, params: StartParams) -> BoxFuture<'static, HarnessResult<Started>> {
+            assert_eq!(params.model.as_deref(), Some("gpt-6.2-sol"));
+            assert_eq!(params.effort.as_deref(), Some("low"));
+            assert_eq!(params.service_tier.as_deref(), Some("ultrafast"));
+            self.0.start_or_resume(params)
+        }
+    }
+
+    let dirs = dirs();
+    let env = env(&dirs).await;
+    let harness = StdioHarness::new(StdioHarnessConfig::new(ProcessSpec {
+        program: PathBuf::from(STUB),
+        args: vec!["--state".into(), dirs.state.to_str().unwrap().into()],
+        ..ProcessSpec::default()
+    }));
+    let _registration = env
+        .harnesses
+        .register(&env.ctx, "codex", Arc::new(VoiceHarness(harness)))
+        .unwrap();
+    let options = || AgentOptions {
+        provider: Some(Live::Value("codex".into())),
+        ..env.options()
+    };
+    let ordinary = env.create_with("normal-chat", options()).await;
+    let id = "voice-assistant-8c96b68a-0803-4114-b151-0b398810b10a";
+    let agent = env.create_with(id, options()).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while bindings(&agent).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("voice session should connect before its first prompt");
+    assert!(of_type(&agent, "turn/start").is_empty());
+    assert_eq!(agent.model().current().unwrap().model, "gpt-6.2-sol");
+    assert_eq!(ordinary.model().current().unwrap().model, "stub-small");
+    assert_eq!(counter(&dirs, "starts"), 1);
+    turn(&agent, "hello").await;
+    turn(&agent, "hello").await;
+    assert_eq!(counter(&dirs, "starts"), 1);
+    assert_eq!(last_answer(&agent), "Hello from native-1 turn 2");
+    env.close().await;
+}
+
+#[tokio::test]
 async fn slow_codex_title_route_proof_is_recorded_in_the_background() {
     let dirs = dirs();
     let env = env(&dirs).await;

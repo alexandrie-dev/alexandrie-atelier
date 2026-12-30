@@ -14,6 +14,7 @@ export interface HohHostOptions {
   readonly engine: HohEngineLike;
   readonly platform?: import('../hoh-host/config').EnvironmentPlatform;
   readonly createLocalSettings?: import('./local-settings').CreateHohLocalSettings;
+  readonly voiceBrief?: string;
   readonly pluginAuthoringSkill?: string;
   readonly pluginAuthoringGuide?: string;
   readonly lanSharing?: boolean;

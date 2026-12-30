@@ -2085,11 +2085,21 @@ async fn every_mode_is_present_on_thread_and_first_turn() {
 
 #[tokio::test]
 async fn a_future_model_effort_is_forwarded_without_a_hard_coded_allowlist() {
+    check_turn_settings("super-high", "fast", Some("fast")).await;
+}
+
+#[tokio::test]
+async fn codex_forwards_ultrafast_and_omits_unknown_speed() {
+    check_turn_settings("low", "ultrafast", Some("ultrafast")).await;
+    check_turn_settings("low", "unknown", None).await;
+}
+
+async fn check_turn_settings(effort: &str, tier: &str, expected: Option<&str>) {
     let temp = TempDir::new().unwrap();
     let (harness, log) = harness(&temp, "future-effort");
     let mut params = start_params(&temp, None);
-    params.effort = Some("super-high".into());
-    params.service_tier = Some("fast".into());
+    params.effort = Some(effort.into());
+    params.service_tier = Some(tier.into());
     let mut started = harness
         .start_with_access(params, AccessMode::Confirm)
         .await
@@ -2120,11 +2130,11 @@ async fn a_future_model_effort_is_forwarded_without_a_hard_coded_allowlist() {
         .unwrap();
     assert_eq!(
         turn.pointer("/params/effort").and_then(Value::as_str),
-        Some("super-high")
+        Some(effort)
     );
     assert_eq!(
         turn.pointer("/params/serviceTier").and_then(Value::as_str),
-        Some("fast")
+        expected
     );
 }
 

@@ -11369,3 +11369,209 @@ for (const initialBinding of ['pending', 'failed', 'empty', 'unavailable']) {
     assert.deepEqual(session.chatTitle, { kind: 'manual', title: 'Workspace selection' });
   });
 }
+
+test('voice control delivers a live completion, keeps the full reply, and can send to the same turn', async () => {
+  const engine = new FakeEngine();
+  const { host, client } = connect(engine);
+  const id = 'voice-chat';
+  host.voiceBrief = 'Voice instruction\n\n';
+  const events = [];
+  const off = host.home.listenVoice((entry, reply) => events.push({ entry, reply }));
+  await client.call('orchestration.launchThread', {
+    commandId: 'voice-command', threadId: id, projectId: 'hoh-project', title: 'Voice',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-sonnet' }, runtimeMode: 'approval-required', interactionMode: 'default',
+    initialMessage: { messageId: 'start-voice', text: 'Проверь', attachments: [] },
+  });
+  const reply = 'Всё готово.\n\nПодробный отчёт.';
+  await finishTitleTurn(engine, id, reply);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].reply, reply);
+  assert.deepEqual((await host.home.voiceHistory(id, new AbortController().signal)).map(m => m.text), ['Проверь', reply]);
+  const target = events[0].entry;
+  const signal = new AbortController().signal;
+  assert.equal(await host.home.voiceMessage({ ...target, turnOrdinal: -1 }, 'Пропусти', signal), false);
+  assert.equal(await host.home.voiceMessage(target, 'Уточни', signal), true);
+  assert.deepEqual(engine.requests.filter(e => e.method === 'session/prompt').map(e => e.params.contentBlocks.at(-1).text),
+    ['Voice instruction\n\nПроверь', 'Voice instruction\n\nУточни']);
+  off();
+  assert.equal(await host.home.voiceMessage(host.home.entry(id), 'Пропусти', signal), false);
+});
+
+test('voice control answers only the current ordinary question and cannot grant approvals', async () => {
+  const engine = new FakeEngine();
+  const id = 'voice-question';
+  engine.seed(id, 'Q', [['user/message', { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'спроси меня' }] }]]);
+  const { host, client } = connect(engine);
+  const events = [];
+  const off = host.home.listenVoice(entry => events.push(entry));
+  const thread = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await thread.until(value => value.kind === 'snapshot');
+  assert.equal(events.length, 0);
+  engine.askQuestion({ requestId: 'q-voice', sessionId: id, questions: [{ id: 'name', question: 'Имя?' }] });
+  await thread.until(value => value.kind === 'snapshot' && value.projection.runtimeRequests.some(r => r.kind === 'user_input'));
+  const signal = new AbortController().signal;
+  assert.equal(await host.home.voiceMessage(events[0], 'Вася', signal), true);
+  assert.deepEqual(engine.answers.at(-1).answer, { answers: [{ id: 'name', selected: [], custom: 'Вася' }] });
+  assert.equal(await host.home.voiceMessage(events[0], 'Уже поздно', signal), false);
+  engine.askApproval(id, 'voice-approval', 'Approve?');
+  await tick(5);
+  assert.equal(events.at(-1).request.kind, 'approval');
+  assert.equal(await host.home.voiceMessage(events.at(-1), 'Да', signal), false);
+  assert.equal(engine.decisions.length, 0);
+  off();
+});
+
+test('only an explicitly granted Codex voice turn receives the local desktop instructions', async () => {
+  const engine = new FakeEngine();
+  const { host, client } = connect(engine);
+  const id = 'voice-hands';
+  host.voiceBrief = 'Voice instruction\n\n';
+  const off = host.home.listenVoice(() => {});
+  await client.call('orchestration.launchThread', {
+    commandId: 'voice-hands-command', threadId: id, projectId: 'hoh-project', title: 'Voice',
+    modelSelection: { instanceId: 'codex', model: 'gpt-6-sol' }, runtimeMode: 'approval-required', interactionMode: 'default',
+    initialMessage: { messageId: 'hands-start', text: 'Проверь', attachments: [] },
+  });
+  await finishTitleTurn(engine, id, 'Готово.');
+  const signal = new AbortController().signal;
+  const grant = '22479d16-0ce3-460f-94d6-e1f948b77aef';
+  const task = 'Управляй компьютером, нажми Применить.';
+  assert.equal(await host.home.voiceMessage(host.home.entry(id), task, signal, grant), true);
+  const prompts = engine.requests.filter(e => e.method === 'session/prompt').map(e => e.params.contentBlocks.at(-1).text);
+  assert.equal(prompts[0], 'Voice instruction\n\nПроверь');
+  const normal = engine.requests.filter(e => e.method === 'session/prompt').at(-1).params;
+  assert.equal(normal.executorModel, 'gpt-6-sol');
+  assert.equal(normal.serviceTier, undefined);
+  assert.ok(prompts.at(-1).includes('[niri-hands grant=' + grant + ']'));
+  assert.match(prompts.at(-1), /playing: nothing/);
+  assert.match(prompts.at(-1), /queued/);
+  assert.match(prompts.at(-1), /held/);
+  const { withoutComputerBrief } = await import('../../src/hoh-host/hands.ts');
+  assert.equal(withoutComputerBrief(prompts.at(-1).slice(host.voiceBrief.length)), task);
+  assert.ok(prompts.at(-1).endsWith(task));
+  off();
+});
+
+test('voice corrections steer the same running Codex task with fresh desktop instructions', async t => {
+  const engine = new FakeEngine({ access: { mode: 'confirm', selected: { executor: 'codex', model: 'gpt-6-sol' } } });
+  const id = 'voice-assistant-' + crypto.randomUUID();
+  const message = { id: 'active', content: [{ type: 'text', text: 'Открой документ' }], source: { kind: 'user', atelierQueuedUser: true } };
+  engine.seed(id, 'Джарвис', [
+    ['plugin:external-harness/session', { harness: 'codex', model: 'gpt-6-sol' }],
+    ['plugin:external-harness/queued-user', { sessionId: id, message }],
+    ['turn/start', { turn: 1 }],
+    ['user/message', message],
+    ['plugin:external-harness/steering-ready', { sessionId: id, messageId: message.id, turn: 1 }],
+  ]);
+  const calls = [];
+  const original = engine.request.bind(engine);
+  engine.request = async (method, params) => {
+    if (method === 'session/prompt') {
+      calls.push(params);
+      return { messageId: params.messageId };
+    }
+    if (method === 'session/queue/steer') {
+      calls.push(params);
+      return { steered: true };
+    }
+    return original(method, params);
+  };
+  const { host, client } = connect(engine);
+  const off = host.home.listenVoice(() => {});
+  t.after(() => { off(); client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', { threadId: id });
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitStatus(id, 'running');
+  const entry = host.home.entry(id);
+  const signal = new AbortController().signal;
+  const marker = '00000000-0000-0000-0000-000000000001';
+  assert.equal(await host.home.voiceSteer({ ...entry, turnOrdinal: -1 }, 'Не тот ход', signal, marker), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await host.home.voiceSteer(entry, 'Выбери второй', signal, marker), true);
+  assert.equal(calls.length, 2);
+  const text = calls[0].contentBlocks.at(-1).text;
+  assert.equal(calls[0].executorModel, 'gpt-6.2-sol');
+  assert.equal(calls[0].effort, 'low');
+  assert.equal(calls[0].serviceTier, 'ultrafast');
+  assert.ok(text.includes('[niri-hands grant=' + marker + ']'));
+  assert.ok(text.endsWith('Выбери второй'));
+  assert.equal(calls[1].targetMessageId, message.id);
+  assert.equal(calls[1].messageId, calls[0].messageId);
+  assert.equal(calls[1].sessionId, id);
+});
+
+test('Jarvis opens one dedicated Codex session without a selected chat and resumes it', async () => {
+  const engine = new FakeEngine();
+  const { host } = connect(engine);
+  const off = host.home.listenVoice(() => {});
+  const signal = new AbortController().signal;
+  const [a, b] = await Promise.all([host.home.voiceAssistant(signal), host.home.voiceAssistant(signal)]);
+  assert.equal(a.id, b.id);
+  assert.match(a.id, /^voice-assistant-/);
+  assert.equal(a.providerInstanceId, 'codex');
+  assert.deepEqual(engine.access.selected, { executor: 'claude', model: 'claude-sonnet' });
+  assert.equal(engine.requests.some(r => r.method === 'session/prompt'), false);
+  assert.equal(await host.home.voiceMessage(a, 'Что нового?', signal), true);
+  await finishTitleTurn(engine, a.id, 'Всё готово.');
+  const resumed = await host.home.voiceAssistant(signal);
+  assert.equal(resumed.id, a.id);
+  assert.equal(resumed.title, 'Джарвис');
+  assert.equal(await host.home.voiceHistory(a.id, signal), null);
+  assert.equal(await host.home.voiceMessage(resumed, 'Подробнее', signal), true);
+  const prompts = engine.requests.filter(r => r.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  for (const { params } of prompts) {
+    assert.equal(params.executorModel, 'gpt-6.2-sol');
+    assert.equal(params.effort, 'low');
+    assert.equal(params.serviceTier, 'ultrafast');
+  }
+  off();
+  await assert.rejects(host.home.voiceAssistant(signal));
+  const reopened = connect(new FakeEngine({ store: engine.store }));
+  const stop = reopened.host.home.listenVoice(() => {});
+  assert.equal((await reopened.host.home.voiceAssistant(signal)).id, a.id);
+  stop();
+  reopened.host.stop();
+  reopened.client.close();
+});
+
+test('Jarvis hears a new completion in an unopened chat without reading old results aloud', async t => {
+  const engine = new FakeEngine();
+  const id = 'unopened-voice';
+  engine.seed(id, 'Проверка', [
+    ['turn/start', { turn: 1 }],
+    ['user/message', { id: 'm', source: { kind: 'user' }, content: [{ type: 'text', text: 'Проверь' }] }],
+  ]);
+  const { host, client } = connect(engine, { loadRetries: 0 });
+  t.after(() => { host.stop(); client.close(); });
+  await host.start();
+  await host.loadSessions();
+  const live = [];
+  const off = host.home.listenVoice((entry, reply) => live.push([entry.id, reply]));
+  await finishTitleTurn(engine, id, 'Готово.');
+  assert.deepEqual(live, [[id, 'Готово.']]);
+  await host.home.voiceHistory(id, new AbortController().signal);
+  assert.equal(live.length, 1);
+  off();
+});
+
+test('voice panel reads a live Codex MCP operation and clears it on completion', async t => {
+  const id = 'voice-assistant-' + crypto.randomUUID();
+  const engine = new FakeEngine();
+  engine.seed(id, 'Джарвис', [['turn/start', {turn:1}], ['user/message',
+    {id:'goal',source:{kind:'user'},content:[{type:'text',text:'Открой файлы'}]}]]);
+  const {client,host} = connect(engine);
+  t.after(() => { client.close(); host.stop(); });
+  const stream = await client.stream('orchestration.subscribeThread', {threadId:id});
+  await stream.until(value => value.kind === 'snapshot');
+  engine.emitStatus(id,'running');
+  const seen = [];
+  t.after(host.home.subscribe(() => seen.push(host.home.entry(id)?.computerAction)));
+  engine.emitEvent(id,'tool/call',{turn:1,step:1,callId:'open',name:'mcpToolCall',
+    arguments:JSON.stringify({server:'niri_hands',tool:'desktop',arguments:{op:'open_application',target:'файловый менеджер'}})});
+  host.flush();
+  assert.ok(seen.includes('Niri · Открываю приложение'));
+  engine.emitEvent(id,'tool/result',{turn:1,message:{toolCallId:'open',content:[{type:'text',text:'ok'}]}});
+  host.flush();
+  assert.equal(host.home.entry(id).computerAction, undefined);
+});
