@@ -139,7 +139,7 @@ pub(super) fn call(host: &Host, cmd: &str, a: &Value) -> Result<Value, Value> {
             Ok(Value::Object(response))
         }
         "preview_html" => {
-            let document = image_asset::read_project_html(&root, identity, path, home, &private)
+            let document = image_asset::read_chat_html(&root, identity, path, home, &private)
                 .map_err(|e| e.replacen("Image unavailable", "HTML preview unavailable", 1))?;
             Ok(Value::String(host.previews.store(document)?))
         }

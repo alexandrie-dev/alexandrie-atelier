@@ -1423,16 +1423,39 @@ pub(crate) fn read_chat_raster(
 #[cfg(not(target_os = "linux"))]
 pub use read_project_image as read_chat_image;
 
-/// Read an explicit HTML artifact through the same root and file checks as a project image.
+/// Always authenticate the conversation folder first. Only an explicit absolute
+/// link outside it can select a separate read-only parent for this one preview.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn read_project_html(
+fn chat_media_root(
+    project_root: &Path,
+    expected_root: ProjectRootIdentity,
+    requested: &str,
+    home: &Path,
+    private: &crate::project_files::PrivateDirectory,
+) -> Result<RootDirectory, String> {
+    let root = open_root_directory(project_root, expected_root)?;
+    let path = Path::new(requested);
+    if !path.is_absolute()
+        || path.starts_with(project_root)
+        || path.starts_with(descriptor_path(&root.file, "conversation project folder")?)
+    {
+        return Ok(root);
+    }
+    let candidate = external_file_path(requested)
+        .ok_or_else(|| unavailable("the external file path is invalid"))?;
+    open_external_media_parent(candidate, home, private)
+}
+
+/// Read an HTML artifact for the sandboxed chat preview.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn read_chat_html(
     project_root: &Path,
     expected_root: ProjectRootIdentity,
     requested: &str,
     home: &Path,
     private: &crate::project_files::PrivateDirectory,
 ) -> Result<String, String> {
-    let root = open_root_directory(project_root, expected_root)?;
+    let root = chat_media_root(project_root, expected_root, requested, home, private)?;
     let html = |path: &Path| {
         if path
             .extension()
@@ -1461,18 +1484,7 @@ pub(crate) fn read_chat_video(
     private: &crate::project_files::PrivateDirectory,
 ) -> Result<Vec<u8>, String> {
     const MAX_VIDEO_BYTES: u64 = 32 * 1024 * 1024;
-    let root = open_root_directory(project_root, expected_root)?;
-    let path = Path::new(requested);
-    let root = if path.is_absolute()
-        && !path.starts_with(project_root)
-        && !path.starts_with(descriptor_path(&root.file, "conversation project folder")?)
-    {
-        let candidate = external_file_path(requested)
-            .ok_or_else(|| unavailable("the external video path is invalid"))?;
-        open_external_media_parent(candidate, home, private)?
-    } else {
-        root
-    };
+    let root = chat_media_root(project_root, expected_root, requested, home, private)?;
     let (bytes, _, _, extension) =
         read_project_file(&root, requested, home, private, MAX_VIDEO_BYTES, |path| {
             let extension = path
@@ -1709,16 +1721,66 @@ mod tests {
         std::os::unix::fs::symlink(secret_dir.join("secret"), root.join("alias.html")).unwrap();
         let private = crate::project_files::PrivateDirectory::new(&secret_dir);
         assert!(
-            read_project_html(&root, identity, "report.html", &scratch.0, &private)
+            read_chat_html(&root, identity, "report.html", &scratch.0, &private)
                 .unwrap()
                 .contains("Overview")
         );
         for file in ["../other.html", "invalid.html", "notes.txt", "alias.html"] {
             assert!(
-                read_project_html(&root, identity, file, &scratch.0, &private).is_err(),
+                read_chat_html(&root, identity, file, &scratch.0, &private).is_err(),
                 "{file}"
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn chat_html_reads_absolute_reports_without_granting_external_folder_access() {
+        let scratch = Scratch::new("external-html");
+        let project = scratch.0.join("project");
+        let reports = scratch.0.join("project reports");
+        let secrets = reports.join("private");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir_all(&secrets).unwrap();
+        let identity = project_identity(&project);
+        let private = crate::project_files::PrivateDirectory::new(&secrets);
+        let read = |file: &Path| {
+            read_chat_html(
+                &project,
+                identity,
+                file.to_str().unwrap(),
+                &scratch.0,
+                &private,
+            )
+        };
+        let report = reports.join("отчёт.HTM");
+        std::fs::write(&report, "first").unwrap();
+        assert_eq!(read(&report).unwrap(), "first");
+        std::fs::write(&report, "updated").unwrap();
+        assert_eq!(read(&report).unwrap(), "updated");
+        assert!(read(Path::new("отчёт.HTM")).is_err());
+        assert!(read(&project.join("../project reports/отчёт.HTM")).is_err());
+
+        let secret = secrets.join("secret.html");
+        let link = reports.join("link.html");
+        let invalid = reports.join("invalid.html");
+        let text = reports.join("other.txt");
+        let large = reports.join("large.html");
+        std::fs::write(&secret, "hidden").unwrap();
+        std::os::unix::fs::symlink(&report, &link).unwrap();
+        std::fs::write(&invalid, [0xff]).unwrap();
+        std::fs::write(&text, "text").unwrap();
+        File::create(&large)
+            .unwrap()
+            .set_len((2 << 20) + 1)
+            .unwrap();
+        for file in [secret, link, invalid, text, large] {
+            assert!(read(&file).is_err(), "{file:?}");
+        }
+
+        std::fs::rename(&project, scratch.0.join("original")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        assert!(read(&report).unwrap_err().contains("replaced"));
     }
 
     #[cfg(target_os = "linux")]
@@ -2475,7 +2537,7 @@ mod tests {
         read_project_image(&home, ".codex/generated_images/thread/shot.png", &home).unwrap();
         std::fs::write(generated.join("page.html"), "<p>private</p>").unwrap();
         assert_refused(
-            read_project_html(
+            read_chat_html(
                 &home,
                 project_identity(&home),
                 ".codex/generated_images/thread/page.html",

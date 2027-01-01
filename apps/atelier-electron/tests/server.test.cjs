@@ -162,4 +162,15 @@ test('a streamed local chat survives a complete desktop server restart', { timeo
   const history = await rpc('session/events', {sessionId, limit: 1000});
   assert.match(JSON.stringify(history), /Local test question/);
   assert.match(JSON.stringify(history), /Local stream\./);
+
+  // Reopening an existing chat must also resolve absolute reports outside its project.
+  const report = path.join(env.HOME, 'saved reports', 'example.html');
+  await fs.mkdir(path.dirname(report));
+  await fs.writeFile(report, '<p>External report</p>');
+  const cwd = (await rpc('session/working-directory/get', { sessionId })).cwd;
+  assert.ok(path.relative(cwd, report).startsWith('..' + path.sep));
+  const url = await server.invoke('preview_html', { sessionId, path: report });
+  assert.match(url, /^hoh-preview:\/\/localhost\/[a-f0-9]{48}$/);
+  assert.match(await server.invoke('preview_document', { url }), /^<p>External report<\/p>/);
+  await assert.rejects(server.invoke('project_list_entries', { cwd: path.dirname(report), directoryPath: '' }));
 });

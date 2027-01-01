@@ -2234,7 +2234,7 @@ pub async fn preview_html(
         let document = tauri::async_runtime::spawn_blocking(move || {
             let (root, identity, home) = preview_root(&engine, session_id)?;
             let private = crate::project_files::PrivateDirectory::new(&private);
-            crate::image_asset::read_project_html(&root, identity, &path, &home, &private)
+            crate::image_asset::read_chat_html(&root, identity, &path, &home, &private)
         })
         .await
         .map_err(|_| "The HTML read was interrupted.".to_owned())?
