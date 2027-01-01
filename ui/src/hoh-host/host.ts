@@ -1032,6 +1032,12 @@ export class HohHost {
     }
   }
 
+  // A shell update can flush between pages. The last run on a partial page may
+  // be much older than the one the user marked done, even if it looks finished.
+  private readingHomeHistory(thread: ThreadModel): boolean {
+    return !thread.loaded && this.journals.get(thread)?.ready === false;
+  }
+
   /**
    * The home screen's window into the host (HOH-41 В2; not T3's wire): what the chats are doing, who waits for the person,
    * and the actions of that card. Read with `useSyncExternalStore`: `version` changes with every change of any chat.
@@ -1041,7 +1047,9 @@ export class HohHost {
       ? { ...value, parentTitle: this.threads.get(thread.sideChat.parentSessionId)?.titleText() ?? 'Parent chat' }
       : value;
     const disposition = this.homeDispositions.get(thread.id);
-    const latest = thread.home();
+    const projected = thread.home();
+    // Live questions and approvals remain actionable even before replay finishes.
+    const latest = projected?.request || !this.readingHomeHistory(thread) ? projected : null;
     const entry = latest && disposition && latest.turnOrdinal !== disposition.turnOrdinal && this.failedHomePrompts.has(thread.id)
       ? thread.home(disposition.turnOrdinal)
       : latest;
@@ -1072,6 +1080,7 @@ export class HohHost {
 
   /** Follow the latest turn without changing T3's completed run: only Home waits for human sign-off. */
   private syncHomeDisposition(thread: ThreadModel): boolean {
+    if (this.readingHomeHistory(thread)) return false;
     const entry = thread.home();
     if (!entry) return false;
     const current = this.homeDispositions.get(thread.id);

@@ -8040,12 +8040,38 @@ test('home turn lifecycle: Claude reply waits for the person, Mark done survives
   const saved = JSON.parse(items.get(mod.host.STORAGE_KEY));
   assert.deepEqual(saved.homeDispositions['live-home'], { turnOrdinal: 2, state: 'done', markedAt: engine.clock });
 
-  // Replay uses the engine's message id instead of T3's local id, but ordinal 1 still identifies this exact turn.
+  // A shell update between history pages must not replace the decision for turn 2 with turn 1.
   const second = new FakeEngine({ store });
   second.clock = engine.clock;
+  const request = second.request.bind(second);
+  const readingTail = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  second.request = async (method, params) => {
+    const page = await request(method, params);
+    if (method !== 'session/events' || params.sessionId !== 'live-home') return page;
+    if (params.afterSeq === undefined) {
+      const end = page.events.findIndex(event => event.type === 'turn/end');
+      return { events: page.events.slice(0, end + 1), nextSeq: page.events[end].seq, hasMore: true };
+    }
+    readingTail.resolve();
+    await resume.promise;
+    return page;
+  };
   const again = connect(second, { storage, now: () => second.clock });
   await again.host.start();
-  const projection = await again.client.call('orchestration.getThreadProjection', { threadId: 'live-home' });
+  const loading = again.client.call('orchestration.getThreadProjection', { threadId: 'live-home' });
+  await readingTail.promise;
+  try {
+    await again.client.call('orchestration.dispatchCommand', {
+      type: 'thread.pin', commandId: 'pin-during-replay', threadId: 'live-home',
+    });
+    const partial = again.host.home.entry('live-home');
+    assert.deepEqual([partial.state, partial.turnOrdinal], ['done', 2]);
+    assert.deepEqual(JSON.parse(items.get(mod.host.STORAGE_KEY)).homeDispositions['live-home'], saved.homeDispositions['live-home']);
+  } finally {
+    resume.resolve();
+  }
+  const projection = await loading;
   const replayed = again.host.home.entries().find(entry => entry.id === 'live-home');
   assert.notEqual(projection.runs[0].id, 'run-local-message-1');
   assert.deepEqual([replayed.state, replayed.turnOrdinal], ['done', 2]);
