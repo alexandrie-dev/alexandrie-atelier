@@ -88,6 +88,13 @@ static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
 static OPAQUE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+=-]{40,}").expect("static pattern"));
 
+/// Codex PNG stems are 41 characters long, so they also match OPAQUE.
+/// Check the extension as well so a bare execution ID is still masked.
+static CODEX_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\Aexec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png\b")
+        .expect("static pattern")
+});
+
 /// The masked value of an assignment: a quoted value stays quoted.
 fn masked_assignment(caps: &Captures<'_>) -> String {
     let value = &caps[3];
@@ -110,7 +117,11 @@ pub fn redact(text: &str) -> String {
     let text = CAMEL_ASSIGNMENT.replace_all(&text, masked_assignment);
     OPAQUE
         .replace_all(&text, |caps: &Captures<'_>| {
-            let run = &caps[0];
+            let matched = caps.get(0).expect("whole match");
+            let run = matched.as_str();
+            if CODEX_IMAGE.is_match(&text[matched.start()..]) {
+                return run.to_owned();
+            }
             let letters = run.bytes().any(|b| b.is_ascii_alphabetic());
             let digits = run.bytes().any(|b| b.is_ascii_digit());
             if letters && digits {
@@ -250,6 +261,18 @@ mod tests {
                 "id 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 end",
                 "id [redacted] end",
             ),
+            (
+                "token=exec-12345678-9abc-4def-8123-456789abcdef.png",
+                "token=[redacted]",
+            ),
+            (
+                "/tmp/exec-12345678-9abc-4def-8123-456789abcdefextra.png",
+                "/tmp/[redacted].png",
+            ),
+            (
+                "/tmp/exec-12345678-9abc-4def-8123-456789abcdef",
+                "/tmp/[redacted]",
+            ),
             // Review round 2: credentials in URLs and names that only end in a secret word.
             (
                 "fatal: unable to access 'https://bob:S3cretPw@git.example.com/r.git'",
@@ -323,6 +346,20 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\nMIIBkTCB+w==\n-----END CERTIFICATE-----",
         ] {
             assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn keeps_generated_image_links_in_answers_and_streams() {
+        let name = "exec-12345678-9abc-4def-8123-456789abcdef.png";
+        let path = format!(
+            "/home/user/.codex/generated_images/01912345-6789-7abc-8123-456789abcdef/{name}"
+        );
+        let answer = format!("[{name}]({path}) token=hunter2");
+        let expected = format!("[{name}]({path}) token=[redacted]");
+        assert_eq!(redact(&answer), expected);
+        for (at, _) in answer.char_indices() {
+            assert_eq!(streamed(&[&answer[..at], &answer[at..]]).concat(), expected);
         }
     }
 
